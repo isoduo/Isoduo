@@ -442,6 +442,11 @@ struct IdleSample {
     int presents = 0, paints = 0, durationMs = 0;
     ProcessCpu cpu;
 
+    static constexpr const char* tsvHeader = "\tcpu_cycles\tidle_duration_ms\tidle_cycle_limit\n";
+    void writeTsv(std::ostream& out) const {
+        out << '\t' << cpu.cycles << '\t' << durationMs << '\t' << detail::windowsIdleCycleLimit(durationMs) << '\n';
+    }
+
     bool passed() const { return detail::windowsIdlePass(presents, paints, cpu.cycles, durationMs); }
     std::string description() const {
         return "presents=" + std::to_string(presents) + " paints=" + std::to_string(paints)
@@ -464,6 +469,12 @@ IdleSample measureIdle(DesktopHost& host, int durationMs) {
         host.pump();
     }
     return {host.frames() - frames, host.paintMessages() - paints, durationMs, ProcessCpu::read().since(before)};
+}
+
+IdleSample measurePerfIdle(DesktopHost& host, int durationMs) {
+    const auto idle = measureIdle(host, durationMs ? durationMs : detail::windowsIdleDurationMs);
+    if (!idle.passed()) std::cerr << "Idle measurement failed: " << idle.description() << '\n';
+    return idle;
 }
 
 int drawingFrames() {
@@ -4834,15 +4845,14 @@ int runPerf(const std::filesystem::path& evidence, const std::wstring& scenario,
     IdleSample idle;
     if(scenario==L"idle") {
         send(L'A',KEYEVENTF_UNICODE); send(L'A',KEYEVENTF_UNICODE|KEYEVENTF_KEYUP); wait(1500);
-        idle = measureIdle(host, durationMs ? durationMs : detail::windowsIdleDurationMs);
-        if (!idle.passed()) std::cerr << "Idle measurement failed: " << idle.description() << '\n';
+        idle = measurePerfIdle(host, durationMs);
     }
     auto warm=host.perfSamples().summary(true), steady=host.perfSamples().summary(false);
     bool ok=scenario==L"startup" ? detail::startupPass(host.firstPresentMs()) : scenario==L"idle" ? idle.passed() : detail::activePerfPass(steady,delay!=0);
     PROCESS_MEMORY_COUNTERS memory{}; memory.cb=sizeof(memory);
     if (!GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory))) throw std::runtime_error("Cannot read process memory");
     std::filesystem::create_directories(evidence); std::ofstream out(evidence/"perf.tsv");
-    out << "scenario\tappearance\tresolution\tscale\trenderer_driver\twindows_build\tconfiguration\tmode\tphase\tcount\tp50_ms\tp95_ms\tp99_ms\tmax_ms\tover_16_7\tstartup_ms\tinput_present_ms\tpresents\twm_paint\tcpu_ms\tdelay_ms\tpeak_working_set_bytes\trun_kind\tstatus\trender_backend\tacquire_timeout_ms\tacquire_max_ms\tacquire_calls\tacquire_timeouts\tgpu_execution_max_ms\tcpu_cycles\tidle_duration_ms\tidle_cycle_limit\n";
+    out << "scenario\tappearance\tresolution\tscale\trenderer_driver\twindows_build\tconfiguration\tmode\tphase\tcount\tp50_ms\tp95_ms\tp99_ms\tmax_ms\tover_16_7\tstartup_ms\tinput_present_ms\tpresents\twm_paint\tcpu_ms\tdelay_ms\tpeak_working_set_bytes\trun_kind\tstatus\trender_backend\tacquire_timeout_ms\tacquire_max_ms\tacquire_calls\tacquire_timeouts\tgpu_execution_max_ms" << IdleSample::tsvHeader;
     for (auto phase : {true,false}) { const auto& v=phase?warm:steady;
         out << narrow(scenario) << '\t' << narrow(appearance) << '\t' << (large?"3840x2160":"1920x1080") << '\t' << (large?2:1) << '\t' << host.rendererName() << '\t' << windowsBuild() << '\t'
 #ifdef NDEBUG
@@ -4850,7 +4860,8 @@ int runPerf(const std::filesystem::path& evidence, const std::wstring& scenario,
 #else
             << "Debug"
 #endif
-            << '\t' << (offscreen?"offscreen-no-compositor":"window") << '\t' << (phase?"warmup":"steady") << '\t' << v.count << '\t' << frameStatistics(v) << '\t' << host.firstPresentMs() << '\t' << host.inputPresentMs() << '\t' << idle.presents << '\t' << idle.paints << '\t' << idle.cpu.milliseconds() << '\t' << delay << '\t' << memory.PeakWorkingSetSize << '\t' << (durationMs?"smoke":"measurement") << '\t' << (ok?"PASS":"FAIL") << timingColumns(host,timing,phase) << '\t' << idle.cpu.cycles << '\t' << idle.durationMs << '\t' << detail::windowsIdleCycleLimit(idle.durationMs) << '\n';
+            << '\t' << (offscreen?"offscreen-no-compositor":"window") << '\t' << (phase?"warmup":"steady") << '\t' << v.count << '\t' << frameStatistics(v) << '\t' << host.firstPresentMs() << '\t' << host.inputPresentMs() << '\t' << idle.presents << '\t' << idle.paints << '\t' << idle.cpu.milliseconds() << '\t' << delay << '\t' << memory.PeakWorkingSetSize << '\t' << (durationMs?"smoke":"measurement") << '\t' << (ok?"PASS":"FAIL") << timingColumns(host,timing,phase);
+        idle.writeTsv(out);
     }
     if(!out) throw std::runtime_error("Cannot write perf report");
     SetWindowLongPtrW(host.window(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(previousProc)); x04OriginalProcs.erase(host.window());
@@ -4966,8 +4977,7 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
             wait(1500);
             if (detail::access(form.ui).animationRunning()) throw std::runtime_error("Perf animation did not end");
         } else { send(L'A',KEYEVENTF_UNICODE); send(L'A',KEYEVENTF_UNICODE|KEYEVENTF_KEYUP); wait(1500); }
-        idle = measureIdle(host, durationMs ? durationMs : detail::windowsIdleDurationMs);
-        if (!idle.passed()) std::cerr << "Idle measurement failed: " << idle.description() << '\n';
+        idle = measurePerfIdle(host, durationMs);
     }
     auto warm=host.perfSamples().summary(true), steady=host.perfSamples().summary(false);
     bool ok=sliderDrag ? true : scenario==L"startup" ? detail::startupPass(host.firstPresentMs()) : (scenario==L"idle" || idleAfterAnimation) ? idle.passed() : detail::activePerfPass(steady,delay!=0);
@@ -4978,7 +4988,7 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
     std::filesystem::create_directories(evidence); std::ofstream out(evidence/reportFile);
     out << "scenario\tappearance\tfont_mode\tresolution\tscale\trenderer_driver\twindows_build\tconfiguration\tmode\tphase\tcount\tp50_ms\tp95_ms\tp99_ms\tmax_ms\tover_16_7\tstartup_ms\tinput_present_ms\tpresents\twm_paint\tcpu_ms\tdelay_ms\tpeak_working_set_bytes\trun_kind\tstatus\trender_backend\tacquire_timeout_ms\tacquire_max_ms\tacquire_calls\tacquire_timeouts\tgpu_execution_max_ms";
     if (sliderDrag) for (const char* stage : {"layout","list","gpu"}) for (const char* column : {"p50","p95","p99","max"}) out << '\t' << stage << '_' << column << "_ms";
-    out << "\tcpu_cycles\tidle_duration_ms\tidle_cycle_limit\n";
+    out << IdleSample::tsvHeader;
     for (auto phase : {true,false}) { const auto& v=phase?warm:steady;
         out << narrow(scenario) << '\t' << narrow(appearance) << '\t' << (alternateFont?"non-default":"default") << '\t' << (large?"3840x2160":"1920x1080") << '\t' << (large?2:1) << '\t' << host.rendererName() << '\t' << windowsBuild() << '\t'
 #ifdef NDEBUG
@@ -4991,7 +5001,7 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
             const auto& stages=phase?stagesWarm:stagesSteady;
             for (const auto* stage : {&stages.layout,&stages.list,&stages.gpu}) out << '\t' << stage->p50 << '\t' << stage->p95 << '\t' << stage->p99 << '\t' << stage->maximum;
         }
-        out << '\t' << idle.cpu.cycles << '\t' << idle.durationMs << '\t' << detail::windowsIdleCycleLimit(idle.durationMs) << '\n';
+        idle.writeTsv(out);
     }
     if(!out) throw std::runtime_error("Cannot write perf report");
     SetWindowLongPtrW(host.window(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(previousProc)); x04OriginalProcs.erase(host.window());
