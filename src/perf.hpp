@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <vector>
 namespace isoduo::detail {
@@ -38,6 +39,11 @@ public:
     PerfBreakdownSummary summary(bool warm) const { return {stage(layout_,warm), stage(list_,warm), stage(gpu_,warm)}; }
 };
 inline bool idlePass(int presents, int paints, double cpuMs) { return presents==0 && paints==0 && cpuMs<=20; }
+// TD4 gives the Windows 10 s idle sample a fixed work budget. Coarse process times
+// are still reported, but processor cycles are compared directly, without a frequency conversion.
+inline bool windowsIdlePass(int presents, int paints, std::uint64_t cycles) {
+    return presents == 0 && paints == 0 && cycles <= 100'000'000;
+}
 inline bool startupPass(double firstPresentMs) { return firstPresentMs>=0 && firstPresentMs<=1000; }
 inline bool activePerfPass(const PerfSummary& steady, bool injectedDelay) {
     return std::isfinite(steady.maximum) && steady.count>0 && (injectedDelay ? steady.overBudget>0 : steady.overBudget==0);

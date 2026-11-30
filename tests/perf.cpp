@@ -6,7 +6,12 @@ int main() {
     auto warm = samples.summary(true), steady = samples.summary(false);
     if (warm.count != 1 || warm.maximum != 10 || warm.overBudget != 0) return 1;
     if (steady.count != 2 || steady.p50 != 20 || steady.p95 != 30 || steady.maximum != 30 || steady.overBudget != 2) return 2;
-    if (!isoduo::detail::idlePass(0, 0, 20) || isoduo::detail::idlePass(1, 0, 0) || isoduo::detail::idlePass(0, 1, 0) || isoduo::detail::idlePass(0, 0, 20.01)) return 3;
+    using isoduo::detail::idlePass;
+    if (!idlePass(0, 0, 20) || idlePass(1, 0, 0) || idlePass(0, 1, 0)) return 3;
+    if (idlePass(0, 0, 20.01)) return 8;
+    using isoduo::detail::windowsIdlePass;
+    if (!windowsIdlePass(0, 0, 100'000'000) || windowsIdlePass(0, 0, 100'000'001) ||
+        windowsIdlePass(1, 0, 0) || windowsIdlePass(0, 1, 0)) return 9;
     // #73: the same warm-up split, kept per stage so a slow drag can be blamed on layout, list building or the GPU.
     isoduo::detail::PerfBreakdown stages;
     stages.add(100, 1, 2, 3); stages.add(1200, 4, 5, 6); stages.add(1300, 8, 9, 10);
