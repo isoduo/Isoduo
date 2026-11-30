@@ -10,8 +10,10 @@ int main() {
     if (!idlePass(0, 0, 20) || idlePass(1, 0, 0) || idlePass(0, 1, 0)) return 3;
     if (idlePass(0, 0, 20.01)) return 8;
     using isoduo::detail::windowsIdlePass;
-    if (!windowsIdlePass(0, 0, 100'000'000) || windowsIdlePass(0, 0, 100'000'001) ||
-        windowsIdlePass(1, 0, 0) || windowsIdlePass(0, 1, 0)) return 9;
+    if (!windowsIdlePass(0, 0, 100'000'000, 10000) || windowsIdlePass(0, 0, 100'000'001, 10000) ||
+        windowsIdlePass(1, 0, 0, 10000) || windowsIdlePass(0, 1, 0, 10000)) return 9;
+    if (!windowsIdlePass(0, 0, 10'000'000, 1000) || windowsIdlePass(0, 0, 10'000'001, 1000) ||
+        !windowsIdlePass(0, 0, 200'000'000, 20000) || windowsIdlePass(0, 0, 0, 0)) return 10;
     // #73: the same warm-up split, kept per stage so a slow drag can be blamed on layout, list building or the GPU.
     isoduo::detail::PerfBreakdown stages;
     stages.add(100, 1, 2, 3); stages.add(1200, 4, 5, 6); stages.add(1300, 8, 9, 10);

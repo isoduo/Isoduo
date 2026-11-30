@@ -41,8 +41,13 @@ public:
 inline bool idlePass(int presents, int paints, double cpuMs) { return presents==0 && paints==0 && cpuMs<=20; }
 // TD4 gives the Windows 10 s idle sample a fixed work budget. Coarse process times
 // are still reported, but processor cycles are compared directly, without a frequency conversion.
-inline bool windowsIdlePass(int presents, int paints, std::uint64_t cycles) {
-    return presents == 0 && paints == 0 && cycles <= 100'000'000;
+inline constexpr int windowsIdleDurationMs = 10'000;
+inline constexpr std::uint64_t windowsIdleCycleLimit(int durationMs) {
+    // Smoke runs use the same work allowance per millisecond as the acceptance sample.
+    return 100'000'000ULL * durationMs / windowsIdleDurationMs;
+}
+inline bool windowsIdlePass(int presents, int paints, std::uint64_t cycles, int durationMs) {
+    return presents == 0 && paints == 0 && durationMs > 0 && cycles <= windowsIdleCycleLimit(durationMs);
 }
 inline bool startupPass(double firstPresentMs) { return firstPresentMs>=0 && firstPresentMs<=1000; }
 inline bool activePerfPass(const PerfSummary& steady, bool injectedDelay) {

@@ -438,6 +438,34 @@ struct ProcessCpu {
     double milliseconds() const { return double(ticks) / 10000.; }
 };
 
+struct IdleSample {
+    int presents = 0, paints = 0, durationMs = 0;
+    ProcessCpu cpu;
+
+    bool passed() const { return detail::windowsIdlePass(presents, paints, cpu.cycles, durationMs); }
+    std::string description() const {
+        return "presents=" + std::to_string(presents) + " paints=" + std::to_string(paints)
+            + " cpu_ms=" + std::to_string(cpu.milliseconds()) + " cpu_cycles=" + std::to_string(cpu.cycles)
+            + " idle_duration_ms=" + std::to_string(durationMs)
+            + " idle_cycle_limit=" + std::to_string(detail::windowsIdleCycleLimit(durationMs));
+    }
+};
+
+IdleSample measureIdle(DesktopHost& host, int durationMs) {
+    const int frames = host.frames(), paints = host.paintMessages();
+    const auto before = ProcessCpu::read();
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(durationMs);
+    for (;;) {
+        auto remaining = std::chrono::ceil<std::chrono::milliseconds>(end - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0) break;
+        if (MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(remaining.count()), QS_ALLINPUT,
+                                        MWMO_INPUTAVAILABLE) == WAIT_FAILED)
+            throw std::runtime_error("Idle message wait failed: " + std::to_string(GetLastError()));
+        host.pump();
+    }
+    return {host.frames() - frames, host.paintMessages() - paints, durationMs, ProcessCpu::read().since(before)};
+}
+
 int drawingFrames() {
     terminalSliderFrame();
     using namespace std::chrono_literals;
@@ -502,20 +530,9 @@ int drawingFrames() {
     if (calls.back() != now) throw std::runtime_error("Restore frame time");
     area.cancelFrame();
     host.pump();
-    const int paints = host.paintMessages(), presents = host.frames();
-    const auto before = ProcessCpu::read();
-    const auto end = std::chrono::steady_clock::now() + 10s;
-    while (auto remaining = std::chrono::ceil<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()).count()) {
-        if (remaining < 0) break;
-        MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(remaining), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        host.pump();
-    }
-    const auto cpu = ProcessCpu::read().since(before);
-    const int idlePresents = host.frames() - presents, idlePaints = host.paintMessages() - paints;
-    if (!detail::windowsIdlePass(idlePresents, idlePaints, cpu.cycles))
-        throw std::runtime_error("Idle after final frame request: presents=" + std::to_string(idlePresents)
-                                 + " paints=" + std::to_string(idlePaints) + " cpu_ms=" + std::to_string(cpu.milliseconds())
-                                 + " cpu_cycles=" + std::to_string(cpu.cycles));
+    const auto idle = measureIdle(host, detail::windowsIdleDurationMs);
+    if (!idle.passed()) throw std::runtime_error("Idle after final frame request: " + idle.description());
+    std::cout << "Idle after final frame request: " << idle.description() << '\n';
     return 0;
 }
 
@@ -4814,21 +4831,18 @@ int runPerf(const std::filesystem::path& evidence, const std::wstring& scenario,
         int duration=durationMs ? durationMs : 10000; auto end=std::chrono::steady_clock::now()+std::chrono::milliseconds(duration); int i=0;
         while(std::chrono::steady_clock::now()<end) { WORD c=(i++%2)?0x4e2d:L'A'; send(c,KEYEVENTF_UNICODE); send(c,KEYEVENTF_UNICODE|KEYEVENTF_KEYUP); wait(50); }
     }
-    int paints=0,presents=0; ProcessCpu cpu;
+    IdleSample idle;
     if(scenario==L"idle") {
         send(L'A',KEYEVENTF_UNICODE); send(L'A',KEYEVENTF_UNICODE|KEYEVENTF_KEYUP); wait(1500);
-        int beforePaints=host.paintMessages(), beforeFrames=host.frames();
-        const auto before = ProcessCpu::read();
-        wait(durationMs ? durationMs : 10000);
-        cpu = ProcessCpu::read().since(before);
-        paints=host.paintMessages()-beforePaints; presents=host.frames()-beforeFrames;
+        idle = measureIdle(host, durationMs ? durationMs : detail::windowsIdleDurationMs);
+        if (!idle.passed()) std::cerr << "Idle measurement failed: " << idle.description() << '\n';
     }
     auto warm=host.perfSamples().summary(true), steady=host.perfSamples().summary(false);
-    bool ok=scenario==L"startup" ? detail::startupPass(host.firstPresentMs()) : scenario==L"idle" ? detail::windowsIdlePass(presents,paints,cpu.cycles) : detail::activePerfPass(steady,delay!=0);
+    bool ok=scenario==L"startup" ? detail::startupPass(host.firstPresentMs()) : scenario==L"idle" ? idle.passed() : detail::activePerfPass(steady,delay!=0);
     PROCESS_MEMORY_COUNTERS memory{}; memory.cb=sizeof(memory);
     if (!GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory))) throw std::runtime_error("Cannot read process memory");
     std::filesystem::create_directories(evidence); std::ofstream out(evidence/"perf.tsv");
-    out << "scenario\tappearance\tresolution\tscale\trenderer_driver\twindows_build\tconfiguration\tmode\tphase\tcount\tp50_ms\tp95_ms\tp99_ms\tmax_ms\tover_16_7\tstartup_ms\tinput_present_ms\tpresents\twm_paint\tcpu_ms\tdelay_ms\tpeak_working_set_bytes\trun_kind\tstatus\trender_backend\tacquire_timeout_ms\tacquire_max_ms\tacquire_calls\tacquire_timeouts\tgpu_execution_max_ms\tcpu_cycles\n";
+    out << "scenario\tappearance\tresolution\tscale\trenderer_driver\twindows_build\tconfiguration\tmode\tphase\tcount\tp50_ms\tp95_ms\tp99_ms\tmax_ms\tover_16_7\tstartup_ms\tinput_present_ms\tpresents\twm_paint\tcpu_ms\tdelay_ms\tpeak_working_set_bytes\trun_kind\tstatus\trender_backend\tacquire_timeout_ms\tacquire_max_ms\tacquire_calls\tacquire_timeouts\tgpu_execution_max_ms\tcpu_cycles\tidle_duration_ms\tidle_cycle_limit\n";
     for (auto phase : {true,false}) { const auto& v=phase?warm:steady;
         out << narrow(scenario) << '\t' << narrow(appearance) << '\t' << (large?"3840x2160":"1920x1080") << '\t' << (large?2:1) << '\t' << host.rendererName() << '\t' << windowsBuild() << '\t'
 #ifdef NDEBUG
@@ -4836,7 +4850,7 @@ int runPerf(const std::filesystem::path& evidence, const std::wstring& scenario,
 #else
             << "Debug"
 #endif
-            << '\t' << (offscreen?"offscreen-no-compositor":"window") << '\t' << (phase?"warmup":"steady") << '\t' << v.count << '\t' << frameStatistics(v) << '\t' << host.firstPresentMs() << '\t' << host.inputPresentMs() << '\t' << presents << '\t' << paints << '\t' << cpu.milliseconds() << '\t' << delay << '\t' << memory.PeakWorkingSetSize << '\t' << (durationMs?"smoke":"measurement") << '\t' << (ok?"PASS":"FAIL") << timingColumns(host,timing,phase) << '\t' << cpu.cycles << '\n';
+            << '\t' << (offscreen?"offscreen-no-compositor":"window") << '\t' << (phase?"warmup":"steady") << '\t' << v.count << '\t' << frameStatistics(v) << '\t' << host.firstPresentMs() << '\t' << host.inputPresentMs() << '\t' << idle.presents << '\t' << idle.paints << '\t' << idle.cpu.milliseconds() << '\t' << delay << '\t' << memory.PeakWorkingSetSize << '\t' << (durationMs?"smoke":"measurement") << '\t' << (ok?"PASS":"FAIL") << timingColumns(host,timing,phase) << '\t' << idle.cpu.cycles << '\t' << idle.durationMs << '\t' << detail::windowsIdleCycleLimit(idle.durationMs) << '\n';
     }
     if(!out) throw std::runtime_error("Cannot write perf report");
     SetWindowLongPtrW(host.window(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(previousProc)); x04OriginalProcs.erase(host.window());
@@ -4943,7 +4957,7 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
             WORD c=(i++%2)?0x4e2d:L'A'; send(c,KEYEVENTF_UNICODE); send(c,KEYEVENTF_UNICODE|KEYEVENTF_KEYUP); wait(50);
         }
     }
-    int paints=0,presents=0; ProcessCpu cpu;
+    IdleSample idle;
     if(scenario==L"idle" || idleAfterAnimation) {
         if (idleAfterAnimation) {
             // One real arrow key; the 150 ms slide must be over (and the host quiet) before measuring.
@@ -4952,14 +4966,11 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
             wait(1500);
             if (detail::access(form.ui).animationRunning()) throw std::runtime_error("Perf animation did not end");
         } else { send(L'A',KEYEVENTF_UNICODE); send(L'A',KEYEVENTF_UNICODE|KEYEVENTF_KEYUP); wait(1500); }
-        int beforePaints=host.paintMessages(), beforeFrames=host.frames();
-        const auto before = ProcessCpu::read();
-        wait(durationMs ? durationMs : 10000);
-        cpu = ProcessCpu::read().since(before);
-        paints=host.paintMessages()-beforePaints; presents=host.frames()-beforeFrames;
+        idle = measureIdle(host, durationMs ? durationMs : detail::windowsIdleDurationMs);
+        if (!idle.passed()) std::cerr << "Idle measurement failed: " << idle.description() << '\n';
     }
     auto warm=host.perfSamples().summary(true), steady=host.perfSamples().summary(false);
-    bool ok=sliderDrag ? true : scenario==L"startup" ? detail::startupPass(host.firstPresentMs()) : (scenario==L"idle" || idleAfterAnimation) ? detail::windowsIdlePass(presents,paints,cpu.cycles) : detail::activePerfPass(steady,delay!=0);
+    bool ok=sliderDrag ? true : scenario==L"startup" ? detail::startupPass(host.firstPresentMs()) : (scenario==L"idle" || idleAfterAnimation) ? idle.passed() : detail::activePerfPass(steady,delay!=0);
     PROCESS_MEMORY_COUNTERS memory{}; memory.cb=sizeof(memory);
     if (!GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory))) throw std::runtime_error("Cannot read process memory");
     if (sliderDrag && warm.count+steady.count==0) throw std::runtime_error("Perf slider drag produced no frames");
@@ -4967,7 +4978,7 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
     std::filesystem::create_directories(evidence); std::ofstream out(evidence/reportFile);
     out << "scenario\tappearance\tfont_mode\tresolution\tscale\trenderer_driver\twindows_build\tconfiguration\tmode\tphase\tcount\tp50_ms\tp95_ms\tp99_ms\tmax_ms\tover_16_7\tstartup_ms\tinput_present_ms\tpresents\twm_paint\tcpu_ms\tdelay_ms\tpeak_working_set_bytes\trun_kind\tstatus\trender_backend\tacquire_timeout_ms\tacquire_max_ms\tacquire_calls\tacquire_timeouts\tgpu_execution_max_ms";
     if (sliderDrag) for (const char* stage : {"layout","list","gpu"}) for (const char* column : {"p50","p95","p99","max"}) out << '\t' << stage << '_' << column << "_ms";
-    out << "\tcpu_cycles\n";
+    out << "\tcpu_cycles\tidle_duration_ms\tidle_cycle_limit\n";
     for (auto phase : {true,false}) { const auto& v=phase?warm:steady;
         out << narrow(scenario) << '\t' << narrow(appearance) << '\t' << (alternateFont?"non-default":"default") << '\t' << (large?"3840x2160":"1920x1080") << '\t' << (large?2:1) << '\t' << host.rendererName() << '\t' << windowsBuild() << '\t'
 #ifdef NDEBUG
@@ -4975,12 +4986,12 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
 #else
             << "Debug"
 #endif
-            << '\t' << (offscreen?"offscreen-no-compositor":"window") << '\t' << (phase?"warmup":"steady") << '\t' << v.count << '\t' << frameStatistics(v) << '\t' << host.firstPresentMs() << '\t' << host.inputPresentMs() << '\t' << presents << '\t' << paints << '\t' << cpu.milliseconds() << '\t' << delay << '\t' << memory.PeakWorkingSetSize << '\t' << (durationMs?"smoke":"measurement") << '\t' << (sliderDrag?"REPORT":ok?"PASS":"FAIL") << timingColumns(host,timing,phase);
+            << '\t' << (offscreen?"offscreen-no-compositor":"window") << '\t' << (phase?"warmup":"steady") << '\t' << v.count << '\t' << frameStatistics(v) << '\t' << host.firstPresentMs() << '\t' << host.inputPresentMs() << '\t' << idle.presents << '\t' << idle.paints << '\t' << idle.cpu.milliseconds() << '\t' << delay << '\t' << memory.PeakWorkingSetSize << '\t' << (durationMs?"smoke":"measurement") << '\t' << (sliderDrag?"REPORT":ok?"PASS":"FAIL") << timingColumns(host,timing,phase);
         if (sliderDrag) {
             const auto& stages=phase?stagesWarm:stagesSteady;
             for (const auto* stage : {&stages.layout,&stages.list,&stages.gpu}) out << '\t' << stage->p50 << '\t' << stage->p95 << '\t' << stage->p99 << '\t' << stage->maximum;
         }
-        out << '\t' << cpu.cycles << '\n';
+        out << '\t' << idle.cpu.cycles << '\t' << idle.durationMs << '\t' << detail::windowsIdleCycleLimit(idle.durationMs) << '\n';
     }
     if(!out) throw std::runtime_error("Cannot write perf report");
     SetWindowLongPtrW(host.window(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(previousProc)); x04OriginalProcs.erase(host.window());
