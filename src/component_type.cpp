@@ -1855,9 +1855,10 @@ const ComponentType& componentType(ComponentKind kind) {
     if (const auto* type = findComponentType(kind)) return *type;
     throw std::invalid_argument("Unknown component type");
 }
-ScopedComponentType::ScopedComponentType(ComponentKind kind, const ComponentType& type) : kind_(kind) {
-    if (types().contains(kind) || !testTypes().emplace(kind, &type).second)
+ScopedComponentType::ScopedComponentType(ComponentKind kind, const ComponentType& type)
+    : registry_(testTypes()), kind_(kind) {
+    if (types().contains(kind) || !registry_.emplace(kind, &type).second)
         throw std::invalid_argument("Component type already registered");
 }
-ScopedComponentType::~ScopedComponentType() { testTypes().erase(kind_); }
+ScopedComponentType::~ScopedComponentType() { registry_.erase(kind_); }
 }

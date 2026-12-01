@@ -879,7 +879,7 @@ class HostClaim {
 public:
     explicit HostClaim(Ui& ui);
     HostClaim(HostClaim&& other) noexcept : state_(std::exchange(other.state_, nullptr)) {}
-    ~HostClaim() { release(); }
+    ~HostClaim();
     Status status() const { return state_ ? Status::ok : Status::busy; }
     UiState& state() const { return *state_; }
     void stop(std::string_view where, std::exception_ptr exception) noexcept { state_->stop(where, exception); }

@@ -12,8 +12,8 @@
 #include <vulkan/vulkan.h>
 #include <cstring>
 #include <atomic>
-#ifdef ISODUO_TEST_VULKAN_VALIDATION
 #include <cstdio>
+#ifdef ISODUO_TEST_VULKAN_VALIDATION
 #include <cstdlib>
 #endif
 #include <limits>

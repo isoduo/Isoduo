@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 #include <functional>
 #include <optional>
@@ -33,6 +34,14 @@ struct TextLayout {
     float width=0;
     unsigned missing=0;
     int size=18;
+
+    TextLayout() = default;
+    TextLayout(const TextLayout&) = default;
+    TextLayout& operator=(const TextLayout&) = default;
+    // MSVC's map move can allocate a sentinel.
+    TextLayout(TextLayout&&) noexcept(std::is_nothrow_move_constructible_v<decltype(carets)>) = default;
+    TextLayout& operator=(TextLayout&&) = default;
+
     float at(unsigned offset) const;
     unsigned hit(float x) const;
 };

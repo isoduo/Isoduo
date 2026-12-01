@@ -1,0 +1,11 @@
+int handledFailure() noexcept {
+  try {
+    throw 42;
+  } catch (int failure) {
+    return failure;
+  }
+}
+
+void propagatingFunction() {
+  throw 42;
+}

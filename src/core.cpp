@@ -128,7 +128,7 @@ void detail::UiState::stop(std::string_view where, std::exception_ptr exception)
     stop(StopReasonKind::applicationException, where, exception);
 }
 
-void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
+void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept try {
     if (stopped()) return;
     stopReason_.emplace(StopReason{kind, std::string(where), {}});
     if (exception) {
@@ -146,6 +146,9 @@ void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exc
     if (!reason.message.empty()) diagnostic += ": " + reason.message;
     diagnosticMessages.push_back(diagnostic);
     outputDiagnostic(diagnostic + "\n");
+} catch (...) {
+    // Recording the reason and emitting the diagnostic are part of stopping.
+    std::terminate();
 }
 
 // The write paths the checkbox, radio group, dropdown and slider share (#94); the text field uses connectFieldWrite too.
@@ -1680,6 +1683,16 @@ void detail::UiState::refreshTooltips() {
 }
 detail::HostClaim::HostClaim(Ui& ui) : state_(&access(ui)) {
     if (state_->hostClaimed_.test_and_set(std::memory_order_acquire)) state_ = nullptr;
+}
+detail::HostClaim::~HostClaim() {
+    try {
+        release();
+    } catch (...) {
+        // A failed reset leaves the claim held and the UI unsafe to reuse.
+        if (state_->stopped()) std::terminate();
+        state_->stop(StopReasonKind::internalError, "host attachment rollback", std::current_exception());
+        state_->hostClaimed_.clear(std::memory_order_release);
+    }
 }
 void detail::HostClaim::release() {
     if (!state_) return;

@@ -1,0 +1,13 @@
+void throwingOperation() {
+  throw 42;
+}
+
+void escapingFunction() noexcept {
+  throwingOperation();
+}
+
+struct EscapingDestructor {
+  ~EscapingDestructor() {
+    throwingOperation();
+  }
+};

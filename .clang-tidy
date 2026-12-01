@@ -1,5 +1,5 @@
-Checks: '-*,readability-identifier-naming'
-WarningsAsErrors: 'readability-identifier-naming'
+Checks: '-*,readability-identifier-naming,bugprone-exception-escape'
+WarningsAsErrors: 'readability-identifier-naming,bugprone-exception-escape'
 CheckOptions:
   readability-identifier-naming.ClassCase: CamelCase
   readability-identifier-naming.StructCase: CamelCase

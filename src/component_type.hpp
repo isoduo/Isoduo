@@ -27,6 +27,7 @@
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -278,6 +279,7 @@ public:
     ScopedComponentType(const ScopedComponentType&) = delete;
     ScopedComponentType& operator=(const ScopedComponentType&) = delete;
 private:
+    std::map<ComponentKind, const ComponentType*>& registry_;
     ComponentKind kind_;
 };
 }

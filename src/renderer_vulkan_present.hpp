@@ -189,8 +189,18 @@ class SurfaceRenderer final : public Renderer {
         d_.running = true;
     }
     ~SurfaceRenderer() override {
-        if (d_.api.deviceWaitIdle(d_.device)==VK_ERROR_DEVICE_LOST)
+        if (d_.api.deviceWaitIdle(d_.device)!=VK_ERROR_DEVICE_LOST) return;
+        try {
             d_.diagnostic("vkDeviceWaitIdle",VK_ERROR_DEVICE_LOST,RendererFailureKind::deviceReset);
+        } catch (...) {
+            // The device is already being destroyed. Reporting its loss must leave cleanup runnable.
+            constexpr auto message = "Isoduo Vulkan: vkDeviceWaitIdle returned VK_ERROR_DEVICE_LOST during teardown\n";
+#ifdef _WIN32
+            OutputDebugStringA(message);
+#else
+            std::fputs(message, stderr);
+#endif
+        }
     }
     void resized() override { dirty_ = true; }
     RendererCapabilities capabilities() const override { return d_.caps; }

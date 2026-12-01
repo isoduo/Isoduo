@@ -60,7 +60,18 @@ bool usable(const detail::FontFile& file, bool& eligible) {
 }
 // styled[family][slot]: the family's real face for bold (slot bit 0) and italic (slot bit 1) text; a slot is empty
 // when the family has no such file, and then the text backend synthesizes the look from the regular face.
-struct Snapshot { std::vector<FontFamily> families; std::map<std::u16string,detail::FontFile> files; std::map<std::u16string,std::array<detail::FontFile,4>> styled; std::set<std::u16string> valid; bool available=false; HRESULT error=S_OK; };
+struct Snapshot {
+    std::vector<FontFamily> families;
+    std::map<std::u16string,detail::FontFile> files;
+    std::map<std::u16string,std::array<detail::FontFile,4>> styled;
+    std::set<std::u16string> valid;
+    bool available=false;
+    HRESULT error=S_OK;
+
+    Snapshot() = default;
+    // MSVC's node-based containers can allocate a sentinel during a move.
+    Snapshot(Snapshot&&) noexcept(false) = default;
+};
 const Snapshot& snapshot() {
  static const Snapshot value=[] {
     Snapshot out; ComPtr<IDWriteFactory6> factory; ComPtr<IDWriteFontSet1> set;
