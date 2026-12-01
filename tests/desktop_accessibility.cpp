@@ -30,10 +30,10 @@ void configuration() {
     test::check(SendMessageW(enabledHost.window(), WM_GETOBJECT, 0, UiaRootObjectId) != 0, "disabled mutations preserve simultaneous enabled provider");
     SendMessageW(disabledHost.window(), WM_CHAR, L'Z', 1);
     disabledHost.pump();
-    test::check(disabledForm.ui.semantics().get({"form.name"})->value.find(u'Z') != std::u16string::npos, "keyboard character reaches disabled host");
+    test::check(test::requireValue(disabledForm.ui.semantics().get({"form.name"})).value.find(u'Z') != std::u16string::npos, "keyboard character reaches disabled host");
     test::check(bool(disabledForm.handles.name.setValue(u"disabled host remains operational")), "restore after keyboard input");
     test::check(events > 0, "semantic events arrive through host loop");
-    test::check(disabledForm.ui.semantics().get({"form.name"})->value == u"disabled host remains operational", "semantic query works");
+    test::check(test::requireValue(disabledForm.ui.semantics().get({"form.name"})).value == u"disabled host remains operational", "semantic query works");
 }
 void disabledPointerInput() {
     using namespace isoduo;
@@ -52,10 +52,10 @@ void disabledPointerInput() {
     host.pump();
     SendMessageW(host.window(), WM_LBUTTONUP, 0, MAKELPARAM(x, y));
     host.pump();
-    const auto before = form.ui.semantics().get({"form.name"})->value;
+    const auto before = test::requireValue(form.ui.semantics().get({"form.name"})).value;
     SendMessageW(host.window(), WM_CHAR, L'Z', 1);
     host.pump();
-    const auto after = form.ui.semantics().get({"form.name"})->value;
+    const auto after = test::requireValue(form.ui.semantics().get({"form.name"})).value;
     test::check(after.size() == before.size() + 1 && after.find(u'Z') != std::u16string::npos,
                 "pointer focuses field and typing changes its value with platform accessibility disabled");
 }

@@ -39,7 +39,7 @@ struct ComponentLayout {
     UiState& ui;
     const Component& control;
     const Appearance& appearance;
-    TextMeasure& measure;
+    LayoutMeasure& measure;
     Placement& placement;
     int width;
     float scale;

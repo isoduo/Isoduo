@@ -5,6 +5,8 @@
 // goes: it clamps the scroll offset and each text field's display offset before placing anything.
 #include "isoduo/appearance.hpp"
 #include "isoduo/core.hpp"
+#include <initializer_list>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,24 +26,39 @@ struct FontStyle {
     bool bold = false, italic = false;
     bool operator==(const FontStyle&) const = default;
 };
+namespace detail { class LayoutMeasure; class ShapedMeasure; }
 class TextMeasure {
 public:
     virtual ~TextMeasure() = default;
-    virtual TextRun measure(std::u16string_view text, int pixels) = 0;
-    // The same for bold and/or italic text. A backend that cannot tell the styles apart keeps the default.
-    virtual TextRun measure(std::u16string_view text, int pixels, FontStyle style) { (void)style; return measure(text, pixels); }
+    // Direct calls return failed if measurement throws. During arrange, a custom measurement
+    // exception returns an empty failed frame and stops the affected UI.
+    [[nodiscard]] Query<TextRun> measure(std::u16string_view text, int pixels) noexcept;
+    [[nodiscard]] Query<TextRun> measure(std::u16string_view text, int pixels, FontStyle style) noexcept;
+    [[nodiscard]] Query<TextRun> measureApart(std::u16string_view text, int pixels, FontStyle style) noexcept;
+    [[nodiscard]] Query<int> lineHeight(int pixels) noexcept;
+protected:
+    TextMeasure() = default;
+    virtual TextRun measureText(std::u16string_view text, int pixels) = 0;
+    // A backend that cannot tell the styles apart keeps the default.
+    virtual TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle) { return measureText(text, pixels); }
     // The same line shaped for letters that will be drawn apart (per-character justification): optional ligatures
     // (liga, clig) are off so every character is its own cluster, kerning and the font's spacing stay on. A backend
     // without ligatures keeps the default.
-    virtual TextRun measureApart(std::u16string_view text, int pixels, FontStyle style) { return measure(text, pixels, style); }
-    virtual int lineHeight(int pixels) = 0;
+    virtual TextRun measureTextApart(std::u16string_view text, int pixels, FontStyle style) { return measureStyledText(text, pixels, style); }
+    virtual int measureLineHeight(int pixels) = 0;
+private:
+    friend class detail::LayoutMeasure;
+    friend class detail::ShapedMeasure;
+    explicit TextMeasure(bool framework) noexcept : framework_(framework) {}
+    bool framework_ = false;
 };
 // Breaks at '\n' and before the first character that would overflow width (CJK-friendly).
-std::vector<std::u16string> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width);
+// Standalone wrapping returns failed without partial lines if allocation or measurement fails.
+[[nodiscard]] Query<std::vector<std::u16string>> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept;
 
 // A wrapped piece of text; soft means the next piece continues the same paragraph (no LF between them).
 struct WrappedLine { std::u16string text; bool soft = false; };
-std::vector<WrappedLine> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width);
+[[nodiscard]] Query<std::vector<WrappedLine>> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept;
 
 // A justified or distributed line is drawn in pieces, each at its own x: offsets are UTF-16 offsets
 // relative to the start of the line, x is physical pixels from the line's start (the start the line's
@@ -94,8 +111,8 @@ struct TextFieldView {
 // Wraps like wrap() and measures each resulting line, keeping UTF-16 offsets.
 // With spans (a rich text field's styled runs, offsets into text) every run is measured in its own style, so
 // wrapping and caret stops follow the real widths of bold and italic text.
-std::vector<TextFieldLine> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width,
-                                  const std::vector<StyleSpan>* spans = nullptr);
+[[nodiscard]] Query<std::vector<TextFieldLine>> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width,
+                                                         const std::vector<StyleSpan>* spans = nullptr) noexcept;
 
 struct ScrollState {
     int offset = 0; // physical pixels, clamped by every arrange
@@ -121,27 +138,71 @@ struct Node {
     int verticalHeight = 0;      // component: height in DIP of a vertical-writing label; 0 = columns never wrap
     std::vector<Node> children;
     std::u16string_view validationError = {}; // diagnostic text for an invalid argument to a layout builder
+    Status status = Status::ok;  // failed if building this subtree could not complete
 };
-Node component(ComponentHandle component, int textSize = 0);
-Node column(std::vector<Node> children, int gap = 12, int padding = 0);
-Node row(std::vector<Node> children, int gap = 12);  // buttons keep natural width, others share the rest
-Node grid(std::vector<Node> children, int minColumn, int gap = 16);
-Node scroll(Node child);  // fills available space, using arrange's scroll state
+// Builder allocation failure is recorded in Node::status and propagates through composition.
+// Passing a failed tree to arrange() returns an empty failed Frame and stops that Ui.
+Node component(const ComponentHandle& component, int textSize = 0) noexcept;
+Node component(ComponentHandle&& component, int textSize = 0) noexcept;
+template<class Handle> requires std::is_constructible_v<ComponentHandle, const Handle&>
+Node component(const Handle& handle, int textSize = 0) noexcept try {
+    return component(ComponentHandle{handle}, textSize);
+} catch (...) {
+    Node failure;
+    failure.status = Status::failed;
+    return failure;
+}
+Node column(std::vector<Node>&& children, int gap = 12, int padding = 0) noexcept;
+Node column(std::span<const Node> children, int gap = 12, int padding = 0) noexcept;
+inline Node column(std::initializer_list<Node> children, int gap = 12, int padding = 0) noexcept {
+    return column(std::span<const Node>(children.begin(), children.size()), gap, padding);
+}
+// Buttons keep natural width, others share the rest.
+Node row(std::vector<Node>&& children, int gap = 12) noexcept;
+Node row(std::span<const Node> children, int gap = 12) noexcept;
+inline Node row(std::initializer_list<Node> children, int gap = 12) noexcept {
+    return row(std::span<const Node>(children.begin(), children.size()), gap);
+}
+Node grid(std::vector<Node>&& children, int minColumn, int gap = 16) noexcept;
+Node grid(std::span<const Node> children, int minColumn, int gap = 16) noexcept;
+inline Node grid(std::initializer_list<Node> children, int minColumn, int gap = 16) noexcept {
+    return grid(std::span<const Node>(children.begin(), children.size()), minColumn, gap);
+}
+// Fills available space, using arrange's scroll state.
+Node scroll(Node&& child) noexcept;
+Node scroll(const Node& child) noexcept;
 // A bounded viewport requires a positive height in DIP. These builders record invalid heights for arrange().
-Node scroll(Node child, ScrollState& state, int height);
-Node scrollText(LabelHandle label, ScrollState& state, int height);
-Node drawingArea(DrawingAreaHandle area, int height);
+Node scroll(Node&& child, ScrollState& state, int height) noexcept;
+Node scroll(const Node& child, ScrollState& state, int height) noexcept;
+Node scrollText(const LabelHandle& label, ScrollState& state, int height) noexcept;
+Node drawingArea(const DrawingAreaHandle& area, int height) noexcept;
 // A label whose height the application gives (DIP). While the label is in vertical writing mode its text
 // fills columns of that height from right to left, and its width follows from the number of columns; when
 // the columns are wider than the space offered, the label scrolls sideways by itself (initially showing
 // the right end, where the text starts). In horizontal writing mode it lays out as an ordinary label.
 // A negative height is recorded as an error for arrange().
-Node verticalText(LabelHandle label, int height);
-Node pinned(Node header, Node content); // fixed header above a scroll region
-Node stack(std::vector<Node> children); // later children are painted and hit above earlier children
+Node verticalText(const LabelHandle& label, int height) noexcept;
+// Fixed header above a scroll region.
+Node pinned(Node&& header, Node&& content) noexcept;
+Node pinned(const Node& header, const Node& content) noexcept;
+// Later children are painted and hit above earlier children.
+Node stack(std::vector<Node>&& children) noexcept;
+Node stack(std::span<const Node> children) noexcept;
+inline Node stack(std::initializer_list<Node> children) noexcept {
+    return stack(std::span<const Node>(children.begin(), children.size()));
+}
 struct DialogLayout { DialogHandle dialog; Node content; };
-Node modal(Node background, std::vector<DialogLayout> dialogs);
-Node modal(Node background, Node content, DialogHandle dialog);
+Node modal(Node&& background, std::vector<DialogLayout>&& dialogs) noexcept;
+Node modal(Node&& background, std::span<const DialogLayout> dialogs) noexcept;
+Node modal(const Node& background, std::span<const DialogLayout> dialogs) noexcept;
+inline Node modal(Node&& background, std::initializer_list<DialogLayout> dialogs) noexcept {
+    return modal(std::move(background), std::span<const DialogLayout>(dialogs.begin(), dialogs.size()));
+}
+inline Node modal(const Node& background, std::initializer_list<DialogLayout> dialogs) noexcept {
+    return modal(background, std::span<const DialogLayout>(dialogs.begin(), dialogs.size()));
+}
+Node modal(Node&& background, Node&& content, const DialogHandle& dialog) noexcept;
+Node modal(const Node& background, const Node& content, const DialogHandle& dialog) noexcept;
 }
 using DialogLayout = layout::DialogLayout;
 

@@ -36,7 +36,8 @@ std::vector<TabPage> twoPages() { return {{{"a"}, u"Alpha", true, {}}, {{"b"}, u
 
 // One component of every built-in type, wired as far as its type allows (a source and an immediate write).
 struct Everything {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     std::shared_ptr<std::u16string> text = std::make_shared<std::u16string>(u"x");
     std::vector<std::pair<const char*, ComponentHandle>> components;
     explicit Everything(bool confirmed) {
@@ -117,10 +118,10 @@ std::vector<std::string> semanticTable(bool confirmed) {
     for (const auto& [name, handle] : all.components) {
         auto node = all.ui.semantics().get({name});
         auto semantics = detail::access(all.ui).describe(name);
-        lines.push_back(std::string(name) + ": " + (node ? describeNode(*node) : "none"));
+        lines.push_back(std::string(name) + ": " + (node ? describeNode(test::requireValue(node)) : "none"));
         if (semantics && !semantics->items.empty()) {
             auto item = all.ui.semantics().get({name, semantics->items[0].value});
-            lines.push_back(std::string(name) + "[0]: " + (item ? describeNode(*item) : "none"));
+            lines.push_back(std::string(name) + "[0]: " + (item ? describeNode(test::requireValue(item)) : "none"));
         }
     }
     return lines;
@@ -253,17 +254,17 @@ constexpr auto stepperKind = static_cast<ComponentKind>(101);
 void aRegisteredTypeTakesPartInKeysPointerAndSemantics() {
     Stepper stepper;
     detail::ScopedComponentType registration(stepperKind, stepper);
-    Ui ui; auto& host = detail::access(ui);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     host.seedTestControls({{stepperKind, {.id = "stepper", .label = u"Stepper"}}});
     check(detail::componentType(stepperKind).name() == "stepper", "the type names itself");
     // ComponentSnapshot: its role, its description, the verbs it offers.
     auto node = ui.semantics().get({"stepper"});
-    check(node && node->role == Role::slider && node->numericValue == 7 && node->range && node->range->maximum == 10, "role and description come from the type");
-    check(node && std::find(node->verbs.begin(), node->verbs.end(), Verb::setValue) != node->verbs.end(), "the type's verb is offered");
+    check(node && test::requireValue(node).role == Role::slider && test::requireValue(node).numericValue == 7 && test::requireValue(node).range && test::requireValue(node).range->maximum == 10, "role and description come from the type");
+    check(node && std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), Verb::setValue) != test::requireValue(node).verbs.end(), "the type's verb is offered");
     // The type extends the shared focus verb with its own setValue verb.
     const auto described = host.describe("stepper");
     check(described && described->verbs == std::vector<Verb>{Verb::focus, Verb::setValue}, "the verbs come from the type");
-    check(bool(ui.semantics().perform({"stepper"}, Verb::setValue, 9)) && stepper.value == 9 && ui.semantics().get({"stepper"})->numericValue == 9, "the type performs its verb");
+    check(bool(ui.semantics().perform({"stepper"}, Verb::setValue, 9)) && stepper.value == 9 && test::requireValue(ui.semantics().get({"stepper"})).numericValue == 9, "the type performs its verb");
     check(ui.semantics().perform({"stepper"}, Verb::setValue, std::u16string(u"nine")).status == Status::invalidValue, "a wrong argument is the common answer");
     // Keys: it takes Up and Down, and leaves Left to the application's shortcut.
     int fired = 0;

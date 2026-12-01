@@ -31,7 +31,8 @@ struct ThumbProbe : detail::ComponentPaint {
 };
 // A volume slider 0..100 step 5 at 45, written straight through to its model.
 struct Volume {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     SliderHandle slider;
     int model = 45;
     std::function<void()> changed;  // the data source's change notification
@@ -69,8 +70,8 @@ void keyboardStepSlidesTheThumb() {
     v.ui.simulateFrame(std::chrono::milliseconds(0));
     check(bool(v.press(Key::right)), "right arrow accepted");
     auto start = v.paint();
-    check(*v.slider.draft() == 50 && v.model == 50, "value is 50 at once");
-    check(v.ui.semantics().get({"volume"})->value == u"50", "semantic value is 50 at t=0");
+    check(test::requireValue(v.slider.draft()) == 50 && v.model == 50, "value is 50 at once");
+    check(test::requireValue(v.ui.semantics().get({"volume"})).value == u"50", "semantic value is 50 at t=0");
     check(start.titled(u"Volume: 50"), "title shows 50 at t=0");
     check(nearPx(start.center(), v.tick(45)), "thumb is still on the 45 tick at t=0");
     check(v.ui.animating().value.value(), "animating at t=0");
@@ -125,7 +126,7 @@ void heldKeyTurnsFromTheDisplayedPosition() {
         check(bool(v.press(Key::right)), "repeat accepted");
         centers.push_back(v.paint().center());
     }
-    check(*v.slider.draft() == 75, "six steps right: 45 -> 75");
+    check(test::requireValue(v.slider.draft()) == 75, "six steps right: 45 -> 75");
     for (std::size_t i = 1; i < centers.size(); ++i) check(centers[i] >= centers[i - 1], "the thumb never moves backwards");
     check(centers.front() == v.tick(45), "the first frame has not left the old tick");
     check(centers.back() < v.tick(75), "the thumb has not jumped to the final target");
@@ -139,13 +140,13 @@ void heldKeyTurnsFromTheDisplayedPosition() {
 void homeAndEndSlide() {
     Volume v;
     check(bool(v.press(Key::home)), "Home");
-    check(*v.slider.draft() == 0, "Home sets the minimum at once");
+    check(test::requireValue(v.slider.draft()) == 0, "Home sets the minimum at once");
     check(nearPx(v.paint().center(), v.tick(45)), "Home: the thumb is still on 45 at t=0");
     v.now = 75; int mid = v.paint().center();
     check(mid < v.tick(45) && mid > v.tick(0), "Home: the thumb is between the ticks at t=75");
     v.now = 150; check(nearPx(v.paint().center(), v.tick(0)), "Home: the thumb lands on 0");
     v.now = 1000;
-    check(bool(v.press(Key::end)) && *v.slider.draft() == 100, "End sets the maximum at once");
+    check(bool(v.press(Key::end)) && test::requireValue(v.slider.draft()) == 100, "End sets the maximum at once");
     check(nearPx(v.paint().center(), v.tick(0)), "End: the thumb starts at 0");
     v.now = 1150; check(nearPx(v.paint().center(), v.tick(100)), "End: the thumb lands on 100");
 }
@@ -170,7 +171,7 @@ void trackClickSlidesAndReleaseKeepsTheSlide() {
     Volume v; Pointer p(v);
     v.now = 1000;
     p.press(0.80);
-    check(*v.slider.draft() == 80 && v.model == 80, "a track click sets 80 at once");
+    check(test::requireValue(v.slider.draft()) == 80 && v.model == 80, "a track click sets 80 at once");
     check(nearPx(v.paint().center(), v.tick(45)), "t=0: the thumb has not left 45");
     v.now = 1040; p.release();
     int released = v.paint().center();
@@ -185,9 +186,9 @@ void dragFollowsTheHandAndReleaseSlidesToTheTick() {
     Volume v; Pointer p(v);
     v.now = 1000;
     p.press(0.47);
-    check(*v.slider.draft() == 45 && !v.ui.animating().value.value(), "pressing on the thumb changes nothing and plays nothing");
+    check(test::requireValue(v.slider.draft()) == 45 && !v.ui.animating().value.value(), "pressing on the thumb changes nothing and plays nothing");
     p.move(0.72);
-    check(*v.slider.draft() == 70, "dragging sets 70");
+    check(test::requireValue(v.slider.draft()) == 70, "dragging sets 70");
     check(nearPx(v.paint().center(), p.at(0.72)), "while dragging the thumb is under the pointer, no animation");
     check(!v.ui.animating().value.value(), "dragging is not animating");
     v.now = 1010; p.move(0.52);
@@ -208,7 +209,7 @@ void pressThenDragAwayFollowsTheHand() {
     v.now = 1030; p.move(0.30);           // far enough to be a drag
     check(nearPx(v.paint().center(), p.at(0.30)), "once it is a drag the thumb is under the pointer");
     check(!v.ui.animating().value.value(), "the click slide was dropped");
-    check(*v.slider.draft() == 30, "value follows the drag");
+    check(test::requireValue(v.slider.draft()) == 30, "value follows the drag");
 }
 // Code review 2026-11-12 item 6: only the release of a drag slides; an interruption returns at once.
 void interruptedDragReturnsToTheTickAtOnce() {
@@ -244,7 +245,7 @@ void theClickDragThresholdScalesWithDpi() {
             v.now = 1000;
             const int start = v.track.x + static_cast<int>(v.track.w * 0.80);
             p.pressAt(start);
-            check(*v.slider.draft() == 80 && v.ui.animating().value.value(), "a track click slides toward 80");
+            check(test::requireValue(v.slider.draft()) == 80 && v.ui.animating().value.value(), "a track click slides toward 80");
             p.moveTo(start + threshold + extra);
             const std::string name = "scale " + std::to_string(scale) + ", " + std::to_string(threshold + extra) + " px";
             if (extra == 0) check(v.ui.animating().value.value(), (name + ": still a click").c_str());
@@ -269,7 +270,7 @@ void otherValueChangesLandAtOnce() {
             Volume v;
             if (running) { check(bool(v.press(Key::right)), "start a slide"); v.now = 40; }
             change.apply(v, 10);
-            check(*v.slider.draft() == 10, change.name);
+            check(test::requireValue(v.slider.draft()) == 10, change.name);
             check(nearPx(v.paint().center(), v.tick(10)), change.name);
             check(!v.ui.animating().value.value(), change.name);
         }
@@ -278,7 +279,7 @@ void otherValueChangesLandAtOnce() {
         check(bool(v.press(Key::right)), "start a slide toward 50"); v.now = 40;
         change.apply(v, 10); v.now = 80;
         change.apply(v, 50);
-        check(*v.slider.draft() == 50, change.name);
+        check(test::requireValue(v.slider.draft()) == 50, change.name);
         check(nearPx(v.paint().center(), v.tick(50)), (std::string(change.name) + ": back on the old target lands at once").c_str());
         check(!v.ui.animating().value.value(), (std::string(change.name) + ": the old slide does not resume").c_str());
     }
@@ -291,7 +292,7 @@ void undoAndRedoKeysDoNotTouchASlider() {
         const int before = v.paint().center();
         KeyPress chord; chord.key = Key::other; chord.ctrl = true; chord.letter = letter;
         v.state().keyDown(chord);
-        check(*v.slider.draft() == 50 && v.ui.animating().value.value() && nearPx(v.paint().center(), before), "Ctrl+Z/Y neither change the value nor disturb the slide");
+        check(test::requireValue(v.slider.draft()) == 50 && v.ui.animating().value.value() && nearPx(v.paint().center(), before), "Ctrl+Z/Y neither change the value nor disturb the slide");
     }
 }
 void motionOffAndSystemSettingPlayNothing() {
@@ -323,7 +324,7 @@ void motionOffAndSystemSettingPlayNothing() {
     }
 }
 void presentationMotionIsValidatedAndCompared() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     PresentationSettings settings = ui.presentation();
     check(settings.motion == Motion::automatic, "the default follows the system");
     settings.motion = static_cast<Motion>(7);
@@ -354,7 +355,7 @@ void hiddenWindowEndsAndPreventsSlides() {
     check(bool(v.press(Key::right)) && v.ui.animating().value.value(), "slides play again once visible");
 }
 void withoutATimeSourceChangesAreInstant() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto slider = ui.addSlider({.id = "v", .label = u"V"}, {0, 100, 5}).value.value();
     int model = 45; std::function<void()> changed;
     slider.connectSource({[&] { return model; }, [&](std::function<void()> n) { changed = std::move(n); return [] {}; }});

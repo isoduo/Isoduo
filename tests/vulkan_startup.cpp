@@ -26,7 +26,7 @@ bool failedWith(const CreateResult& result, StartupFailureKind kind) {
 }
 
 void defaultFrame(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
 #ifdef _WIN32
     DesktopHost host(ui, webAppearance(), page, scroll, config);
@@ -53,7 +53,7 @@ void missingLoader(DesktopConfig config) {
         check(false, "VK02 requires vulkan-1.dll to be absent from System32, but it loaded");
     }
     check(GetLastError() == ERROR_MOD_NOT_FOUND, "VK02 expected ERROR_MOD_NOT_FOUND");
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     config.title = u"VK02 missing Vulkan loader";
     config.renderBackend = RenderBackendKind::vulkan;
@@ -65,7 +65,7 @@ void missingLoader(DesktopConfig config) {
 }
 
 void presentation(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     RendererTestHooks hooks;
     DesktopHost host(ui,webAppearance(),page,scroll,config,false,true,&hooks);
@@ -98,7 +98,7 @@ void presentation(DesktopConfig config) {
 }
 #else
 void x11Presentation(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     RendererTestHooks hooks;
     hooks.startupResultOnce = {"vkAcquireNextImageKHR", 2}; // VK_TIMEOUT
@@ -133,7 +133,7 @@ void x11Presentation(DesktopConfig config) {
 }
 #endif
 int failures(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     config.renderBackend = RenderBackendKind::vulkan;
     auto create = [&](RendererTestHooks hooks, StartupFailureKind kind) {
@@ -285,7 +285,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc >= 2 && std::string_view(argv[1]) == "--no-driver") {
-            Ui ui;
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
             ScrollState scroll;
             config.renderBackend = RenderBackendKind::vulkan;
             auto result = Desktop::create(ui, webAppearance(), page, scroll, config);

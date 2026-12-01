@@ -124,7 +124,7 @@ void key(UiState& state, Key value) {
 }
 
 void drawList(DesktopConfig config, Report& report) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto desktop = openDesktop(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
     reportContext(*desktop, std::cout);
@@ -164,7 +164,7 @@ void showcase(DesktopConfig config, const Appearance& appearance, std::string_vi
         case 3:
             setup = handles.name.focus() && handles.name.setValue(u"");
             handles.apply.invoke();
-            setup &= handles.name.describe()->invalid;
+            setup &= test::requireValue(handles.name.describe()).invalid;
             reveal = ids.name;
             break;
         case 4:
@@ -174,7 +174,7 @@ void showcase(DesktopConfig config, const Appearance& appearance, std::string_vi
             setup &= bool(handles.region.open());
             key(state, Key::down);
             key(state, Key::down);
-            setup &= handles.region.describe()->candidate == OptionValue{"south"};
+            setup &= test::requireValue(handles.region.describe()).candidate == OptionValue{"south"};
             break;
         case 5:
             state.setSystemKeyboardCues(true);
@@ -184,8 +184,8 @@ void showcase(DesktopConfig config, const Appearance& appearance, std::string_vi
             state.setSystemKeyboardCues(true);
             setup = handles.tabs.activate({"v02"}) && list.hundred.invoke() && list.list.focus();
             key(state, Key::end);
-            setup &= form.list->selection() == OptionValue{"T100"} && list.list.describe()->candidate == OptionValue{"T100"};
-            reveal = list.list.describe()->id;
+            setup &= form.list->selection() == OptionValue{"T100"} && test::requireValue(list.list.describe()).candidate == OptionValue{"T100"};
+            reveal = test::requireValue(list.list.describe()).id;
             break;
         case 7:
             setup = handles.tabs.activate({"v02"}) && list.zero.invoke();
@@ -198,12 +198,12 @@ void showcase(DesktopConfig config, const Appearance& appearance, std::string_vi
             key(state, Key::right);
             LinuxDesktopTest::layoutFrame(*desktop, width, height, scale, state.focused());
             state.tooltipTime(now += 600);
-            setup &= *handles.progressTip.visible();
+            setup &= test::requireValue(handles.progressTip.visible());
             state.tooltipClock({});
             break;
         case 9:
             state.setSystemKeyboardCues(true);
-            setup = handles.tabs.activate({"v03"}) && handles.dialogOpen.invoke() && *handles.dialog.isOpen();
+            setup = handles.tabs.activate({"v03"}) && handles.dialogOpen.invoke() && test::requireValue(handles.dialog.isOpen());
             break;
         }
         const auto name = std::string(names[scene]) + "-" + std::string(appearanceName) +
@@ -232,16 +232,16 @@ void showcase(DesktopConfig config, const Appearance& appearance, std::string_vi
             [[fallthrough]];
         }
         case 5: {
-            const auto id = list.list.describe()->id;
+            const auto id = test::requireValue(list.list.describe()).id;
             cues = has(id, PaintRole::focusIndicator) && has(id, PaintRole::selection);
             break;
         }
         case 8:
             cues = std::any_of(frame.overlays.begin(), frame.overlays.end(), [&](const auto& placement) {
-                return placement.tooltip && placement.id == handles.progressHalf.describe()->id;
+                return placement.tooltip && placement.id == test::requireValue(handles.progressHalf.describe()).id;
             });
             break;
-        case 9: cues = has(handles.dialogCancel.describe()->id, PaintRole::focusIndicator); break;
+        case 9: cues = has(test::requireValue(handles.dialogCancel.describe()).id, PaintRole::focusIndicator); break;
         }
         report.row(name, scale, *result, setup, cues);
         if (scene == 0 && scale == 1.f && setup && *result && cues) {
@@ -286,7 +286,7 @@ void demoScenes(DesktopConfig config, const Appearance& appearance, std::string_
         case 1:
             setup &= demo.name.focus() && demo.name.setValue(u"");
             key(state, Key::tab);
-            setup &= demo.name.describe()->invalid;
+            setup &= test::requireValue(demo.name.describe()).invalid;
             break;
         case 2:
         case 3:
@@ -298,7 +298,7 @@ void demoScenes(DesktopConfig config, const Appearance& appearance, std::string_
             setup &= demo.nav.select({"appearance"}) && demo.font.focus() && demo.font.open();
             for (int i = 0; i < 30; ++i) key(state, Key::down);
             const auto font = demo.font.describe();
-            setup &= font && font->expanded && font->candidate && font->candidate->id != "default";
+            setup &= font && test::requireValue(font).expanded && test::requireValue(font).candidate && test::requireValue(font).candidate->id != "default";
             break;
         }
         case 5: setup &= demo.nav.select({"about"}) && demo.licenses.select({"isoduo"}); break;
@@ -374,7 +374,7 @@ bool verifyPresentationMatrix(DesktopConfig config, const Appearance& appearance
 
 void verifyRecovery(DesktopConfig config) {
     for (bool surfaceLost : {false,true}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         ScrollState scroll;
         RendererTestHooks hooks;
         if (surfaceLost) hooks.presentResultAtFrame={1,-1000000000};
@@ -395,7 +395,7 @@ void verifyRecovery(DesktopConfig config) {
     }
 }
 void diagnostics(DesktopConfig config, bool receiver) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     ComponentConfig field;
     field.id = "diagnostic-fixture";

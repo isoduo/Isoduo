@@ -49,7 +49,7 @@ static bool noteValue(const Json& item, Item& out) {
     }
     auto normal=isoduo::normalizeRichText(std::move(value),200);
     if (!normal) return false;
-    out.note=std::move(normal->text); out.noteSpans=std::move(normal->spans);
+    out.note=std::move(normal.get()->text); out.noteSpans=std::move(normal.get()->spans);
     return true;
 }
 std::optional<SettingsDocument> parseSettings(const std::string& bytes) {

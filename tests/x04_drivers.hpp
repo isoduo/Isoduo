@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "check.hpp"
 // State transitions used by both the assembled core and native X04 checks.
 // Each driver starts with a fresh Form and restores its application model afterwards.
 #include "edit_form.hpp"
@@ -20,13 +21,13 @@ inline std::vector<Entry> inventory(isoduo::Ui& ui) {
     auto visit = [&](auto&& self, const isoduo::NodeRef& parent) -> void {
         auto children = ui.semantics().children(parent);
         if (!children) return;
-        for (const auto& ref : *children) {
+        for (const auto& ref : test::requireValue(children)) {
             auto node = ui.semantics().get(ref);
             if (!node) continue;
             const auto page = state.semanticPage(ref.id);
-            if (!ref.item && node->role != isoduo::Role::dialog && node->role != isoduo::Role::tooltip)
+            if (!ref.item && test::requireValue(node).role != isoduo::Role::dialog && test::requireValue(node).role != isoduo::Role::tooltip)
                 result.push_back({page, state.layoutHandle(ref.id)});
-            if (node->role == isoduo::Role::dialog) self(self, ref);
+            if (test::requireValue(node).role == isoduo::Role::dialog) self(self, ref);
         }
     };
     visit(visit, {});
@@ -44,8 +45,8 @@ inline std::vector<Entry> inventory(editForm::Form& form) { return inventory(for
 inline std::vector<std::string> pages(editForm::Form& form) {
     std::vector<std::string> result;
     auto tabs = form.handles.tabs.describe();
-    auto children = form.ui.semantics().children({tabs->id});
-    if (children) for (const auto& ref : *children) if (ref.item) result.push_back(ref.item->id);
+    auto children = form.ui.semantics().children({test::requireValue(tabs).id});
+    if (children) for (const auto& ref : test::requireValue(children)) if (ref.item) result.push_back(ref.item->id);
     return result;
 }
 inline std::optional<isoduo::ComponentSnapshot> describe(const isoduo::ComponentHandle& value) {
@@ -148,10 +149,10 @@ inline bool focus(isoduo::Ui& ui, const isoduo::ComponentHandle& value) {
 }
 // The showcase image has owner-configured enabled state and never receives input focus.
 inline bool disabledDrawingArea(const isoduo::DrawingAreaHandle& area) {
-    const bool enabled = area.describe()->enabled;
+    const bool enabled = test::requireValue(area.describe()).enabled;
     if (!area.enable(false)) return false;
     auto snapshot = area.describe();
-    return snapshot && !snapshot->enabled && !snapshot->focusable && snapshot->verbs.empty() && bool(area.enable(enabled));
+    return snapshot && !test::requireValue(snapshot).enabled && !test::requireValue(snapshot).focusable && test::requireValue(snapshot).verbs.empty() && bool(area.enable(enabled));
 }
 inline bool disabledRetry(const isoduo::ComponentHandle& value) {
     return std::visit([](const auto& h) {
@@ -172,7 +173,7 @@ inline bool driveSelected(const Entry& entry) {
     return std::visit([&](const auto& h) {
         using T = std::decay_t<decltype(h)>;
         if constexpr (std::is_same_v<T, CheckboxHandle>) {
-            if (*h.draft()) { if (!h.toggle()) return false; }
+            if (test::requireValue(h.draft())) { if (!h.toggle()) return false; }
             return bool(h.toggle());
         } else if constexpr (std::is_same_v<T, RadioGroupHandle>) return bool(h.select({"focus"}));
         else if constexpr (std::is_same_v<T, ListHandle>) return bool(h.select({"T001"}));
@@ -214,7 +215,7 @@ inline bool restoreSelected(editForm::Form& form, const Entry& entry, const isod
         using T = std::decay_t<decltype(h)>;
         if constexpr (std::is_same_v<T, CheckboxHandle>) {
             auto current = h.draft();
-            return current && before.checked && (*current == *before.checked || bool(h.toggle()));
+            return current && before.checked && (test::requireValue(current) == *before.checked || bool(h.toggle()));
         } else if constexpr (std::is_same_v<T, RadioGroupHandle>) return bool(form.handles.reset.invoke());
         else if constexpr (std::is_same_v<T, ListHandle>) return bool(form.list->handles.zero.invoke()) && bool(form.list->handles.twenty.invoke());
         else if constexpr (std::is_same_v<T, TabsHandle>) return bool(h.activate({"v01"}));
@@ -228,12 +229,12 @@ inline bool conflictInapplicable(const editForm::Form& form, const Entry& entry)
     if (field) return (form.list && form.list->searchConnection().owns(*field)) || *field == form.handles.preview;
     auto semantic = describe(entry.handle);
     return semantic && (semantic->kind == isoduo::ComponentKind::slider || semantic->kind == isoduo::ComponentKind::checkbox) &&
-        !isoduo::detail::access(form.ui).confirmationGroupContains(form.handles.apply.describe()->id, semantic->id);
+        !isoduo::detail::access(form.ui).confirmationGroupContains(test::requireValue(form.handles.apply.describe()).id, semantic->id);
 }
 inline bool groupConflictSupported(editForm::Form& form, const isoduo::ComponentSnapshot& s) {
     using isoduo::ComponentKind;
     bool typeSupported = s.kind == ComponentKind::checkbox || s.kind == ComponentKind::radioGroup || s.kind == ComponentKind::dropdown || s.kind == ComponentKind::slider;
-    return typeSupported && isoduo::detail::access(form.ui).confirmationGroupContains(form.handles.apply.describe()->id, s.id);
+    return typeSupported && isoduo::detail::access(form.ui).confirmationGroupContains(test::requireValue(form.handles.apply.describe()).id, s.id);
 }
 inline bool driveGroupConflict(editForm::Form& form, const Entry& entry) {
     using namespace isoduo;
@@ -241,16 +242,16 @@ inline bool driveGroupConflict(editForm::Form& form, const Entry& entry) {
         using T = std::decay_t<decltype(h)>;
         if constexpr (std::is_same_v<T, CheckboxHandle>) {
             form.rejectNextApplyWithNoticesSourceChange();
-            return bool(h.toggle()) && form.handles.apply.invoke().status == Status::invalidValue && h.describe()->sourceConflict;
+            return bool(h.toggle()) && form.handles.apply.invoke().status == Status::invalidValue && test::requireValue(h.describe()).sourceConflict;
         } else if constexpr (std::is_same_v<T, RadioGroupHandle>) {
             if (!h.select({"focus"})) return false;
-            form.updateModeSource({"offline"}); return h.describe()->sourceConflict;
+            form.updateModeSource({"offline"}); return test::requireValue(h.describe()).sourceConflict;
         } else if constexpr (std::is_same_v<T, DropdownHandle>) {
             if (!h.select({"central"})) return false;
-            form.updateRegionSource({"south"}); return h.describe()->sourceConflict;
+            form.updateRegionSource({"south"}); return test::requireValue(h.describe()).sourceConflict;
         } else if constexpr (std::is_same_v<T, SliderHandle>) {
             if (!h.setValue(55)) return false;
-            form.updateVolumeSource(70); return h.describe()->sourceConflict;
+            form.updateVolumeSource(70); return test::requireValue(h.describe()).sourceConflict;
         } else return false;
     }, entry.handle);
 }
@@ -267,11 +268,11 @@ inline isoduo::ButtonHandle latestFor(editForm::Form& form, const Entry& entry) 
 }
 inline bool executionSupported(editForm::Form&, const isoduo::ButtonHandle& button) {
     auto semantic = button.describe();
-    return semantic && semantic->kind == isoduo::ComponentKind::button;
+    return semantic && test::requireValue(semantic).kind == isoduo::ComponentKind::button;
 }
 inline bool observeExecution(editForm::Form& form, const isoduo::ButtonHandle& button,
                               std::function<isoduo::Result()> observer) {
-    if (button.describe()->id == form.handles.apply.describe()->id) {
+    if (test::requireValue(button.describe()).id == test::requireValue(form.handles.apply.describe()).id) {
         // The confirmation action remains protected; observe its actual modification entry.
         if (button.bind([] { return isoduo::Result{}; }).status != isoduo::Status::invalidValue) return false;
         form.observeNextApply([observer = std::move(observer)] { (void)observer(); });
@@ -290,7 +291,7 @@ inline bool prepareExecution(editForm::Form& form, const Entry& entry) {
 inline bool restoreExecution(editForm::Form& form, const Entry& entry, bool enabled) {
     auto* button = std::get_if<isoduo::ButtonHandle>(&entry.handle);
     if (!button) return false;
-    bool isApply = button->describe()->id == form.handles.apply.describe()->id;
+    bool isApply = test::requireValue(button->describe()).id == test::requireValue(form.handles.apply.describe()).id;
     bool restored = (isApply ? bool(form.handles.reset.invoke()) : bool(form.restoreFixtureAction(*button))) && bool(button->enable(enabled));
     if (entry.page == "modal")
         restored = bool(form.handles.dialog.settle(false)) && bool(form.handles.resetV03.invoke()) && restored;
@@ -305,9 +306,9 @@ inline bool prepareClipped(editForm::Form& form, const Entry& entry) {
     std::u16string padding;
     for (int i = 0; i < 60; ++i) padding += u"X04 padding\n";
     isoduo::LabelHandle filler;
-    if (entry.page == "v01") filler = target->id == form.handles.intro.describe()->id ? form.handles.title : form.handles.intro;
-    else if (entry.page == "v02") filler = target->id == form.list->handles.title.describe()->id ? form.list->handles.detail : form.list->handles.title;
-    else if (entry.page == "v03") filler = target->id == form.handles.v03Title.describe()->id ? form.handles.dialogResult : form.handles.v03Title;
+    if (entry.page == "v01") filler = target->id == test::requireValue(form.handles.intro.describe()).id ? form.handles.title : form.handles.intro;
+    else if (entry.page == "v02") filler = target->id == test::requireValue(form.list->handles.title.describe()).id ? form.list->handles.detail : form.list->handles.title;
+    else if (entry.page == "v03") filler = target->id == test::requireValue(form.handles.v03Title.describe()).id ? form.handles.dialogResult : form.handles.v03Title;
     else filler = form.handles.v04Title;
     if (!form.setClipPadding(filler, std::move(padding))) return false;
     if (target->kind == isoduo::ComponentKind::label && target->labelKind == isoduo::LabelKind::error && !target->target.empty())
@@ -370,7 +371,7 @@ inline bool driveError(editForm::Form& form, const Entry& entry) {
         else if constexpr (std::is_same_v<T, TextFieldHandle>) return bool(h.setError(errorMessage));
         else if constexpr (std::is_same_v<T, CheckboxHandle> || std::is_same_v<T, RadioGroupHandle> ||
                            std::is_same_v<T, DropdownHandle> || std::is_same_v<T, SliderHandle>) {
-            return bool(detail::access(form.ui).setError(h.describe()->id, errorMessage));
+            return bool(detail::access(form.ui).setError(test::requireValue(h.describe()).id, errorMessage));
         } else return false;
     }, entry.handle);
 }
@@ -379,13 +380,13 @@ inline bool errorSemantics(editForm::Form& form, const isoduo::ComponentSnapshot
     if (s.kind == ComponentKind::tabs) return !s.items.empty() && s.items[0].invalid;
     if (s.kind == ComponentKind::label) {
         auto target = form.handles.name.describe();
-        return s.labelKind == LabelKind::error && s.value == errorMessage && s.target == target->id && target->invalid &&
-            target->error == errorMessage && std::find(target->labels.begin(), target->labels.end(), s.id) != target->labels.end();
+        return s.labelKind == LabelKind::error && s.value == errorMessage && s.target == test::requireValue(target).id && test::requireValue(target).invalid &&
+            test::requireValue(target).error == errorMessage && std::find(test::requireValue(target).labels.begin(), test::requireValue(target).labels.end(), s.id) != test::requireValue(target).labels.end();
     }
-    if (s.kind == ComponentKind::textField && s.id == form.handles.name.describe()->id) {
+    if (s.kind == ComponentKind::textField && s.id == test::requireValue(form.handles.name.describe()).id) {
         auto label = form.handles.nameError.describe();
-        return s.invalid && s.error == errorMessage && label->labelKind == LabelKind::error && label->target == s.id &&
-            label->value == s.error && std::find(s.labels.begin(), s.labels.end(), label->id) != s.labels.end();
+        return s.invalid && s.error == errorMessage && test::requireValue(label).labelKind == LabelKind::error && test::requireValue(label).target == s.id &&
+            test::requireValue(label).value == s.error && std::find(s.labels.begin(), s.labels.end(), test::requireValue(label).id) != s.labels.end();
     }
     return s.invalid && s.error == errorMessage;
 }
@@ -396,7 +397,7 @@ inline bool restoreError(editForm::Form& form, const Entry& entry) {
         if constexpr (std::is_same_v<T, LabelHandle> || std::is_same_v<T, TabsHandle>) return bool(form.handles.name.setError(u""));
         else if constexpr (std::is_same_v<T, TextFieldHandle>) return bool(h.setError(u""));
         else if constexpr (std::is_same_v<T, CheckboxHandle> || std::is_same_v<T, RadioGroupHandle> ||
-                           std::is_same_v<T, DropdownHandle> || std::is_same_v<T, SliderHandle>) return bool(detail::access(form.ui).setError(h.describe()->id, u""));
+                           std::is_same_v<T, DropdownHandle> || std::is_same_v<T, SliderHandle>) return bool(detail::access(form.ui).setError(test::requireValue(h.describe()).id, u""));
         else return false;
     }, entry.handle);
     return restored && baselineContext(form);

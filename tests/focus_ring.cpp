@@ -33,7 +33,8 @@ Palette settled(Palette p) { p.focus = p.focusColor(); return p; }
 // ---- presentation settings -------------------------------------------------------------------
 
 void ringWidthAndRadiusAcceptTheirBoundsAndRefuseTheRest() {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     check(!ui.presentation().focusRingWidth && !ui.presentation().focusRingRadius, "both are empty by default (the appearance decides)");
     auto set = [&](std::optional<int> width, std::optional<int> radius) {
         auto settings = ui.presentation(); settings.focusRingWidth = width; settings.focusRingRadius = radius;
@@ -79,18 +80,18 @@ void replacingAccentMovesFocusUnlessFocusIsReplacedToo() {
             const auto base = appearance->palette(variant);
             // A dark variant needs light colors to stay readable; derive from the built-in accent by a small nudge instead of fixed values.
             Color nudged{static_cast<unsigned char>(base.accent.r == 255 ? 254 : base.accent.r + 1), base.accent.g, base.accent.b};
-            Ui onlyAccent;
+            auto onlyAccentOwner = test::createUi(); auto& onlyAccent = *onlyAccentOwner;
             check(bool(onlyAccent.setPaletteOverrides({{std::string(appearance->name()), variant, "accent", nudged}})), (label + ": accent override accepted").c_str());
-            auto p = *onlyAccent.effectivePalette(*appearance, variant);
+            auto p = test::requireValue(onlyAccent.effectivePalette(*appearance, variant));
             check(p.accent == nudged && p.focus == nudged, (label + ": focus follows the replaced accent").c_str());
-            Ui onlyFocus;
+            auto onlyFocusOwner = test::createUi(); auto& onlyFocus = *onlyFocusOwner;
             Color own{static_cast<unsigned char>(base.accent.r == 255 ? 253 : base.accent.r + 2), base.accent.g, base.accent.b};
             check(bool(onlyFocus.setPaletteOverrides({{std::string(appearance->name()), variant, "focus", own}})), (label + ": focus override accepted").c_str());
-            p = *onlyFocus.effectivePalette(*appearance, variant);
+            p = test::requireValue(onlyFocus.effectivePalette(*appearance, variant));
             check(p.focus == own && p.accent == base.accent, (label + ": replacing focus alone leaves accent alone").c_str());
-            Ui both;
+            auto bothOwner = test::createUi(); auto& both = *bothOwner;
             check(bool(both.setPaletteOverrides({{std::string(appearance->name()), variant, "accent", nudged}, {std::string(appearance->name()), variant, "focus", own}})), (label + ": both accepted").c_str());
-            p = *both.effectivePalette(*appearance, variant);
+            p = test::requireValue(both.effectivePalette(*appearance, variant));
             check(p.focus == own && p.accent == nudged, (label + ": an explicit focus wins over the follow rule").c_str());
         }
 }
@@ -114,18 +115,18 @@ private:
     std::optional<Color> ownFocus_;
 };
 void aCustomAppearanceThatAssignsAccentAfterwardsKeepsTheRingOnItsAccent() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     AccentAfterwards custom;
     auto p = ui.effectivePalette(custom, ThemeVariant::light());
-    check(p && p->accent == AccentAfterwards::accent && p->focus == AccentAfterwards::accent, "focus left out follows the accent the custom appearance assigned later");
-    Ui overridden;
+    check(p && test::requireValue(p).accent == AccentAfterwards::accent && test::requireValue(p).focus == AccentAfterwards::accent, "focus left out follows the accent the custom appearance assigned later");
+    auto overriddenOwner = test::createUi(); auto& overridden = *overriddenOwner;
     check(bool(overridden.setPaletteOverrides({{"Minimal Web", ThemeVariant::light(), "accent", Color{20, 110, 50}}})), "an accent override on a built-in is accepted");
     p = overridden.effectivePalette(custom, ThemeVariant::light());
-    check(p && p->focus == AccentAfterwards::accent, "overrides never touch a custom appearance, its ring still follows its own accent");
+    check(p && test::requireValue(p).focus == AccentAfterwards::accent, "overrides never touch a custom appearance, its ring still follows its own accent");
     const Color own{120, 40, 160};
     AccentAfterwards explicitFocus{own};
     p = ui.effectivePalette(explicitFocus, ThemeVariant::light());
-    check(p && p->accent == AccentAfterwards::accent && p->focus == own, "a custom appearance that sets focus itself keeps it");
+    check(p && test::requireValue(p).accent == AccentAfterwards::accent && test::requireValue(p).focus == own, "a custom appearance that sets focus itself keeps it");
 }
 
 void focusNeedsThreeToOneOnEverySurface() {
@@ -162,8 +163,8 @@ struct Probe final : detail::ComponentPaint {
     void clip(Rect rect) override { clipRect = intersect(clipRect, rect); }
     void text(std::u16string_view value, int pixels, int x, int y, Color color) override {
         if (value.empty()) return;
-        const int width = static_cast<int>(std::ceil(measure.measure(value, pixels).width));
-        cmds.push_back({Cmd::Kind::text, {x, y, width, measure.lineHeight(pixels)}, 0, color, current, clipRect});
+        const int width = static_cast<int>(std::ceil(test::requireValue(measure.measure(value, pixels)).width));
+        cmds.push_back({Cmd::Kind::text, {x, y, width, test::requireValue(measure.lineHeight(pixels))}, 0, color, current, clipRect});
     }
     void verticalText(std::u16string_view value, VerticalForm, int, Rect cell, Color color) override {
         if (!value.empty()) cmds.push_back({Cmd::Kind::text, cell, 0, color, current, clipRect});
@@ -183,7 +184,10 @@ std::optional<Ring> findRing(const std::vector<Cmd>& cmds) {
 }
 
 struct Page {
-    Ui ui; ScrollState scroll, labelScroll; test::FakeMeasure measure;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    ScrollState scroll, labelScroll;
+    test::FakeMeasure measure;
     std::vector<layout::Node> nodes;
     std::vector<std::string> ids;
     Page() {
@@ -254,9 +258,9 @@ void optionRingFollowsEnabledFocusTarget() {
         };
         verify("radio_sel", 0);
         page.state().keyDown({.key = Key::down});
-        check(*radio.draft() == OptionValue{"c"}, "radio arrow starts at enabled ring, skipping disabled selection");
+        check(test::requireValue(radio.draft()) == OptionValue{"c"}, "radio arrow starts at enabled ring, skipping disabled selection");
         auto nav = std::get<NavigationListHandle>(page.state().layoutHandle("nav"));
-        check(bool(nav.focus({"n2"})) && *nav.selected() == OptionValue{"n1"}, "navigation focus does not select");
+        check(bool(nav.focus({"n2"})) && test::requireValue(nav.selected()) == OptionValue{"n1"}, "navigation focus does not select");
         verify("nav", 1);
     }
 }
@@ -515,10 +519,10 @@ void replacingFocusOrAccentRecolorsTheRingAsTheTicketSays() {
         check(movedRing == nudge(base.accent) && movedThumb == nudge(base.accent), (name + ": replacing accent moves the ring along").c_str());
         auto [bothRing, bothThumb] = ringAndThumb({{name, ThemeVariant::light(), "accent", nudge(base.accent)}, {name, ThemeVariant::light(), "focus", nudge(nudge(base.focusColor()))}});
         check(bothRing == nudge(nudge(base.focusColor())) && bothThumb == nudge(base.accent), (name + ": an explicit focus is not dragged along by accent").c_str());
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto refused = ui.setPaletteOverrides({{name, ThemeVariant::light(), "focus", Color{base.background.r, base.background.g, base.background.b}}});
         check(refused.status == Status::invalidValue, (name + ": a ring color without 3:1 on the page is refused").c_str());
-        check(ui.paletteOverrides().empty() && *ui.effectivePalette(*appearance, ThemeVariant::light()) == settled(base), (name + ": a refused list changes nothing").c_str());
+        check(ui.paletteOverrides().empty() && test::requireValue(ui.effectivePalette(*appearance, ThemeVariant::light())) == settled(base), (name + ": a refused list changes nothing").c_str());
     }
 }
 
@@ -559,7 +563,7 @@ void neverWinsOverKeyboardCuesAndKeysAndEditableText() {
 }
 
 void neverLeavesTheSemanticLayerAndTheFocusTooltipAlone() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addButton({.id = "first", .label = u"First"}).value.value();
     auto second = ui.addButton({.id = "second", .label = u"Second"}).value.value();
     auto tip = ui.addTooltip("second.tip", second, u"Help", 100).value.value();
@@ -572,10 +576,10 @@ void neverLeavesTheSemanticLayerAndTheFocusTooltipAlone() {
     check(bool(first.focus()), "first takes focus");
     state.keyDown({Key::tab});
     ui.semantics().dispatchEvents();
-    check(second.describe()->focused && ui.semantics().get({"second"})->focused, "UIA and the semantic tree report the new focus");
+    check(test::requireValue(second.describe()).focused && test::requireValue(ui.semantics().get({"second"})).focused, "UIA and the semantic tree report the new focus");
     check(std::any_of(events.begin(), events.end(), [](const SemanticEvent& e) { return e.kind == SemanticEventKind::focusChanged && e.ref.id == "second"; }), "the focus event is delivered");
     state.tooltipTime(1000);
-    check(*tip.visible(), "the tooltip that follows keyboard focus still appears");
+    check(test::requireValue(tip.visible()), "the tooltip that follows keyboard focus still appears");
     (void)subscription;
 }
 }

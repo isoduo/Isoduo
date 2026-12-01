@@ -61,7 +61,7 @@ using detail::flowVertical;
 // FakeMeasure: ASCII is half an em wide, everything else a full em.
 std::vector<VerticalColumn> flow(std::u16string_view text, int height, int em = 16, int digits = 3) {
     test::FakeMeasure measure;
-    return flowVertical(measure, text, em, digits, height);
+    return flowVertical(detail::LayoutMeasure(measure), text, em, digits, height);
 }
 std::u16string columnText(std::u16string_view text, const VerticalColumn& column) { return std::u16string(text.substr(column.begin, column.end - column.begin)); }
 
@@ -105,14 +105,14 @@ LabelHandle verticalLabel(Ui& ui, std::string id = "vertical", std::u16string te
     return ui.addLabel({.id = id, .value = text, .writingMode = mode}).value.value();
 }
 void aLabelIsHorizontalUnlessToldOtherwise() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto plain = ui.addLabel({.id = "plain", .value = u"abc"}).value.value();
-    check(*plain.writingMode() == WritingMode::horizontal && *plain.verticalDigits() == 3, "Defaults keep the current behavior: horizontal, 3 digits");
+    check(test::requireValue(plain.writingMode()) == WritingMode::horizontal && test::requireValue(plain.verticalDigits()) == 3, "Defaults keep the current behavior: horizontal, 3 digits");
     auto vertical = verticalLabel(ui);
-    check(*vertical.writingMode() == WritingMode::vertical, "A label can be created vertical");
+    check(test::requireValue(vertical.writingMode()) == WritingMode::vertical, "A label can be created vertical");
 }
 void creationRejectsABadDigitLimitAndOtherComponents() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(ui.addLabel({.id = "four", .verticalDigits = 4}).status == Status::invalidValue, "A limit of 4 is invalid");
     check(ui.addLabel({.id = "negative", .verticalDigits = -1}).status == Status::invalidValue, "A negative limit is invalid");
     check(bool(ui.addLabel({.id = "zero", .verticalDigits = 0})), "A limit of 0 turns combining off");
@@ -121,35 +121,35 @@ void creationRejectsABadDigitLimitAndOtherComponents() {
     check(bool(ui.addLabel({.id = "four"})), "A rejected label does not reserve its identifier");
 }
 void theTypedHandleReadsAndWritesBothProperties() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = verticalLabel(ui, "label", u"123", WritingMode::horizontal);
-    check(bool(label.setWritingMode(WritingMode::vertical)) && *label.writingMode() == WritingMode::vertical, "Writing mode changes at run time");
-    check(bool(label.setVerticalDigits(2)) && *label.verticalDigits() == 2, "The digit limit changes at run time");
-    check(label.setVerticalDigits(4).status == Status::invalidValue && *label.verticalDigits() == 2, "A limit of 4 is rejected and leaves the value");
+    check(bool(label.setWritingMode(WritingMode::vertical)) && test::requireValue(label.writingMode()) == WritingMode::vertical, "Writing mode changes at run time");
+    check(bool(label.setVerticalDigits(2)) && test::requireValue(label.verticalDigits()) == 2, "The digit limit changes at run time");
+    check(label.setVerticalDigits(4).status == Status::invalidValue && test::requireValue(label.verticalDigits()) == 2, "A limit of 4 is rejected and leaves the value");
     check(label.setVerticalDigits(-1).status == Status::invalidValue, "A negative limit is rejected");
-    check(bool(label.setVerticalDigits(0)) && *label.verticalDigits() == 0, "0 is accepted");
+    check(bool(label.setVerticalDigits(0)) && test::requireValue(label.verticalDigits()) == 0, "0 is accepted");
     LabelHandle expired;
-    { Ui other; expired = other.addLabel({.id = "gone"}).value.value(); }
+    { auto otherOwner = test::createUi(); auto& other = *otherOwner; expired = other.addLabel({.id = "gone"}).value.value(); }
     check(expired.setWritingMode(WritingMode::vertical).status == Status::notFound && expired.writingMode().status == Status::notFound, "An expired handle reports not_found");
 }
 void theSemanticLayerMatchesTheTypedHandle() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = verticalLabel(ui, "label", u"123", WritingMode::horizontal);
     auto& tree = ui.semantics();
     auto node = tree.get({"label"});
-    check(node && node->writingMode == WritingMode::horizontal && node->verticalDigits == 3, "The node reports both properties");
-    check(std::find(node->verbs.begin(), node->verbs.end(), Verb::setWritingMode) != node->verbs.end() &&
-          std::find(node->verbs.begin(), node->verbs.end(), Verb::setVerticalDigits) != node->verbs.end(), "Both verbs are offered on a label");
-    check(bool(tree.perform({"label"}, Verb::setWritingMode, WritingMode::vertical)) && *label.writingMode() == WritingMode::vertical, "The semantic verb writes what the handle reads");
-    check(bool(label.setVerticalDigits(2)) && tree.get({"label"})->verticalDigits == 2, "The handle writes what the node reads");
+    check(node && test::requireValue(node).writingMode == WritingMode::horizontal && test::requireValue(node).verticalDigits == 3, "The node reports both properties");
+    check(std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), Verb::setWritingMode) != test::requireValue(node).verbs.end() &&
+          std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), Verb::setVerticalDigits) != test::requireValue(node).verbs.end(), "Both verbs are offered on a label");
+    check(bool(tree.perform({"label"}, Verb::setWritingMode, WritingMode::vertical)) && test::requireValue(label.writingMode()) == WritingMode::vertical, "The semantic verb writes what the handle reads");
+    check(bool(label.setVerticalDigits(2)) && test::requireValue(tree.get({"label"})).verticalDigits == 2, "The handle writes what the node reads");
     check(tree.perform({"label"}, Verb::setVerticalDigits, 4).status == label.setVerticalDigits(4).status, "Both entries give the same Status for a bad limit");
     check(tree.perform({"label"}, Verb::setVerticalDigits, std::u16string(u"x")).status == Status::invalidValue, "A wrong argument type is invalid_value");
-    check(tree.perform({"label"}, Verb::setVerticalDigits, 0) && tree.get({"label"})->verticalDigits == 0, "0 through the semantic layer");
+    check(tree.perform({"label"}, Verb::setVerticalDigits, 0) && test::requireValue(tree.get({"label"})).verticalDigits == 0, "0 through the semantic layer");
     auto field = ui.addTextField({.id = "field"}).value.value();
-    check(!tree.get({"field"})->writingMode && tree.perform({"field"}, Verb::setWritingMode, WritingMode::vertical).status == Status::notSupported, "Other components have neither property");
+    check(!test::requireValue(tree.get({"field"})).writingMode && tree.perform({"field"}, Verb::setWritingMode, WritingMode::vertical).status == Status::notSupported, "Other components have neither property");
 }
 void aPropertyChangeIsAnnounced() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = verticalLabel(ui, "label", u"設定", WritingMode::horizontal);
     std::vector<std::string> changed;
     auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); });
@@ -162,7 +162,8 @@ void aPropertyChangeIsAnnounced() {
 const Appearance& look = webAppearance();
 std::u16string cjk(int count) { return std::u16string(static_cast<std::size_t>(count), u'字'); }
 struct Page {
-    Ui ui; test::FakeMeasure measure; ScrollState outer;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner; test::FakeMeasure measure; ScrollState outer;
     LabelHandle label;
     explicit Page(std::u16string text, WritingMode mode = WritingMode::vertical) { label = verticalLabel(ui, "label", std::move(text), mode); }
     Frame arrangeIn(int width, int heightDip, int windowHeight = 400) {
@@ -246,7 +247,7 @@ void theScrollbarThumbMapsBackToAnOffset() {
 void keyboardArrowsScrollAFocusedSidewaysLabel() {
     Page page(cjk(25));
     auto frame = page.arrangeIn(48, 200);
-    check(page.label.describe()->focusable, "A label that scrolls can take focus");
+    check(test::requireValue(page.label.describe()).focusable, "A label that scrolls can take focus");
     check(bool(detail::access(page.ui).focus("label")), "Focus it");
     check(bool(detail::access(page.ui).keyDown({.key = Key::left})), "Left arrow");
     frame = page.arrangeIn(48, 200);
@@ -261,7 +262,7 @@ void keyboardArrowsScrollAFocusedSidewaysLabel() {
     frame = page.arrangeIn(48, 200);
     check(frame.regions[0].offset == 0, "Home returns to the first column");
     auto wide = page.arrangeIn(400, 200);
-    check(!page.label.describe()->focusable && wide.regions.empty(), "When everything fits, the label neither scrolls nor takes focus");
+    check(!test::requireValue(page.label.describe()).focusable && wide.regions.empty(), "When everything fits, the label neither scrolls nor takes focus");
 }
 void theDigitLimitAndTheModeChangeTheNextArrangementFromEitherEntry() {
     Page page(u"第123版", WritingMode::horizontal);
@@ -281,7 +282,7 @@ void theDigitLimitAndTheModeChangeTheNextArrangementFromEitherEntry() {
     check(bool(page.label.setWritingMode(WritingMode::horizontal)) && forms().empty(), "Back to horizontal at once");
 }
 void thePageCanRevealAVerticalLabelLikeAnyControl() {
-    Ui ui; test::FakeMeasure measure; ScrollState outer;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; test::FakeMeasure measure; ScrollState outer;
     auto tall = ui.addLabel({.id = "tall", .value = std::u16string(300, u'x')}).value.value();
     auto label = verticalLabel(ui, "label", cjk(25));
     auto page = layout::scroll(layout::column({layout::component(tall), layout::verticalText(label, 200)}));
@@ -300,7 +301,7 @@ void thePageCanRevealAVerticalLabelLikeAnyControl() {
 }
 void aVeryLongWordFlowsWithoutReshapingEveryCandidate() {
     test::FakeMeasure measure;
-    auto columns = flowVertical(measure, std::u16string(4000, u'a'), 16, 3, 64);
+    auto columns = flowVertical(detail::LayoutMeasure(measure), std::u16string(4000, u'a'), 16, 3, 64);
     check(columns.size() == 4000 * 8 / 64 && columns[0].bounds.h == 64, "4000 letters of 8 px fill 500 columns of 64 px");
 }
 void shiftWheelReachesOnlyTheSidewaysLabel() {
@@ -313,7 +314,7 @@ void shiftWheelReachesOnlyTheSidewaysLabel() {
     check(frame.regions[0].offset == 10, "...toward the later columns, like the plain wheel");
 }
 void aVerticalLabelInsideAScrollingPageChainsTheWheelToThePage() {
-    Ui ui; test::FakeMeasure measure; ScrollState outer;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; test::FakeMeasure measure; ScrollState outer;
     auto tall = ui.addLabel({.id = "tall", .value = std::u16string(20, u'x')}).value.value();
     auto label = verticalLabel(ui, "label", cjk(25));
     auto page = layout::scroll(layout::column({layout::component(tall), layout::verticalText(label, 200)}));
@@ -438,7 +439,7 @@ void theScrollPositionFollowsTheContentWhenItShrinks() {
     check(frame.regions[0].offset == 24 + 2 * ring, "Scrolled to the end");
     shown = cjk(14);  // two columns: 48 px, exactly the slot
     frame = page.arrangeIn(48, 200);
-    check(frame.regions.empty() && !page.label.describe()->focusable, "When the text fits again the label stops scrolling");
+    check(frame.regions.empty() && !test::requireValue(page.label.describe()).focusable, "When the text fits again the label stops scrolling");
     shown = cjk(25);
     frame = page.arrangeIn(48, 200);
     check(frame.regions.size() == 1 && frame.regions[0].offset == 0, "Growing again starts from the beginning, not the old position");

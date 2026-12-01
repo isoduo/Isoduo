@@ -61,7 +61,8 @@ inline Inject vkResult(const char* function, int result) {
 }
 
 struct Fixture {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = ::test::createUi();
+    Ui& ui = *uiOwner;
     ScrollState scroll;
     RendererTestHooks hooks;
     LabelHandle label = ui.addLabel({.id = "glyphs", .value = u"Renderer fault sweep"}).value.value();

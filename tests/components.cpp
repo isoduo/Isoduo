@@ -31,7 +31,7 @@ std::vector<detail::Component> nameForm() {
 }
 
 void labelsAssociateByTargetId() {
-    Ui ui; populate(ui, nameForm());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, nameForm());
     auto field = detail::access(ui).describe("name");
     check(field && field->name == u"顯示名稱", "Field name comes from its name label");
     check(field->description == u"單行文字", "Description label is queryable from the field");
@@ -43,7 +43,7 @@ void labelsAssociateByTargetId() {
 }
 
 void fieldErrorHasOneSource() {
-    Ui ui; populate(ui, nameForm());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, nameForm());
     check(bool(detail::access(ui).setError("name", u"請填寫顯示名稱")), "Owner sets a field error");
     auto field = detail::access(ui).describe("name");
     check(field->invalid && field->error == u"請填寫顯示名稱", "Field reports invalid with its message");
@@ -63,7 +63,7 @@ std::vector<detail::Component> formWithButtons() {
 KeyPress press(Key key, bool shift = false) { return {.key = key, .shift = shift}; }
 
 void tabOrderSkipsLabelsAndDisabled() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     check(detail::access(ui).focused().empty(), "Nothing focused initially");
     std::vector<Id> forward;
     for (int i = 0; i < 4; ++i) { detail::access(ui).keyDown(press(Key::tab)); forward.push_back(detail::access(ui).focused()); }
@@ -81,7 +81,7 @@ void tabOrderSkipsLabelsAndDisabled() {
 }
 
 void buttonActivatesOncePerPress() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     int applies = 0, resets = 0;
     detail::access(ui).bind("apply", [&] { ++applies; return Result{}; });
     detail::access(ui).bind("reset", [&] { ++resets; return Result{}; });
@@ -127,7 +127,7 @@ std::vector<detail::Component> twoFields() {
 }
 
 void typingRecordsOneHistoryEntryPerInput() {
-    Ui ui; populate(ui, twoFields());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, twoFields());
     detail::access(ui).focus("name");
     detail::access(ui).select("name", 5, 5);
     for (auto ch : std::u16string(u"AB")) detail::access(ui).textInput(std::u16string(1, ch));
@@ -157,7 +157,7 @@ bool at(Ui& ui, unsigned anchor, unsigned caret) {
 
 void caretMovesByCodePointAndExtendsWithShift() {
     // "A", U+20000 (two UTF-16 units), "B", "中": UTF-16 length 5.
-    Ui ui; populate(ui, {{ComponentKind::textField, {.id = "t", .value = u"A\U00020000B中"}}});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, {{ComponentKind::textField, {.id = "t", .value = u"A\U00020000B中"}}});
     detail::access(ui).focus("t");
     detail::access(ui).keyDown(press(Key::home));
     check(at(ui, 0, 0), "Home puts the caret at the start");
@@ -194,7 +194,7 @@ struct MemoryClipboard final : Clipboard {
 };
 
 void clipboardReportsUnavailableSeparatelyFromEmpty() {
-    Ui ui; populate(ui, nameForm());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, nameForm());
     MemoryClipboard clipboard;
     auto& host = detail::access(ui);
     host.setClipboard(&clipboard); host.focus("name");
@@ -205,7 +205,7 @@ void clipboardReportsUnavailableSeparatelyFromEmpty() {
 }
 
 void pasteTurnsEachLineBreakIntoOneSpace() {
-    Ui ui; populate(ui, nameForm());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, nameForm());
     MemoryClipboard clipboard;
     detail::access(ui).setClipboard(&clipboard);
     detail::access(ui).focus("name");
@@ -231,7 +231,7 @@ void pasteTurnsEachLineBreakIntoOneSpace() {
 }
 
 void readOnlyAllowsViewingAndCopyingOnly() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     MemoryClipboard clipboard;
     detail::access(ui).setClipboard(&clipboard);
     detail::access(ui).focus("name");
@@ -256,7 +256,7 @@ void readOnlyAllowsViewingAndCopyingOnly() {
 }
 
 void disabledFieldRefusesEveryEntryAndKeepsData() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     int applies = 0;
     detail::access(ui).bind("apply", [&] { ++applies; return Result{}; });
     detail::access(ui).focus("name");
@@ -276,7 +276,7 @@ void disabledFieldRefusesEveryEntryAndKeepsData() {
 }
 
 void compositionCommitsOnceAndNeverApplies() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     int applies = 0;
     detail::access(ui).bind("apply", [&] { ++applies; return Result{}; });
     detail::access(ui).focus("name");
@@ -319,14 +319,14 @@ void compositionCommitsOnceAndNeverApplies() {
 }
 
 void compositionPageSwitchPointer() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     auto tabs = ui.addTabs({.id = "tabs"}, {
         {{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}).value.value();
     auto& host = detail::access(ui);
     host.focus("name"); host.select("name", 5, 5);
     host.compositionUpdate(u"\u6211", 1);
     check(bool(host.pointerDown("tabs", 1)) && bool(host.pointerUp("tabs", 1)), "Tab pointer press succeeds during composition");
-    check(*tabs.active() == OptionValue{"two"} && tabs.describe()->focused &&
+    check(test::requireValue(tabs.active()) == OptionValue{"two"} && test::requireValue(tabs.describe()).focused &&
           host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && !host.edit("name")->composing,
           "Tab click commits composition once and switches page");
     host.focus("name"); host.undo("name");
@@ -334,7 +334,7 @@ void compositionPageSwitchPointer() {
 }
 
 void focusNotificationsQueueInsteadOfRecursing() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     std::vector<std::pair<Id, Id>> heard;
     int depth = 0, deepest = 0;
     detail::access(ui).onFocus([&](const Id& from, const Id& to) {
@@ -352,7 +352,7 @@ void focusNotificationsQueueInsteadOfRecursing() {
 }
 
 void keyboardEditingObeysTheSameAdmission() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     detail::access(ui).focus("name");
     detail::access(ui).select("name", 2, 2);
     detail::access(ui).modal(true);
@@ -373,7 +373,7 @@ void keyboardEditingObeysTheSameAdmission() {
 }
 
 void overLimitEditIsRejectedWhole() {
-    Ui ui; populate(ui, {{ComponentKind::textField, {.id = "code", .value = u"AB", .maxLength = 4}}});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, {{ComponentKind::textField, {.id = "code", .value = u"AB", .maxLength = 4}}});
     check(ComponentConfig{.id = "x"}.maxLength == defaultMaxTextLength && defaultMaxTextLength == 4096,
           "The default limit is public");
     detail::access(ui).focus("code");
@@ -390,7 +390,7 @@ void overLimitEditIsRejectedWhole() {
 }
 
 void invalidTextInputPreservesTheSelectionAndRedo() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     populate(ui, {{ComponentKind::textField, {.id = "code", .value = u"A\U0001f600B"}}});
     auto& input = detail::access(ui);
     check(input.focus("code") && input.select("code", 3, 1) && input.textInput(u"x") && input.undo("code"),
@@ -400,7 +400,7 @@ void invalidTextInputPreservesTheSelectionAndRedo() {
           input.textInput(badUtf16).status == Status::invalidValue,
           "Each invalid input is rejected in full");
     const auto node = ui.semantics().get({"code"});
-    check(node && node->value == u"A\U0001f600B" && node->textSelection == Selection{3, 1},
+    check(node && test::requireValue(node).value == u"A\U0001f600B" && test::requireValue(node).textSelection == Selection{3, 1},
           "The draft and reverse selection are unchanged");
     check(input.redo("code") && input.text("code") == u"AxB", "The same replacement can still be redone");
 }
@@ -439,7 +439,7 @@ bool has(const std::vector<Verb>& actions, Verb operation) {
 }
 
 void ownerHearsFocusMovesAndSemanticsListActions() {
-    Ui ui; populate(ui, formWithButtons());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
     std::vector<std::pair<Id, Id>> moves;
     detail::access(ui).onFocus([&](const Id& from, const Id& to) {
         moves.emplace_back(from, to);
@@ -472,7 +472,7 @@ void ownerHearsFocusMovesAndSemanticsListActions() {
 }
 
 void confirmedFieldRespectsSharedCommandGuard() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "guard.field"}).value.value();
     auto button = ui.addButton({.id = "guard.button"}).value.value();
     field.connectSource({[] { return std::u16string(u"source"); }, [](std::function<void()>) { return [] {}; }});
@@ -488,13 +488,13 @@ void confirmedFieldRespectsSharedCommandGuard() {
 }
 
 void publicTextOperationsObeyRestrictions() {
-    Ui ui; MemoryClipboard clipboard; detail::access(ui).setClipboard(&clipboard);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; detail::access(ui).setClipboard(&clipboard);
     auto field = ui.addTextField({.id = "public.text"}).value.value();
     field.connectSource({[] { return std::u16string(u"alpha"); }, [](std::function<void()>) { return [] {}; }});
     field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
     check(bool(field.select(0, 5)) && bool(field.copy()) && clipboard.content == u"alpha", "Public selection and copy");
-    check(bool(field.cut()) && field.describe()->value.empty(), "Public cut");
-    check(bool(field.undo()) && bool(field.redo()) && field.describe()->value.empty(), "Public undo and redo");
+    check(bool(field.cut()) && test::requireValue(field.describe()).value.empty(), "Public cut");
+    check(bool(field.undo()) && bool(field.redo()) && test::requireValue(field.describe()).value.empty(), "Public undo and redo");
     field.readOnly(true);
     check(field.cut().status == Status::readOnly && field.redo().status == Status::readOnly && bool(field.copy()),
           "Read-only public operations share admission rules");
@@ -503,11 +503,11 @@ void publicTextOperationsObeyRestrictions() {
 void handleQueriesReportExpiry() {
     TextFieldHandle field; ButtonHandle button; LabelHandle label;
     {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         field = ui.addTextField({.id = "query.field"}).value.value();
         button = ui.addButton({.id = "query.button"}).value.value();
         label = ui.addLabel({.id = "query.label"}).value.value();
-        check(button.describe()->kind == ComponentKind::button && label.describe()->kind == ComponentKind::label,
+        check(test::requireValue(button.describe()).kind == ComponentKind::button && test::requireValue(label.describe()).kind == ComponentKind::label,
               "Button and label expose semantic snapshots");
     }
     check(field.describe().status == Status::notFound && field.sourceConflict().status == Status::notFound &&
@@ -516,7 +516,7 @@ void handleQueriesReportExpiry() {
 }
 
 void configurationRequiresUiThread() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "thread.field"}).value.value();
     auto label = ui.addLabel({.id = "thread.label"}).value.value();
     field.connectSource({[] { return std::u16string(u"source"); }, [](std::function<void()>) { return [] {}; }});
@@ -527,7 +527,7 @@ void configurationRequiresUiThread() {
     });
     worker.join();
     check(reset == Status::wrongThread && connect == Status::wrongThread &&
-          field.describe()->value == u"source" && label.describe()->value.empty(),
+          test::requireValue(field.describe()).value == u"source" && test::requireValue(label.describe()).value.empty(),
           "Configuration rejects another thread without changing displayed values");
     auto fault = ui.addButton({.id = "thread.fault"}).value.value();
     fault.bind([]() -> Result { throw std::runtime_error("failure"); });
@@ -537,7 +537,7 @@ void configurationRequiresUiThread() {
 }
 
 void groupActionCannotBeReplaced() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "group.field"}).value.value();
     auto button = ui.addButton({.id = "group.button"}).value.value();
     field.connectSource({[] { return std::u16string(u"source"); }, [](std::function<void()>) { return [] {}; }});
@@ -549,21 +549,21 @@ void groupActionCannotBeReplaced() {
 }
 
 void unconnectedTextRejectsEdits() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "unconnected", .value = u"initial"}).value.value();
     auto snapshot = field.describe();
-    check(field.setValue(u"changed").status == Status::invalidValue && snapshot->value == u"initial" &&
-          !has(snapshot->verbs, Verb::setValue), "An unconnected field rejects edits and does not advertise editing");
+    check(field.setValue(u"changed").status == Status::invalidValue && test::requireValue(snapshot).value == u"initial" &&
+          !has(test::requireValue(snapshot).verbs, Verb::setValue), "An unconnected field rejects edits and does not advertise editing");
 }
 
 void handlesExpireWithTheirComponentTree() {
     TextFieldHandle field;
     {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         field = ui.addTextField({.id = "handle.field", .value = u"initial"}).value.value();
         field.connectSource({[] { return std::u16string(u"initial"); }, [](std::function<void()>) { return [] {}; }});
         field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
-        check(bool(field.setValue(u"edited")) && field.describe()->value == u"edited",
+        check(bool(field.setValue(u"edited")) && test::requireValue(field.describe()).value == u"edited",
               "Typed handle edits and describes its field");
     }
     check(field.setValue(u"late").status == Status::notFound && !field.describe(),
@@ -577,16 +577,16 @@ void sourceUpdatesFollowTheComponentLifetime() {
     std::function<void()> changed;
     TextFieldHandle field;
     {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         field = ui.addTextField({.id = "source.field"}).value.value();
         field.connectSource({[&] { return model; }, [&](std::function<void()> callback) {
             changed = std::move(callback);
             return [&] { changed = {}; };
         }});
-        check(field.describe()->value == u"first", "A field reads its initial value from the app model");
+        check(test::requireValue(field.describe()).value == u"first", "A field reads its initial value from the app model");
         model = u"second";
         changed();
-        check(field.describe()->value == u"second", "A source notification refreshes an unedited field");
+        check(test::requireValue(field.describe()).value == u"second", "A source notification refreshes an unedited field");
     }
     check(!changed, "Ending the component tree disconnects its source subscription");
 }
@@ -594,7 +594,7 @@ void sourceUpdatesFollowTheComponentLifetime() {
 void sourceConflictKeepsDraftUntilCancelled() {
     std::u16string model = u"original";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "conflict.field"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> callback) {
         changed = std::move(callback); return [&] { changed = {}; };
@@ -608,28 +608,28 @@ void sourceConflictKeepsDraftUntilCancelled() {
     field.setValue(u"draft");
     model = u"newest";
     changed();
-    check(field.describe()->value == u"draft" && field.describe()->sourceConflict && field.sourceConflict().value.value_or(false),
+    check(test::requireValue(field.describe()).value == u"draft" && test::requireValue(field.describe()).sourceConflict && field.sourceConflict().value.value_or(false),
           "A different source value preserves the draft and signals the conflict");
     field.enable(false);
-    check(field.describe()->sourceConflict, "Conflict remains visible in disabled semantics");
+    check(test::requireValue(field.describe()).sourceConflict, "Conflict remains visible in disabled semantics");
     field.enable(true);
     check(confirm.invoke().status == Status::invalidValue && submitted && submitted->field == field &&
           submitted->value == u"draft" && submitted->origin == u"original",
           "A conflicted submission retains the draft and its original starting value");
-    check(bool(field.useLatest()) && field.describe()->value == u"newest" && !field.sourceConflict().value.value_or(false),
+    check(bool(field.useLatest()) && test::requireValue(field.describe()).value == u"newest" && !field.sourceConflict().value.value_or(false),
           "Choosing the latest value discards the draft and clears the conflict");
     check(bool(field.setValue(u"second draft")), "edit again from the latest value");
     model = u"another source value";
     changed();
-    check(field.describe()->sourceConflict && bool(field.resetToSource()) &&
-          field.describe()->value == u"another source value" && !field.describe()->sourceConflict,
+    check(test::requireValue(field.describe()).sourceConflict && bool(field.resetToSource()) &&
+          test::requireValue(field.describe()).value == u"another source value" && !test::requireValue(field.describe()).sourceConflict,
           "Reset also returns a conflicted field to its current source");
 }
 
 void confirmationSubmitsDraftAndOriginAndKeepsHistory() {
     std::u16string model = u"before";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "confirm.field"}).value.value();
     auto apply = ui.addButton({.id = "confirm.apply"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> callback) {
@@ -645,14 +645,14 @@ void confirmationSubmitsDraftAndOriginAndKeepsHistory() {
     field.setValue(u"draft");
     check(bool(apply.invoke()) && model == u"draft" && receivedOrigin == u"before",
           "One application entry receives the draft and its origin");
-    check(bool(field.undo()) && field.describe()->value == u"before" && model == u"draft",
+    check(bool(field.undo()) && test::requireValue(field.describe()).value == u"before" && model == u"draft",
           "Undo after apply creates a draft without undoing the model change");
 }
 
 void rejectedGroupKeepsDraftsAndFocusesFirstError() {
     std::u16string a = u"one", b = u"two";
     std::function<void()> changedA, changedB;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addTextField({.id = "reject.first"}).value.value();
     auto second = ui.addTextField({.id = "reject.second"}).value.value();
     auto apply = ui.addButton({.id = "reject.apply"}).value.value();
@@ -665,16 +665,16 @@ void rejectedGroupKeepsDraftsAndFocusesFirstError() {
     });
     first.setValue(u"bad one");
     second.setValue(u"bad two");
-    check(apply.invoke().status == Status::invalidValue && first.describe()->value == u"bad one" && second.describe()->value == u"bad two",
+    check(apply.invoke().status == Status::invalidValue && test::requireValue(first.describe()).value == u"bad one" && test::requireValue(second.describe()).value == u"bad two",
           "Rejection keeps all drafts");
-    check(first.describe()->error == u"first problem" && second.describe()->error == u"second problem" && first.describe()->focused,
+    check(test::requireValue(first.describe()).error == u"first problem" && test::requireValue(second.describe()).error == u"second problem" && test::requireValue(first.describe()).focused,
           "Rejection labels each field and focuses the first field in group order");
 }
 
 void confirmationBlocksReentryButPreservesNewEdits() {
     std::u16string model = u"start";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "busy.field"}).value.value();
     auto apply = ui.addButton({.id = "busy.apply"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
@@ -695,7 +695,7 @@ void confirmationBlocksReentryButPreservesNewEdits() {
     check(bool(accepted), "The first confirmation succeeds");
     check(!apply.executing().value.value_or(false) && calls == 1, "Execution state resets and callback runs once");
     check(model == u"sent", "The submitted value reaches the model");
-    check(field.describe()->value == u"newer", "Edits during execution stay in the field");
+    check(test::requireValue(field.describe()).value == u"newer", "Edits during execution stay in the field");
     check(bool(apply.invoke()) && model == u"newer" && secondOrigin == u"sent",
           "The new draft starts from the submitted value");
 }
@@ -703,17 +703,17 @@ void confirmationBlocksReentryButPreservesNewEdits() {
 void connectedTextRequiresExplicitWriteTiming() {
     std::u16string model = u"source";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "timing.field"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
-    check(field.setValue(u"draft").status == Status::invalidValue && field.describe()->value == u"source",
+    check(field.setValue(u"draft").status == Status::invalidValue && test::requireValue(field.describe()).value == u"source",
           "A connected editable field without explicit write timing rejects editing");
 }
 
 void sourceUpdateDuringCompositionKeepsPreedit() {
     std::u16string model = u"one";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "ime.source"}).value.value();
     auto apply = ui.addButton({.id = "ime.apply"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
@@ -725,14 +725,14 @@ void sourceUpdateDuringCompositionKeepsPreedit() {
     check(detail::access(ui).edit("ime.source")->composing && detail::access(ui).edit("ime.source")->preedit == u"preedit",
           "Source updates never discard an active composition");
     detail::access(ui).compositionCommit(u"text");
-    check(field.describe()->value == u"textone" && field.sourceConflict().value.value_or(false),
+    check(test::requireValue(field.describe()).value == u"textone" && field.sourceConflict().value.value_or(false),
           "The committed composition remains a conflicting draft");
 }
 
 void editingAgainAfterMatchingTheSourceUsesTheNewOrigin() {
     std::u16string model = u"old";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "origin.field"}).value.value();
     auto apply = ui.addButton({.id = "origin.apply"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
@@ -752,7 +752,7 @@ void editingAgainAfterMatchingTheSourceUsesTheNewOrigin() {
 void explicitImmediateWriteKeepsARejectedDraft() {
     std::u16string model = u"initial";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "immediate.field"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
     field.connectImmediate([&](const Change<TextFieldHandle>& change) {
@@ -762,42 +762,42 @@ void explicitImmediateWriteKeepsARejectedDraft() {
         return Result{};
     });
     check(bool(field.setValue(u"accepted")) && model == u"accepted", "Immediate writes reach the app modification entry");
-    check(field.setValue(u"bad").status == Status::invalidValue && field.describe()->value == u"bad" &&
-          field.describe()->error == u"Rejected" && model == u"accepted",
+    check(field.setValue(u"bad").status == Status::invalidValue && test::requireValue(field.describe()).value == u"bad" &&
+          test::requireValue(field.describe()).error == u"Rejected" && model == u"accepted",
           "A rejected immediate write keeps the draft and its reason");
 }
 
 void cancellingARejectedDraftClearsItsErrorWithoutWriting() {
     std::u16string model = u"saved";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "cancel.field"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
     int writes = 0;
     field.connectImmediate([&](const Change<TextFieldHandle>&) { ++writes; return Result{Status::invalidValue, u"Rejected"}; });
     field.setValue(u"bad");
-    check(bool(field.useLatest()) && field.describe()->value == u"saved" && !field.describe()->invalid && writes == 1,
+    check(bool(field.useLatest()) && test::requireValue(field.describe()).value == u"saved" && !test::requireValue(field.describe()).invalid && writes == 1,
           "Cancelling restores the source, clears its rejection, and makes no new write");
 }
 
 void sourceNotificationsRequestARepaint() {
     std::u16string model = u"before";
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "paint.field"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
     int invalidations = 0;
     detail::access(ui).onInvalidate([&] { ++invalidations; });
     model = u"after";
     changed();
-    check(invalidations == 1 && field.describe()->value == u"after",
+    check(invalidations == 1 && test::requireValue(field.describe()).value == u"after",
           "An external model update makes the new value visible to the host");
 }
 
 void ungroupedConfirmedConnectionWritesOnlyOnConfirm() {
     std::u16string model = u"before", origin;
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "single.field"}).value.value();
     field.connectSource({[&] { return model; }, [&](std::function<void()> f) { changed = std::move(f); return [&] { changed = {}; }; }});
     field.connectConfirmed([&](const Change<TextFieldHandle>& change) {
@@ -812,40 +812,40 @@ void ungroupedConfirmedConnectionWritesOnlyOnConfirm() {
 
 void checkboxTogglesAConnectedBoolean() {
     bool model = true;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "notice", .label = u"Notices"}).value.value();
     box.connectSource({[&] { return model; }, [](std::function<void()>) { return [] {}; }});
     box.connectImmediate([&](const Change<CheckboxHandle>& change) { model = change.value; return Result{}; });
-    check(bool(box.toggle()) && !model && !*box.draft() && box.describe()->value == u"false",
+    check(bool(box.toggle()) && !model && !test::requireValue(box.draft()) && test::requireValue(box.describe()).value == u"false",
           "Toggling changes the connected boolean and its semantic value exactly once");
 }
 
 void checkboxInputAndDisabledStateAgree() {
     bool model = false;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "notice", .label = u"Notices"}).value.value();
     box.connectSource({[&] { return model; }, [](std::function<void()>) { return [] {}; }});
     box.connectImmediate([&](const Change<CheckboxHandle>& change) { model = change.value; return Result{}; });
     auto& host = detail::access(ui);
     box.focus(); host.keyDown({.key = Key::space}); host.keyDown({.key = Key::space, .repeat = true}); host.keyUp(Key::space);
-    check(model && box.describe()->checked == true, "Space changes the value and check mark once");
+    check(model && test::requireValue(box.describe()).checked == true, "Space changes the value and check mark once");
     box.enable(false);
-    check(box.toggle().status == Status::disabled && model && box.describe()->checked == true,
+    check(box.toggle().status == Status::disabled && model && test::requireValue(box.describe()).checked == true,
           "A disabled checkbox keeps its value and check mark");
 }
 
 void radioCanStartEmptyAndSkipDisabledOptions() {
     std::optional<OptionValue> model;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto group = ui.addRadioGroup({.id = "mode", .label = u"Mode"},
         {{{"normal"}, u"Normal", false}, {{"focus"}, u"Focus", true}, {{"offline"}, u"Offline", false}}).value.value();
     group.connectSource({[&] { return model; }, [](std::function<void()>) { return [] {}; }});
     group.connectImmediate([&](const Change<RadioGroupHandle>& change) { model = change.value; return Result{}; });
-    check(!group.draft()->has_value(), "A radio group can initially have no selection");
+    check(!test::requireValue(group.draft()).has_value(), "A radio group can initially have no selection");
     check(group.select({"normal"}).status == Status::disabled && !model, "Disabled options cannot be selected");
     group.focus();
     detail::access(ui).keyDown({.key = Key::right});
-    check(model == OptionValue{"focus"} && *group.draft() == model, "Direction selects the first enabled option");
+    check(model == OptionValue{"focus"} && test::requireValue(group.draft()) == model, "Direction selects the first enabled option");
     detail::access(ui).keyDown({.key = Key::right});
     check(model == OptionValue{"focus"}, "At the end navigation does not wrap");
 }
@@ -854,7 +854,7 @@ void mixedConfirmationSubmitsOneBatch() {
     std::u16string name = u"before";
     bool enabled = true;
     std::optional<OptionValue> mode = OptionValue{"normal"};
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto text = ui.addTextField({.id = "name"}).value.value();
     auto box = ui.addCheckbox({.id = "enabled"}).value.value();
     auto radio = ui.addRadioGroup({.id = "mode"}, {{{"normal"}, u"Normal"}, {{"focus"}, u"Focus"}}).value.value();
@@ -877,7 +877,7 @@ void mixedConfirmationSubmitsOneBatch() {
 }
 
 void mixedRejectionMarksEachFieldAndFocusesFirst() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto text = ui.addTextField({.id = "text"}).value.value();
     auto box = ui.addCheckbox({.id = "box"}).value.value();
     auto radio = ui.addRadioGroup({.id = "radio"}, {{{"a"}, u"A"}}).value.value();
@@ -889,15 +889,15 @@ void mixedRejectionMarksEachFieldAndFocusesFirst() {
         return ConfirmationResult{{Status::invalidValue, u"Rejected"}, {{radio, u"Radio error"}, {box, u"Box error"}, {text, u"Text error"}}};
     });
     text.setValue(u"draft"); box.toggle(); radio.select({"a"});
-    check(apply.invoke().status == Status::invalidValue && text.describe()->focused,
+    check(apply.invoke().status == Status::invalidValue && test::requireValue(text.describe()).focused,
           "Rejection focuses the first field in the group, regardless of error ordering");
-    check(text.describe()->error == u"Text error" && box.describe()->error == u"Box error" && radio.describe()->error == u"Radio error",
+    check(test::requireValue(text.describe()).error == u"Text error" && test::requireValue(box.describe()).error == u"Box error" && test::requireValue(radio.describe()).error == u"Radio error",
           "Each field exposes its own rejection reason");
-    check(*text.draft() == u"draft" && *box.draft() && *radio.draft() == OptionValue{"a"}, "Rejected drafts are retained");
+    check(test::requireValue(text.draft()) == u"draft" && test::requireValue(box.draft()) && test::requireValue(radio.draft()) == OptionValue{"a"}, "Rejected drafts are retained");
 }
 
 void radioAllDisabledRemainsEmptyAndTabCanLeave() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto radio = ui.addRadioGroup({.id = "radio"},
         {{{"a"}, u"A", false}, {{"b"}, u"B", false}}).value.value();
     auto next = ui.addButton({.id = "next"}).value.value();
@@ -906,29 +906,29 @@ void radioAllDisabledRemainsEmptyAndTabCanLeave() {
     radio.focus();
     detail::access(ui).keyDown({.key = Key::right});
     detail::access(ui).keyDown({.key = Key::left});
-    check(!radio.draft()->has_value(), "No direction selects a disabled option");
+    check(!test::requireValue(radio.draft()).has_value(), "No direction selects a disabled option");
     detail::access(ui).keyDown({.key = Key::tab});
-    check(next.describe()->focused, "Tab leaves an all-disabled group");
+    check(test::requireValue(next.describe()).focused, "Tab leaves an all-disabled group");
 }
 
 void radioSourceConflictCanBeResolved() {
     std::optional<OptionValue> model = OptionValue{"a"};
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto group = ui.addRadioGroup({.id = "radio"}, {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}).value.value();
     auto apply = ui.addButton({.id = "apply"}).value.value();
     group.connectSource({[&] { return model; }, [&](std::function<void()> cb) { changed = std::move(cb); return [&] { changed = {}; }; }});
     ui.connectConfirmation(apply, {group}, [](const auto&) { return ConfirmationResult{}; });
     group.select({"b"}); model = OptionValue{"c"}; changed();
-    check(*group.draft() == OptionValue{"b"} && group.describe()->sourceConflict, "A new source does not overwrite the draft and is reported");
-    check(bool(group.useLatest()) && *group.draft() == OptionValue{"c"} && !group.describe()->sourceConflict,
+    check(test::requireValue(group.draft()) == OptionValue{"b"} && test::requireValue(group.describe()).sourceConflict, "A new source does not overwrite the draft and is reported");
+    check(bool(group.useLatest()) && test::requireValue(group.draft()) == OptionValue{"c"} && !test::requireValue(group.describe()).sourceConflict,
           "The latest source can replace the draft explicitly");
 }
 
 void standaloneBooleanAndOptionConfirmation() {
     bool enabled = false;
     std::optional<OptionValue> mode = OptionValue{"a"};
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "box"}).value.value();
     auto radio = ui.addRadioGroup({.id = "radio"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}).value.value();
     box.connectSource({[&] { return enabled; }, [](std::function<void()>) { return [] {}; }});
@@ -941,23 +941,23 @@ void standaloneBooleanAndOptionConfirmation() {
 }
 
 void unconnectedSelectionControlsDoNotAdvertiseWrites() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "box"}).value.value();
     auto radio = ui.addRadioGroup({.id = "radio"}, {{{"a"}, u"A"}}).value.value();
     auto has = [](const ComponentSnapshot& s, Verb op) { return std::find(s.verbs.begin(), s.verbs.end(), op) != s.verbs.end(); };
-    check(!has(*box.describe(), Verb::toggle) && ui.semantics().get({"radio", OptionValue{"a"}})->verbs.empty(),
+    check(!has(test::requireValue(box.describe()), Verb::toggle) && test::requireValue(ui.semantics().get({"radio", OptionValue{"a"}})).verbs.empty(),
           "Unconnected controls do not advertise unavailable modifications");
     box.connectSource({[] { return false; }, [](std::function<void()>) { return [] {}; }});
     radio.connectSource({[] { return std::optional<OptionValue>{}; }, [](std::function<void()>) { return [] {}; }});
     box.connectImmediate([](const Change<CheckboxHandle>&) { return Result{}; });
     radio.connectImmediate([](const Change<RadioGroupHandle>&) { return Result{}; });
-    check(has(*box.describe(), Verb::toggle) &&
-          ui.semantics().get({"radio", OptionValue{"a"}})->verbs == std::vector<Verb>{Verb::select},
+    check(has(test::requireValue(box.describe()), Verb::toggle) &&
+          test::requireValue(ui.semantics().get({"radio", OptionValue{"a"}})).verbs == std::vector<Verb>{Verb::select},
           "Connected editable controls advertise their available modifications");
 }
 
 void semanticFieldWritesRequestAFrameWithoutSourceNotifications() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     bool checked = false;
     int volume = 2;
     auto box = ui.addCheckbox({.id = "box"}).value.value();
@@ -980,7 +980,7 @@ void semanticFieldWritesRequestAFrameWithoutSourceNotifications() {
 
 void sliderConnectedDraftIsConfirmedAsANumber() {
     int model = 40;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto slider = ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}).value.value();
     auto apply = ui.addButton({.id = "apply.slider"}).value.value();
     slider.connectSource({[&] { return model; }, [](std::function<void()>) { return [] {}; }});
@@ -988,39 +988,39 @@ void sliderConnectedDraftIsConfirmedAsANumber() {
         model = std::get<Change<SliderHandle>>(changes[0]).value;
         return ConfirmationResult{};
     });
-    check(bool(slider.setValue(55)) && *slider.draft() == 55 && model == 40 && slider.describe()->value == u"55",
+    check(bool(slider.setValue(55)) && test::requireValue(slider.draft()) == 55 && model == 40 && test::requireValue(slider.describe()).value == u"55",
           "The numeric edit and semantic value are drafts until apply");
     check(bool(apply.invoke()) && model == 55, "Apply submits the numeric draft through the application callback");
 }
 
 void sliderNonDivisibleRangeAndKeyboard() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto slider = ui.addSlider({.id = "level"}, {-3, 8, 4}).value.value();
     slider.connectSource({[] { return -3; }, [](std::function<void()>) { return [] {}; }});
     slider.connectConfirmed([](const Change<SliderHandle>&) { return Result{}; });
-    check(slider.setValue(-4).status == Status::invalidValue && *slider.draft() == -3 &&
-          slider.setValue(9).status == Status::invalidValue && *slider.draft() == -3,
+    check(slider.setValue(-4).status == Status::invalidValue && test::requireValue(slider.draft()) == -3 &&
+          slider.setValue(9).status == Status::invalidValue && test::requireValue(slider.draft()) == -3,
           "Programmatic values outside the range are rejected without changing the draft");
     slider.setValue(3);
-    check(*slider.draft() == 5, "A midpoint snaps to the higher step");
+    check(test::requireValue(slider.draft()) == 5, "A midpoint snaps to the higher step");
     slider.setValue(7);
-    check(*slider.draft() == 8, "The shorter final interval snaps to the maximum");
+    check(test::requireValue(slider.draft()) == 8, "The shorter final interval snaps to the maximum");
     slider.focus();
     detail::access(ui).keyDown({.key = Key::left});
-    check(*slider.draft() == 5, "Left from the maximum reaches the last regular step");
+    check(test::requireValue(slider.draft()) == 5, "Left from the maximum reaches the last regular step");
     detail::access(ui).keyDown({.key = Key::right});
     detail::access(ui).keyDown({.key = Key::right});
-    check(*slider.draft() == 8, "Right reaches and stops at the maximum");
+    check(test::requireValue(slider.draft()) == 8, "Right reaches and stops at the maximum");
     detail::access(ui).keyDown({.key = Key::home});
-    check(*slider.draft() == -3, "Home reaches the minimum");
+    check(test::requireValue(slider.draft()) == -3, "Home reaches the minimum");
     detail::access(ui).keyDown({.key = Key::end});
-    check(*slider.draft() == 8, "End reaches the non-divisible maximum");
+    check(test::requireValue(slider.draft()) == 8, "End reaches the non-divisible maximum");
     slider.enable(false);
-    check(slider.setValue(1).status == Status::disabled && *slider.draft() == 8, "Disabled edits are rejected");
+    check(slider.setValue(1).status == Status::disabled && test::requireValue(slider.draft()) == 8, "Disabled edits are rejected");
 }
 
 void sliderRejectsInvalidRanges() {
-    Ui ui; int rejected = 0;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; int rejected = 0;
     for (auto range : {SliderRange{1, 1, 1}, SliderRange{2, 1, 1}, SliderRange{0, 1, 0}, SliderRange{0, 1, -1}}) {
         if (ui.addSlider({.id = "invalid"}, range).status == Status::invalidValue) ++rejected;
     }
@@ -1035,7 +1035,7 @@ void progressSourceIsReadOnlyAndDisconnects() {
     std::function<void()> changed;
     ProgressHandle saved;
     {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         saved = ui.addProgress({.id = "progress", .label = u"Progress"}).value.value();
         check(saved.connectSource({{}, {}}).status == Status::invalidValue, "Incomplete sources are rejected");
         const auto connected = saved.connectSource({[&] { return source; }, [&](std::function<void()> cb) {
@@ -1043,10 +1043,10 @@ void progressSourceIsReadOnlyAndDisconnects() {
         }});
         check(bool(connected), "Progress accepts a read-only numeric source");
         auto s = saved.describe();
-        check(s->readOnly && !s->focusable && s->verbs.empty() && s->value == u"0%" && source == -10,
+        check(test::requireValue(s).readOnly && !test::requireValue(s).focusable && test::requireValue(s).verbs.empty() && test::requireValue(s).value == u"0%" && source == -10,
               "Progress semantics are read-only and do not alter the out-of-range source");
         source = 110; changed();
-        check(saved.describe()->value == u"100%" && source == 110, "A notified value updates the display without a write");
+        check(test::requireValue(saved.describe()).value == u"100%" && source == 110, "A notified value updates the display without a write");
     }
     check(!changed && saved.describe().status == Status::notFound, "Destroying the tree disconnects and expires the handle");
 }
@@ -1055,7 +1055,7 @@ void sliderSourceConflictAndInvalidUpdates() {
     int model = 40; std::function<void()> changed; int origin = -1;
     SliderHandle saved;
     {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         saved = ui.addSlider({.id = "volume"}, {0, 100, 5}).value.value();
         auto apply = ui.addButton({.id = "send"}).value.value();
         saved.connectSource({[&] { return model; }, [&](std::function<void()> cb) { changed = std::move(cb); return [&] { changed = {}; }; }});
@@ -1064,21 +1064,21 @@ void sliderSourceConflictAndInvalidUpdates() {
             return ConfirmationResult{{Status::invalidValue, u"No"}, {{saved, u"Volume rejected"}}};
         });
         saved.setValue(55); model = 70; changed();
-        check(*saved.draft() == 55 && saved.describe()->sourceConflict, "External updates retain a conflicting numeric draft");
-        check(apply.invoke().status == Status::invalidValue && origin == 40 && saved.describe()->error == u"Volume rejected" && *saved.draft() == 55,
+        check(test::requireValue(saved.draft()) == 55 && test::requireValue(saved.describe()).sourceConflict, "External updates retain a conflicting numeric draft");
+        check(apply.invoke().status == Status::invalidValue && origin == 40 && test::requireValue(saved.describe()).error == u"Volume rejected" && test::requireValue(saved.draft()) == 55,
               "A rejected group retains the draft, origin, field error and focus");
-        check(bool(saved.useLatest()) && *saved.draft() == 70 && !saved.describe()->sourceConflict, "Use latest restores the numeric source");
+        check(bool(saved.useLatest()) && test::requireValue(saved.draft()) == 70 && !test::requireValue(saved.describe()).sourceConflict, "Use latest restores the numeric source");
         model = 72; changed();
-        check(*saved.draft() == 70 && saved.describe()->invalid, "An invalid notified source value cannot escape the range contract");
+        check(test::requireValue(saved.draft()) == 70 && test::requireValue(saved.describe()).invalid, "An invalid notified source value cannot escape the range contract");
         model = 75; changed();
-        check(*saved.draft() == 75 && !saved.describe()->invalid, "A valid source update clears its earlier source error");
+        check(test::requireValue(saved.draft()) == 75 && !test::requireValue(saved.describe()).invalid, "A valid source update clears its earlier source error");
     }
     check(!changed && saved.draft().status == Status::notFound, "Destroying the tree disconnects the numeric source and expires the handle");
 }
 
 void sliderGroupPreservesEditsDuringSubmission() {
     int model = 40, submittedOrigin = -1; std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto slider = ui.addSlider({.id = "volume"}, {0, 100, 5}).value.value();
     auto apply = ui.addButton({.id = "apply"}).value.value();
     slider.connectSource({[&] { return model; }, [&](std::function<void()> cb) { changed = std::move(cb); return [&] { changed = {}; }; }});
@@ -1094,30 +1094,30 @@ void sliderGroupPreservesEditsDuringSubmission() {
         return ConfirmationResult{};
     });
     slider.setValue(55); apply.invoke();
-    check(model == 55 && *slider.draft() == 65, "An edit during submission survives as a new draft");
+    check(model == 55 && test::requireValue(slider.draft()) == 65, "An edit during submission survives as a new draft");
     apply.invoke();
     check(model == 65 && submittedOrigin == 55, "The next submission starts from the accepted value");
 }
 
 void dropdownCandidateIsNotADraftUntilConfirmed() {
     std::optional<OptionValue> model = OptionValue{"north"};
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto region = ui.addDropdown({.id = "region"},
         {{{"north"}, u"North"}, {{"south"}, u"South"}}).value.value();
     check(bool(region.connectSource({[&] { return model; }, test::ignoreNotifications})), "Connect region source");
     check(bool(region.connectConfirmed([](const Change<DropdownHandle>&) { return Result{}; })), "Connect confirmed write");
     check(bool(region.focus()) && bool(region.open()), "Open the dropdown");
     detail::access(ui).keyDown({.key = Key::down});
-    check(*region.draft() == OptionValue{"north"} && region.describe()->candidate == OptionValue{"south"},
+    check(test::requireValue(region.draft()) == OptionValue{"north"} && test::requireValue(region.describe()).candidate == OptionValue{"south"},
           "Arrow changes the candidate only");
     detail::access(ui).keyDown({.key = Key::escape});
-    check(*region.draft() == OptionValue{"north"} && !region.describe()->expanded, "Escape cancels the candidate");
+    check(test::requireValue(region.draft()) == OptionValue{"north"} && !test::requireValue(region.describe()).expanded, "Escape cancels the candidate");
     region.open(); detail::access(ui).keyDown({.key = Key::down}); detail::access(ui).keyDown({.key = Key::enter});
-    check(*region.draft() == OptionValue{"south"} && model == OptionValue{"north"}, "Enter confirms only the draft");
+    check(test::requireValue(region.draft()) == OptionValue{"south"} && model == OptionValue{"north"}, "Enter confirms only the draft");
 }
 
 void dropdownLeavingAndReplacedOptionsAreSafe() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto dropdown = ui.addDropdown({.id = "region"},
         {{{"north"}, u"North"}, {{"south"}, u"South"}}).value.value();
     auto next = ui.addButton({.id = "next"}).value.value();
@@ -1126,17 +1126,17 @@ void dropdownLeavingAndReplacedOptionsAreSafe() {
     dropdown.connectConfirmed([](const Change<DropdownHandle>&) { return Result{}; });
     auto& host = detail::access(ui);
     dropdown.open(); host.keyDown({.key = Key::down}); host.keyDown({.key = Key::tab});
-    check(!dropdown.describe()->expanded && *dropdown.draft() == OptionValue{"north"} && next.describe()->focused, "Tab cancels and advances");
+    check(!test::requireValue(dropdown.describe()).expanded && test::requireValue(dropdown.draft()) == OptionValue{"north"} && test::requireValue(next.describe()).focused, "Tab cancels and advances");
     dropdown.open(); host.keyDown({.key = Key::down}); host.pointerDown("next"); host.pointerUp("next");
-    check(!dropdown.describe()->expanded && *dropdown.draft() == OptionValue{"north"} && clicks == 1 && next.describe()->focused, "Outside click cancels and preserves the clicked action");
+    check(!test::requireValue(dropdown.describe()).expanded && test::requireValue(dropdown.draft()) == OptionValue{"north"} && clicks == 1 && test::requireValue(next.describe()).focused, "Outside click cancels and preserves the clicked action");
     dropdown.open(); host.pointerDown("region", 1);
     dropdown.setItems({{{"south"}, u"South"}, {{"north"}, u"North"}});
     host.pointerUp("region", 1);
-    check(*dropdown.draft() == OptionValue{"north"}, "Reordered options cannot turn a press into a different selection");
+    check(test::requireValue(dropdown.draft()) == OptionValue{"north"}, "Reordered options cannot turn a press into a different selection");
     dropdown.setItems({});
-    check(!*dropdown.draft() && !dropdown.describe()->candidate, "Empty options clear value and candidate");
+    check(!test::requireValue(dropdown.draft()) && !test::requireValue(dropdown.describe()).candidate, "Empty options clear value and candidate");
     dropdown.setItems({{{"north"}, u"North"}, {{"south"}, u"South"}});
-    check(!*dropdown.draft() && !dropdown.describe()->candidate, "Restoring options does not restore an invalidated value or candidate");
+    check(!test::requireValue(dropdown.draft()) && !test::requireValue(dropdown.describe()).candidate, "Restoring options does not restore an invalidated value or candidate");
     dropdown.enable(false);
     check(dropdown.open().status == Status::disabled && dropdown.select({"north"}).status == Status::disabled, "Disabled dropdown refuses opening and selection");
     dropdown.enable(true); host.modal(true);
@@ -1144,7 +1144,7 @@ void dropdownLeavingAndReplacedOptionsAreSafe() {
 }
 
 void dropdownOptionChangesDoNotRecurseIntoNotifications() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addDropdown({.id = "region"}, {{{"north"}, u"North"}}).value.value();
     field.connectSource({[] { return std::optional<OptionValue>{OptionValue{"north"}}; }, [](std::function<void()>) { return [] {}; }});
     field.connectConfirmed([](const Change<DropdownHandle>&) { return Result{}; });
@@ -1152,13 +1152,13 @@ void dropdownOptionChangesDoNotRecurseIntoNotifications() {
     ui.onChange([&] { if (++calls == 1) nested = field.setItems({}).status; });
     const auto result = field.setItems({{{"north"}, u"North"}, {{"south"}, u"South"}});
     const auto snapshot = field.describe();
-    check(result && calls == 1 && nested == Status::busy && snapshot && snapshot->items.size() == 2 &&
-          snapshot->items[0].value == OptionValue{"north"} && snapshot->items[1].value == OptionValue{"south"},
+    check(result && calls == 1 && nested == Status::busy && snapshot && test::requireValue(snapshot).items.size() == 2 &&
+          test::requireValue(snapshot).items[0].value == OptionValue{"north"} && test::requireValue(snapshot).items[1].value == OptionValue{"south"},
           "An option update during a notification is refused without recursion or mutation");
 }
 
 void dropdownProgrammaticEditsRequestAFrame() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addDropdown({.id = "region"}, {{{"north"}, u"North"}, {{"south"}, u"South"}}).value.value();
     field.connectSource({[] { return std::optional<OptionValue>{OptionValue{"north"}}; }, [](std::function<void()>) { return [] {}; }});
     field.connectConfirmed([](const Change<DropdownHandle>&) { return Result{}; });
@@ -1170,7 +1170,7 @@ void dropdownProgrammaticEditsRequestAFrame() {
 }
 
 void listMembersObeyPageScope() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     std::optional<OptionValue> selected;
     auto list = ui.addList({.id = "list-scope"}, {{{"T006"}, u"Shared"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
@@ -1185,7 +1185,7 @@ void listMembersObeyPageScope() {
 }
 
 void tabsRequireExplicitActivationAndGuardHiddenPages() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addButton({.id = "first"}).value.value();
     auto second = ui.addButton({.id = "second"}).value.value();
     int clicks = 0;
@@ -1197,33 +1197,33 @@ void tabsRequireExplicitActivationAndGuardHiddenPages() {
     check(second.invoke().status == Status::hidden, "Hidden page refuses public activation");
     check(tabs.activate({"blocked"}).status == Status::disabled, "Disabled tab refuses activation");
     tabs.focus(); host.keyDown({.key = Key::right});
-    check(*tabs.active() == OptionValue{"one"} && tabs.describe()->candidate == OptionValue{"two"}, "Arrow skips disabled tab without activating");
+    check(test::requireValue(tabs.active()) == OptionValue{"one"} && test::requireValue(tabs.describe()).candidate == OptionValue{"two"}, "Arrow skips disabled tab without activating");
     host.keyDown({.key = Key::enter});
-    check(*tabs.active() == OptionValue{"two"} && bool(second.invoke()) && clicks == 1, "Enter activates the focused page");
+    check(test::requireValue(tabs.active()) == OptionValue{"two"} && bool(second.invoke()) && clicks == 1, "Enter activates the focused page");
     check(first.invoke().status == Status::hidden, "Previous page is hidden");
 }
 
 void tabChangeNotificationsDoNotRecurse() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto tabs = ui.addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}).value.value();
     int calls = 0; Status nested = Status::ok;
     tabs.onPageChange([&](OptionValue, OptionValue) { if (++calls == 1) nested = tabs.activate({"one"}).status; });
-    check(bool(tabs.activate({"two"})) && nested == Status::busy && calls == 1 && *tabs.active() == OptionValue{"two"},
+    check(bool(tabs.activate({"two"})) && nested == Status::busy && calls == 1 && test::requireValue(tabs.active()) == OptionValue{"two"},
           "A nested page switch is rejected while the change is being delivered");
 }
 
 void tabsRespectModalAndDisabledPointerTargets() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto page = ui.addButton({.id = "page"}).value.value();
     auto tabs = ui.addTabs({.id = "tabs"}, {
         {{"one"}, u"One", true, {page}}, {{"disabled"}, u"Disabled", false, {}}, {{"two"}, u"Two", true, {}}}).value.value();
     auto& host = detail::access(ui);
     host.pointerDown("tabs", 1);
-    check(host.pointerUp("tabs", 1).status == Status::disabled && *tabs.active() == OptionValue{"one"}, "Disabled pointer target cannot activate");
+    check(host.pointerUp("tabs", 1).status == Status::disabled && test::requireValue(tabs.active()) == OptionValue{"one"}, "Disabled pointer target cannot activate");
     tabs.focus(); host.keyDown({.key = Key::right}); host.keyDown({.key = Key::space});
-    check(*tabs.active() == OptionValue{"one"}, "Space waits for release");
+    check(test::requireValue(tabs.active()) == OptionValue{"one"}, "Space waits for release");
     host.keyUp(Key::space);
-    check(*tabs.active() == OptionValue{"two"}, "Space release activates candidate");
+    check(test::requireValue(tabs.active()) == OptionValue{"two"}, "Space release activates candidate");
     host.modal(true);
     check(tabs.activate({"one"}).status == Status::blockedByModal && page.invoke().status != Status::ok,
           "Modal blocks background navigation and operations");
@@ -1232,7 +1232,7 @@ void tabsRespectModalAndDisabledPointerTargets() {
 }
 
 void crossPageConfirmationRevealsFirstErrorAndMarksOtherPages() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addTextField({.id = "first-field"}).value.value();
     auto second = ui.addTextField({.id = "second-field"}).value.value();
     auto submit = ui.addButton({.id = "submit"}).value.value();
@@ -1244,54 +1244,54 @@ void crossPageConfirmationRevealsFirstErrorAndMarksOtherPages() {
         return ConfirmationResult{{Status::invalidValue, u"Invalid"}, {{first, u"First error"}, {second, u"Second error"}}};
     });
     check(submit.invoke().status == Status::invalidValue, "Application rejects the batch");
-    check(*tabs.active() == OptionValue{"two"} && second.describe()->focused, "First invalid field's page opens and receives focus");
-    check(tabs.describe()->items[0].invalid && first.describe()->invalid && second.describe()->invalid,
+    check(test::requireValue(tabs.active()) == OptionValue{"two"} && test::requireValue(second.describe()).focused, "First invalid field's page opens and receives focus");
+    check(test::requireValue(tabs.describe()).items[0].invalid && test::requireValue(first.describe()).invalid && test::requireValue(second.describe()).invalid,
           "Errors on the other page remain discoverable from its tab");
 }
 
 void listSelectionUsesStableIdentity() {
     std::optional<OptionValue> selected;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"},
         {{{"T005"}, u"Shared"}, {{"T006"}, u"Shared"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; });
     check(bool(list.select({"T006"})) && selected == OptionValue{"T006"}, "Select the second item with a shared name");
     list.setItems({{{"T006"}, u"Shared"}, {{"T005"}, u"Shared"}});
-    check(list.describe()->items[0].selected && selected == OptionValue{"T006"}, "Reordering preserves the selected identity");
+    check(test::requireValue(list.describe()).items[0].selected && selected == OptionValue{"T006"}, "Reordering preserves the selected identity");
 }
 
 void listFocusAndKeyboardUseEnabledItems() {
     std::optional<OptionValue> selected;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"},
         {{{"T007"}, u"Seven"}, {{"T008"}, u"Eight", false}, {{"T009"}, u"Nine"}}).value.value();
     auto next = ui.addButton({.id = "next"}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; });
     list.focus();
-    check(list.describe()->candidate == OptionValue{"T007"} && !selected, "Entry focuses the first enabled item without selecting");
+    check(test::requireValue(list.describe()).candidate == OptionValue{"T007"} && !selected, "Entry focuses the first enabled item without selecting");
     detail::access(ui).keyDown({.key = Key::down, .shift = true, .ctrl = true});
-    check(selected == OptionValue{"T009"} && list.describe()->candidate == selected, "Down skips disabled rows and modifiers do not add selections");
+    check(selected == OptionValue{"T009"} && test::requireValue(list.describe()).candidate == selected, "Down skips disabled rows and modifiers do not add selections");
     check(list.select({"T008"}).status == Status::disabled && selected == OptionValue{"T009"}, "Disabled rows reject public selection");
     detail::access(ui).keyDown({.key = Key::tab});
-    check(next.describe()->focused, "Tab exits the list");
+    check(test::requireValue(next.describe()).focused, "Tab exits the list");
 }
 
 void listRecoversCursorWhenDataChanges() {
     std::optional<OptionValue> selected;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"},
         {{{"T008"}, u"Eight"}, {{"T009"}, u"Nine"}, {{"T010"}, u"Ten"}, {{"T018"}, u"Eighteen"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; });
     list.focus(); list.select({"T009"});
     list.setItems({{{"T010"}, u"Ten"}, {{"T018"}, u"Eighteen"}});
-    check(!selected && list.describe()->candidate == OptionValue{"T010"}, "Filtering clears selection and chooses the surviving next neighbor from the old order");
+    check(!selected && test::requireValue(list.describe()).candidate == OptionValue{"T010"}, "Filtering clears selection and chooses the surviving next neighbor from the old order");
 }
 void listWriteCannotReenterItself() {
     std::optional<OptionValue> selected; Status nested = Status::ok;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) {
@@ -1310,7 +1310,7 @@ bool lastListChangeIs(const std::vector<Change<ListHandle>>& changes, std::size_
 }
 void listUserSelectionHandsAChangeRecord() {
     std::optional<OptionValue> selected{OptionValue{"a"}}; std::vector<Change<ListHandle>> changes;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"}, {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) { changes.push_back(change); selected = change.value; return Result{}; });
@@ -1327,7 +1327,7 @@ void listUserSelectionHandsAChangeRecord() {
 }
 void listItemsThatDropTheSelectionHandAnEmptyChange() {
     std::optional<OptionValue> selected{OptionValue{"b"}}; std::vector<Change<ListHandle>> changes;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) { changes.push_back(change); selected = change.value; return Result{}; });
@@ -1339,7 +1339,7 @@ void listItemsThatDropTheSelectionHandAnEmptyChange() {
 // selection with that still-listed item as origin.
 void listItemsThatDisableTheSelectionHandAnEmptyChange() {
     std::optional<OptionValue> selected{OptionValue{"b"}}; std::vector<Change<ListHandle>> changes;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) { changes.push_back(change); selected = change.value; return Result{}; });
@@ -1347,13 +1347,13 @@ void listItemsThatDisableTheSelectionHandAnEmptyChange() {
           lastListChangeIs(changes, 1, list, std::nullopt, OptionValue{"b"}) && !selected,
           "Disabling the selected item hands no selection, with that item as origin");
     auto s = list.describe();
-    check(s->items.size() == 2 && s->items[1].value == OptionValue{"b"} && !s->items[1].enabled && !s->items[1].selected,
+    check(test::requireValue(s).items.size() == 2 && test::requireValue(s).items[1].value == OptionValue{"b"} && !test::requireValue(s).items[1].enabled && !test::requireValue(s).items[1].selected,
           "The disabled item stays listed, unselected");
 }
 // #99 keeps these list behaviors as they were.
 void listSelectingTheSelectedItemWritesNothing() {
     std::optional<OptionValue> selected{OptionValue{"a"}}; int writes = 0;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>& change) { ++writes; selected = change.value; return Result{}; });
@@ -1363,7 +1363,7 @@ void listSelectingTheSelectedItemWritesNothing() {
 }
 void listRejectedWriteKeepsTheSelection() {
     std::optional<OptionValue> selected{OptionValue{"a"}}; int writes = 0;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}).value.value();
     list.connectSource({[&] { return selected; }, [](std::function<void()>) { return [] {}; }});
     list.connectImmediate([&](const Change<ListHandle>&) { ++writes; return Result{Status::invalidValue, u"Not now"}; });
@@ -1371,11 +1371,11 @@ void listRejectedWriteKeepsTheSelection() {
     check(writes == 1 && result.status == Status::invalidValue && result.message == u"Not now",
           "A rejected write returns the application's result as is");
     auto s = list.describe();
-    check(selected == OptionValue{"a"} && s->items[0].selected && !s->items[1].selected, "A rejected write leaves the selection unchanged");
+    check(selected == OptionValue{"a"} && test::requireValue(s).items[0].selected && !test::requireValue(s).items[1].selected, "A rejected write leaves the selection unchanged");
 }
 void listWriteRequiresASourceFirst() {
     std::optional<OptionValue> selected; int writes = 0;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto list = ui.addList({.id = "list"}, {{{"a"}, u"A"}}).value.value();
     check(list.connectImmediate([&](const Change<ListHandle>&) { ++writes; return Result{}; }).status == Status::invalidValue,
           "A list without a read source refuses a write connection");
@@ -1385,40 +1385,40 @@ void listWriteRequiresASourceFirst() {
 // #99: a label also takes a full read source; a notification asks for a repaint and the text is read again when drawn.
 void labelSourceNotificationRepaintsTheNewText() {
     std::u16string clock = u"10:00"; std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = ui.addLabel({.id = "clock"}).value.value();
     int frames = 0; detail::access(ui).onInvalidate([&] { ++frames; });
     const auto connected = label.connectSource({[&] { return clock; }, [&](std::function<void()> callback) {
         changed = std::move(callback); return [&] { changed = {}; };
     }});
-    check(bool(connected) && label.describe()->value == u"10:00", "A label reads its text from the source");
+    check(bool(connected) && test::requireValue(label.describe()).value == u"10:00", "A label reads its text from the source");
     clock = u"10:01"; frames = 0; changed();
-    check(frames == 1 && label.describe()->value == u"10:01", "A notification asks for a repaint that shows the new text");
+    check(frames == 1 && test::requireValue(label.describe()).value == u"10:01", "A notification asks for a repaint that shows the new text");
 }
 void labelSourceIsReplacedAndRejectsIncompleteSources() {
     std::function<void()> first, second;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = ui.addLabel({.id = "status"}).value.value();
     auto subscribeTo = [](std::function<void()>& slot) {
         return [&slot](std::function<void()> callback) { slot = std::move(callback); return [&slot] { slot = {}; }; };
     };
     label.connectSource({[] { return std::u16string(u"one"); }, subscribeTo(first)});
     check(bool(label.connectSource({[] { return std::u16string(u"two"); }, subscribeTo(second)})) && !first && second &&
-          label.describe()->value == u"two", "Connecting again replaces the source and cancels the old subscription");
-    check(bool(label.connectSource([] { return std::u16string(u"three"); })) && !second && label.describe()->value == u"three",
+          test::requireValue(label.describe()).value == u"two", "Connecting again replaces the source and cancels the old subscription");
+    check(bool(label.connectSource([] { return std::u16string(u"three"); })) && !second && test::requireValue(label.describe()).value == u"three",
           "The short form also cancels the subscription it replaces");
     label.connectSource({[] { return std::u16string(u"four"); }, subscribeTo(first)});
     std::function<std::u16string()> read = [] { return std::u16string(u"five"); };
     check(label.connectSource({{}, {}}).status == Status::invalidValue && label.connectSource({read, {}}).status == Status::invalidValue &&
           label.connectSource({{}, subscribeTo(second)}).status == Status::invalidValue,
           "A source without read or subscribe is refused");
-    check(first && !second && label.describe()->value == u"four", "A refused source keeps the current connection");
+    check(first && !second && test::requireValue(label.describe()).value == u"four", "A refused source keeps the current connection");
 }
 void labelSourceNotificationsEndWithTheUi() {
     std::function<void()> changed, kept; int frames = 0;
     LabelHandle label;
     {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         label = ui.addLabel({.id = "progress-text"}).value.value();
         detail::access(ui).onInvalidate([&] { ++frames; });
         label.connectSource({[] { return std::u16string(u"busy"); }, [&](std::function<void()> callback) {
@@ -1432,17 +1432,17 @@ void labelSourceNotificationsEndWithTheUi() {
 // #99 keeps the label's short form (a read function only) as it was.
 void labelReadFunctionIsReadOnDemandAndReplaced() {
     std::u16string first = u"first", second = u"second";
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = ui.addLabel({.id = "label"}).value.value();
-    check(bool(label.connectSource([&] { return first; })) && label.describe()->value == u"first", "A label reads its text from the function");
+    check(bool(label.connectSource([&] { return first; })) && test::requireValue(label.describe()).value == u"first", "A label reads its text from the function");
     first = u"changed";
-    check(label.describe()->value == u"changed", "The function is read again on every read");
-    check(bool(label.connectSource([&] { return second; })) && label.describe()->value == u"second", "Connecting again replaces the function");
+    check(test::requireValue(label.describe()).value == u"changed", "The function is read again on every read");
+    check(bool(label.connectSource([&] { return second; })) && test::requireValue(label.describe()).value == u"second", "Connecting again replaces the function");
     check(label.connectSource(std::function<std::u16string()>{}).status == Status::invalidValue, "An empty function is refused");
 }
 
 void pointerDispatchRechecksARemovedFocusTarget() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "button"}).value.value();
     auto& host = detail::access(ui);
     host.onFocus([&](const auto&, const auto& to) { if (to == "button") button.remove(); });
@@ -1451,7 +1451,7 @@ void pointerDispatchRechecksARemovedFocusTarget() {
 }
 
 void removingConfirmationButtonReleasesItsFields() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "field"}).value.value();
     field.connectSource({[] { return std::u16string(u"value"); }, [](std::function<void()>) { return [] {}; }});
     auto owner = ui.addButton({.id = "owner"}).value.value();
@@ -1466,7 +1466,7 @@ void removingConfirmationButtonReleasesItsFields() {
 }
 
 void repeatedRemovalReclaimsComponentStorage() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto tabs = ui.addTabs({.id = "tabs"}, {{{"page"}, u"Page", true, {}}}).value.value();
     auto& host = detail::access(ui);
     const auto baseline = host.storageCounts();
@@ -1490,7 +1490,7 @@ void repeatedRemovalReclaimsComponentStorage() {
 }
 
 void pageAcceptsNewMembersOfDifferentTypes() {
-    Ui ui, other;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto otherOwner = test::createUi(); auto& other = *otherOwner;
     auto tabs = ui.addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}).value.value();
     auto label = ui.addLabel({.id = "label", .value = u"Label"}).value.value();
     auto button = ui.addButton({.id = "button"}).value.value();
@@ -1503,7 +1503,7 @@ void pageAcceptsNewMembersOfDifferentTypes() {
 }
 
 void removalWaitsForActionAndStaleHandleStaysInvalid() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "temporary"}).value.value();
     auto& host = detail::access(ui);
     bool aliveInCallback = false, deniedInCallback = false;
@@ -1557,10 +1557,10 @@ struct SourceProbe {
 };
 std::u16string shownBy(const Query<ComponentSnapshot>& s) {
     if (!s) return u"<" + s.message + u">";
-    std::u16string shown = s->value + u"|";
-    if (s->numericValue) for (char c : std::to_string(*s->numericValue)) shown += char16_t(c);
-    if (s->checked) shown += *s->checked ? u"|checked" : u"|unchecked";
-    for (const auto& item : s->items) if (item.selected) shown += u"|" + item.label;
+    std::u16string shown = test::requireValue(s).value + u"|";
+    if (test::requireValue(s).numericValue) for (char c : std::to_string(*test::requireValue(s).numericValue)) shown += char16_t(c);
+    if (test::requireValue(s).checked) shown += *test::requireValue(s).checked ? u"|checked" : u"|unchecked";
+    for (const auto& item : test::requireValue(s).items) if (item.selected) shown += u"|" + item.label;
     return shown;
 }
 template <class T, class Handle, class Connect> SourceProbe probeOf(Handle handle, std::array<T, 3> values, Connect connect) {
@@ -1608,7 +1608,7 @@ void throwingSubscribeKeepsThePreviousConnection() {
         const std::string name = kind.name;
         auto expect = [&](bool condition, const char* what) { check(condition, (name + ": " + what).c_str()); };
         int aValue = 0; std::function<void()> notifyA;
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto probe = kind.make(ui);
         auto throwing = [](std::function<void()>) -> std::function<void()> { throw std::runtime_error("subscribe failed"); };
         const auto showsUnconnected = probe.shown();
@@ -1644,7 +1644,7 @@ void synchronousNotificationDuringSubscribeIsSafe() {
             return [&slot](std::function<void()> callback) { callback(); slot = std::move(callback); return [&slot] { slot = {}; }; };
         };
         std::function<void()> first, second, quiet;
-        Ui ui, reference;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto referenceOwner = test::createUi(); auto& reference = *referenceOwner;
         auto probe = kind.make(ui), expected = kind.make(reference);
         expect(bool(probe.connect([] { return 0; }, notifying(first))) && first && !detail::access(ui).stopped(),
                "A first source that notifies inside subscribe connects");
@@ -1664,12 +1664,12 @@ void throwingReadWhileConnecting() {
         const std::string name = kind.name;
         auto expect = [&](bool condition, const char* what) { check(condition, (name + ": " + what).c_str()); };
         std::function<void()> notifyA;
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto probe = kind.make(ui);
         auto throwingRead = []() -> int { throw std::runtime_error("read failed"); };
         auto noUpdates = [](std::function<void()>) { return [] {}; };
         {
-            Ui fresh;
+            auto freshOwner = test::createUi(); auto& fresh = *freshOwner;
             auto first = kind.make(fresh).connect(throwingRead, noUpdates);
             expect(first.status == Status::failed && !first.message.empty(), "A throwing first read fails the connection");
         }

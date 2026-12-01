@@ -19,14 +19,15 @@ struct Subject {
     bool row() const { return std::holds_alternative<ListHandle>(handle) || std::holds_alternative<NavigationListHandle>(handle); }
     bool dropdown() const { return std::holds_alternative<DropdownHandle>(handle); }
     ComponentHandle component() const { return std::visit([](auto h) -> ComponentHandle { return h; }, handle); }
-    ComponentSnapshot describe() const { return std::visit([](auto h) { return *h.describe(); }, handle); }
+    ComponentSnapshot describe() const { return std::visit([](auto h) { return test::requireValue(h.describe()); }, handle); }
 };
 struct World {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     test::FakeMeasure measure;
     ScrollState scroll;
     std::vector<Subject> subjects;
-    template <class H> void keep(H h) { subjects.push_back({h.describe()->id, h}); }
+    template <class H> void keep(H h) { subjects.push_back({test::requireValue(h.describe()).id, h}); }
     explicit World(bool enabled = true, bool secondEnabled = true) {
         const std::vector<OptionItem> items = {{{"a"}, u"Alpha"}, {{"b"}, u"Beta", secondEnabled}};
         const std::vector<TabPage> pages = {{{"a"}, u"Alpha", true, {}}, {{"b"}, u"Beta", secondEnabled, {}}};
@@ -77,14 +78,14 @@ void compareAll(World& w, const char* stateName, const State& state = {}) {
     for (const auto& subject : w.subjects) {
         const auto component = subject.describe();
         const auto parent = w.ui.semantics().get({subject.id});
-        check(parent && parent->focused == component.focused, (std::string(stateName) + "/" + subject.id + ": component focus matches describe").c_str());
+        check(parent && test::requireValue(parent).focused == component.focused, (std::string(stateName) + "/" + subject.id + ": component focus matches describe").c_str());
         for (const auto& item : component.items) {
             const auto context = std::string(stateName) + "/" + subject.id + "/" + item.value.id;
             const auto node = w.ui.semantics().get({subject.id, item.value});
             check(bool(parent) && bool(node), (context + ": parent and option readable").c_str());
-            check(test::optionHelpTextIsEmpty(node->description.size()), (context + ": option HelpText is empty").c_str());
+            check(test::optionHelpTextIsEmpty(test::requireValue(node).description.size()), (context + ": option HelpText is empty").c_str());
             if (subject.row())
-                check(test::disabledRowCannotTakeFocus(parent->enabled && node->enabled, node->focusable),
+                check(test::disabledRowCannotTakeFocus(test::requireValue(parent).enabled && test::requireValue(node).enabled, test::requireValue(node).focusable),
                       (context + ": disabled row cannot take keyboard focus").c_str());
             CommonState expected;
             expected.name = item.value.id == "a" ? u"Alpha" : u"Beta";
@@ -100,15 +101,15 @@ void compareAll(World& w, const char* stateName, const State& state = {}) {
                     expected.verbs.push_back(Verb::focus);
                 if (subject.row() && state.menus) expected.verbs.push_back(Verb::contextMenu);
             }
-            check(static_cast<const CommonState&>(*node) == expected, (context + ": option-only CommonState").c_str());
+            check(static_cast<const CommonState&>(test::requireValue(node)) == expected, (context + ": option-only CommonState").c_str());
             const bool rejected = state.fieldErrors && (std::holds_alternative<RadioGroupHandle>(subject.handle) || subject.dropdown());
-            check(node->selected == (item.value.id == (rejected ? "b" : "a")), (context + ": own selection").c_str());
-            check(node->labelledBy.empty() && node->describedBy.empty() && !node->selectionRequired,
+            check(test::requireValue(node).selected == (item.value.id == (rejected ? "b" : "a")), (context + ": own selection").c_str());
+            check(test::requireValue(node).labelledBy.empty() && test::requireValue(node).describedBy.empty() && !test::requireValue(node).selectionRequired,
                   (context + ": no parent labels or selection requirement").c_str());
-            check(node->hidden == parent->hidden && node->hidden == state.hidden &&
-                  node->blockedByModal == parent->blockedByModal && node->blockedByModal == state.blocked,
+            check(test::requireValue(node).hidden == test::requireValue(parent).hidden && test::requireValue(node).hidden == state.hidden &&
+                  test::requireValue(node).blockedByModal == test::requireValue(parent).blockedByModal && test::requireValue(node).blockedByModal == state.blocked,
                   (context + ": hidden and modal state follow parent").c_str());
-            check(node->bounds.has_value() == expected.visible, (context + ": bounds belong to visible option").c_str());
+            check(test::requireValue(node).bounds.has_value() == expected.visible, (context + ": bounds belong to visible option").c_str());
         }
     }
 }
@@ -164,7 +165,7 @@ void errors() {
                       bool(h.select({"b"})) && h.confirm().status == Status::invalidValue,
                       ("component_error/" + subject.id + ": rejected confirmation").c_str());
                 const auto parent = h.describe();
-                check(parent->invalid && parent->error == u"Parent error", ("component_error/" + subject.id + ": error reached").c_str());
+                check(test::requireValue(parent).invalid && test::requireValue(parent).error == u"Parent error", ("component_error/" + subject.id + ": error reached").c_str());
             }
         }, subject.handle);
     }
@@ -183,7 +184,7 @@ void pageErrors() {
     for (const auto& subject : w.subjects) if (std::holds_alternative<TabsHandle>(subject.handle) ||
                                              std::holds_alternative<NavigationListHandle>(subject.handle)) {
         const auto node = w.ui.semantics().get({subject.id, OptionValue{"b"}});
-        check(node->invalid && node->error.empty(), ("page_error/" + subject.id + "/b: mark without duplicate message").c_str());
+        check(test::requireValue(node).invalid && test::requireValue(node).error.empty(), ("page_error/" + subject.id + "/b: mark without duplicate message").c_str());
     }
 }
 void dropdownOpen() {
@@ -191,7 +192,7 @@ void dropdownOpen() {
     for (const auto& subject : w.subjects) if (auto h = std::get_if<DropdownHandle>(&subject.handle)) {
         check(bool(h->open()), "dropdown_open/dropdown/a: open popup");
         w.arrangePage();
-        check(h->describe()->expanded, "dropdown_open/dropdown/a: parent expanded");
+        check(test::requireValue(h->describe()).expanded, "dropdown_open/dropdown/a: parent expanded");
     }
     compareAll(w, "dropdown_open", {.dropdownOpen = true, .focused = "dropdown"});
 }
@@ -212,7 +213,7 @@ void focusEvents() {
     auto tabs = std::get<TabsHandle>(w.subjects[3].handle);
     tabs.focus(); expect("enter_tabs", {"tabs", OptionValue{"a"}});
     key(Key::right); expect("candidate_page", {"tabs", OptionValue{"b"}});
-    check(*tabs.active() == OptionValue{"a"}, "candidate page does not activate");
+    check(test::requireValue(tabs.active()) == OptionValue{"a"}, "candidate page does not activate");
     auto dropdown = std::get<DropdownHandle>(w.subjects[2].handle);
     dropdown.focus(); expect("closed_dropdown", {"dropdown"});
     key(Key::enter); expect("open_dropdown", {"dropdown", OptionValue{"a"}});
@@ -246,7 +247,7 @@ void programmaticFocus() {
             tree.dispatchEvents();
             check(events == std::vector<NodeRef>{{subject.id, OptionValue{"b"}}}, (subject.id + "/b: one focus event").c_str());
             const auto snapshot = h.describe();
-            check(test::focusPreservesSelection(snapshot->items[0].selected, snapshot->items[1].selected),
+            check(test::focusPreservesSelection(test::requireValue(snapshot).items[0].selected, test::requireValue(snapshot).items[1].selected),
                   (subject.id + "/b: focus preserves selection").c_str());
             events.clear();
             check(bool(tree.perform({subject.id, OptionValue{"b"}}, Verb::focus)), (subject.id + "/b: semantic focus").c_str());
@@ -257,7 +258,7 @@ void programmaticFocus() {
     }, subject.handle);
     auto dropdown = std::get<DropdownHandle>(w.subjects[2].handle);
     dropdown.cancel();
-    check(dropdown.focus({"a"}).status == Status::invalidValue && !dropdown.describe()->expanded,
+    check(dropdown.focus({"a"}).status == Status::invalidValue && !test::requireValue(dropdown.describe()).expanded,
           "closed dropdown rejects option focus without opening");
     check(tree.perform({"dropdown", OptionValue{"a"}}, Verb::focus).status == Status::invalidValue,
           "closed dropdown semantic focus uses same admission");
@@ -265,17 +266,17 @@ void programmaticFocus() {
 void compareFocus(World& w, const char* state, const Subject& subject, std::optional<OptionValue> expected) {
     const auto component = subject.describe();
     const auto parent = w.ui.semantics().get({subject.id});
-    check(parent && parent->focused == component.focused && (!parent->focused || parent->focusable),
+    check(parent && test::requireValue(parent).focused == component.focused && (!test::requireValue(parent).focused || test::requireValue(parent).focusable),
           (std::string(state) + "/" + subject.id + ": component focus matches describe").c_str());
     int focused = 0;
     for (const auto& item : component.items) {
         const auto node = w.ui.semantics().get({subject.id, item.value});
         const auto context = std::string(state) + "/" + subject.id + "/" + item.value.id;
-        check(node && test::optionFocusMatches(node->focused, node->focusable, expected == item.value),
+        check(node && test::optionFocusMatches(test::requireValue(node).focused, test::requireValue(node).focusable, expected == item.value),
               (context + ": expected focus option and focused implies focusable").c_str());
-        check(test::optionFocusabilityMatches(node->focusable, parent->focusable, item.enabled, !subject.dropdown() || component.expanded),
+        check(test::optionFocusabilityMatches(test::requireValue(node).focusable, test::requireValue(parent).focusable, item.enabled, !subject.dropdown() || component.expanded),
               (context + ": option focusability").c_str());
-        focused += node->focused;
+        focused += test::requireValue(node).focused;
     }
     check(focused == (expected ? 1 : 0), (std::string(state) + "/" + subject.id + ": unique focus option").c_str());
 }
@@ -294,11 +295,11 @@ void focusAdmissionAndReveal() {
     check(bool(dropdown.setItems(items)) && bool(dropdown.open()), "large dropdown opens");
     auto root = layout::component(dropdown);
     arrange(root, w.ui, webAppearance(), w.measure, 400, 300, 1.f, w.scroll);
-    check(!w.ui.semantics().get({"dropdown", OptionValue{"29"}})->visible, "last option begins offscreen");
+    check(!test::requireValue(w.ui.semantics().get({"dropdown", OptionValue{"29"}})).visible, "last option begins offscreen");
     check(bool(dropdown.focus({"29"})), "programmatic dropdown focus targets offscreen option");
     arrange(root, w.ui, webAppearance(), w.measure, 400, 300, 1.f, w.scroll);
     const auto target = w.ui.semantics().get({"dropdown", OptionValue{"29"}});
-    check(target->focused && target->visible && !dropdown.draft()->has_value(), "focus reveals option without selecting it");
+    check(test::requireValue(target).focused && test::requireValue(target).visible && !test::requireValue(dropdown.draft()).has_value(), "focus reveals option without selecting it");
 }
 void pageFocusRechecksAfterBlur() {
     for (bool navigation : {false, true}) {
@@ -309,7 +310,7 @@ void pageFocusRechecksAfterBlur() {
                 if (std::holds_alternative<NavigationListHandle>(subject.handle) != navigation) return;
                 check(bool(previous.focus()) && bool(previous.onBlur([h] { h.enablePage({"b"}, false); })), "install page-disabling blur callback");
                 check(h.focus({"b"}).status == Status::disabled, (subject.id + "/b: blur-disabled focus target is rejected").c_str());
-                check(h.describe()->candidate == OptionValue{"a"}, (subject.id + ": rejected focus keeps enabled candidate").c_str());
+                check(test::requireValue(h.describe()).candidate == OptionValue{"a"}, (subject.id + ": rejected focus keeps enabled candidate").c_str());
                 compareFocus(w, "blur_disabled_target", subject, OptionValue{"a"});
             }
         }, subject.handle);
@@ -358,7 +359,7 @@ void focusStates() {
     }
 }
 void snapshotReadBudget() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     std::vector<OptionItem> items;
     for (int i = 0; i < 64; ++i) items.push_back({{std::to_string(i)}, u"Item"});
     auto list = ui.addList({.id = "list", .label = u"List"}, items).value.value();
@@ -377,7 +378,7 @@ void snapshotReadBudget() {
     check(std::any_of(events.begin(), events.end(), [](const auto& event) {
         return event.kind == SemanticEventKind::focusChanged && event.ref == NodeRef{"button"};
     }), "bounded capture still delivers the focus event");
-    check(ui.semantics().get({"list", OptionValue{"0"}})->selected, "bounded capture preserves option selection");
+    check(test::requireValue(ui.semantics().get({"list", OptionValue{"0"}})).selected, "bounded capture preserves option selection");
 }
 void contextMenuOpen() {
     World w; w.arrangePage();

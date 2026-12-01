@@ -1,3 +1,4 @@
+#include "../require_query.hpp"
 #include "settings_demo.hpp"
 #include "isoduo/version.hpp"
 #include <algorithm>
@@ -25,7 +26,7 @@ std::optional<FocusIndicatorMode> focusModeFromId(std::string_view id) {
     for (auto mode : {FocusIndicatorMode::automatic, FocusIndicatorMode::always, FocusIndicatorMode::never}) if (id == focusModeId(mode)) return mode;
     return std::nullopt;
 }
-Demo::Demo(AboutInfo about) : about_(std::move(about)) {
+Demo::Demo(AboutInfo about) : about_(std::move(about)), uiOwner_(example::createUi()), ui(*uiOwner_) {
     nav = ui.addNavigationList({.id="app.nav", .label=u"Settings Pages"},
         {{{"general"},u"General",true,{}},{{"items"},u"Items",true,{}},{{"appearance"},u"Appearance and Text",true,{}},{{"about"},u"About",true,{}}}, {"general"}).value.value();
     title_ = ui.addLabel({.id="app.page_title"}).value.value();
@@ -163,7 +164,7 @@ Demo::Demo(AboutInfo about) : about_(std::move(about)) {
     revert_ = ui.addButton({.id="app.revert",.label=u"Revert to Saved",.enabled=false}).value.value();
     save_ = ui.addButton({.id="app.save",.label=u"Save",.enabled=false}).value.value();
     for (ComponentHandle member : {ComponentHandle{nameLabel_}, ComponentHandle{name}, ComponentHandle{nameHelp_}, ComponentHandle{nameError_}, ComponentHandle{notices}, ComponentHandle{mode}, ComponentHandle{region}, ComponentHandle{volume}}) nav.addMember({"general"}, member);
-    title_.connectSource([this] { auto id=nav.selected()->id; return id=="general"?u"General":id=="items"?u"Items":id=="appearance"?u"Appearance and Text":u"About"; });
+    title_.connectSource([this] { auto id=example::requireValue(nav.selected()).id; return id=="general"?u"General":id=="items"?u"Items":id=="appearance"?u"Appearance and Text":u"About"; });
     name.connectSource({[this] { return nameValue_; }, subscribeTo(nameChanged_)});
     name.connectConfirmed([this](const Change<TextFieldHandle>& change) {
         if (std::all_of(change.value.begin(), change.value.end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) { name.setError(u"Enter a display name"); return Result{Status::invalidValue,u"Enter a display name"}; }
@@ -171,11 +172,11 @@ Demo::Demo(AboutInfo about) : about_(std::move(about)) {
     });
     name.onBlur([this] {
         auto draft = name.draft(); if (!draft) return;
-        if (std::all_of(draft->begin(), draft->end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) {
+        if (std::all_of(example::requireValue(draft).begin(), example::requireValue(draft).end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) {
             name.setError(u"Enter a display name"); updateHistoryControls(); return;
         }
         name.setError(u"");
-        if (nameValue_ != *draft) { nameValue_=*draft; if (nameChanged_) nameChanged_(); dirty(); }
+        if (nameValue_ != example::requireValue(draft)) { nameValue_=example::requireValue(draft); if (nameChanged_) nameChanged_(); dirty(); }
         name.resetToSource(); updateHistoryControls();
     });
     notices.connectSource({[this] { return noticesValue_; }, subscribeTo(noticesChanged_)});
@@ -299,7 +300,7 @@ Demo::Demo(AboutInfo about) : about_(std::move(about)) {
     current_ = snapshot(); saved_ = current_;
     undo_.bind([this] {
         auto description = name.describe();
-        if (description && !description->error.empty()) {
+        if (description && !example::requireValue(description).error.empty()) {
             auto result=name.resetToSource(); if (!result) return result;
             name.setError(u""); updateHistoryControls(); return Result{};
         }
@@ -336,7 +337,7 @@ Result Demo::refreshItems() {
     if (items_.size() >= 1000) text += u" (limit reached)";
     if (auto r=itemsCount_.connectSource([text] { return text; }); !r) return r;
     if (auto r=itemsList.setItems(std::move(visible)); !r) {
-        auto previous = oldCount->value;
+        auto previous = example::requireValue(oldCount).value;
         itemsCount_.connectSource([previous] { return previous; });
         return r;
     }
@@ -344,7 +345,7 @@ Result Demo::refreshItems() {
 }
 void Demo::connectSlider(SliderHandle& slider, const char* id, std::function<Result(const Change<SliderHandle>&, bool join)> change) {
     slider.connectImmediate([this, &slider, id, change = std::move(change)](const Change<SliderHandle>& c) {
-        const bool focused = slider.describe()->focused;
+        const bool focused = example::requireValue(slider.describe()).focused;
         auto result = change(c, focused && dragGroup_ == id); if (!result) return result;
         dragGroup_ = focused ? id : "";
         return Result{};
@@ -449,9 +450,9 @@ SettingsDocument Demo::snapshot() const {
 }
 void Demo::updateHistoryControls() {
     auto description = name.describe();
-    undo_.enable(!undoHistory_.empty() || (description && !description->error.empty())); redo_.enable(!redoHistory_.empty());
+    undo_.enable(!undoHistory_.empty() || (description && !example::requireValue(description).error.empty())); redo_.enable(!redoHistory_.empty());
     auto draft = name.draft();
-    bool changed = saved_ && (snapshot() != *saved_ || (draft && *draft != nameValue_));
+    bool changed = saved_ && (snapshot() != *saved_ || (draft && example::requireValue(draft) != nameValue_));
     save_.enable(changed); revert_.enable(changed);
     if (changed != dirtyState_) { dirtyState_=changed; if (dirtyChanged_) dirtyChanged_(changed); }
     status_.connectSource([changed, this] { return changed && saveFailed_ ? u"Unsaved changes (last save failed)" : changed ? u"Unsaved changes" : savedOnce_ ? u"All changes saved" : u"Using defaults. No settings file yet."; });
@@ -496,11 +497,11 @@ void Demo::setRenderer(std::u16string value) { about_.renderer = std::move(value
 Result Demo::saveDocument() {
         auto draft = name.draft();
         if (!draft) return Result{draft.status, draft.message};
-        if (std::all_of(draft->begin(), draft->end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) {
+        if (std::all_of(example::requireValue(draft).begin(), example::requireValue(draft).end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) {
             nav.select({"general"}); name.setError(u"Enter a display name"); name.focus();
             return Result{Status::invalidValue, u"Enter a display name"};
         }
-        if (nameValue_ != *draft) { nameValue_=*draft; if (nameChanged_) nameChanged_(); dirty(); }
+        if (nameValue_ != example::requireValue(draft)) { nameValue_=example::requireValue(draft); if (nameChanged_) nameChanged_(); dirty(); }
         if (saveHandler_) {
             auto error=saveHandler_(snapshot());
             if (!error.empty()) {
@@ -521,34 +522,34 @@ bool Demo::requestClose() {
 }
 bool Demo::isDirty() const {
     auto draft = name.draft();
-    return dirtyState_ || (draft && *draft != nameValue_);
+    return dirtyState_ || (draft && example::requireValue(draft) != nameValue_);
 }
 bool Demo::blankNameDraft() const {
     auto draft = name.draft();
-    return draft && std::all_of(draft->begin(), draft->end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; });
+    return draft && std::all_of(example::requireValue(draft).begin(), example::requireValue(draft).end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; });
 }
 std::u16string Demo::saveFailedRenderer() {
     auto draft = name.draft();
     auto document = snapshot();
-    if (draft && !std::all_of(draft->begin(), draft->end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) document.name = *draft;
+    if (draft && !std::all_of(example::requireValue(draft).begin(), example::requireValue(draft).end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) document.name = example::requireValue(draft);
     if (!saveHandler_) return {};
     return saveHandler_(document);
 }
 layout::Node Demo::page() const {
     using namespace layout;
     std::vector<Node> content{component(title_,24)};
-    if (nav.selected()->id == "general") {
+    if (example::requireValue(nav.selected()).id == "general") {
         content.push_back(component(name)); content.push_back(component(notices)); content.push_back(component(mode)); content.push_back(component(region)); content.push_back(component(volume));
     }
-    if (nav.selected()->id == "items") {
+    if (example::requireValue(nav.selected()).id == "items") {
         content.push_back(component(itemsSearch)); content.push_back(component(itemsList)); content.push_back(component(itemsCount_));
         content.push_back(row({component(itemsAdd),component(itemsEdit),component(itemsDelete)},8));
     }
-    if (nav.selected()->id == "appearance") { content.push_back(component(font)); content.push_back(component(fontStatus_)); content.push_back(component(textSize)); content.push_back(component(dark)); content.push_back(component(compact)); content.push_back(component(justifyLeft)); content.push_back(component(accent));
+    if (example::requireValue(nav.selected()).id == "appearance") { content.push_back(component(font)); content.push_back(component(fontStatus_)); content.push_back(component(textSize)); content.push_back(component(dark)); content.push_back(component(compact)); content.push_back(component(justifyLeft)); content.push_back(component(accent));
         content.push_back(component(focusMode)); content.push_back(component(focusWidth)); content.push_back(component(focusRadiusSame));
         if (ui.presentation().focusRingRadius) content.push_back(component(focusRadius));  // the slider shows once "same as the component" is unchecked
         content.push_back(component(focusColor)); content.push_back(component(preview_)); content.push_back(component(resetAppearance_)); }
-    if (nav.selected()->id == "about") {
+    if (example::requireValue(nav.selected()).id == "about") {
         for (auto label : aboutLabels_) content.push_back(component(label));
         content.push_back(verticalText(aboutVertical_, 200));
         content.push_back(component(licenses));

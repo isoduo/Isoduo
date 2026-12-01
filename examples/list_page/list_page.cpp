@@ -1,3 +1,4 @@
+#include "../require_query.hpp"
 #include "list_page.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -21,21 +22,21 @@ Result ImmediateSearchConnection::reset() {
     auto semantic = field_.describe();
     if (!semantic) return {semantic.status, semantic.message};
     // Reset is an owner action and remains available when the field is restricted.
-    if (!semantic->enabled) field_.enable(true);
-    if (semantic->readOnly) field_.readOnly(false);
+    if (!example::requireValue(semantic).enabled) field_.enable(true);
+    if (example::requireValue(semantic).readOnly) field_.readOnly(false);
     auto result = field_.setValue(u"");
     if (result) result = field_.resetToSource();
-    if (semantic->readOnly) field_.readOnly(true);
-    if (!semantic->enabled) field_.enable(false);
+    if (example::requireValue(semantic).readOnly) field_.readOnly(true);
+    if (!example::requireValue(semantic).enabled) field_.enable(false);
     return result;
 }
 
 Page::Page(Ui* sharedUi, ScrollState* sharedScroll, std::string prefix)
-    : ownedUi_(sharedUi ? nullptr : std::make_unique<Ui>()),
+    : ownedUi_(sharedUi ? nullptr : example::createUi()),
       ui(sharedUi ? *sharedUi : *ownedUi_), scroll(sharedScroll ? *sharedScroll : ownedScroll_) {
     handles.title = ui.addLabel({.id = prefix + "title", .value = u"Template List"}).value.value();
-    auto titleId = handles.title.describe()->id;
-    auto titleText = handles.title.describe()->value;
+    auto titleId = example::requireValue(handles.title.describe()).id;
+    auto titleText = example::requireValue(handles.title.describe()).value;
     handles.title.connectSource([this, titleId, titleText] {
         return clipPaddingId_ == titleId ? clipPaddingText_ : titleText;
     });
@@ -58,7 +59,7 @@ Page::Page(Ui* sharedUi, ScrollState* sharedScroll, std::string prefix)
         selection_ = change.value; handles.erase.enable(selection_.has_value());
         if (selectionChanged_) selectionChanged_(); return Result{};
     });
-    auto detailId = handles.detail.describe()->id;
+    auto detailId = example::requireValue(handles.detail.describe()).id;
     handles.detail.connectSource([this, detailId] {
         if (clipPaddingId_ == detailId) return clipPaddingText_;
         if (!selection_) return std::u16string(u"No template selected");
@@ -82,21 +83,21 @@ Result Page::bindAction(ButtonHandle button, std::function<Result()> action) {
     auto semantic = button.describe();
     if (!semantic) return {semantic.status, semantic.message};
     auto result = button.bind(action);
-    if (result) fixtureActions_.insert_or_assign(semantic->id, std::move(action));
+    if (result) fixtureActions_.insert_or_assign(example::requireValue(semantic).id, std::move(action));
     return result;
 }
 Result Page::restoreFixtureAction(ButtonHandle button) const {
     auto semantic = button.describe();
     if (!semantic) return {semantic.status, semantic.message};
-    auto found = fixtureActions_.find(semantic->id);
+    auto found = fixtureActions_.find(example::requireValue(semantic).id);
     if (found != fixtureActions_.end()) return button.bind(found->second);
     return {Status::notFound, u"No original fixture action"};
 }
 Result Page::setClipPadding(LabelHandle label, std::u16string text) {
     auto semantic = label.describe();
-    if (!semantic || (semantic->id != handles.title.describe()->id && semantic->id != handles.detail.describe()->id))
+    if (!semantic || (example::requireValue(semantic).id != example::requireValue(handles.title.describe()).id && example::requireValue(semantic).id != example::requireValue(handles.detail.describe()).id))
         return {Status::invalidValue, u"Unknown clipping fixture label"};
-    clipPaddingId_ = semantic->id; clipPaddingText_ = std::move(text); return {};
+    clipPaddingId_ = example::requireValue(semantic).id; clipPaddingText_ = std::move(text); return {};
 }
 void Page::clearClipPadding() { clipPaddingId_.clear(); clipPaddingText_.clear(); }
 Result Page::refresh() {

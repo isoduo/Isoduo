@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "isoduo/desktop.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -25,7 +26,7 @@ int runAtSpiHandlerFailure(std::string_view protocol) {
     using namespace std::chrono_literals;
     constexpr auto accessible = "org.a11y.atspi.Accessible";
     constexpr auto root = "/org/a11y/atspi/accessible/root";
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     detail::RendererTestHooks hooks;
     Desktop* host = nullptr;
@@ -133,7 +134,7 @@ public:
 };
 
 int runTextFixture(bool headless) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto text = ui.addTextField({.id = "fixture.text", .value = boundaryText, .multiline = true});
     auto unicode = ui.addTextField({.id = "fixture.unicode", .value = unicodeBoundaryText, .multiline = true});
     if (!text || !unicode) return 1;
@@ -143,7 +144,7 @@ int runTextFixture(bool headless) {
         DesktopConfig config;
         config.title = title;
         auto created = Desktop::create(ui, webAppearance(), [&] {
-            return layout::column({layout::component(*text), layout::component(*unicode)});
+            return layout::column({layout::component(test::requireValue(text)), layout::component(test::requireValue(unicode))});
         }, scroll, config);
         return created.desktop && created.desktop->run().status == Status::ok ? 0 : 2;
     }
@@ -162,7 +163,7 @@ int runFixture(std::string mode) {
     const bool injectFailure = mode == "renderer-failure";
     const std::string prefix = enabled ? "fixture." : "private.";
     const auto id = [&](std::string_view suffix) { return prefix + std::string(suffix); };
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     Desktop* host = nullptr;
     detail::RendererTestHooks hooks;
@@ -178,7 +179,7 @@ int runFixture(std::string mode) {
     auto progress = ui.addProgress({.id = id("progress"), .label = u"Progress"}).value.value();
     auto dropdown = ui.addDropdown({.id = id("dropdown"), .label = u"Option"},
         {{{"one"}, u"One"}, {{"two"}, u"Two"}, {{"disabled"}, u"Disabled", false}}).value.value();
-    auto image = *ui.addDrawingArea({.id = id("image"), .label = u"Chart", .enabled = false});
+    auto image = test::requireValue(ui.addDrawingArea({.id = id("image"), .label = u"Chart", .enabled = false}));
     ui.addLabel({.id = id("caption"), .value = u"Yearly totals", .target = id("image"), .labelKind = LabelKind::description});
     const auto subscribe = [](auto) { return [] {}; };
     std::u16string saved = injectFailure ? u"Retained draft" : u"A\U0001F642\u4e2d";
@@ -202,7 +203,7 @@ int runFixture(std::string mode) {
             if (auto removed = text.remove(); !removed) return removed;
             auto replacement = ui.addTextField({.id = id("text"), .label = u"Replacement", .value = replacementValue});
             if (!replacement) return {replacement.status, replacement.message};
-            text = *replacement;
+            text = test::requireValue(replacement);
             if (auto connected = text.connectSource({[&] { return replacementValue; }, subscribe}); !connected)
                 return connected;
             if (auto connected = text.connectImmediate([&](const auto& change) {
@@ -214,7 +215,7 @@ int runFixture(std::string mode) {
         if (mode == "queued-text") {
             const auto before = ui.semantics().text(id("text"));
             auto changed = text.setValue(u"A\U0001F642\u754c");
-            return changed ? text.setValue(*before) : changed;
+            return changed ? text.setValue(test::requireValue(before)) : changed;
         }
         if (mode == "queued-menu") {
             for (int round = 0; round < 2; ++round) {
@@ -268,7 +269,7 @@ int runFixture(std::string mode) {
         if (event.kind == SemanticEventKind::structureChanged && !replaced.describe()) {
             auto next = ui.addButton({.id = id("replaced"), .label = u"Replacement"});
             if (next) {
-                replaced = *next;
+                replaced = test::requireValue(next);
                 replaced.bind([] { return Result{}; });
             }
         }
@@ -283,7 +284,7 @@ int runFixture(std::string mode) {
         }
     });
     if (mode == "drawing-area") {
-        auto pages = *ui.addTabs({.id = id("pages")}, {{{"chart"}, u"Chart", true, {image}}, {{"other"}, u"Other", true, {}}});
+        auto pages = test::requireValue(ui.addTabs({.id = id("pages")}, {{{"chart"}, u"Chart", true, {image}}, {{"other"}, u"Other", true, {}}}));
         close.bind([pages] { return pages.activate({"other"}); });
     }
     DesktopConfig config;

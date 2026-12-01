@@ -122,9 +122,14 @@ Applications retain the handles returned by `Ui::addTextField`, `addButton` and 
 ```cpp
 std::u16string model = u"Initial";
 std::function<void()> notify_source;
-isoduo::Ui ui;
-auto name = ui.addTextField({.id = "profile.name"}).value.value();
-auto save = ui.addButton({.id = "profile.save"}).value.value();
+auto created = isoduo::Ui::create();
+if (!created) return 1;
+auto& ui = **created.get();
+auto nameResult = ui.addTextField({.id = "profile.name"});
+auto saveResult = ui.addButton({.id = "profile.save"});
+if (!nameResult || !saveResult) return 1;
+auto name = *nameResult.get();
+auto save = *saveResult.get();
 name.connectSource({[&] { return model; }, [&](std::function<void()> notify) {
     notify_source = std::move(notify);
     return [&] { notify_source = {}; };
@@ -139,7 +144,20 @@ auto saved = save.invoke();
 auto description = name.describe();
 ```
 
-Check `Result::status` and query status before using results. Read-only, disabled, expired, wrong-thread and other refusals are observable. Drafts and field history are separate from applied application data. See the consumer example for the complete connection setup.
+`Ui::create()` returns an owning `std::unique_ptr<Ui>` in a query. Keep the owner alive while using the environment.
+It returns `Status::failed` if creation cannot complete. Use `Query::get()` to access a value. It returns a null pointer
+for failure or an absent value. Check `Result::status` for operations that return only a status and message.
+Drafts and field history are separate from applied application data. See the consumer example for the complete connection setup.
+
+Layout trees still compose with `layout::column({…})` and the other builders. Check a standalone
+builder's `Node::status` for allocation failure. Passing a failed tree to `arrange()` returns an empty failed
+`Frame` and stops that UI. Invalid layout arguments still surface as `invalidValue` through `Frame::result`.
+Standalone `wrap`, `wrapMarked`, and `wrapLines` return queries with the lines on success.
+
+If you provide a custom `TextMeasure`, override `measureText` and `measureLineHeight`. Use
+`measureStyledText` and `measureTextApart` to customize styled runs and per-character justification.
+Direct measurement methods return queries, including when an implementation throws. If a custom measurement
+throws while arranging a UI, `arrange()` returns an empty failed frame and records an application exception.
 
 A list keeps no draft, so it only writes immediately, and its write gets a change record like every other field: `value` is the newly selected item, `origin` the item the source held just before. When `setItems` drops the selected item (leaves it out, or keeps it but disabled), the write gets no value and that item as `origin`. A label reads its text from a read function, or from a full read source when background work changes the text, so that a notification repaints it:
 
@@ -213,8 +231,10 @@ The unused `Appearance::field()` and `FieldParts` are removed. Renamed public na
 A text field is single-line unless it is created with `multiline`. The choice is fixed at creation; everything else about the field (data connections, confirmation groups, history, semantic role `Role::textField`) is unchanged, and a single-line field behaves exactly as before.
 
 ```cpp
-auto note = ui.addTextField({.id = "item.note", .maxLength = 200,
-                         .multiline = true, .visibleLines = 3}).value.value();
+auto added = ui.addTextField({.id = "item.note", .maxLength = 200,
+                             .multiline = true, .visibleLines = 3});
+if (!added) return 1;
+auto note = *added.get();
 note.setVisibleLines(5);                         // reflows at once
 note.setScrollLine(2);                           // first visible display line
 auto first = note.scrollLine();                   // Query<unsigned>
@@ -254,7 +274,9 @@ ui.semantics().perform({"item.note"}, isoduo::Verb::selectParagraph, 12);  // th
 A multi-line field created with `rich = true` holds **plain text plus style spans** (`isoduo::RichText`): bold, italic, underline and a named color. The option exists for multi-line fields only (`invalidValue` on anything else) and is fixed at creation; a plain field behaves exactly as before. Labels stay plain text.
 
 ```cpp
-auto note = ui.addTextField({.id = "item.note", .multiline = true, .visibleLines = 3, .rich = true}).value.value();
+auto added = ui.addTextField({.id = "item.note", .multiline = true, .visibleLines = 3, .rich = true});
+if (!added) return 1;
+auto note = *added.get();
 note.setColors({{"red", {176, 0, 32}, {255, 138, 148}}});          // name, light value, dark value
 note.connectRichSource({[&] { return model; }, subscribe});        // Source<RichText>: read() -> RichText
 note.connectRichConfirmed([&](const isoduo::Change<isoduo::TextFieldHandle, isoduo::RichText>& c) { model = c.value; return isoduo::Result{}; });
@@ -304,8 +326,10 @@ Out of scope here: submenus, check marks and icons, menus outside the applicatio
 A label can be set vertically: text runs top to bottom, columns from right to left, laid out by the Taiwan Ministry of Education rules. Editable vertical text and read-only text fields are not covered.
 
 ```cpp
-auto note = ui.addLabel({.id = "about.note", .value = u"Isoduo 設定管理示範（第 12 版），謹此致謝。",
-                          .writingMode = isoduo::WritingMode::vertical}).value.value();
+auto added = ui.addLabel({.id = "about.note", .value = u"Isoduo 設定管理示範（第 12 版），謹此致謝。",
+                          .writingMode = isoduo::WritingMode::vertical});
+if (!added) return 1;
+auto note = *added.get();
 auto page = isoduo::layout::column({isoduo::layout::verticalText(note, 200)});  // the height is yours, in DIP
 note.setWritingMode(isoduo::WritingMode::horizontal);     // changes at run time; the next arrangement follows
 note.setVerticalDigits(2);                               // 0-3 (default 3); anything else is Status::invalidValue
@@ -366,9 +390,14 @@ Its `expect` helper checks each registration. The captured widths and start time
 while the callbacks are in use.
 
 ```cpp
-Ui ui;
-auto upper = *ui.addDrawingArea({.id = "upper", .label = u"Upper bar"});
-auto lower = *ui.addDrawingArea({.id = "lower", .label = u"Lower bar"});
+auto created = Ui::create();
+if (!created) return 1;
+auto& ui = **created.get();
+auto upperResult = ui.addDrawingArea({.id = "upper", .label = u"Upper bar"});
+auto lowerResult = ui.addDrawingArea({.id = "lower", .label = u"Lower bar"});
+if (!upperResult || !lowerResult) return 1;
+auto upper = *upperResult.get();
+auto lower = *lowerResult.get();
 float upperWidth = 0, lowerWidth = 0;
 auto drawBar = [](DrawingAreaHandle area, float& width) {
     return area.onDraw([&width](const DrawingEnvironment& env) {

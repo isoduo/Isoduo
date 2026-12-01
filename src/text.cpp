@@ -561,15 +561,15 @@ void Text::draw(RecordingCanvas& canvas,const TextLayout& layout,int x,int basel
         }, opacity);
     }
 }
-TextRun ShapedMeasure::measure(std::u16string_view text, int pixels) { return measure(text, pixels, FontStyle{}); }
+TextRun ShapedMeasure::measureText(std::u16string_view text, int pixels) { return measureStyledText(text, pixels, FontStyle{}); }
 static TextRun runOf(const TextLayout& layout) {
     TextRun run;
     run.stops.assign(layout.carets.begin(), layout.carets.end());
     run.width = layout.width;
     return run;
 }
-TextRun ShapedMeasure::measure(std::u16string_view text, int pixels, FontStyle style) { return runOf(text_.shape(text, pixels, style)); }
-TextRun ShapedMeasure::measureApart(std::u16string_view text, int pixels, FontStyle style) { return runOf(text_.shapeApart(text, pixels, style)); }
+TextRun ShapedMeasure::measureStyledText(std::u16string_view text, int pixels, FontStyle style) { return runOf(text_.shape(text, pixels, style)); }
+TextRun ShapedMeasure::measureTextApart(std::u16string_view text, int pixels, FontStyle style) { return runOf(text_.shapeApart(text, pixels, style)); }
 void Text::label(Canvas& canvas,std::u16string_view value,Rect rect,int size,Color color){
     auto old=canvas.clip;
     int x=std::max(old.x,rect.x),y=std::max(old.y,rect.y);

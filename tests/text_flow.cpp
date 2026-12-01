@@ -30,8 +30,8 @@ void aLabelAlignsEachLineInsideItsOwnWidth() {
     struct Case { TextAlign align; int first, second; };
     // "abcd" is 32 px and "ab" 16 px wide in a 200 px label.
     for (const auto& c : {Case{TextAlign::left, 0, 0}, Case{TextAlign::center, 84, 92}, Case{TextAlign::right, 168, 184}}) {
-        Ui ui;
-        auto handle = *ui.addLabel(label("l", u"abcd\nab", c.align));
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto handle = test::requireValue(ui.addLabel(label("l", u"abcd\nab", c.align)));
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
         check(p && p->lines.size() == 2, "Two lines");
@@ -42,8 +42,8 @@ void aLabelAlignsEachLineInsideItsOwnWidth() {
 }
 
 void lineSpacingMultipliesTheFontLineHeightAndCentersTheGlyphs() {
-    Ui ui;
-    auto handle = *ui.addLabel(label("l", u"ab\ncd", TextAlign::left, 1.5));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto handle = test::requireValue(ui.addLabel(label("l", u"ab\ncd", TextAlign::left, 1.5)));
     {
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
@@ -64,9 +64,9 @@ void lineSpacingMultipliesTheFontLineHeightAndCentersTheGlyphs() {
 }
 
 void paragraphSpacingAddsSpaceOnlyAfterALineFeed() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     // 100 px wide at 16 px text: 12 characters per line, so 20 characters wrap into 12 + 8.
-    auto handle = *ui.addLabel(label("l", u"aaaaaaaaaaaaaaaaaaaa\nb", TextAlign::left, 1.0, 8));
+    auto handle = test::requireValue(ui.addLabel(label("l", u"aaaaaaaaaaaaaaaaaaaa\nb", TextAlign::left, 1.0, 8)));
     {
         Laid laid(ui, handle, 100);
         const auto* p = laid.frame.find(handle);
@@ -79,8 +79,8 @@ void paragraphSpacingAddsSpaceOnlyAfterALineFeed() {
         // At 150 % the text is 24 px (line 36), an 'a' is 12 px, a 150 px label holds 12 of them, and the gap is 12 px.
         check(p->lines.size() == 3 && p->lines[2].bounds.y == 36 * 2 + 12, "The gap scales with the DPI");
     }
-    Ui other;
-    auto small = *other.addLabel(label("l", u"a\nb", TextAlign::left, 1.0, 8));
+    auto otherOwner = test::createUi(); auto& other = *otherOwner;
+    auto small = test::requireValue(other.addLabel(label("l", u"a\nb", TextAlign::left, 1.0, 8)));
     check(bool(other.setPresentation({.textSize = 28})), "Raise the text size");
     Laid big(other, small);
     check(big.frame.find(small)->lines[1].bounds.y == 42 + 8, "The gap stays 8 DIP when the text size changes");
@@ -90,7 +90,7 @@ void paragraphSpacingAddsSpaceOnlyAfterALineFeed() {
 }
 
 void outOfRangeValuesAreInvalidAndChangeNothing() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     for (double bad : {0.9, 3.1, -1.0, std::numeric_limits<double>::quiet_NaN()})
         check(ui.addLabel(label("bad", u"x", TextAlign::left, bad)).status == Status::invalidValue, "A label is not created with a bad line spacing");
     for (int bad : {-1, 49})
@@ -101,27 +101,27 @@ void outOfRangeValuesAreInvalidAndChangeNothing() {
     check(ui.addProgress({.id = "p", .paragraphSpacing = 8}).status == Status::invalidValue, "A progress bar has no paragraph spacing");
     check(bool(ui.addButton({.id = "ok"})), "Defaults are fine everywhere");
 
-    auto labelHandle = *ui.addLabel(label("l", u"x"));
-    auto field = *ui.addTextField({.id = "t"});
+    auto labelHandle = test::requireValue(ui.addLabel(label("l", u"x")));
+    auto field = test::requireValue(ui.addTextField({.id = "t"}));
     auto exercise = [](auto& h, const char* what) {
-        check(*h.textAlign() == TextAlign::left && *h.lineSpacing() == 1.0 && *h.paragraphSpacing() == 0, what);
+        check(test::requireValue(h.textAlign()) == TextAlign::left && test::requireValue(h.lineSpacing()) == 1.0 && test::requireValue(h.paragraphSpacing()) == 0, what);
         check(h.setLineSpacing(0.9).status == Status::invalidValue && h.setLineSpacing(3.1).status == Status::invalidValue, what);
         check(h.setLineSpacing(std::numeric_limits<double>::quiet_NaN()).status == Status::invalidValue, what);
         check(h.setParagraphSpacing(-1).status == Status::invalidValue && h.setParagraphSpacing(49).status == Status::invalidValue, what);
-        check(*h.lineSpacing() == 1.0 && *h.paragraphSpacing() == 0, "A rejected value leaves the component unchanged");
-        check(bool(h.setLineSpacing(1.0)) && bool(h.setLineSpacing(3.0)) && *h.lineSpacing() == 3.0, "The limits are valid");
-        check(bool(h.setParagraphSpacing(0)) && bool(h.setParagraphSpacing(48)) && *h.paragraphSpacing() == 48, "The limits are valid");
-        check(bool(h.setTextAlign(TextAlign::right)) && *h.textAlign() == TextAlign::right, "Alignment is settable");
+        check(test::requireValue(h.lineSpacing()) == 1.0 && test::requireValue(h.paragraphSpacing()) == 0, "A rejected value leaves the component unchanged");
+        check(bool(h.setLineSpacing(1.0)) && bool(h.setLineSpacing(3.0)) && test::requireValue(h.lineSpacing()) == 3.0, "The limits are valid");
+        check(bool(h.setParagraphSpacing(0)) && bool(h.setParagraphSpacing(48)) && test::requireValue(h.paragraphSpacing()) == 48, "The limits are valid");
+        check(bool(h.setTextAlign(TextAlign::right)) && test::requireValue(h.textAlign()) == TextAlign::right, "Alignment is settable");
         auto described = h.describe();
-        check(described->textAlign == TextAlign::right && described->lineSpacing == 3.0 && described->paragraphSpacing == 48, "describe reports the three properties");
+        check(test::requireValue(described).textAlign == TextAlign::right && test::requireValue(described).lineSpacing == 3.0 && test::requireValue(described).paragraphSpacing == 48, "describe reports the three properties");
     };
     exercise(labelHandle, "A label starts with the defaults");
     exercise(field, "A text field starts with the defaults");
 }
 
 void aScrollableLabelStepsOneActualRow() {
-    Ui ui;
-    auto handle = *ui.addLabel(label("l", u"1\n2\n3\n4\n5\n6\n7\n8\n9\n10", TextAlign::left, 1.5));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto handle = test::requireValue(ui.addLabel(label("l", u"1\n2\n3\n4\n5\n6\n7\n8\n9\n10", TextAlign::left, 1.5)));
     ScrollState outer, inner;
     auto page = layout::scroll(layout::column({layout::scrollText(handle, inner, 100)}));
     FakeMeasure measure;
@@ -139,7 +139,7 @@ void aScrollableLabelStepsOneActualRow() {
 // A text field, connected so it accepts edits like an application's would.
 TextFieldHandle fieldOf(Ui& ui, ComponentConfig control) {
     auto model = std::make_shared<std::u16string>(control.value);
-    auto field = *ui.addTextField(std::move(control));
+    auto field = test::requireValue(ui.addTextField(std::move(control)));
     check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");
     check(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect a write");
     return field;
@@ -154,7 +154,7 @@ void aSingleLineFieldPlacesShortTextByItsAlignment() {
     struct Case { TextAlign align; int start, end; };
     // "abcd" is 32 px wide: centered it starts (176 - 32) / 2 = 72 px into the editor, right-aligned 174 - 32 = 142.
     for (const auto& c : {Case{TextAlign::left, 12, 44}, Case{TextAlign::center, 84, 116}, Case{TextAlign::right, 154, 186}}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto handle = fieldOf(ui, single("t", u"abcd", c.align));
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
@@ -166,7 +166,7 @@ void aSingleLineFieldPlacesShortTextByItsAlignment() {
 }
 
 void anEmptyCenteredFieldPutsTheCaretInTheMiddle() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, single("t", u"", TextAlign::center));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
@@ -182,7 +182,7 @@ void textWiderThanTheFieldScrollsWhateverTheAlignment() {
     const std::u16string wide(32, u'a');  // 256 px, wider than the 174 px room
     std::vector<int> ends;
     for (auto align : {TextAlign::left, TextAlign::center, TextAlign::right}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto handle = fieldOf(ui, single("t", wide, align));
         auto& host = detail::access(ui);
         check(bool(host.focus("t")), "Focus the field");
@@ -196,7 +196,7 @@ void textWiderThanTheFieldScrollsWhateverTheAlignment() {
 }
 
 void lineSpacingMakesASingleLineFieldTallerAndCentersTheText() {
-    Ui plainUi, spacedUi;
+    auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner; auto spacedUiOwner = test::createUi(); auto& spacedUi = *spacedUiOwner;
     auto plain = fieldOf(plainUi, single("t", u"abcd"));
     auto spaced = fieldOf(spacedUi, single("t", u"abcd", TextAlign::left, 1.5));
     Laid a(plainUi, plain), b(spacedUi, spaced);
@@ -217,7 +217,7 @@ void aMultiLineFieldAlignsEveryDisplayLine() {
     struct Case { TextAlign align; int line0, line1, line2; };
     // Lines "ab" (16 px), "cde" (24 px), "" (0 px).
     for (const auto& c : {Case{TextAlign::left, 12, 12, 12}, Case{TextAlign::center, 85, 81, 93}, Case{TextAlign::right, 156, 148, 172}}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto handle = fieldOf(ui, multi("t", u"ab\ncde\n", 3, c.align));
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
@@ -229,7 +229,7 @@ void aMultiLineFieldAlignsEveryDisplayLine() {
 }
 
 void pointerHitsFollowTheDrawnPositionOfAnAlignedLine() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", u"ab\ncde\n", 3, TextAlign::right));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
@@ -241,7 +241,7 @@ void pointerHitsFollowTheDrawnPositionOfAnAlignedLine() {
 }
 
 void verticalKeysKeepTheDrawnHorizontalPositionOfAlignedLines() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", u"abcdefgh\nab", 3, TextAlign::right));
     auto& host = detail::access(ui);
     Laid first(ui, handle);
@@ -262,7 +262,7 @@ void verticalKeysKeepTheDrawnHorizontalPositionOfAlignedLines() {
 // Code review 2026-11-12 item 9: the lines cursor keys use are the last arrange's. A property change without a
 // host relayout in between must make them stale, so the next key asks the host to arrange again.
 void verticalKeysAfterAPropertyChangeDoNotUseTheOldLines() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", u"abcdefgh\nab"));
     auto& host = detail::access(ui);
     std::optional<Laid> latest;
@@ -300,7 +300,7 @@ void verticalKeysAfterAPropertyChangeDoNotUseTheOldLines() {
 }
 
 void multiLineHeightCountsTheSpacedRowsAndParagraphGaps() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto plain = fieldOf(ui, multi("plain", u"a\nb\nc\nd"));
     auto spaced = fieldOf(ui, multi("spaced", u"a\nb\nc\nd", 3, TextAlign::left, 1.5));
     auto gapped = fieldOf(ui, multi("gapped", u"a\nb\nc\nd", 3, TextAlign::left, 1.0, 8));
@@ -319,7 +319,7 @@ void multiLineHeightCountsTheSpacedRowsAndParagraphGaps() {
 }
 
 void softWrappedLinesAddNoParagraphGapInAField() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", u"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nb", 3, TextAlign::left, 1.0, 8));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
@@ -330,7 +330,7 @@ void softWrappedLinesAddNoParagraphGapInAField() {
 }
 
 void aClickBetweenRowsBelongsToTheRowAbove() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", u"ab\ncd\nef", 3, TextAlign::left, 1.0, 8));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
@@ -342,25 +342,25 @@ void aClickBetweenRowsBelongsToTheRowAbove() {
 bool hasVerb(const NodeSnapshot& node, Verb verb) { return std::find(node.verbs.begin(), node.verbs.end(), verb) != node.verbs.end(); }
 
 void theSemanticLayerReadsAndWritesTheThreePropertiesLikeTheHandles() {
-    Ui ui;
-    auto handle = *ui.addLabel(label("l", u"x", TextAlign::center, 1.4, 8));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto handle = test::requireValue(ui.addLabel(label("l", u"x", TextAlign::center, 1.4, 8)));
     auto field = fieldOf(ui, multi("t", u"x", 3, TextAlign::right, 2.0, 16));
-    auto button = *ui.addButton({.id = "b"});
+    auto button = test::requireValue(ui.addButton({.id = "b"}));
     auto& tree = ui.semantics();
     auto node = tree.get({"l"});
-    check(node && node->textAlign == TextAlign::center && node->lineSpacing == 1.4 && node->paragraphSpacing == 8, "A label reports its properties");
-    check(hasVerb(*node, Verb::setTextAlign) && hasVerb(*node, Verb::setLineSpacing) && hasVerb(*node, Verb::setParagraphSpacing), "A label offers the three verbs");
+    check(node && test::requireValue(node).textAlign == TextAlign::center && test::requireValue(node).lineSpacing == 1.4 && test::requireValue(node).paragraphSpacing == 8, "A label reports its properties");
+    check(hasVerb(test::requireValue(node), Verb::setTextAlign) && hasVerb(test::requireValue(node), Verb::setLineSpacing) && hasVerb(test::requireValue(node), Verb::setParagraphSpacing), "A label offers the three verbs");
     auto text = tree.get({"t"});
-    check(text->textAlign == TextAlign::right && text->lineSpacing == 2.0 && text->paragraphSpacing == 16 && hasVerb(*text, Verb::setTextAlign), "A text field too");
-    check(!hasVerb(*tree.get({"b"}), Verb::setTextAlign) && !hasVerb(*tree.get({"b"}), Verb::setLineSpacing), "A button offers none");
+    check(test::requireValue(text).textAlign == TextAlign::right && test::requireValue(text).lineSpacing == 2.0 && test::requireValue(text).paragraphSpacing == 16 && hasVerb(test::requireValue(text), Verb::setTextAlign), "A text field too");
+    check(!hasVerb(test::requireValue(tree.get({"b"})), Verb::setTextAlign) && !hasVerb(test::requireValue(tree.get({"b"})), Verb::setLineSpacing), "A button offers none");
     check(tree.perform({"b"}, Verb::setTextAlign, TextAlign::center).status == Status::notSupported, "A button refuses the verb");
 
     std::vector<std::string> changed;
     auto subscription = tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); });
-    check(bool(tree.perform({"l"}, Verb::setTextAlign, TextAlign::left)) && *handle.textAlign() == TextAlign::left, "Semantic alignment reaches the typed read");
-    check(bool(tree.perform({"l"}, Verb::setLineSpacing, 1.0)) && *handle.lineSpacing() == 1.0, "Semantic line spacing reaches the typed read");
-    check(bool(tree.perform({"l"}, Verb::setParagraphSpacing, 0)) && *handle.paragraphSpacing() == 0, "Semantic paragraph spacing reaches the typed read");
-    check(bool(field.setTextAlign(TextAlign::center)) && tree.get({"t"})->textAlign == TextAlign::center, "A typed change reaches the semantic read");
+    check(bool(tree.perform({"l"}, Verb::setTextAlign, TextAlign::left)) && test::requireValue(handle.textAlign()) == TextAlign::left, "Semantic alignment reaches the typed read");
+    check(bool(tree.perform({"l"}, Verb::setLineSpacing, 1.0)) && test::requireValue(handle.lineSpacing()) == 1.0, "Semantic line spacing reaches the typed read");
+    check(bool(tree.perform({"l"}, Verb::setParagraphSpacing, 0)) && test::requireValue(handle.paragraphSpacing()) == 0, "Semantic paragraph spacing reaches the typed read");
+    check(bool(field.setTextAlign(TextAlign::center)) && test::requireValue(tree.get({"t"})).textAlign == TextAlign::center, "A typed change reaches the semantic read");
     tree.dispatchEvents();
     for (const char* name : {"textAlign", "lineSpacing", "paragraphSpacing"})
         check(std::count(changed.begin(), changed.end(), name) >= 1, "A change raises property_changed");
@@ -384,7 +384,7 @@ struct Subject {
     Drawn (*lay)(Ui&, TextAlign, const Appearance&);
 };
 Drawn drawnLabel(Ui& ui, TextAlign align, const Appearance& look, bool scrollable) {
-    auto handle = *ui.addLabel(label("subject", u"ab\ncde", align));
+    auto handle = test::requireValue(ui.addLabel(label("subject", u"ab\ncde", align)));
     FakeMeasure measure; ScrollState outer, inner;
     auto node = scrollable ? layout::scroll(layout::column({layout::scrollText(handle, inner, 400)})) : layout::component(handle);
     auto frame = arrange(node, ui, look, measure, 300, 400, 1.f, outer);
@@ -417,12 +417,12 @@ const Subject subjects[] = {
 };
 void everySubjectAlignsInEveryAppearanceAndDensity() {
     for (const auto& subject : subjects) for (const auto* look : {&webAppearance(), &materialAppearance()}) for (auto density : {Density::standard, Density::compact}) {
-        Ui baselineUi;
+        auto baselineUiOwner = test::createUi(); auto& baselineUi = *baselineUiOwner;
         check(bool(baselineUi.setPresentation({.density = density})), "Set the density");
         const auto baseline = subject.lay(baselineUi, TextAlign::left, *look);
         check(!baseline.starts.empty(), subject.name);
         for (auto align : {TextAlign::left, TextAlign::center, TextAlign::right}) {
-            Ui ui;
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
             check(bool(ui.setPresentation({.density = density})), "Set the density");
             const auto drawn = subject.lay(ui, align, *look);
             check(drawn.bounds == baseline.bounds, "The component's own bounds do not depend on the alignment");
@@ -444,7 +444,7 @@ void everySubjectAlignsInEveryAppearanceAndDensity() {
 
 void scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount() {
     const std::u16string ten = u"0\n1\n2\n3\n4\n5\n6\n7\n8\n9";
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", ten, 3, TextAlign::center, 1.5, 8));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
@@ -452,20 +452,20 @@ void scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount() {
     for (const auto& r : laid.frame.regions) if (r.textField == "t") region = &r;
     check(region && region->step == 36 && region->extent == 10 * 36 && region->maximum == 7 * 36, "The scrollbar counts rows of 36, not the paragraph gaps");
     const int x = p->view.text.x + 10, y = p->view.text.y + 10;
-    check(laid.frame.wheel(ui, x, y, -36) && *handle.scrollLine() == 1, "One wheel step of a row scrolls one line");
-    check(laid.frame.wheel(ui, x, y, 2 * 36) && *handle.scrollLine() == 0 && !laid.frame.wheel(ui, x, y, 36), "Back up, and no further");
+    check(laid.frame.wheel(ui, x, y, -36) && test::requireValue(handle.scrollLine()) == 1, "One wheel step of a row scrolls one line");
+    check(laid.frame.wheel(ui, x, y, 2 * 36) && test::requireValue(handle.scrollLine()) == 0 && !laid.frame.wheel(ui, x, y, 36), "Back up, and no further");
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
     host.select("t", 0, 0);
     check(bool(host.keyDown({.key = Key::pageDown})) && host.edit("t")->selection.caret == 6, "Page Down moves by the three visible lines");
     Laid after(ui, handle);
-    check(*handle.scrollLine() == 3, "The first visible line follows the page");
+    check(test::requireValue(handle.scrollLine()) == 3, "The first visible line follows the page");
     check(after.frame.find(handle)->caretRect(6).y == after.frame.find(handle)->view.text.y, "The caret's line is now the top row");
     check(bool(host.keyDown({.key = Key::pageUp})) && host.edit("t")->selection.caret == 0, "Page Up goes back");
 }
 
 void aLargerTextSizeScalesTheRowOfAFieldProportionally() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", u"a\nb\nc\nd", 3, TextAlign::left, 1.5));
     {
         Laid laid(ui, handle);
@@ -482,7 +482,7 @@ void aLargerTextSizeScalesTheRowOfAFieldProportionally() {
 }
 
 void draggingSelectsByTheDrawnPositionOfAlignedLines() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", u"abcd\nef", 3, TextAlign::right));
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
@@ -497,7 +497,7 @@ void draggingSelectsByTheDrawnPositionOfAlignedLines() {
 
 void theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField() {
     for (bool multiline : {false, true}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto handle = fieldOf(ui, multiline ? multi("t", u"", 3, TextAlign::center, 1.5) : single("t", u"", TextAlign::center, 1.5));
         auto& host = detail::access(ui);
         check(bool(host.focus("t")), "Focus the field");
@@ -514,8 +514,8 @@ void theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField() {
 }
 
 void aRunTimeChangeReflowsTheNextFrame() {
-    Ui ui;
-    auto handle = *ui.addLabel(label("l", u"abcd"));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto handle = test::requireValue(ui.addLabel(label("l", u"abcd")));
     Laid before(ui, handle);
     check(before.frame.find(handle)->lines[0].bounds.x == 0, "Left at first");
     check(bool(handle.setTextAlign(TextAlign::right)), "Change the alignment");

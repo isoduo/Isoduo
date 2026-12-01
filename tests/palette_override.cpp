@@ -84,24 +84,24 @@ void builtinOutlineMeetsThreeToOneOnEverySurface() {
 }
 
 void withoutOverridesEveryPaletteIsTheBuiltinValue() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(ui.paletteOverrides().empty(), "no overrides initially");
     for (const auto* appearance : builtins)
         for (const auto& variant : variants) {
             auto effective = ui.effectivePalette(*appearance, variant);
-            check(effective && *effective == settled(appearance->palette(variant)), "effective palette equals the built-in palette");
+            check(effective && test::requireValue(effective) == settled(appearance->palette(variant)), "effective palette equals the built-in palette");
         }
 }
 
 void overridingWebLightAccentChangesOnlyThatCombination() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(bool(ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "accent", green)})), "override accepted");
     for (const auto* appearance : builtins)
         for (const auto& variant : variants) {
             auto expected = appearance->palette(variant);
             if (appearance == &webAppearance() && variant == ThemeVariant::light()) expected.accent = green;
             auto effective = ui.effectivePalette(*appearance, variant);
-            check(effective && *effective == settled(expected), (nameOf(*appearance) + " " + variant.name + " effective palette").c_str());
+            check(effective && test::requireValue(effective) == settled(expected), (nameOf(*appearance) + " " + variant.name + " effective palette").c_str());
         }
     check(ui.paletteOverrides().size() == 1 && ui.paletteOverrides()[0].role == "accent", "override list is readable");
 }
@@ -119,7 +119,7 @@ void everyPaletteRoleIsOverridableAndIsolated() {
                 // Nudge one channel by one step: distinct from the built-in value, contrast rules keep passing.
                 PaletteValue changed = std::holds_alternative<int>(original) ? PaletteValue{std::get<int>(original) + 1}
                     : PaletteValue{Color{static_cast<unsigned char>(std::get<Color>(original).r == 255 ? 254 : std::get<Color>(original).r + 1), std::get<Color>(original).g, std::get<Color>(original).b}};
-                Ui ui;
+                auto uiOwner = test::createUi(); auto& ui = *uiOwner;
                 auto result = ui.setPaletteOverrides({entry(*appearance, variant, std::string(role), changed)});
                 auto label = nameOf(*appearance) + " " + variant.name + " " + std::string(role);
                 check(bool(result), (label + " accepted").c_str());
@@ -128,13 +128,13 @@ void everyPaletteRoleIsOverridableAndIsolated() {
                 for (auto other : roles) {
                     const bool follows = role == "accent" && other == "focus";  // the ring follows a replaced accent unless focus is replaced itself
                     auto expected = other == role || follows ? changed : *paletteValue(base, other);
-                    check(*paletteValue(*effective, other) == expected, (label + " field " + std::string(other)).c_str());
+                    check(*paletteValue(test::requireValue(effective), other) == expected, (label + " field " + std::string(other)).c_str());
                 }
                 // The same list leaves every other appearance and variant at its built-in value.
                 for (const auto* otherAppearance : builtins)
                     for (const auto& otherVariant : variants)
                         if (otherAppearance != appearance || !(otherVariant == variant))
-                            check(*ui.effectivePalette(*otherAppearance, otherVariant) == settled(otherAppearance->palette(otherVariant)), (label + " leaves others untouched").c_str());
+                            check(test::requireValue(ui.effectivePalette(*otherAppearance, otherVariant)) == settled(otherAppearance->palette(otherVariant)), (label + " leaves others untouched").c_str());
             }
 }
 
@@ -195,7 +195,7 @@ std::vector<PaletteOverride> webLight(const std::vector<std::pair<std::string, C
 }
 void eachContrastRuleHasAPassingAndAFailingCase() {
     for (const auto& c : contrastCases()) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto good = ui.setPaletteOverrides(webLight(c.passing, c.hoverOff));
         check(bool(good), (std::string(c.pair) + " just-passing case is accepted").c_str());
         auto before = ui.paletteOverrides();
@@ -207,20 +207,20 @@ void eachContrastRuleHasAPassingAndAFailingCase() {
         check(contains(bad.message, u"needs") && contains(bad.message, u":1"), "message carries the ratio");
         check(ui.paletteOverrides() == before, (std::string(c.pair) + " rejected list leaves the active list unchanged").c_str());
         auto effective = ui.effectivePalette(webAppearance(), ThemeVariant::light());
-        check(effective && *effective != webAppearance().palette(ThemeVariant::light()), "active overrides still apply");
+        check(effective && test::requireValue(effective) != webAppearance().palette(ThemeVariant::light()), "active overrides still apply");
     }
 }
 void rejectionMessageReportsTheActualRatio() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto bad = ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "muted", gray(0x77))});
     check(bad.status == Status::invalidValue && contains(bad.message, u"4.47:1"), "#777777 on white reports 4.47:1 (truncated)");
-    Ui ui2;
+    auto ui2Owner = test::createUi(); auto& ui2 = *ui2Owner;
     auto nearSurface = ui2.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "text", Color{250, 250, 250})});
     check(nearSurface.status == Status::invalidValue && contains(nearSurface.message, u"text/surface") && contains(nearSurface.message, u"text/panel"), "a text color close to the surfaces fails every surface pair");
 }
 
 void invalidEntriesAreRejectedAndKeepTheActiveList() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(bool(ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "accent", green)})), "baseline");
     auto active = ui.paletteOverrides();
     auto bad = [&](std::vector<PaletteOverride> list, const char* label) {
@@ -243,19 +243,19 @@ void invalidEntriesAreRejectedAndKeepTheActiveList() {
 }
 
 void replacingAndClearingTheListTakesEffectImmediately() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     int invalidations = 0; detail::access(ui).onInvalidate([&] { ++invalidations; });
     check(bool(ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "accent", green)})) && invalidations == 1, "setting requests a repaint");
     auto orange = Color{150, 70, 0};
     check(bool(ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "accent", orange)})) && invalidations == 2, "replacing requests a repaint");
-    check(ui.effectivePalette(webAppearance(), ThemeVariant::light())->accent == orange, "whole list is replaced, not merged");
+    check(test::requireValue(ui.effectivePalette(webAppearance(), ThemeVariant::light())).accent == orange, "whole list is replaced, not merged");
     check(bool(ui.setPaletteOverrides({})) && invalidations == 3, "clearing requests a repaint");
-    check(ui.paletteOverrides().empty() && *ui.effectivePalette(webAppearance(), ThemeVariant::light()) == settled(webAppearance().palette()), "cleared list restores built-in values");
+    check(ui.paletteOverrides().empty() && test::requireValue(ui.effectivePalette(webAppearance(), ThemeVariant::light())) == settled(webAppearance().palette()), "cleared list restores built-in values");
     check(ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "glow", green)}).status == Status::invalidValue && invalidations == 3, "a rejected list does not repaint");
 }
 
 void offThreadCallsReportWrongThread() {
-    Ui ui; Status status = Status::ok;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; Status status = Status::ok;
     std::thread([&] { status = ui.setPaletteOverrides({}).status; }).join();
     check(status == Status::wrongThread, "setting needs the UI thread");
 }
@@ -269,14 +269,14 @@ void aCustomAppearanceIsNeverOverridden() {
         int buttonHeight(int l, float s) const override { return webAppearance().buttonHeight(l, s); }
         int buttonPadding(float s) const override { return webAppearance().buttonPadding(s); }
     } custom;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(bool(ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "accent", green)})), "override accepted");
     auto effective = ui.effectivePalette(custom, ThemeVariant::light());
-    check(effective && *effective == settled(custom.palette()), "a custom appearance keeps its own palette even when it reuses a built-in name");
+    check(effective && test::requireValue(effective) == settled(custom.palette()), "a custom appearance keeps its own palette even when it reuses a built-in name");
 }
 
 void paintingUsesTheOverriddenColorsForTheCurrentCombination() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "box", .label = u"Box"}).value.value();
     box.connectSource({[] { return true; }, [](std::function<void()>) { return [] {}; }});  // a checked box
     auto webAccent = webAppearance().palette().accent, webDarkAccent = webAppearance().palette(ThemeVariant::dark()).accent;
@@ -309,7 +309,7 @@ struct RectProbe : detail::ComponentPaint {
 };
 
 void aMultilineFieldPaintsWithTheOverriddenPalette() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "note", .value = u"1\n2\n3\n4\n5\n6", .multiline = true, .visibleLines = 2}).value.value();
     detail::access(ui).focus("note");
     const auto& web = webAppearance();
@@ -336,18 +336,18 @@ void aMultilineFieldPaintsWithTheOverriddenPalette() {
 }
 
 void theSemanticLayerReadsTheEffectivePaletteReadOnly() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(ui.semantics().effectivePalette().status == Status::notFound, "no appearance bound yet");
     ui.bindAppearance(&webAppearance());
     check(bool(ui.setPaletteOverrides({entry(webAppearance(), ThemeVariant::light(), "accent", green), entry(webAppearance(), ThemeVariant::dark(), "accent", Color{250, 200, 100})})), "overrides accepted");
     auto light = ui.semantics().effectivePalette();
-    check(light && *light == *ui.effectivePalette(webAppearance(), ThemeVariant::light()) && light->accent == green, "semantic palette equals the typed palette (light)");
+    check(light && test::requireValue(light) == test::requireValue(ui.effectivePalette(webAppearance(), ThemeVariant::light())) && test::requireValue(light).accent == green, "semantic palette equals the typed palette (light)");
     auto settings = ui.presentation(); settings.variant = ThemeVariant::dark();
     check(bool(ui.setPresentation(settings)), "switch to dark");
     auto dark = ui.semantics().effectivePalette();
-    check(dark && *dark == *ui.effectivePalette(webAppearance(), ThemeVariant::dark()) && dark->accent == (Color{250, 200, 100}), "semantic palette follows the variant");
+    check(dark && test::requireValue(dark) == test::requireValue(ui.effectivePalette(webAppearance(), ThemeVariant::dark())) && test::requireValue(dark).accent == (Color{250, 200, 100}), "semantic palette follows the variant");
     ui.bindAppearance(&materialAppearance());
-    check(*ui.semantics().effectivePalette() == settled(materialAppearance().palette(ThemeVariant::dark())), "semantic palette follows the bound appearance");
+    check(test::requireValue(ui.semantics().effectivePalette()) == settled(materialAppearance().palette(ThemeVariant::dark())), "semantic palette follows the bound appearance");
     ui.bindAppearance(nullptr);
     check(ui.semantics().effectivePalette().status == Status::notFound, "unbound again");
     Status status = Status::ok;

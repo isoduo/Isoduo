@@ -18,15 +18,15 @@ struct RemovableKind {
     ComponentHandle (*create)(Ui&, ComponentConfig);
 };
 const RemovableKind removableKinds[] = {
-    {ComponentKind::label, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addLabel(std::move(c)); }},
-    {ComponentKind::textField, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addTextField(std::move(c)); }},
-    {ComponentKind::checkbox, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addCheckbox(std::move(c)); }},
-    {ComponentKind::radioGroup, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addRadioGroup(std::move(c), choices); }},
-    {ComponentKind::slider, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addSlider(std::move(c), {0, 100, 5}); }},
-    {ComponentKind::progress, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addProgress(std::move(c)); }},
-    {ComponentKind::dropdown, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addDropdown(std::move(c), choices); }},
-    {ComponentKind::list, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addList(std::move(c), choices); }},
-    {ComponentKind::button, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return *ui.addButton(std::move(c)); }},
+    {ComponentKind::label, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addLabel(std::move(c))); }},
+    {ComponentKind::textField, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addTextField(std::move(c))); }},
+    {ComponentKind::checkbox, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addCheckbox(std::move(c))); }},
+    {ComponentKind::radioGroup, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addRadioGroup(std::move(c), choices)); }},
+    {ComponentKind::slider, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addSlider(std::move(c), {0, 100, 5})); }},
+    {ComponentKind::progress, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addProgress(std::move(c))); }},
+    {ComponentKind::dropdown, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addDropdown(std::move(c), choices)); }},
+    {ComponentKind::list, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addList(std::move(c), choices)); }},
+    {ComponentKind::button, [](Ui& ui, ComponentConfig c) -> ComponentHandle { return test::requireValue(ui.addButton(std::move(c))); }},
 };
 ComponentHandle make(Ui& ui, const RemovableKind& kind, std::string id = "removed") {
     return kind.create(ui, {.id = std::move(id), .label = u"Fallback"});
@@ -64,7 +64,7 @@ void allEightKindsCanBeRemoved() {
         bool changed = false;
         int reads = 0, cancellations = 0, invalidations = 0;
         std::function<void()> notification;
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto handle = make(ui, kind);
         const bool readsSource = std::visit([](const auto& h) {
             return requires { h.connectSource(Source<std::u16string>{}); } || requires { h.connectSource(Source<bool>{}); } ||
@@ -80,7 +80,7 @@ void allEightKindsCanBeRemoved() {
             auto initial = describe(handle);
             changed = true;
             savedNotification();
-            check(*describe(handle) != *initial, "A live source notification changes the displayed component snapshot");
+            check(test::requireValue(describe(handle)) != test::requireValue(initial), "A live source notification changes the displayed component snapshot");
             changed = false;
             savedNotification();
         }
@@ -100,7 +100,7 @@ void allEightKindsCanBeRemoved() {
             return arrange(tree(mode, includeRemoved), ui, webAppearance(), measure, 300, 900, 1, scroll);
         };
         check(frame(0, true).items.size() == 3, "The original page includes the component");
-        const bool focused = describe(handle)->focusable;
+        const bool focused = test::requireValue(describe(handle)).focusable;
         if (focused) check(bool(ui.semantics().perform({"removed"}, Verb::focus)), "A focusable component receives focus");
         int blurs = 0, focusMoves = 0;
         std::visit([&](const auto& h) {
@@ -159,7 +159,7 @@ void allEightKindsCanBeRemoved() {
         invalidations = 0;
         detail::access(ui).onInvalidate([&] { ++invalidations; });
         if (savedNotification) savedNotification();
-        check(invalidations == 0 && *describe(replacement) == *replacementBefore, "A late callback cannot reach the replacement");
+        check(invalidations == 0 && test::requireValue(describe(replacement)) == test::requireValue(replacementBefore), "A late callback cannot reach the replacement");
         detail::access(ui).onInvalidate({});
         check(bool(first.remove()) && bool(last.remove()), "The surviving layout entries can also be removed");
         for (int mode = 0; mode < 3; ++mode) {
@@ -169,7 +169,7 @@ void allEightKindsCanBeRemoved() {
     }
 }
 void confirmationLosesRemovedDraftsAndDissolves() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addTextField({.id = "first", .label = u"First"}).value.value();
     auto second = ui.addCheckbox({.id = "second", .label = u"Second"}).value.value();
     auto apply = ui.addButton({.id = "apply", .label = u"Apply"}).value.value();
@@ -190,20 +190,20 @@ void confirmationLosesRemovedDraftsAndDissolves() {
     check(bool(first.setValue(u"Discarded")) && bool(second.toggle()), "Both fields have drafts");
     check(bool(first.remove()) && bool(apply.invoke()) && batches == 1, "Partial removal leaves a usable confirmation");
     check(bool(second.remove()) && captured.expired(), "The last removal releases the group's write callback");
-    check(apply.describe()->enabled, "Dissolving the group preserves the button's enabled state");
+    check(test::requireValue(apply.describe()).enabled, "Dissolving the group preserves the button's enabled state");
     check(apply.invoke().status == Status::notSupported && batches == 1, "The ordinary button has no action");
     auto replacement = ui.addCheckbox({.id = "second", .label = u"Replacement"}).value.value();
     replacement.connectSource({[] { return false; }, subscribe});
     check(bool(ui.connectConfirmation(apply, {replacement}, [](const auto&) { return ConfirmationResult{}; })),
           "The former button can connect a new group with a new instance");
     apply.enable(false);
-    check(bool(replacement.remove()) && !apply.describe()->enabled, "Dissolving a new group preserves a disabled button too");
+    check(bool(replacement.remove()) && !test::requireValue(apply.describe()).enabled, "Dissolving a new group preserves a disabled button too");
     apply.enable(true);
     check(bool(apply.bind([&] { ++batches; return Result{}; })) && bool(apply.invoke()) && batches == 2, "The former confirmation button can be rebound");
 }
 void removalDiscardsCompositionAndSkipsBlur() {
     for (bool rich : {false, true}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto field = ui.addTextField({.id = "field", .label = u"Field", .multiline = rich, .rich = rich}).value.value();
         int writes = 0, blurs = 0, beforeFocus = 0, moved = 0;
         auto subscribe = [](auto) { return [] {}; };
@@ -227,39 +227,39 @@ void removalDiscardsCompositionAndSkipsBlur() {
     }
 }
 void nameLabelsFallBackAndOrphansReassociate() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "field", .label = u"Fallback"}).value.value();
     auto label = ui.addLabel({.id = "name", .value = u"Name", .target = "field", .labelKind = LabelKind::name}).value.value();
     std::vector<SemanticEvent> events;
     auto subscription = ui.semantics().subscribe([&](const auto& e) { events.push_back(e); });
-    check(field.describe()->name == u"Name", "The name label supplies the accessible name");
+    check(test::requireValue(field.describe()).name == u"Name", "The name label supplies the accessible name");
     auto trigger = ui.addButton({.id = "trigger", .label = u"Remove"}).value.value();
     std::u16string labelText = u"Name";
     label.connectSource([&] { return labelText; });
     trigger.bind([&] {
         check(bool(label.remove()), "Name label removal is accepted");
         labelText = u"Must not appear";
-        check(field.describe()->name == u"Fallback", "Pending name labels no longer supply text to their target");
+        check(test::requireValue(field.describe()).name == u"Fallback", "Pending name labels no longer supply text to their target");
         return Result{};
     });
-    check(bool(trigger.invoke()) && field.describe()->name == u"Fallback", "Removing the name label restores the fallback");
+    check(bool(trigger.invoke()) && test::requireValue(field.describe()).name == u"Fallback", "Removing the name label restores the fallback");
     ui.semantics().dispatchEvents();
     check(std::count_if(events.begin(), events.end(), [](const auto& e) {
         return e.kind == SemanticEventKind::propertyChanged && e.ref.id == "field" && e.property == "name";
     }) == 1, "The accessible name changes exactly once");
     label = ui.addLabel({.id = "name", .value = u"Name", .target = "field", .labelKind = LabelKind::name}).value.value();
-    check(bool(field.remove()) && label.describe()->value == u"Name", "Removing the target leaves its label alive");
+    check(bool(field.remove()) && test::requireValue(label.describe()).value == u"Name", "Removing the target leaves its label alive");
     test::FakeMeasure measure;
     ScrollState scroll;
     auto frame = arrange(layout::column({layout::component(label)}), ui, webAppearance(), measure, 300, 300, 1, scroll);
-    check(frame.find(label) && label.describe()->visible, "An orphan label remains on screen");
+    check(frame.find(label) && test::requireValue(label.describe()).visible, "An orphan label remains on screen");
     auto replacement = ui.addTextField({.id = "field", .label = u"New fallback"}).value.value();
-    check(replacement.describe()->name == u"Name" && ui.semantics().get({"field"})->labelledBy == std::vector<NodeRef>{{"name"}},
+    check(test::requireValue(replacement.describe()).name == u"Name" && test::requireValue(ui.semantics().get({"field"})).labelledBy == std::vector<NodeRef>{{"name"}},
           "The label automatically names a replacement with the same component id");
 }
 void dialogReferencesCannotBeRemoved() {
     for (const auto& kind : removableKinds) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto member = make(ui, kind);
         auto initial = ui.addTextField({.id = "initial", .label = u"Initial"}).value.value();
         auto fallback = ui.addButton({.id = "fallback", .label = u"Fallback"}).value.value();
@@ -277,18 +277,18 @@ void retainedFramesRejectRemovedScrollRegions() {
     enum class Removal { pending, committed, reusedId };
     for (auto view : {View::textField, View::verticalLabel, View::dropdown, View::list, View::scrollingLabel, View::contextMenu}) {
         for (auto removal : {Removal::pending, Removal::committed, Removal::reusedId}) {
-            Ui ui;
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
             test::FakeMeasure measure;
             ScrollState pageScroll, componentScroll;
             auto create = [&]() -> ComponentHandle {
                 if (view == View::textField)
-                    return *ui.addTextField({.id = "scrolling", .value = u"one\ntwo\nthree\nfour\nfive\nsix", .multiline = true, .visibleLines = 2});
+                    return test::requireValue(ui.addTextField({.id = "scrolling", .value = u"one\ntwo\nthree\nfour\nfive\nsix", .multiline = true, .visibleLines = 2}));
                 if (view == View::verticalLabel)
-                    return *ui.addLabel({.id = "scrolling", .value = std::u16string(100, u'\u4e00'), .writingMode = WritingMode::vertical});
+                    return test::requireValue(ui.addLabel({.id = "scrolling", .value = std::u16string(100, u'\u4e00'), .writingMode = WritingMode::vertical}));
                 if (view == View::scrollingLabel)
-                    return *ui.addLabel({.id = "scrolling", .value = std::u16string(500, u'x')});
+                    return test::requireValue(ui.addLabel({.id = "scrolling", .value = std::u16string(500, u'x')}));
                 if (view == View::contextMenu) {
-                    auto button = *ui.addButton({.id = "scrolling", .label = u"Menu target"});
+                    auto button = test::requireValue(ui.addButton({.id = "scrolling", .label = u"Menu target"}));
                     std::vector<MenuItem> items;
                     for (int i = 0; i < 30; ++i) items.push_back({.id = "app.item" + std::to_string(i), .label = u"Command"});
                     check(bool(ui.addContextMenu(button, items, MenuMode::replace)) &&
@@ -297,15 +297,15 @@ void retainedFramesRejectRemovedScrollRegions() {
                 }
                 std::vector<OptionItem> items;
                 for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Option"});
-                if (view == View::list) return *ui.addList({.id = "scrolling"}, items);
-                auto dropdown = *ui.addDropdown({.id = "scrolling", .label = u"Dropdown"}, items);
+                if (view == View::list) return test::requireValue(ui.addList({.id = "scrolling"}, items));
+                auto dropdown = test::requireValue(ui.addDropdown({.id = "scrolling", .label = u"Dropdown"}, items));
                 dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, [](std::function<void()>) { return [] {}; }});
                 dropdown.connectConfirmed([](const auto&) { return Result{}; });
                 check(bool(dropdown.open()), "The scrolling dropdown opens");
                 return dropdown;
             };
             auto handle = create();
-            auto filler = *ui.addLabel({.id = "filler", .value = std::u16string(1000, u'x')});
+            auto filler = test::requireValue(ui.addLabel({.id = "filler", .value = std::u16string(1000, u'x')}));
             auto root = [&](const ComponentHandle& h) {
                 auto content = layout::component(h);
                 if (view == View::verticalLabel) content = layout::verticalText(std::get<LabelHandle>(h), 100);
@@ -350,7 +350,7 @@ void retainedFramesRejectRemovedScrollRegions() {
                 }
                 check(pageScroll.offset == 0 && componentScroll.offset == beforeComponent, "Retired viewport input leaves other scrolling unchanged");
                 const auto after = ui.semantics().get({"scrolling"});
-                check(before.status == after.status && (!before || *before == *after), "Retired viewport input never changes a replacement");
+                check(before.status == after.status && (!before || test::requireValue(before) == test::requireValue(after)), "Retired viewport input never changes a replacement");
                 if (replacementFrame) {
                     std::size_t i = 0;
                     for (const auto& r : replacementFrame->regions)
@@ -363,7 +363,7 @@ void retainedFramesRejectRemovedScrollRegions() {
                 }
             };
             if (removal == Removal::pending) {
-                auto trigger = *ui.addButton({.id = "trigger", .label = u"Remove"});
+                auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
                 std::exception_ptr failure;
                 trigger.bind([&] {
                     try { check(bool(remove(handle)), "Removal is accepted inside a callback"); rejectInput(); }

@@ -45,7 +45,7 @@ enum class StopScenario { command, page, post, close, renderer, firstCause, even
 
 // Failure reporting spec, cases 2-1, 2-2, 2-5, 3-2 and 3-5 (Q11).
 int uiStop(DesktopConfig config, StopScenario scenario) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     const auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
     const bool invokesCommand = scenario == StopScenario::command || scenario == StopScenario::firstCause;
@@ -197,7 +197,7 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
 }
 // Failure reporting spec, cases 2-3 and 2-4.
 int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     const auto original = ui.addButton({.id = "original", .label = u"Original"}).value.value();
     const auto replacement = ui.addButton({.id = "replacement", .label = u"Replacement"}).value.value();
@@ -306,7 +306,7 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
 }
 
 void retainedItemPainting() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     const OptionItem first{.value = {"first"}, .label = u"First row"};
     const OptionItem second{.value = {"second"}, .label = u"Second row"};
@@ -358,10 +358,10 @@ void retainedItemPainting() {
 }
 
 void applicationFrames(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
-    auto area = *ui.addDrawingArea({.id = "indicator", .label = u"Indicator"});
-    auto spacer = *ui.addDrawingArea({.id = "spacer", .label = u"Spacer"});
+    auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
+    auto spacer = test::requireValue(ui.addDrawingArea({.id = "spacer", .label = u"Spacer"}));
     auto page = [&] { return layout::scroll(layout::column({
         layout::drawingArea(area, 20), layout::drawingArea(spacer, 800)}, 0, 0)); };
     RendererTestHooks hooks;
@@ -369,7 +369,7 @@ void applicationFrames(DesktopConfig config) {
     else hooks.errorAtFrame = 1;
     int calls = 0, presents = 0, recovery = 0;
     config.onRendererFailed = [&](Desktop& host, const RendererFailure&) {
-        check(calls == 1 && !*ui.animating(), "Failed presentation pauses the continuation");
+        check(calls == 1 && !test::requireValue(ui.animating()), "Failed presentation pauses the continuation");
         check(area.cancelFrame() && area.requestFrame(), "Accept cancellation and requests during failure");
         check(bool(host.rebuildRenderer()), "Rebuild after the callback already ran");
         ++recovery;
@@ -411,7 +411,7 @@ void applicationFrames(DesktopConfig config) {
         if (scrollFrame && calls == scrollFrame + 1) {
             LinuxDesktopTest::setVisible(host, false);
             area.requestFrame();
-            const bool paused = !*ui.animating();
+            const bool paused = !test::requireValue(ui.animating());
             host.post([&, paused] {
                 now += 3s;
                 resumed = paused && calls == scrollFrame + 1;
@@ -456,7 +456,7 @@ void applicationFrames(DesktopConfig config) {
     check(resumed, "Visibility restoration runs the callback at the advanced time");
 }
 void checkFaults(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto page = [] { return layout::column({}); };
     auto create = [&](RendererTestHooks& hooks) {
@@ -541,7 +541,7 @@ void concurrentX11Locale(DesktopConfig config) {
     for (int round = 0; round < 50; ++round) {
         std::barrier start(2);
         auto open = [&](bool& opened) {
-            Ui ui;
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
             ScrollState scroll;
             start.arrive_and_wait();
             auto host = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
@@ -570,7 +570,7 @@ void configuredX11Locale(DesktopConfig config) {
         } while (!stop.stop_requested());
     });
     ready.arrive_and_wait();
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto host = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
     observer.request_stop();
@@ -580,7 +580,7 @@ void configuredX11Locale(DesktopConfig config) {
         "Application LC_CTYPE is preserved during and after opening");
 }
 void lowVersion(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto result = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
     check(!result.desktop && result.failure && result.failure->backend == config.backend &&
@@ -591,7 +591,7 @@ void lowVersion(DesktopConfig config) {
               << utf8FromUtf16(result.failure->actual) << '\n';
 }
 void interactive(DesktopConfig config, std::string_view mode) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     ComponentConfig component;
     component.id = "action";

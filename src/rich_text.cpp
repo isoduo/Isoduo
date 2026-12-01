@@ -178,7 +178,7 @@ std::optional<RichText> parseRichPayload(std::string_view payload) {
         }
         if (!in.rest.empty()) return std::nullopt;
         auto normal = normalizeRichValue(std::move(value), static_cast<std::size_t>(-1));
-        return normal ? std::optional<RichText>(std::move(*normal)) : std::nullopt;
+        return normal ? std::optional<RichText>(std::move(*normal.get())) : std::nullopt;
     } catch (const std::range_error&) { return std::nullopt; } // Malformed UTF-8 in the clipboard payload.
 }
 }

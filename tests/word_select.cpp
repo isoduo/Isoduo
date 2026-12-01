@@ -40,14 +40,15 @@ struct FailingBreaker final : detail::WordBreaker {
 };
 
 struct Field {
-    Ui ui; TextFieldHandle handle;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner; TextFieldHandle handle;
     explicit Field(std::u16string value, bool multiline = false, WordSegmentation mode = WordSegmentation::dictionary,
                    std::shared_ptr<const detail::WordBreaker> breaker = std::make_shared<PairBreaker>()) {
         ComponentConfig control{.id = "t", .value = value, .multiline = multiline, .visibleLines = 4};
         auto model = std::make_shared<std::u16string>(std::move(value));
         auto query = ui.addTextField(std::move(control));
         check(bool(query), "Create the text field");
-        handle = *query;
+        handle = test::requireValue(query);
         check(bool(handle.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");
         check(bool(handle.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect a write");
         host().setWordBreaker(std::move(breaker));
@@ -104,7 +105,7 @@ void tripleClickSelectsEverythingInASingleLineFieldAndAParagraphInAMultiLineOne(
     check(triple(11) == TextSpan{6, 11}, "Likewise for the second line feed");
     check(triple(12) == TextSpan{12, 12}, "An empty paragraph selects nothing but takes the caret there");
     check(triple(14) == TextSpan{13, 15} && triple(15) == TextSpan{13, 15}, "The last paragraph, and past the end of it");
-    check(*multi.handle.paragraphAt(8) == TextSpan{6, 11}, "paragraph_at reports the same range");
+    check(test::requireValue(multi.handle.paragraphAt(8)) == TextSpan{6, 11}, "paragraph_at reports the same range");
 }
 
 void doubleClickInAMultiLineFieldStaysInItsParagraph() {
@@ -131,18 +132,18 @@ void theThreeSegmentationsSplitMixedTextDifferentlyAndSwitchAtOnce() {
     check(f.doubleClicked(2) == TextSpan{0, 7}, "Latin and digits behave as before");
     check(bool(f.handle.setWordSegmentation(WordSegmentation::dictionary)), "Switch to the dictionary");
     check(f.doubleClicked(7) == TextSpan{7, 9} && f.doubleClicked(11) == TextSpan{11, 13}, "Dictionary (fixed pairs): 設定|管理|示範");
-    check(*f.handle.wordSegmentation() == WordSegmentation::dictionary && *f.handle.wordSegmentationInUse() == WordSegmentation::dictionary,
+    check(test::requireValue(f.handle.wordSegmentation()) == WordSegmentation::dictionary && test::requireValue(f.handle.wordSegmentationInUse()) == WordSegmentation::dictionary,
           "The mode as set and the mode in use agree while the dictionary works");
-    check(*f.handle.wordAt(8) == TextSpan{7, 9}, "word_at reports what the double click selected");
+    check(test::requireValue(f.handle.wordAt(8)) == TextSpan{7, 9}, "word_at reports what the double click selected");
 }
 
 void aFailingDictionaryFallsBackToPerCharacterWithoutInterrupting() {
     auto broken = std::make_shared<FailingBreaker>();
     Field f(mixed, false, WordSegmentation::dictionary, broken);
     check(f.doubleClicked(9) == TextSpan{9, 10}, "A failing dictionary segments per character");
-    check(*f.handle.wordSegmentation() == WordSegmentation::dictionary, "The mode as set stays the dictionary");
-    check(*f.handle.wordSegmentationInUse() == WordSegmentation::perCharacter, "The mode in use reports the fallback");
-    check(bool(f.handle.setWordSegmentation(WordSegmentation::scriptRun)) && *f.handle.wordSegmentationInUse() == WordSegmentation::scriptRun,
+    check(test::requireValue(f.handle.wordSegmentation()) == WordSegmentation::dictionary, "The mode as set stays the dictionary");
+    check(test::requireValue(f.handle.wordSegmentationInUse()) == WordSegmentation::perCharacter, "The mode in use reports the fallback");
+    check(bool(f.handle.setWordSegmentation(WordSegmentation::scriptRun)) && test::requireValue(f.handle.wordSegmentationInUse()) == WordSegmentation::scriptRun,
           "Another mode is not affected by the failure");
     f.handle.setWordSegmentation(WordSegmentation::perCharacter);
     const int calls = broken->calls;
@@ -172,7 +173,7 @@ void composingRefusesWordSelectionLikeASingleClickDoes() {
     check(host.keyDown(press(Key::right, false, true)).status == Status::busy && host.keyDown(press(Key::backspace, false, true)).status == Status::busy,
           "Ctrl+arrow and Ctrl+Backspace belong to the input method");
     check(f.text() == u"abc def" && f.selection().caret == 3, "Nothing changed meanwhile");
-    check(bool(f.handle.wordAt(5)) && *f.handle.wordAt(5) == TextSpan{4, 7}, "Queries stay available");
+    check(bool(f.handle.wordAt(5)) && test::requireValue(f.handle.wordAt(5)) == TextSpan{4, 7}, "Queries stay available");
     host.compositionCancel();
     check(bool(f.handle.doubleClick(5)) && f.selection().anchor == 4 && f.selection().caret == 7, "Afterwards it works again");
 }
@@ -195,7 +196,7 @@ void keyboardMovesByTheSameWordStops() {
     host.select("t", 6, 6);
     host.keyDown(press(Key::left, false, true));
     check(f.selection().caret == 5, "From the middle of a word Ctrl+Left goes to its start");
-    check(*f.handle.nextWordStop(0) == 5 && *f.handle.previousWordStop(14) == 12 && *f.handle.nextWordStop(14) == 14 && *f.handle.previousWordStop(0) == 0,
+    check(test::requireValue(f.handle.nextWordStop(0)) == 5 && test::requireValue(f.handle.previousWordStop(14)) == 12 && test::requireValue(f.handle.nextWordStop(14)) == 14 && test::requireValue(f.handle.previousWordStop(0)) == 0,
           "The stop queries answer the same");
     host.select("t", 0, 0);
     host.keyDown(press(Key::right, true, true));
@@ -229,10 +230,10 @@ void ctrlBackspaceAndDeleteRemoveExactlyUpToTheStop() {
     host.select("t", 14, 14);
     check(bool(host.keyDown(press(Key::backspace, false, true))) && f.text() == u"abc  def, 設定", "Ctrl+Backspace removes the word before the caret");
     host.select("t", 8, 8);
-    check(*f.handle.previousWordStop(8) == 5, "The stop before 8 is 5");
+    check(test::requireValue(f.handle.previousWordStop(8)) == 5, "The stop before 8 is 5");
     host.keyDown(press(Key::backspace, false, true));
     check(f.text() == u"abc  , 設定" && f.selection().caret == 5, "It removed exactly up to that stop");
-    check(*f.handle.nextWordStop(5) == 7, "The stop after 5 is 7, past the comma and the space");
+    check(test::requireValue(f.handle.nextWordStop(5)) == 7, "The stop after 5 is 7, past the comma and the space");
     host.keyDown(press(Key::del, false, true));
     check(f.text() == u"abc  設定" && f.selection().caret == 5, "Ctrl+Delete removed exactly up to that stop");
     check(bool(host.undo("t")) && f.text() == u"abc  , 設定", "One Ctrl+Delete is one undo step");
@@ -320,7 +321,7 @@ void aSelectionChangeEndsTheUnitDrag() {
 
 void clicksCountByTimeDistanceAndTarget() {
     Field f(u"aa bb cc");
-    auto second = *f.ui.addTextField({.id = "u", .value = u"aa bb cc"});
+    auto second = test::requireValue(f.ui.addTextField({.id = "u", .value = u"aa bb cc"}));
     auto model = std::make_shared<std::u16string>(u"aa bb cc");
     second.connectSource({[model] { return *model; }, [](std::function<void()>) { return [] {}; }});
     second.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
@@ -386,7 +387,7 @@ void uiaUnitsAreTheDoubleClickWordsAndParagraphsInEveryMode() {
                 while (expected.begin > 0 && text[expected.begin - 1] == u' ') --expected.begin;
                 while (expected.end < text.size() && text[expected.end] == u' ') ++expected.end;
             }
-            check(*f.handle.wordAt(at) == expected, "A double click selects its unit, or the run of spaces when it lands on spaces");
+            check(test::requireValue(f.handle.wordAt(at)) == expected, "A double click selects its unit, or the run of spaces when it lands on spaces");
         }
         check(f.host().wordUnitBoundaries("missing").empty(), "Nothing for an unknown field");
     }
@@ -399,19 +400,19 @@ void theSemanticLayerReadsSelectsAndQueriesLikeTheTypedHandle() {
     Field f(mixed, false, WordSegmentation::dictionary);
     auto& tree = f.ui.semantics();
     auto node = tree.get({"t"});
-    check(bool(node) && node->wordSegmentation == WordSegmentation::dictionary && node->wordSegmentationInUse == WordSegmentation::dictionary,
+    check(bool(node) && test::requireValue(node).wordSegmentation == WordSegmentation::dictionary && test::requireValue(node).wordSegmentationInUse == WordSegmentation::dictionary,
           "The node carries the mode as set and the mode in use");
     for (auto verb : {Verb::setWordSegmentation, Verb::selectWord, Verb::selectParagraph, Verb::doubleClick, Verb::tripleClick})
-        check(has(*node, verb), "A text field offers every word verb");
+        check(has(test::requireValue(node), verb), "A text field offers every word verb");
     check(bool(tree.perform({"t"}, Verb::selectWord, 11)) && f.selection().anchor == 11 && f.selection().caret == 13, "select_word selects 示範 (fixed pairs)");
     check(f.handle.selectWord(11) && f.selection().anchor == 11 && f.selection().caret == 13, "The typed select_word does the same");
-    check(bool(tree.perform({"t"}, Verb::setWordSegmentation, WordSegmentation::scriptRun)) && *f.handle.wordSegmentation() == WordSegmentation::scriptRun,
+    check(bool(tree.perform({"t"}, Verb::setWordSegmentation, WordSegmentation::scriptRun)) && test::requireValue(f.handle.wordSegmentation()) == WordSegmentation::scriptRun,
           "set_word_segmentation changes the field the handle sees");
-    check(tree.get({"t"})->wordSegmentation == WordSegmentation::scriptRun, "and the node");
+    check(test::requireValue(tree.get({"t"})).wordSegmentation == WordSegmentation::scriptRun, "and the node");
     check(bool(tree.perform({"t"}, Verb::selectWord, 11)) && f.selection().anchor == 7 && f.selection().caret == 13, "Now the whole run");
-    check(*tree.textUnit("t", TextUnitKind::word, 11) == *f.handle.wordAt(11) && *tree.textUnit("t", TextUnitKind::paragraph, 3) == *f.handle.paragraphAt(3) &&
-          *tree.textUnit("t", TextUnitKind::paragraph, 3) == TextSpan{0, 25}, "text_unit equals word_at and paragraph_at");
-    check(*tree.wordStop("t", 0, true) == *f.handle.nextWordStop(0) && *tree.wordStop("t", 13, false) == *f.handle.previousWordStop(13), "word_stop equals the stop queries");
+    check(test::requireValue(tree.textUnit("t", TextUnitKind::word, 11)) == test::requireValue(f.handle.wordAt(11)) && test::requireValue(tree.textUnit("t", TextUnitKind::paragraph, 3)) == test::requireValue(f.handle.paragraphAt(3)) &&
+          test::requireValue(tree.textUnit("t", TextUnitKind::paragraph, 3)) == TextSpan{0, 25}, "text_unit equals word_at and paragraph_at");
+    check(test::requireValue(tree.wordStop("t", 0, true)) == test::requireValue(f.handle.nextWordStop(0)) && test::requireValue(tree.wordStop("t", 13, false)) == test::requireValue(f.handle.previousWordStop(13)), "word_stop equals the stop queries");
     check(bool(tree.perform({"t"}, Verb::doubleClick, 16)) && f.selection().anchor == 16 && f.selection().caret == 19, "double_click selects the word (12 and its space)");
     check(bool(tree.perform({"t"}, Verb::tripleClick, 16)) && f.selection().anchor == 0 && f.selection().caret == 25, "triple_click selects the paragraph");
     check(tree.perform({"t"}, Verb::selectWord, 26).status == Status::invalidValue && f.handle.selectWord(26).status == Status::invalidValue, "An offset past the end is invalid in both");
@@ -430,22 +431,22 @@ void theSemanticLayerReportsADictionaryFallbackAndTheSameAdmission() {
     auto breaker = std::make_shared<FieldFailure>();
     check(breaker->usable(), "Dictionary answers the startup probe");
     Field f(mixed, false, WordSegmentation::dictionary, breaker);
-    check(*f.handle.wordSegmentationInUse() == WordSegmentation::perCharacter, "The handle reports the field's fallback");
+    check(test::requireValue(f.handle.wordSegmentationInUse()) == WordSegmentation::perCharacter, "The handle reports the field's fallback");
     auto& tree = f.ui.semantics();
     auto node = tree.get({"t"});
-    check(node->wordSegmentation == WordSegmentation::dictionary && node->wordSegmentationInUse == WordSegmentation::perCharacter, "The node reports the fallback");
+    check(test::requireValue(node).wordSegmentation == WordSegmentation::dictionary && test::requireValue(node).wordSegmentationInUse == WordSegmentation::perCharacter, "The node reports the fallback");
     check(bool(tree.perform({"t"}, Verb::selectWord, 9)) && f.selection().anchor == 9 && f.selection().caret == 10, "and operates per character");
     f.handle.readOnly(true);
     check(bool(tree.perform({"t"}, Verb::selectWord, 9)) && bool(tree.perform({"t"}, Verb::tripleClick, 9)), "A read-only field still selects through the layer");
     f.handle.enable(false);
     node = tree.get({"t"});
-    check(!has(*node, Verb::selectWord) && !has(*node, Verb::doubleClick), "A disabled field offers no select verbs");
+    check(!has(test::requireValue(node), Verb::selectWord) && !has(test::requireValue(node), Verb::doubleClick), "A disabled field offers no select verbs");
     check(tree.perform({"t"}, Verb::selectWord, 9).status == Status::disabled && f.handle.selectWord(9).status == Status::disabled, "Both refuse with the same status");
     check(tree.perform({"t"}, Verb::tripleClick, 9).status == Status::disabled && f.handle.tripleClick(9).status == Status::disabled, "Also for triple click");
     check(bool(tree.textUnit("t", TextUnitKind::word, 9)) && bool(f.handle.wordAt(9)), "Queries still work on a disabled field, as for the handle");
-    auto button = *f.ui.addButton({.id = "b", .label = u"OK"});
+    auto button = test::requireValue(f.ui.addButton({.id = "b", .label = u"OK"}));
     (void)button;
-    check(!has(*tree.get({"b"}), Verb::selectWord) && tree.textUnit("b", TextUnitKind::word, 0).status == Status::notSupported && tree.wordStop("b", 0, true).status == Status::notSupported,
+    check(!has(test::requireValue(tree.get({"b"})), Verb::selectWord) && tree.textUnit("b", TextUnitKind::word, 0).status == Status::notSupported && tree.wordStop("b", 0, true).status == Status::notSupported,
           "Other controls have no word verbs or queries");
 }
 
@@ -478,7 +479,7 @@ void theSystemDictionaryAlwaysBreaksBetweenScriptsAndAroundPunctuation() {
     Field f(text, false, WordSegmentation::dictionary, nullptr);
     check(f.doubleClicked(3) == TextSpan{2, 6}, "Through a field: abc and its space");
     check(f.doubleClicked(9) == TextSpan{9, 10}, "and the comma alone");
-    check(*f.handle.wordSegmentationInUse() == WordSegmentation::dictionary, "The dictionary is what is in use");
+    check(test::requireValue(f.handle.wordSegmentationInUse()) == WordSegmentation::dictionary, "The dictionary is what is in use");
     check(f.doubleClicked(0) != TextSpan{0, 0} && f.doubleClicked(0).end <= 2, "A Chinese word never reaches into the Latin letters");
 }
 
@@ -491,8 +492,8 @@ void checkChineseWordContract(std::shared_ptr<const detail::WordBreaker> breaker
     const TextSpan firstWord{0, stop};
     const auto& tree = f.ui.semantics();
     const auto node = tree.get({"t"});
-    check(f.handle.wordSegmentation().value == WordSegmentation::dictionary && node->wordSegmentation == WordSegmentation::dictionary &&
-          f.handle.wordSegmentationInUse().value == effective && node->wordSegmentationInUse == effective,
+    check(f.handle.wordSegmentation().value == WordSegmentation::dictionary && test::requireValue(node).wordSegmentation == WordSegmentation::dictionary &&
+          f.handle.wordSegmentationInUse().value == effective && test::requireValue(node).wordSegmentationInUse == effective,
           "The handle and the semantic node report the requested and effective modes");
     check(f.doubleClicked(0) == firstWord && f.handle.wordAt(0).value == firstWord &&
           tree.textUnit("t", TextUnitKind::word, 0).value == firstWord,
@@ -561,9 +562,9 @@ void doubleClickOnACenteredLineSelectsTheWordUnderThePointer() {
     // Lines: "aa bb cc" 0-8 | "xxxxxx yyyy" 9-20 | "z" 21.
     const std::u16string text = u"aa bb cc\nxxxxxx yyyy\nz";
     for (const bool multiline : {true, false}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto model = std::make_shared<std::u16string>(multiline ? text : u"aa bb cc");
-        auto handle = *ui.addTextField({.id = "c", .value = *model, .multiline = multiline, .visibleLines = 4, .textAlign = TextAlign::center});
+        auto handle = test::requireValue(ui.addTextField({.id = "c", .value = *model, .multiline = multiline, .visibleLines = 4, .textAlign = TextAlign::center}));
         check(bool(handle.connectSource({[model] { return *model; }, test::ignoreNotifications})) && bool(handle.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect the field");
         check(bool(handle.setWordSegmentation(WordSegmentation::scriptRun)), "Words without a dictionary");
         test::FakeMeasure measure; ScrollState scroll;
@@ -588,7 +589,7 @@ void doubleClickOnACenteredLineSelectsTheWordUnderThePointer() {
 }
 
 TextFieldHandle richField(Ui& ui, std::shared_ptr<RichText> model, TextAlign align = TextAlign::left) {
-    auto handle = *ui.addTextField({.id = "r", .value = model->text, .multiline = true, .visibleLines = 4, .textAlign = align, .rich = true});
+    auto handle = test::requireValue(ui.addTextField({.id = "r", .value = model->text, .multiline = true, .visibleLines = 4, .textAlign = align, .rich = true}));
     check(bool(handle.connectRichSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a rich source");
     check(bool(handle.connectRichImmediate([model](const Change<TextFieldHandle, RichText>& change) { *model = change.value; return Result{}; })), "Connect a rich write");
     check(bool(handle.setWordSegmentation(WordSegmentation::scriptRun)), "Words without a dictionary");
@@ -601,7 +602,7 @@ void richTextWordsSelectThroughTheStyledRunsAndKeepTheStyles() {
     // "alpha bravo charlie": the bold run makes bravo wider (FakeMeasure bold = 5/4), so the pointer x only
     // finds the right character when it follows the pieces. Centered too, to add the alignment shift.
     for (const auto align : {TextAlign::left, TextAlign::center}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto model = std::make_shared<RichText>(RichText{u"alpha bravo charlie", {boldSpan(6, 5)}});
         auto handle = richField(ui, model, align);
         test::FakeMeasure measure; ScrollState scroll;
@@ -615,34 +616,34 @@ void richTextWordsSelectThroughTheStyledRunsAndKeepTheStyles() {
         check(selected(ui, "r") == TextSpan{12, 19}, "Double click right of the bold run selects charlie");
         pointer.press(ui, frame, "r", Pointer::middle(p, 1), 3);
         check(selected(ui, "r") == TextSpan{0, 19}, "Triple click selects the whole paragraph");
-        check(handle.richValue()->spans == std::vector<StyleSpan>{boldSpan(6, 5)} && handle.richValue()->text == u"alpha bravo charlie", "Selecting by word changes neither text nor styles");
+        check(test::requireValue(handle.richValue()).spans == std::vector<StyleSpan>{boldSpan(6, 5)} && test::requireValue(handle.richValue()).text == u"alpha bravo charlie", "Selecting by word changes neither text nor styles");
     }
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichText>(RichText{u"alpha bravo charlie", {boldSpan(6, 5)}});
     auto handle = richField(ui, model);
-    check(*handle.wordAt(8) == TextSpan{6, 12} && *handle.paragraphAt(8) == TextSpan{0, 19}, "word_at and paragraph_at work on a rich field");
+    check(test::requireValue(handle.wordAt(8)) == TextSpan{6, 12} && test::requireValue(handle.paragraphAt(8)) == TextSpan{0, 19}, "word_at and paragraph_at work on a rich field");
     check(bool(handle.selectWord(8)) && selected(ui, "r") == TextSpan{6, 12}, "select_word selects the bold word");
 }
 
 void ctrlBackspaceOverAStyledWordKeepsTheOtherStylesAndUndoRestoresThem() {
     auto model = std::make_shared<RichText>(RichText{u"xx abcdef yy", {boldSpan(0, 6), italicSpan(10, 2)}});  // bold "xx abc", italic "yy"
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = richField(ui, model);
     auto& host = detail::access(ui);
     host.focus("r");
     host.select("r", 9, 9);
     const std::vector<StyleSpan> before{boldSpan(0, 6), italicSpan(10, 2)};
-    check(bool(host.keyDown(press(Key::backspace, false, true))) && handle.richValue()->text == u"xx  yy", "Ctrl+Backspace removes the word abcdef, half of it bold");
-    check(handle.richValue()->spans == std::vector<StyleSpan>{boldSpan(0, 3), italicSpan(4, 2)}, "The bold run is cut at the deletion and the italic run moves with its text");
+    check(bool(host.keyDown(press(Key::backspace, false, true))) && test::requireValue(handle.richValue()).text == u"xx  yy", "Ctrl+Backspace removes the word abcdef, half of it bold");
+    check(test::requireValue(handle.richValue()).spans == std::vector<StyleSpan>{boldSpan(0, 3), italicSpan(4, 2)}, "The bold run is cut at the deletion and the italic run moves with its text");
     check(selected(ui, "r") == TextSpan{3, 3}, "The caret sits where the word began");
-    check(bool(host.undo("r")) && handle.richValue()->text == u"xx abcdef yy" && handle.richValue()->spans == before, "One undo restores the text and every style");
+    check(bool(host.undo("r")) && test::requireValue(handle.richValue()).text == u"xx abcdef yy" && test::requireValue(handle.richValue()).spans == before, "One undo restores the text and every style");
     host.select("r", 3, 3);
-    check(bool(host.keyDown(press(Key::del, false, true))) && handle.richValue()->text == u"xx yy" && handle.richValue()->spans == std::vector<StyleSpan>{boldSpan(0, 3), italicSpan(3, 2)},
+    check(bool(host.keyDown(press(Key::del, false, true))) && test::requireValue(handle.richValue()).text == u"xx yy" && test::requireValue(handle.richValue()).spans == std::vector<StyleSpan>{boldSpan(0, 3), italicSpan(3, 2)},
           "Ctrl+Delete over the same word keeps the styles around it");
-    check(bool(host.undo("r")) && handle.richValue()->spans == before, "and undo restores them");
+    check(bool(host.undo("r")) && test::requireValue(handle.richValue()).spans == before, "and undo restores them");
     host.select("r", 12, 12);
     host.keyDown(press(Key::left, true, true));
-    check(selected(ui, "r") == TextSpan{10, 12} && handle.richValue()->spans == before, "Ctrl+Shift+Left selects the word before the caret without touching styles");
+    check(selected(ui, "r") == TextSpan{10, 12} && test::requireValue(handle.richValue()).spans == before, "Ctrl+Shift+Left selects the word before the caret without touching styles");
 }
 
 int main(int argc, char** argv) {

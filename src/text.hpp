@@ -102,11 +102,11 @@ private:
 // painted glyphs agree. Fonts: Segoe UI with Microsoft JhengHei fallback (see Text).
 class ShapedMeasure final : public TextMeasure {
 public:
-    explicit ShapedMeasure(Text& text) : text_(text) {}
-    TextRun measure(std::u16string_view text, int pixels) override;
-    TextRun measure(std::u16string_view text, int pixels, FontStyle style) override;
-    TextRun measureApart(std::u16string_view text, int pixels, FontStyle style) override;
-    int lineHeight(int pixels) override { return (pixels * 3 + 1) / 2; }
+    explicit ShapedMeasure(Text& text) : TextMeasure(true), text_(text) {}
+    TextRun measureText(std::u16string_view text, int pixels) override;
+    TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle style) override;
+    TextRun measureTextApart(std::u16string_view text, int pixels, FontStyle style) override;
+    int measureLineHeight(int pixels) override { return (pixels * 3 + 1) / 2; }
     static int baseline(int pixels) { return pixels * 23 / 20; }  // from the top of a line box
 private:
     Text& text_;

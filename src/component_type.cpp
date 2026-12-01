@@ -91,11 +91,11 @@ bool supports(ComponentState state, std::initializer_list<ComponentState> states
     return std::find(states.begin(), states.end(), state) != states.end();
 }
 using S = ComponentState;
-std::vector<Line> block(TextMeasure& measure, std::u16string_view text, int size, int width) {
+std::vector<Line> block(LayoutMeasure& measure, std::u16string_view text, int size, int width) {
     std::vector<Line> lines;
     if (text.empty()) return lines;
     int y = 0, height = measure.lineHeight(size);
-    for (auto& value : wrap(measure, text, size, width)) {
+    for (auto& value : wrapStyled(measure, text, size, width, {})) {
         lines.push_back({{0, y, width, height}, std::move(value)});
         y += height;
     }
@@ -108,7 +108,7 @@ int heightOf(const std::vector<Line>& lines) {
 // the glyphs occupy: x is where the (aligned) text starts, y its top inside the row, h the font's line
 // height. A left-aligned line keeps the full width as before; the others are as wide as their text.
 struct Flowed { std::vector<Line> lines; int height = 0; };
-Flowed flowedBlock(TextMeasure& measure, std::u16string_view text, int size, int width, const Component& control, float scale, TextAlign align) {
+Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, int width, const Component& control, float scale, TextAlign align) {
     Flowed out;
     if (text.empty()) return out;
     const int line = measure.lineHeight(size), row = textRow(line, control.lineSpacing), gap = paragraphGap(control, scale);
@@ -843,7 +843,7 @@ public:
         int line = c.measure.lineHeight(p.textSize);
         int w = std::min(c.width, commandWidth(c));
         int room = std::max(1, w - 2 * commandPadding(c));
-        auto lines = wrap(c.measure, commandTitle(c), p.textSize, room);
+        auto lines = wrapStyled(c.measure, commandTitle(c), p.textSize, room, {});
         int textHeight = static_cast<int>(lines.size()) * line;
         int h = commandHeight(c.ui, c.appearance, c.scale, textHeight, std::max(textHeight, indicatorPx(c.ui, c.appearance, c.scale)));
         p.bounds = {0, 0, w, h};

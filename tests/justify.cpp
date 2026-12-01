@@ -29,17 +29,17 @@ ComponentConfig label(std::string id, std::u16string value, TextAlign align, Jus
 struct Edges { float left = 0, right = 0; std::size_t pieces = 0; };
 Edges edgesOf(const Line& line, int pixels = 16) {
     FakeMeasure measure;
-    if (line.segments.empty()) return {static_cast<float>(line.bounds.x), line.bounds.x + measure.measure(line.text, pixels).width, 1};
+    if (line.segments.empty()) return {static_cast<float>(line.bounds.x), line.bounds.x + test::requireValue(measure.measure(line.text, pixels)).width, 1};
     const auto& last = line.segments.back();
     const auto tail = std::u16string_view(line.text).substr(last.begin, last.end - last.begin);
-    return {line.segments.front().x, last.x + measure.measure(tail, pixels).width, line.segments.size()};
+    return {line.segments.front().x, last.x + test::requireValue(measure.measure(tail, pixels)).width, line.segments.size()};
 }
 bool near(float a, float b, float tolerance = 1.f) { return std::abs(a - b) <= tolerance; }
 
 // 14 wide characters in a 100 px label: 6 + 6 + 2 per line (a character is 16 px).
 void aJustifiedLabelSpreadsChineseEvenlyBetweenTheCharacters() {
-    Ui ui;
-    auto handle = *ui.addLabel(label("l", u"一二三四五六七八九十甲乙丙丁", TextAlign::justify));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto handle = test::requireValue(ui.addLabel(label("l", u"一二三四五六七八九十甲乙丙丁", TextAlign::justify)));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
     check(p && p->lines.size() == 3, "Three lines");
@@ -70,8 +70,8 @@ bool samePieces(const std::vector<Piece>& got, const std::vector<Piece>& want) {
 // "我愛 cat 中" is 88 px in a 100 px label; the 12 px spare goes to three places, 4 px each: after 我, after
 // the first space, after the second space. "cat" itself and the space after 愛 are not touched.
 void theAutomaticMethodKeepsEnglishWordsWholeAndWidensSpaces() {
-    Ui ui;
-    auto handle = *ui.addLabel(label("l", u"我愛 cat 中文字", TextAlign::justify));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto handle = test::requireValue(ui.addLabel(label("l", u"我愛 cat 中文字", TextAlign::justify)));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
     check(p && p->lines.size() == 2 && p->lines[0].text == u"我愛 cat 中", "The paragraph wraps after 中");
@@ -81,9 +81,9 @@ void theAutomaticMethodKeepsEnglishWordsWholeAndWidensSpaces() {
 }
 
 void fullWidthPunctuationKeepsItsWidthAndTakesAShareLikeACharacter() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     // 一，二，三，四，五，六，七 : 13 characters of 16 px; a 100 px label holds six per line.
-    auto handle = *ui.addLabel(label("l", u"一，二，三，四，五，六，七", TextAlign::justify));
+    auto handle = test::requireValue(ui.addLabel(label("l", u"一，二，三，四，五，六，七", TextAlign::justify)));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
     check(p && p->lines.size() == 3 && p->lines[0].text == u"一，二，三，", "Six characters per line");
@@ -94,16 +94,16 @@ void fullWidthPunctuationKeepsItsWidthAndTakesAShareLikeACharacter() {
 
 void theSpacesMethodOnlyWidensSpacesAndAChineseLineStaysLeft() {
     {
-        Ui ui;
-        auto handle = *ui.addLabel(label("l", u"一二三四五六七八九十甲乙丙丁", TextAlign::justify, JustifyMethod::spaces));
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto handle = test::requireValue(ui.addLabel(label("l", u"一二三四五六七八九十甲乙丙丁", TextAlign::justify, JustifyMethod::spaces)));
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
         check(p && p->lines.size() == 3 && p->lines[0].segments.empty() && p->lines[0].bounds.x == 0, "A line without spaces is not stretched");
     }
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     // A 100 px label holds 12 characters of 8 px: "aa bb cc dd " breaks after the space. Its content "aa bb cc dd"
     // is 88 px, so 12 px go to the three spaces inside it, 4 px each; the trailing space gets nothing.
-    auto handle = *ui.addLabel(label("l", u"aa bb cc dd ee ff", TextAlign::justify, JustifyMethod::spaces));
+    auto handle = test::requireValue(ui.addLabel(label("l", u"aa bb cc dd ee ff", TextAlign::justify, JustifyMethod::spaces)));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
     check(p && p->lines.size() == 2 && p->lines[0].text == u"aa bb cc dd ", "One wrapped line, ending in its space");
@@ -111,17 +111,17 @@ void theSpacesMethodOnlyWidensSpacesAndAChineseLineStaysLeft() {
 }
 
 void aLineWithNowhereToStretchStaysLeftAndTrailingSpacesGetNothing() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     // One long word: no gap in either automatic or spaces mode. "abcdefghijkl" is 96 px, then more text wraps it.
     for (auto method : {JustifyMethod::automatic, JustifyMethod::spaces}) {
-        auto handle = *ui.addLabel(label(method == JustifyMethod::automatic ? "a" : "s", u"abcdefghijklmnopqrstuvwxyz", TextAlign::justify, method));
+        auto handle = test::requireValue(ui.addLabel(label(method == JustifyMethod::automatic ? "a" : "s", u"abcdefghijklmnopqrstuvwxyz", TextAlign::justify, method)));
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
         check(p && p->lines.size() == 3 && p->lines[0].segments.empty() && p->lines[0].bounds.x == 0, "A word alone on a line stays left-aligned");
     }
     // The line "一二三四五" + two spaces: the trailing spaces are neither part of the width nor given a share, so the
     // five characters (80 px) spread over the 100 px with 5 px per gap, and the spaces follow at the edge.
-    auto handle = *ui.addLabel(label("t", u"一二三四五    六", TextAlign::justify));
+    auto handle = test::requireValue(ui.addLabel(label("t", u"一二三四五    六", TextAlign::justify)));
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
     check(p && p->lines[0].text == u"一二三四五  ", "The line keeps two trailing spaces");
@@ -131,9 +131,9 @@ void aLineWithNowhereToStretchStaysLeftAndTrailingSpacesGetNothing() {
 
 void thePerCharacterMethodSpreadsLatinLettersAndNeverDrawsALigature() {
     // "difficult " is 80 px with its space; the nine letters are 72 px. Spread to 100: 28 px over eight gaps, 3.5 each.
-    Ui ui;
-    auto perCharacter = *ui.addLabel(label("p", u"difficult fiasco", TextAlign::justify, JustifyMethod::perCharacter));
-    auto automatic = *ui.addLabel(label("a", u"difficult fiasco", TextAlign::justify, JustifyMethod::automatic));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto perCharacter = test::requireValue(ui.addLabel(label("p", u"difficult fiasco", TextAlign::justify, JustifyMethod::perCharacter)));
+    auto automatic = test::requireValue(ui.addLabel(label("a", u"difficult fiasco", TextAlign::justify, JustifyMethod::automatic)));
     {
         Laid laid(ui, perCharacter);
         const auto* p = laid.frame.find(perCharacter);
@@ -152,8 +152,8 @@ void thePerCharacterMethodSpreadsLatinLettersAndNeverDrawsALigature() {
 // A shaper that makes "ffi" and "fi" one cluster, like a font with those ligatures: no caret stop inside them.
 struct LigatureMeasure final : TextMeasure {
     FakeMeasure base;
-    TextRun measure(std::u16string_view text, int pixels) override {
-        auto run = base.measure(text, pixels);
+    TextRun measureText(std::u16string_view text, int pixels) override {
+        auto run = test::requireValue(base.measure(text, pixels));
         std::vector<std::pair<unsigned, float>> kept;
         for (const auto& stop : run.stops) {
             const bool inside = (stop.first >= 1 && stop.first < text.size() && text[stop.first - 1] == u'f' && (text[stop.first] == u'f' || text[stop.first] == u'i')) ||
@@ -164,14 +164,14 @@ struct LigatureMeasure final : TextMeasure {
         return run;
     }
     // Ligatures off: every character is a cluster again (the fake has no kerning, so the rest is the same run).
-    TextRun measureApart(std::u16string_view text, int pixels, FontStyle) override { return base.measure(text, pixels); }
-    int lineHeight(int pixels) override { return base.lineHeight(pixels); }
+    TextRun measureTextApart(std::u16string_view text, int pixels, FontStyle) override { return test::requireValue(base.measure(text, pixels)); }
+    int measureLineHeight(int pixels) override { return test::requireValue(base.lineHeight(pixels)); }
 };
 
 // A shaper with pair kerning ("AV" is 4 px tighter) and a character that is two code points in one cluster
 // (the Hangul jamo U+1100 U+1161), measured at 16 px: ASCII 8 px, anything else 16 px.
 struct KernMeasure final : TextMeasure {
-    TextRun measure(std::u16string_view text, int pixels) override {
+    TextRun measureText(std::u16string_view text, int pixels) override {
         TextRun run;
         run.stops.push_back({0, 0.f});
         float x = 0;
@@ -186,15 +186,15 @@ struct KernMeasure final : TextMeasure {
         run.width = x;
         return run;
     }
-    int lineHeight(int pixels) override { return pixels * 3 / 2; }
+    int measureLineHeight(int pixels) override { return pixels * 3 / 2; }
 };
 // Code review 2026-11-12 item 10: the per-character method measures the line once (ligatures off, kerning on) and
 // takes the piece positions from that run, cutting at its clusters; it does not measure each letter alone.
 void thePerCharacterMethodKeepsKerningAndCutsAtClusters() {
     KernMeasure measure;
     const std::u16string kerned = u"AVA";
-    const auto natural = measure.measure(kerned, 16);  // A 4 (kerned) + V 8 + A 8 = 20
-    auto stretched = detail::justifyLine(measure, kerned, 16, natural, 60.f, JustifyMethod::perCharacter);
+    const auto natural = test::requireValue(measure.measure(kerned, 16));  // A 4 (kerned) + V 8 + A 8 = 20
+    auto stretched = detail::justifyLine(detail::LayoutMeasure(measure), kerned, 16, natural, 60.f, JustifyMethod::perCharacter);
     check(stretched && stretched->segments.size() == 3, "Three pieces");
     if (stretched && stretched->segments.size() == 3) {
         const auto& s = stretched->segments;
@@ -204,16 +204,16 @@ void thePerCharacterMethodKeepsKerningAndCutsAtClusters() {
         check(near(stretched->run.width, 59.98f, 0.02f), "The line still ends at the target width");
     }
     const std::u16string clustered = u"\x1100\x1161字";
-    const auto run = measure.measure(clustered, 16);
-    auto split = detail::justifyLine(measure, clustered, 16, run, 100.f, JustifyMethod::perCharacter);
+    const auto run = test::requireValue(measure.measure(clustered, 16));
+    auto split = detail::justifyLine(detail::LayoutMeasure(measure), clustered, 16, run, 100.f, JustifyMethod::perCharacter);
     check(split && split->segments.size() == 2, "Two clusters, two pieces");
     if (split) for (const auto& s : split->segments) check(s.begin != 1 && s.end != 1, "No cut inside the two-code-point cluster");
 }
 
 void thePerCharacterMethodCutsInsideALigatureClusterAndTheOthersDoNot() {
-    Ui ui;
-    auto perCharacter = *ui.addLabel(label("p", u"office is open now", TextAlign::justify, JustifyMethod::perCharacter));
-    auto automatic = *ui.addLabel(label("a", u"office is open now", TextAlign::justify, JustifyMethod::automatic));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto perCharacter = test::requireValue(ui.addLabel(label("p", u"office is open now", TextAlign::justify, JustifyMethod::perCharacter)));
+    auto automatic = test::requireValue(ui.addLabel(label("a", u"office is open now", TextAlign::justify, JustifyMethod::automatic)));
     LigatureMeasure measure; ScrollState scroll;
     auto first = arrange(layout::component(perCharacter), ui, webAppearance(), measure, 100, 400, 1.f, scroll);
     const auto& line = first.find(perCharacter)->lines[0];
@@ -226,11 +226,11 @@ void thePerCharacterMethodCutsInsideALigatureClusterAndTheOthersDoNot() {
 }
 
 void theDistributeAlignmentStretchesTheLastLineAndASingleLine() {
-    Ui ui;
-    auto name = *ui.addLabel(label("n", u"姓名", TextAlign::distribute));
-    auto spaced = *ui.addLabel(label("s", u"姓　名", TextAlign::distribute));
-    auto plain = *ui.addLabel(label("j", u"姓名", TextAlign::justify));
-    auto one = *ui.addLabel(label("o", u"姓", TextAlign::distribute));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto name = test::requireValue(ui.addLabel(label("n", u"姓名", TextAlign::distribute)));
+    auto spaced = test::requireValue(ui.addLabel(label("s", u"姓　名", TextAlign::distribute)));
+    auto plain = test::requireValue(ui.addLabel(label("j", u"姓名", TextAlign::justify)));
+    auto one = test::requireValue(ui.addLabel(label("o", u"姓", TextAlign::distribute)));
     {
         Laid laid(ui, name);
         // 32 px of text in 100: the 68 px spare goes to the single gap.
@@ -251,10 +251,10 @@ void theDistributeAlignmentStretchesTheLastLineAndASingleLine() {
 }
 
 void aCharacterMadeOfSeveralCodePointsIsNeverCut() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     // 一 + a variation selector, then five more characters: the selector is a unit of its own for the fake
     // backend, but a cut between it and its base is never made.
-    auto selector = *ui.addLabel(label("v", u"一︀二三四五六七八九", TextAlign::justify, JustifyMethod::perCharacter));
+    auto selector = test::requireValue(ui.addLabel(label("v", u"一︀二三四五六七八九", TextAlign::justify, JustifyMethod::perCharacter)));
     {
         Laid laid(ui, selector);
         const auto* p = laid.frame.find(selector);
@@ -263,7 +263,7 @@ void aCharacterMadeOfSeveralCodePointsIsNeverCut() {
         check(samePieces({piecesOf(p->lines[0])[0]}, {{0, 2, 0}}), "The first piece is the character with its selector");
     }
     // A ZWJ emoji sequence: woman (a surrogate pair), joiner, laptop (a pair), offsets 2..6.
-    auto emoji = *ui.addLabel(label("e", u"一二\U0001F469‍\U0001F4BB三四五六七八九", TextAlign::justify, JustifyMethod::perCharacter));
+    auto emoji = test::requireValue(ui.addLabel(label("e", u"一二\U0001F469‍\U0001F4BB三四五六七八九", TextAlign::justify, JustifyMethod::perCharacter)));
     Laid laid(ui, emoji);
     const auto* p = laid.frame.find(emoji);
     check(p && p->lines[0].segments.size() > 1, "The emoji line is stretched");
@@ -280,7 +280,7 @@ std::size_t laidSegments(Ui& ui, const LabelHandle& handle) {
 // ---- Text fields ----------------------------------------------------------------------------------
 TextFieldHandle fieldOf(Ui& ui, ComponentConfig control) {
     auto model = std::make_shared<std::u16string>(control.value);
-    auto field = *ui.addTextField(std::move(control));
+    auto field = test::requireValue(ui.addTextField(std::move(control)));
     check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");
     check(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect a write");
     return field;
@@ -317,7 +317,7 @@ const std::u16string twenty = u"一二三四五六七八九十甲乙丙丁戊己
 const int inset = webAppearance().componentPresentation(Density::standard).inset;
 
 void aJustifiedMultiLineFieldStretchesEachWrappedLineToTheWrapEdge() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", twenty, TextAlign::justify));
     Laid laid(ui, handle, 190);
     const auto* p = laid.frame.find(handle);
@@ -333,7 +333,7 @@ void aJustifiedMultiLineFieldStretchesEachWrappedLineToTheWrapEdge() {
 }
 
 void clicksAndDragsLandOnTheDrawnCharactersOfAJustifiedLine() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", twenty, TextAlign::justify));
     Laid laid(ui, handle, 190);
     const auto* p = laid.frame.find(handle);
@@ -354,7 +354,7 @@ void clicksAndDragsLandOnTheDrawnCharactersOfAJustifiedLine() {
 }
 
 void verticalKeysAndTheInputMethodFollowTheStretchedPositions() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = fieldOf(ui, multi("t", twenty, TextAlign::justify));
     auto& host = detail::access(ui);
     Laid first(ui, handle, 190);
@@ -377,7 +377,7 @@ void verticalKeysAndTheInputMethodFollowTheStretchedPositions() {
 }
 
 void aJustifiedSingleLineFieldLooksLeftAligned() {
-    Ui plainUi, justifiedUi;
+    auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner; auto justifiedUiOwner = test::createUi(); auto& justifiedUi = *justifiedUiOwner;
     auto plain = fieldOf(plainUi, single("t", u"一二三四五", TextAlign::left));
     auto justified = fieldOf(justifiedUi, single("t", u"一二三四五", TextAlign::justify));
     Laid a(plainUi, plain, 200), b(justifiedUi, justified, 200);
@@ -385,60 +385,60 @@ void aJustifiedSingleLineFieldLooksLeftAligned() {
     check(pb->shift == 0 && pa->shift == 0, "No shift");
     for (unsigned k = 0; k <= 5; ++k) check(pa->caretX(k) == pb->caretX(k), "The same caret stops as a left-aligned field");
     check(painted(justifiedUi, b.frame, justified, "t").texts.size() == painted(plainUi, a.frame, plain, "t").texts.size(), "Drawn in one piece, as before");
-    check(*justified.textAlign() == TextAlign::justify, "The property still reads justify");
+    check(test::requireValue(justified.textAlign()) == TextAlign::justify, "The property still reads justify");
 }
 
 void aFieldRefusesDistributeAndALabelAcceptsIt() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(ui.addTextField(single("bad", u"x", TextAlign::distribute)).status == Status::invalidValue, "A single-line field is not created distributed");
     check(ui.addTextField(multi("bad", u"x", TextAlign::distribute)).status == Status::invalidValue, "Nor a multi-line one");
     check(ui.addButton({.id = "b", .textAlign = TextAlign::justify}).status == Status::invalidValue, "A button has no alignment at all");
     check(ui.addButton({.id = "b2", .justifyMethod = JustifyMethod::spaces}).status == Status::invalidValue, "Nor a justification method");
     check(ui.addLabel(label("bad", u"x", TextAlign::left, static_cast<JustifyMethod>(9))).status == Status::invalidValue, "An unknown method is invalid at creation");
     auto field = fieldOf(ui, multi("t", u"abc", TextAlign::center, JustifyMethod::spaces));
-    auto name = *ui.addLabel(label("l", u"abc", TextAlign::distribute));
-    check(*name.textAlign() == TextAlign::distribute, "A label can be distributed");
-    check(field.setTextAlign(TextAlign::distribute).status == Status::invalidValue && *field.textAlign() == TextAlign::center, "The handle refuses and leaves the field unchanged");
+    auto name = test::requireValue(ui.addLabel(label("l", u"abc", TextAlign::distribute)));
+    check(test::requireValue(name.textAlign()) == TextAlign::distribute, "A label can be distributed");
+    check(field.setTextAlign(TextAlign::distribute).status == Status::invalidValue && test::requireValue(field.textAlign()) == TextAlign::center, "The handle refuses and leaves the field unchanged");
     auto& tree = ui.semantics();
-    check(tree.perform({"t"}, Verb::setTextAlign, TextAlign::distribute).status == Status::invalidValue && *field.textAlign() == TextAlign::center, "So does the semantic layer, with the same status");
-    check(bool(field.setTextAlign(TextAlign::justify)) && *field.textAlign() == TextAlign::justify, "justify is fine");
+    check(tree.perform({"t"}, Verb::setTextAlign, TextAlign::distribute).status == Status::invalidValue && test::requireValue(field.textAlign()) == TextAlign::center, "So does the semantic layer, with the same status");
+    check(bool(field.setTextAlign(TextAlign::justify)) && test::requireValue(field.textAlign()) == TextAlign::justify, "justify is fine");
     check(field.setTextAlign(static_cast<TextAlign>(9)).status == Status::invalidValue && name.setTextAlign(static_cast<TextAlign>(9)).status == Status::invalidValue, "An unknown alignment is invalid");
 }
 
 void theJustificationMethodIsReadableAndSettableEverywhere() {
-    Ui ui;
-    auto name = *ui.addLabel(label("l", u"一二三", TextAlign::justify));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto name = test::requireValue(ui.addLabel(label("l", u"一二三", TextAlign::justify)));
     auto field = fieldOf(ui, multi("t", u"abc", TextAlign::justify, JustifyMethod::spaces));
-    auto button = *ui.addButton({.id = "b"});
-    check(*name.justifyMethod() == JustifyMethod::automatic && *field.justifyMethod() == JustifyMethod::spaces, "Defaults and creation values");
+    auto button = test::requireValue(ui.addButton({.id = "b"}));
+    check(test::requireValue(name.justifyMethod()) == JustifyMethod::automatic && test::requireValue(field.justifyMethod()) == JustifyMethod::spaces, "Defaults and creation values");
     for (auto method : {JustifyMethod::perCharacter, JustifyMethod::spaces, JustifyMethod::automatic}) {
-        check(bool(name.setJustifyMethod(method)) && *name.justifyMethod() == method, "A label takes every method");
-        check(bool(field.setJustifyMethod(method)) && *field.justifyMethod() == method, "So does a field");
+        check(bool(name.setJustifyMethod(method)) && test::requireValue(name.justifyMethod()) == method, "A label takes every method");
+        check(bool(field.setJustifyMethod(method)) && test::requireValue(field.justifyMethod()) == method, "So does a field");
     }
-    check(name.setJustifyMethod(static_cast<JustifyMethod>(7)).status == Status::invalidValue && *name.justifyMethod() == JustifyMethod::automatic, "An unknown method is invalid and changes nothing");
-    check(field.describe()->justifyMethod == JustifyMethod::automatic, "describe reports it");
+    check(name.setJustifyMethod(static_cast<JustifyMethod>(7)).status == Status::invalidValue && test::requireValue(name.justifyMethod()) == JustifyMethod::automatic, "An unknown method is invalid and changes nothing");
+    check(test::requireValue(field.describe()).justifyMethod == JustifyMethod::automatic, "describe reports it");
     auto& tree = ui.semantics();
     auto node = tree.get({"l"});
-    check(node && node->justifyMethod == JustifyMethod::automatic && node->textAlign == TextAlign::justify, "The semantic node reports alignment and method");
-    check(std::find(node->verbs.begin(), node->verbs.end(), Verb::setJustifyMethod) != node->verbs.end(), "The verb is offered");
-    const auto buttonNode = *tree.get({"b"});
+    check(node && test::requireValue(node).justifyMethod == JustifyMethod::automatic && test::requireValue(node).textAlign == TextAlign::justify, "The semantic node reports alignment and method");
+    check(std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), Verb::setJustifyMethod) != test::requireValue(node).verbs.end(), "The verb is offered");
+    const auto buttonNode = test::requireValue(tree.get({"b"}));
     check(std::find(buttonNode.verbs.begin(), buttonNode.verbs.end(), Verb::setJustifyMethod) == buttonNode.verbs.end(), "A button is not offered it");
     check(tree.perform({"b"}, Verb::setJustifyMethod, JustifyMethod::spaces).status == Status::notSupported, "A button refuses it");
     std::vector<std::string> changed;
     auto subscription = tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); });
-    check(bool(tree.perform({"l"}, Verb::setJustifyMethod, JustifyMethod::perCharacter)) && *name.justifyMethod() == JustifyMethod::perCharacter, "The semantic write reaches the typed read");
-    check(bool(field.setJustifyMethod(JustifyMethod::spaces)) && tree.get({"t"})->justifyMethod == JustifyMethod::spaces, "And the typed write reaches the semantic read");
+    check(bool(tree.perform({"l"}, Verb::setJustifyMethod, JustifyMethod::perCharacter)) && test::requireValue(name.justifyMethod()) == JustifyMethod::perCharacter, "The semantic write reaches the typed read");
+    check(bool(field.setJustifyMethod(JustifyMethod::spaces)) && test::requireValue(tree.get({"t"})).justifyMethod == JustifyMethod::spaces, "And the typed write reaches the semantic read");
     tree.dispatchEvents();
     check(std::count(changed.begin(), changed.end(), "justifyMethod") >= 1, "A change raises property_changed");
     check(tree.perform({"l"}, Verb::setJustifyMethod, static_cast<JustifyMethod>(7)).status == name.setJustifyMethod(static_cast<JustifyMethod>(7)).status, "The same status for an unknown method");
     check(tree.perform({"l"}, Verb::setJustifyMethod, 1).status == Status::invalidValue, "The wrong argument type is invalid");
-    check(tree.perform({"l"}, Verb::setTextAlign, TextAlign::distribute).status == Status::ok && tree.get({"l"})->textAlign == TextAlign::distribute, "The semantic layer reads and writes both new alignments");
+    check(tree.perform({"l"}, Verb::setTextAlign, TextAlign::distribute).status == Status::ok && test::requireValue(tree.get({"l"})).textAlign == TextAlign::distribute, "The semantic layer reads and writes both new alignments");
     check(tree.perform({"missing"}, Verb::setJustifyMethod, JustifyMethod::spaces).status == Status::notFound, "An unknown component is not found");
 }
 
 void aRunTimeChangeRestretchesTheNextFrame() {
-    Ui ui;
-    auto handle = *ui.addLabel(label("l", u"一二三四五六七八九十", TextAlign::left));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto handle = test::requireValue(ui.addLabel(label("l", u"一二三四五六七八九十", TextAlign::left)));
     check(laidSegments(ui, handle) == 0, "Left at first");
     check(bool(handle.setTextAlign(TextAlign::justify)) && laidSegments(ui, handle) == 6, "The next arrange is stretched: six pieces on the first line");
     check(bool(handle.setJustifyMethod(JustifyMethod::spaces)) && laidSegments(ui, handle) == 0, "A method with no spaces to use leaves it left");
@@ -446,9 +446,9 @@ void aRunTimeChangeRestretchesTheNextFrame() {
 }
 
 void theUserSettingDrawsStretchedTextLeftButKeepsTheProperties() {
-    Ui ui;
-    auto name = *ui.addLabel(label("l", twenty, TextAlign::justify));
-    auto spread = *ui.addLabel(label("d", u"姓名", TextAlign::distribute));
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto name = test::requireValue(ui.addLabel(label("l", twenty, TextAlign::justify)));
+    auto spread = test::requireValue(ui.addLabel(label("d", u"姓名", TextAlign::distribute)));
     auto field = fieldOf(ui, multi("t", twenty, TextAlign::justify));
     check(laidSegments(ui, name) == 6, "Stretched by default");
     auto settings = ui.presentation();
@@ -462,8 +462,8 @@ void theUserSettingDrawsStretchedTextLeftButKeepsTheProperties() {
         auto probe = painted(ui, laid.frame, field, "t");
         check(probe.texts.size() == 3 && probe.texts[0].text.size() == 9, "Each line is drawn in one piece");
     }
-    check(*name.textAlign() == TextAlign::justify && *spread.textAlign() == TextAlign::distribute && *field.textAlign() == TextAlign::justify, "The property values are unchanged");
-    check(ui.semantics().get({"l"})->textAlign == TextAlign::justify && ui.semantics().get({"d"})->textAlign == TextAlign::distribute, "So are the semantic reads");
+    check(test::requireValue(name.textAlign()) == TextAlign::justify && test::requireValue(spread.textAlign()) == TextAlign::distribute && test::requireValue(field.textAlign()) == TextAlign::justify, "The property values are unchanged");
+    check(test::requireValue(ui.semantics().get({"l"})).textAlign == TextAlign::justify && test::requireValue(ui.semantics().get({"d"})).textAlign == TextAlign::distribute, "So are the semantic reads");
     settings.justifyAsLeft = false;
     check(bool(ui.setPresentation(settings)) && laidSegments(ui, name) == 6, "Turning it off stretches again");
     check(laidSegments(ui, spread) == 2, "A distributed label too");
@@ -477,7 +477,7 @@ const std::vector<StyleSpan> richSpans = {{.start = 3, .length = 5, .bold = true
 TextFieldHandle richFieldOf(Ui& ui, ComponentConfig control, std::vector<StyleSpan> spans = richSpans) {
     control.rich = true;
     auto model = std::make_shared<RichText>(RichText{control.value, std::move(spans)});
-    auto field = *ui.addTextField(std::move(control));
+    auto field = test::requireValue(ui.addTextField(std::move(control)));
     check(bool(field.connectRichSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a rich source");
     check(bool(field.connectRichConfirmed([](const Change<TextFieldHandle, RichText>&) { return Result{}; })), "Connect a rich write");
     return field;
@@ -500,7 +500,7 @@ struct StyledProbe : detail::ComponentPaint {
 
 void aJustifiedRichLineKeepsCaretSelectionHitsGlyphsAndUnderlineTogether() {
     for (auto method : {JustifyMethod::automatic, JustifyMethod::spaces, JustifyMethod::perCharacter}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto handle = richFieldOf(ui, multi("t", words, TextAlign::justify, method, 4));
         check(bool(handle.focus()) && bool(handle.select(1, 4)), "Focus and select across the bold run's start");
         Laid laid(ui, handle, 190);
@@ -575,7 +575,7 @@ void aJustifiedRichLineKeepsCaretSelectionHitsGlyphsAndUnderlineTogether() {
 void aDoubleClickOnAJustifiedLineSelectsTheWordUnderThePointer() {
     // "ee " is drawn several pixels right of where unstretched text would put it: the click must follow the drawn text.
     for (bool rich : {false, true}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto control = multi("t", words, TextAlign::justify, JustifyMethod::automatic, 4);
         auto handle = rich ? richFieldOf(ui, std::move(control), {{.start = 3, .length = 5, .bold = true, .color = {}}}) : fieldOf(ui, std::move(control));
         check(bool(handle.setWordSegmentation(WordSegmentation::scriptRun)), "Words are runs of one script: no system dictionary involved");
@@ -608,9 +608,9 @@ void aDoubleClickOnAJustifiedLineSelectsTheWordUnderThePointer() {
 void aVerticalLabelWithJustifyOrDistributeReadsFromTheTop() {
     const std::u16string text = u"縱書標籤的第一段落，文字夠長而折成數欄。\n第二段";
     for (auto align : {TextAlign::justify, TextAlign::distribute}) {
-        Ui ui, plainUi;
-        auto spread = *ui.addLabel({.id = "v", .value = text, .textAlign = align, .justifyMethod = JustifyMethod::perCharacter, .writingMode = WritingMode::vertical});
-        auto left = *plainUi.addLabel({.id = "v", .value = text, .textAlign = TextAlign::left, .writingMode = WritingMode::vertical});
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner;
+        auto spread = test::requireValue(ui.addLabel({.id = "v", .value = text, .textAlign = align, .justifyMethod = JustifyMethod::perCharacter, .writingMode = WritingMode::vertical}));
+        auto left = test::requireValue(plainUi.addLabel({.id = "v", .value = text, .textAlign = TextAlign::left, .writingMode = WritingMode::vertical}));
         Laid a(ui, spread, 200), b(plainUi, left, 200);
         const auto* got = a.frame.find(spread);
         const auto* want = b.frame.find(left);
@@ -626,7 +626,7 @@ void aVerticalLabelWithJustifyOrDistributeReadsFromTheTop() {
         check(same, "Each column is placed exactly as top alignment places it: justify and distribute read as top");
         check(std::all_of(got->lines.begin(), got->lines.end(), [](const Line& l) { return l.segments.empty(); }), "No horizontal pieces are made");
         // The property still reads as set; run-time changes and the user's setting never break the layout.
-        check(*spread.textAlign() == align && *spread.justifyMethod() == JustifyMethod::perCharacter, "The property reads as set");
+        check(test::requireValue(spread.textAlign()) == align && test::requireValue(spread.justifyMethod()) == JustifyMethod::perCharacter, "The property reads as set");
         check(bool(spread.setTextAlign(TextAlign::left)) && bool(spread.setTextAlign(align)), "Switching to and from it works at run time");
         auto settings = ui.presentation();
         settings.justifyAsLeft = true;
@@ -647,8 +647,8 @@ void plainJustifiedTextIsDrawnAtTheStretchedPositionsAtEveryScale() {
     int labelPieces = 0, fieldPieces = 0;
     for (float scale : {1.f, 1.25f, 1.5f, 2.f}) {
         {  // a label 130 px wide
-            Ui ui;
-            auto handle = *ui.addLabel(label("l", chinese, TextAlign::justify));
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+            auto handle = test::requireValue(ui.addLabel(label("l", chinese, TextAlign::justify)));
             Laid laid(ui, handle, 130, scale);
             const auto* p = laid.frame.find(handle);
             const int em = p->textSize;
@@ -674,7 +674,7 @@ void plainJustifiedTextIsDrawnAtTheStretchedPositionsAtEveryScale() {
             check(next == probe.texts.size(), "Nothing else is drawn");
         }
         {  // a multi-line field 190 px wide
-            Ui ui;
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
             auto handle = fieldOf(ui, multi("t", twenty, TextAlign::justify, JustifyMethod::automatic, 12));  // tall enough to show every line at every scale
             Laid laid(ui, handle, 190, scale);
             const auto* p = laid.frame.find(handle);
@@ -706,7 +706,7 @@ void plainJustifiedTextIsDrawnAtTheStretchedPositionsAtEveryScale() {
 // window's anchor (the caret rectangle), the hit test and the stops all sit where the characters are drawn.
 void aCompositionOnAJustifiedLineIsAnchoredAtTheStretchedCaret() {
     for (bool rich : {false, true}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto handle = rich ? richFieldOf(ui, multi("t", twenty, TextAlign::justify), {}) : fieldOf(ui, multi("t", twenty, TextAlign::justify));
         auto& host = detail::access(ui);
         check(bool(handle.focus()) && bool(handle.select(3, 3)), "Focus the field with the caret after the third character");
@@ -741,7 +741,7 @@ std::vector<float> extrasOf(const std::u16string& line, const std::vector<TextSe
     FakeMeasure measure;
     std::vector<float> extras;
     for (std::size_t j = 0; j + 1 < segments.size(); ++j)
-        extras.push_back(segments[j + 1].x - (segments[j].x + measure.measure(line.substr(segments[j].begin, segments[j].end - segments[j].begin), 16).width));
+        extras.push_back(segments[j + 1].x - (segments[j].x + test::requireValue(measure.measure(line.substr(segments[j].begin, segments[j].end - segments[j].begin), 16)).width));
     return extras;
 }
 float contentRight(const std::u16string& line, const std::vector<TextSegment>& segments, float origin) {
@@ -749,7 +749,7 @@ float contentRight(const std::u16string& line, const std::vector<TextSegment>& s
     const auto contentEnd = static_cast<unsigned>(line.find_last_not_of(u' ') + 1);
     float right = origin;
     for (const auto& s : segments)
-        if (s.begin < contentEnd) right = origin + s.x + measure.measure(line.substr(s.begin, std::min(s.end, contentEnd) - s.begin), 16).width;
+        if (s.begin < contentEnd) right = origin + s.x + test::requireValue(measure.measure(line.substr(s.begin, std::min(s.end, contentEnd) - s.begin), 16)).width;
     return right;
 }
 Rows labelRows(Ui& ui, const LabelHandle& handle, const std::u16string& text, bool scrollable, const Appearance& look) {
@@ -758,12 +758,12 @@ Rows labelRows(Ui& ui, const LabelHandle& handle, const std::u16string& text, bo
     auto frame = arrange(node, ui, look, measure, 300, 400, 1.f, outer);
     const auto* p = frame.find(handle);
     Rows out; out.area = static_cast<float>(p->bounds.w);
-    const auto pieces = wrapMarked(measure, text, 16, p->bounds.w);
+    const auto pieces = test::requireValue(wrapMarked(measure, text, 16, p->bounds.w));
     for (std::size_t i = 0; i < p->lines.size(); ++i) {
         const auto& line = p->lines[i];
         const float origin = static_cast<float>(line.bounds.x - p->bounds.x);
         const float left = line.segments.empty() ? origin : origin + line.segments.front().x;
-        const float right = line.segments.empty() ? origin + measure.measure(std::u16string(line.text).substr(0, line.text.find_last_not_of(u' ') + 1), 16).width
+        const float right = line.segments.empty() ? origin + test::requireValue(measure.measure(std::u16string(line.text).substr(0, line.text.find_last_not_of(u' ') + 1), 16)).width
                                                   : contentRight(line.text, line.segments, origin);
         out.rows.push_back({!pieces[i].soft, left, right, extrasOf(line.text, line.segments)});
     }
@@ -788,7 +788,7 @@ Rows fieldRows(Ui& ui, const TextFieldHandle& handle, const std::u16string& text
         const unsigned contentEnd = static_cast<unsigned>(visible.find_last_not_of(u' ') + 1);
         const float origin = line.shift;
         const float left = line.segments.empty() ? origin : origin + line.segments.front().x;
-        const float right = line.segments.empty() ? origin + measure.measure(visible.substr(0, contentEnd), 16).width : contentRight(visible, line.segments, origin);
+        const float right = line.segments.empty() ? origin + test::requireValue(measure.measure(visible.substr(0, contentEnd), 16)).width : contentRight(visible, line.segments, origin);
         Row row{!line.soft, left, right, extrasOf(visible, line.segments)};
         // The caret stops, the hit test and the pieces must tell the same story.
         for (const auto& segment : line.segments)
@@ -799,9 +799,9 @@ Rows fieldRows(Ui& ui, const TextFieldHandle& handle, const std::u16string& text
 }
 const Subject subjects[] = {
     {"label", false, [](Ui& ui, TextAlign a, JustifyMethod m, const std::u16string& t, const Appearance& l) {
-        return labelRows(ui, *ui.addLabel(label("subject", t, a, m)), t, false, l); }},
+        return labelRows(ui, test::requireValue(ui.addLabel(label("subject", t, a, m))), t, false, l); }},
     {"scrollable label", false, [](Ui& ui, TextAlign a, JustifyMethod m, const std::u16string& t, const Appearance& l) {
-        return labelRows(ui, *ui.addLabel(label("subject", t, a, m)), t, true, l); }},
+        return labelRows(ui, test::requireValue(ui.addLabel(label("subject", t, a, m))), t, true, l); }},
     {"single-line field", true, [](Ui& ui, TextAlign a, JustifyMethod m, const std::u16string& t, const Appearance& l) {
         auto one = t; std::replace(one.begin(), one.end(), u'\n', u' ');  // a single line holds no line break
         return fieldRows(ui, fieldOf(ui, [&] { auto c = single("subject", one, a); c.justifyMethod = m; return c; }()), one, l); }},
@@ -818,7 +818,7 @@ void everySubjectStretchesEveryNonLastLineFlushInEveryCombination() {
     for (auto align : {TextAlign::justify, TextAlign::distribute}) for (auto method : {JustifyMethod::automatic, JustifyMethod::spaces, JustifyMethod::perCharacter}) {
         if (subject.field && align == TextAlign::distribute) continue;  // a field refuses it (covered above)
         for (const auto* text : {&english, &mixed}) {
-            Ui ui;
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
             check(bool(ui.setPresentation({.density = density})), "Set the density");
             Rows laid;
             try { laid = subject.lay(ui, align, method, *text, *look); }

@@ -38,9 +38,10 @@ template<class T> struct Query {
     Status status = Status::ok;
     std::u16string message;
     std::optional<T> value;
-    explicit operator bool() const { return status == Status::ok && value.has_value(); }
-    const T* operator->() const { return &value.value(); }
-    const T& operator*() const { return value.value(); }
+    explicit operator bool() const noexcept { return status == Status::ok && value.has_value(); }
+    // The pointer belongs to this query and is null for failure or an absent value.
+    T* get() noexcept { return *this ? std::addressof(*value) : nullptr; }
+    const T* get() const noexcept { return *this ? std::addressof(*value) : nullptr; }
 };
 // Public text field limit in UTF-16 units. A text field may choose its own; an edit that would
 // exceed it is rejected whole, leaving text and history untouched.
@@ -581,6 +582,7 @@ struct DipSize {
     bool operator==(const DipSize&) const = default;
 };
 class TextMeasure;
+namespace detail { class LayoutMeasure; }
 enum class DrawingTextSize { body, caption };
 struct DrawingTextStyle {
     DrawingTextSize size = DrawingTextSize::body;
@@ -629,7 +631,7 @@ private:
     detail::UiState* activeState() const noexcept;
     std::thread::id owner_ = std::this_thread::get_id();
     MotionPreference motionPreference_ = MotionPreference::noPreference;
-    TextMeasure* measure_ = nullptr;
+    detail::LayoutMeasure* measure_ = nullptr;
     int textSize_ = 0;
     DipSize size_;
     float scale_ = 1;
@@ -863,7 +865,8 @@ struct HoverTarget { std::string id; std::optional<OptionValue> item; bool opera
 // Owns the component tree. Components are operated through the handles returned at creation.
 class Ui {
 public:
-    Ui();
+    // Returns failed with no environment if construction cannot complete.
+    [[nodiscard]] static Query<std::unique_ptr<Ui>> create() noexcept;
     ~Ui();
     Ui(const Ui&) = delete;
     Ui& operator=(const Ui&) = delete;
@@ -946,6 +949,7 @@ public:
     const std::vector<std::string>& diagnostics() const;
     SemanticTree& semantics();
 private:
+    Ui();
     friend detail::UiState& detail::access(Ui&);
     friend const detail::UiState& detail::access(const Ui&);
     std::unique_ptr<detail::UiState> state_;

@@ -44,7 +44,7 @@ std::unique_ptr<Desktop> open(Ui& ui, std::function<layout::Node()> page, Scroll
 }
 
 void stoppedDesktopAdmission(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     const auto button = throwingButton(ui);
     const auto page = [button] { return layout::component(button); };
@@ -71,13 +71,13 @@ void stoppedDesktopAdmission(DesktopConfig config) {
 }
 
 void stopIsIsolated(DesktopConfig config) {
-    Ui failingUi;
+    auto failingUiOwner = test::createUi(); auto& failingUi = *failingUiOwner;
     ScrollState failingScroll;
     const auto failingButton = throwingButton(failingUi);
     config.title = u"Isoduo stop isolation: throwing command";
     auto failing = open(failingUi, [failingButton] { return layout::component(failingButton); }, failingScroll, config);
 
-    Ui healthyUi;
+    auto healthyUiOwner = test::createUi(); auto& healthyUi = *healthyUiOwner;
     ScrollState healthyScroll;
     const auto button = healthyUi.addButton({.id = "continue", .label = u"Continue"}).value.value();
     const auto area = healthyUi.addDrawingArea({.id = "result"}).value.value();

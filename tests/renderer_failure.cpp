@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "desktop_host.hpp"
 #include "core_internal.hpp"
 #include "edit_form.hpp"
@@ -51,7 +52,7 @@ struct StopObservation {
 };
 
 static int uiStop(RenderBackendKind backend) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
     constexpr auto message = "posted button command failed";
@@ -84,7 +85,7 @@ static int uiStop(RenderBackendKind backend) {
 
 // Spec #206, cases 2-2 and 2-5 (Q9).
 static int applicationException(RenderBackendKind backend, std::string_view where) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     StopObservation observation;
     const auto diagnosticsBefore = ui.diagnostics().size();
@@ -139,7 +140,7 @@ static int applicationException(RenderBackendKind backend, std::string_view wher
 
 // Spec #206, cases 2-3 and 2-4 (Q7).
 static int layoutUsage(RenderBackendKind backend, bool initiallyInvalid) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto original = ui.addButton({.id = "original", .label = u"Original"}).value.value();
     auto replacement = ui.addButton({.id = "replacement", .label = u"Replacement"}).value.value();
@@ -216,7 +217,7 @@ static int layoutUsage(RenderBackendKind backend, bool initiallyInvalid) {
 
 // Spec #206, case 3-2 (Q9).
 static int windowProcedureError(RenderBackendKind backend) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     StopObservation observation;
     const auto diagnosticsBefore = ui.diagnostics().size();
@@ -244,7 +245,7 @@ static int windowProcedureError(RenderBackendKind backend) {
 
 // Spec #206, case 3-3. The UIA client runs this host in a separate process.
 static int uiaProviderError() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto field = ui.addTextField({.id = "uia.failure.field", .value = u"UIA fixture"}).value.value();
     StopObservation observation;
@@ -274,7 +275,7 @@ static int uiaProviderError() {
 // Spec #206, case 3-5 (Q11).
 static int externalCallbackError(RenderBackendKind backend, RendererTestHooks::InternalErrorSite site) {
     const bool uiaWorker = site == RendererTestHooks::InternalErrorSite::uiaWorker;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     StopObservation observation;
     const auto owner = std::this_thread::get_id();
@@ -490,7 +491,7 @@ static void failure(const Appearance& appearance, bool reset, bool handled, bool
         check(f.kind==(reset?RendererFailureKind::deviceReset:RendererFailureKind::frameError), "failure kind");
         check(rendererFailurePreservesDraft(form.handles.name,u"workstation A"), "failed edit preserves draft");
         check(access(form.ui).edit(form.ids().name)->selection.anchor==selection.anchor && access(form.ui).edit(form.ids().name)->selection.caret==selection.caret, "selection preserved");
-        check(rendererFailureOmitsInteractiveVerbs(*form.handles.name.describe()), "failed focus, editing and selection verbs omitted");
+        check(rendererFailureOmitsInteractiveVerbs(test::requireValue(form.handles.name.describe())), "failed focus, editing and selection verbs omitted");
         check(form.handles.dialog.open().status==Status::rendererFailed, "dialog blocked");
         check(host.rebuildRenderer().status==Status::failed && host.rendererFailed(), "RF07 failed rebuild");
     });
@@ -525,7 +526,7 @@ static void failure(const Appearance& appearance, bool reset, bool handled, bool
         check(after.passed && compareImages(before.actual,after.actual,{}).differentPixels*200 <= 640u*480u, "recovered image");
         if (!modal) check(bool(form.handles.name.undo()) && form.handles.name.draft().value==original, "undo history preserved");
     }
-    else { host.run(); check(host.rendererFailure()->kind==RendererFailureKind::frameError, "RF04 result"); host.close(); check(form.handles.name.describe()->value==u"workstation A", "RF04 retained draft"); }
+    else { host.run(); check(host.rendererFailure()->kind==RendererFailureKind::frameError, "RF04 result"); host.close(); check(test::requireValue(form.handles.name.describe()).value==u"workstation A", "RF04 retained draft"); }
 }
 static void frozenOverlays(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
@@ -539,13 +540,13 @@ static void frozenOverlays(const Appearance& appearance) {
     state.setSystemKeyboardCues(true);  // a focus tooltip needs the indicator state to be on
     check(bool(form.handles.progressHalf.focus()), "tooltip source focus");
     now += 10000; state.tooltipTime(now);
-    check(*form.handles.progressTip.visible(), "tooltip shown before failure");
+    check(test::requireValue(form.handles.progressTip.visible()), "tooltip shown before failure");
     host.paint();
     check(host.rendererFailed(), "overlay test failure");
     SendMessageW(host.window(), WM_TIMER, 1, 0);
-    check(*form.handles.progressTip.visible(), "tooltip remains visible during failure");
+    check(test::requireValue(form.handles.progressTip.visible()), "tooltip remains visible during failure");
     auto presentation = form.ui.presentation(); presentation.textSize = 28;
-    check(bool(form.ui.setPresentation(presentation)) && *form.handles.progressTip.visible(), "presentation reflow keeps tooltip frozen during failure");
+    check(bool(form.ui.setPresentation(presentation)) && test::requireValue(form.handles.progressTip.visible()), "presentation reflow keeps tooltip frozen during failure");
     hooks.errorAtFrame = 0;
     check(bool(host.rebuildRenderer()), "overlay test recovery");
     editForm::Form dropdownForm(editForm::defaultIds(), true);
@@ -554,10 +555,10 @@ static void frozenOverlays(const Appearance& appearance) {
     check(bool(dropdownForm.handles.region.open()), "dropdown opened before failure");
     wheelHost.paint();
     check(wheelHost.rendererFailed(), "wheel test failure");
-    check(dropdownForm.handles.region.describe()->expanded, "dropdown remains open immediately after failure");
+    check(test::requireValue(dropdownForm.handles.region.describe()).expanded, "dropdown remains open immediately after failure");
     SendMessageW(wheelHost.window(), WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
-    check(dropdownForm.handles.region.describe()->expanded, "wheel preserves dropdown during failure");
-    Ui pendingUi;
+    check(test::requireValue(dropdownForm.handles.region.describe()).expanded, "wheel preserves dropdown during failure");
+    auto pendingUiOwner = test::createUi(); auto& pendingUi = *pendingUiOwner;
     auto button = pendingUi.addButton({.id="pending", .label=u"Pending"}).value.value();
     auto tip = pendingUi.addTooltip("pending.tip", button, u"Help", 1000).value.value();
     ScrollState pendingScroll; RendererTestHooks pendingHooks; pendingHooks.errorAtFrame = 1;
@@ -568,8 +569,8 @@ static void frozenOverlays(const Appearance& appearance) {
     pendingHost.paint(); check(pendingHost.rendererFailed(), "pending tooltip failure");
     pendingNow = 6000; pendingHooks.errorAtFrame = 0;
     check(bool(pendingHost.rebuildRenderer()) && pending.tooltipDeadline() == 7000, "recovery resumes remaining tooltip delay");
-    pendingNow = 6999; pending.tooltipTime(pendingNow); check(!*tip.visible(), "tooltip delay remains pending");
-    pendingNow = 7000; pending.tooltipTime(pendingNow); check(*tip.visible(), "tooltip appears after remaining delay");
+    pendingNow = 6999; pending.tooltipTime(pendingNow); check(!test::requireValue(tip.visible()), "tooltip delay remains pending");
+    pendingNow = 7000; pending.tooltipTime(pendingNow); check(test::requireValue(tip.visible()), "tooltip appears after remaining delay");
 }
 static void presentationDuringFailure(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
