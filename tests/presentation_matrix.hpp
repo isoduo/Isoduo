@@ -45,7 +45,7 @@ void run(const editForm::Ids& ids, const isoduo::Appearance&, Layout layout, Che
             auto context = semantic->id + " size=" + std::to_string(size) + " scale=" + std::to_string(scale);
             check(inside || tall, "MX01 focus target revealed: " + context);
             if (inside) {
-                auto hit = frame.hit(item->bounds.x + item->bounds.w / 2, item->bounds.y + item->bounds.h / 2);
+                auto hit = test::hitAt(frame, item->bounds.x + item->bounds.w / 2, item->bounds.y + item->bounds.h / 2);
                 check(hit && hit->id == item->id, "MX01 hit and placement agree: " + context);
             }
             if (modal) check(bool(form.handles.dialogCancel.invoke()), "MX01 dialog closed");

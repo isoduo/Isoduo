@@ -291,7 +291,7 @@ auto value = note.richValue();                                      // Query<Ric
 - **Keys.** Ctrl+B / Ctrl+I / Ctrl+U are taken by a focused rich field before any application shortcut on the same chord (any other field leaves them to the application). With a selection the attribute is applied to all of it unless all of it already has it, then removed. With a caret only, the next typed text changes: it ends when the caret moves or text is inserted. There is no built-in toolbar or menu and no color shortcut: an application calls `toggleStyle` / `applyStyle` from its own buttons.
 - **Typed text** takes the style of the character before the caret, or of the one after it at the start of a paragraph (an empty paragraph is plain); a temporary typing style from Ctrl+B etc. wins. `typingStyle()` / `setTypingStyle()` read and set it. An IME preedit is shown in the style it will take.
 - **Faces.** A family's real Bold / Italic / Bold Italic file is used when the system has one (Microsoft JhengHei Bold, Segoe UI Bold and so on); otherwise the regular face is synthesized (heavier outline and wider advance for bold, a sheared outline for italic), fallback fonts included. Wrapping and caret stops use the real widths, and the glyph cache keeps the four looks of a glyph apart. Underline is a thin rectangle under the run.
-- **Clipboard.** Copy and cut write plain text (CRLF on Windows, LF on Linux) and, beside it, the framework's private payload (`Clipboard::writeRich`; the Windows host registers the format `Isoduo.RichText.1`). Pasting between rich fields keeps the styles; text from elsewhere is pasted as plain text in the typing style. A payload that does not belong to the plain text beside it is ignored. Plain fields only ever take the plain text. A custom `Clipboard` that does not override `writeRich` / `readRich` carries plain text only.
+- **Clipboard.** Copy and cut write plain text (CRLF on Windows, LF on Linux) and, beside it, the framework's private payload (`Clipboard::writeRich`; the Windows host registers the format `Isoduo.RichText.1`). Pasting between rich fields keeps the styles; text from elsewhere is pasted as plain text in the typing style. A payload that does not belong to the plain text beside it is ignored. Plain fields only ever take the plain text. Custom clipboards implement `writeText` and `readText`. Override `writeRichText` and `readRichText` to carry the private payload. Direct reads report `Status::failed` when a callback throws and direct writes return false. A callback that throws while Isoduo is processing clipboard input stops the affected UI.
 - **History and data connections.** One style application is one undo entry. Rich fields connect with `connectRichSource` / `connectRichImmediate` / `connectRichConfirmed` (the plain `connect_*` answer `notSupported`, and these answer `notSupported` on a plain field); a confirmation group takes them through `Ui::connectConfirmation` (a `Change<TextFieldHandle, RichText>` per rich field). A source value that does not normalize is ignored like any invalid source value; a source that differs only in styles counts as a different value (conflicts, `useLatest`, `resetToSource`).
 - **Semantic layer and UI Automation.** `NodeSnapshot::rich / styles / typingStyle`; `Verb::setStyle` (`StyleEdit{begin, end, change}`), `Verb::setTypingStyle` (`TextStyle`) and `Verb::setValue` with a `RichText`, all admitted like the typed calls and listed in snapshot `verbs`; property event `styles`; `SemanticTree::textColor(ref, name)` gives the color a name paints in right now. The text pattern reports `UIA_FontWeightAttributeId` (400 / 700), `UIA_IsItalicAttributeId`, `UIA_UnderlineStyleAttributeId` (0 / single) and `UIA_ForegroundColorAttributeId` of the current theme, `UiaGetReservedMixedAttributeValue` for a range that mixes values, and `FindAttribute` for the four attributes.
 
@@ -358,6 +358,18 @@ the window is live, then closes it and returns `Status::failed` with the reason
 in `RunResult::stop`. The stopped `Ui` rejects new desktop hosts and subsequent
 operations with `Status::failed`. Create a new `Ui` to start again.
 
+Use `Frame::hit` as a checked query. A successful value borrows a placement from the
+frame, and a miss reports `Status::notFound`. Scrolling and selection queries carry
+true when there was a change and false when no action was taken. Check the status
+before reading that value. Typed `Frame::find` borrows a placement without copying the
+handle. `EditSession::visible()` returns a checked copy of the text with preedit
+applied. `Desktop::capabilities()` borrows the most recently recorded renderer
+capabilities from the desktop. Copy them explicitly to retain a snapshot across rebuilds.
+
+`Diagnostics::create()` returns an owning query. `record`, `recordFailure` and
+`save` return results. `load` returns a checked query whose value contains the
+verified prefix and an `incomplete` flag for damaged or truncated data.
+
 Run the desktop stop and retained-layout CTests in Release on Windows, in a
 GNOME Wayland session, and in an Xfce/X11 session, with OpenGL and Vulkan.
 After building, run these cases from each session.
@@ -370,6 +382,12 @@ The settings demo has no way to trigger a terminal framework failure or supply
 an invalid page. The stop tests check owner-thread diagnostics, teardown and
 post admission. The layout tests check the initially blank page and retained
 hit testing and painting until the page supplies a valid layout.
+
+Run `layout`, `components`, `diagnostics` and `serialized_contract` for the
+frame input, clipboard callback and export contracts. Run `clipboard_contract`
+and `host_native` on Windows and the native clipboard and desktop input tests on
+Wayland and X11. The settings demo exercises ordinary input and export but cannot
+inject clipboard callback exceptions or simulate a failing output stream.
 
 The settings demo includes navigation, persistence, history, diagnostics and accessibility support; see its [README](examples/settings_demo/README.md).
 

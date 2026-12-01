@@ -346,7 +346,7 @@ void clicksAndDragsLandOnTheDrawnCharactersOfAJustifiedLine() {
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
     host.select("t", 0, 0);
-    check(laid.frame.selectTo(ui, handle, x + 52, y1) && host.edit("t")->selection.anchor == 0 && host.edit("t")->selection.caret == 12, "A drag into the second line selects up to the character under the pointer");
+    check(test::requireValue(laid.frame.selectTo(ui, handle, x + 52, y1)) && host.edit("t")->selection.anchor == 0 && host.edit("t")->selection.caret == 12, "A drag into the second line selects up to the character under the pointer");
     // The selection highlight is drawn from stop to stop: line 0 whole, line 1 up to 50.25 px.
     Laid after(ui, handle, 190);
     auto probe = painted(ui, after.frame, handle, "t");

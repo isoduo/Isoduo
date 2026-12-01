@@ -17,8 +17,8 @@ using test::inside;
 namespace {
 struct MemoryClipboard final : Clipboard {
     std::optional<std::u16string> content;
-    bool write(std::u16string_view text) override { content = std::u16string(text); return true; }
-    Query<std::u16string> read() override {
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); return true; }
+    Query<std::u16string> readText() override {
         if (!content) return {Status::notSupported, u"Clipboard has no text", std::nullopt};
         return {Status::ok, {}, *content};
     }
@@ -576,7 +576,7 @@ void menuPanelSitsBesideThePointerFlipsAndScrolls() {
     check(panel && panel->bounds.x == 100 && panel->bounds.y == 60, "the panel's corner is at the pointer");
     check(panel->menuRows.size() == 9 && panel->menuRows[2].separator && !panel->menuRows[0].separator, "one row per item, lines included");
     check(panel->menuMaximum == 0 && inside(panel->bounds, {0, 0, 600, 400}), "it fits, so nothing scrolls");
-    check(frame.hit(110, 70) != frame.menuPanel() && frame.menuContains(110, 70) && frame.menuItemAt(110, 70) == "isoduo.undo",
+    check(test::hitAt(frame, 110, 70) != frame.menuPanel() && frame.menuContains(110, 70) && frame.menuItemAt(110, 70) == "isoduo.undo",
           "a point on the first row hits the first item (and the page's hit test never returns the menu)");
     check(!frame.menuContains(99, 59) && !frame.menuItemAt(99, 59), "just outside is outside");
     const auto size = panel->bounds;
@@ -603,7 +603,7 @@ void menuPanelSitsBesideThePointerFlipsAndScrolls() {
     panel = frame.menuPanel();
     check(panel && inside(panel->bounds, {0, 0, 300, 120}) && panel->menuMaximum > 0 && panel->menuThumb.h > 0, "a small window gets a scrolling menu inside it");
     const int firstRowY = panel->menuRows.front().bounds.y;
-    check(frame.wheel(ui, panel->bounds.x + 5, panel->bounds.y + 5, -40), "the wheel scrolls the menu");
+    check(test::requireValue(frame.wheel(ui, panel->bounds.x + 5, panel->bounds.y + 5, -40)), "the wheel scrolls the menu");
     frame = layoutOf(ui, 300, 120, scroll);
     check(frame.menuPanel()->menuRows.front().bounds.y < firstRowY, "the rows moved up");
     press(ui, Key::end);

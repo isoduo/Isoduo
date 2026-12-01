@@ -452,8 +452,8 @@ void scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount() {
     for (const auto& r : laid.frame.regions) if (r.textField == "t") region = &r;
     check(region && region->step == 36 && region->extent == 10 * 36 && region->maximum == 7 * 36, "The scrollbar counts rows of 36, not the paragraph gaps");
     const int x = p->view.text.x + 10, y = p->view.text.y + 10;
-    check(laid.frame.wheel(ui, x, y, -36) && test::requireValue(handle.scrollLine()) == 1, "One wheel step of a row scrolls one line");
-    check(laid.frame.wheel(ui, x, y, 2 * 36) && test::requireValue(handle.scrollLine()) == 0 && !laid.frame.wheel(ui, x, y, 36), "Back up, and no further");
+    check(test::requireValue(laid.frame.wheel(ui, x, y, -36)) && test::requireValue(handle.scrollLine()) == 1, "One wheel step of a row scrolls one line");
+    check(test::requireValue(laid.frame.wheel(ui, x, y, 2 * 36)) && test::requireValue(handle.scrollLine()) == 0 && !test::requireValue(laid.frame.wheel(ui, x, y, 36)), "Back up, and no further");
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
     host.select("t", 0, 0);
@@ -490,9 +490,9 @@ void draggingSelectsByTheDrawnPositionOfAlignedLines() {
     Laid laid(ui, handle);
     const auto* p = laid.frame.find(handle);
     // Line 1 "ef" (16 px) is right-aligned: drawn from 12 + 144 = 156, stops at 156, 164, 172.
-    check(laid.frame.selectTo(ui, handle, 164, p->view.text.y + 24 + 5), "Drag into the second row");
+    check(test::requireValue(laid.frame.selectTo(ui, handle, 164, p->view.text.y + 24 + 5)), "Drag into the second row");
     check(host.edit("t")->selection.anchor == 0 && host.edit("t")->selection.caret == 6, "The caret is one character into the drawn line");
-    check(laid.frame.selectTo(ui, handle, 20, p->view.text.y + 24 + 5) && host.edit("t")->selection.caret == 5, "Dragging left of the text selects up to its start");
+    check(test::requireValue(laid.frame.selectTo(ui, handle, 20, p->view.text.y + 24 + 5)) && host.edit("t")->selection.caret == 5, "Dragging left of the text selects up to its start");
 }
 
 void theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField() {

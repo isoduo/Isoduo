@@ -106,7 +106,7 @@ check_component(AppearanceWeb appearance.hpp "(void)isoduo::webAppearance();")
 check_component(AppearanceMaterial appearance.hpp "(void)isoduo::materialAppearance();")
 if(DESKTOP)
   check_component(Desktop third_party_notices.hpp "(void)isoduo::thirdPartyNotices();")
-  check_component(Diagnostics diagnostics.hpp "isoduo::Diagnostics diagnostics; (void)diagnostics.recent();")
+  check_component(Diagnostics diagnostics.hpp "auto log = isoduo::Diagnostics::create(); if (!log) return 1; (void)(*log.get())->recent();")
 endif()
 
 file(GLOB public_headers RELATIVE "${prefix}/include" "${prefix}/include/isoduo/*.hpp")

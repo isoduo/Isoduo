@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "isoduo/diagnostics.hpp"
 #include "isoduo/layout.hpp"
 #include <cstdlib>
 #include <new>
@@ -71,6 +72,80 @@ struct EmptyMeasure final : TextMeasure {
     TextRun measureText(std::u16string_view, int) override { return {}; }
     int measureLineHeight(int pixels) override { return pixels; }
 };
+
+void frameFindDoesNotCopyTheHandle() {
+    auto ui = test::createUi();
+    const std::string id(128, 'b');
+    const auto button = test::requireValue(ui->addButton({.id = id}));
+    EmptyMeasure measure;
+    ScrollState scroll;
+    const auto frame = arrange(layout::component(button), *ui, webAppearance(), measure, 100, 100, 1.f, scroll);
+    const Placement* found = nullptr;
+    try {
+        RejectAllocations reject(0);
+        found = frame.find(button);
+    } catch (const std::bad_alloc&) {
+        check(false, "Looking up a typed handle must not allocate");
+    }
+    check(rejectedAllocations == 0 && found && found->id == id, "Find borrows the placement for this handle");
+}
+
+struct ThrowingClipboard final : Clipboard {
+    bool writeText(std::u16string_view) override { throw 1; }
+    Query<std::u16string> readText() override { throw 2; }
+};
+
+void clipboardDefaultsContainExceptions() {
+    ThrowingClipboard host;
+    Clipboard& clipboard = host;
+    try {
+        check(!clipboard.writeRich(u"plain", "opaque"), "A thrown plain write fails the default rich write");
+        check(clipboard.read().status == Status::failed, "A thrown read returns failed");
+        RejectAllocations reject(0);
+        check(clipboard.readRich().status == Status::notSupported, "The default reports no rich payload");
+    } catch (int) {
+        check(false, "A clipboard callback exception crossed the public boundary");
+    }
+    check(rejectedAllocations == 0, "The absent payload path never allocates");
+}
+
+void visibleEditTextReportsAllocationFailure() {
+    EditSession session;
+    session.text.assign(128, u'a');
+    const auto visible = [&] {
+        RejectAllocations reject(0);
+        return session.visible();
+    }();
+    check(rejectedAllocations == 1 && visible.status == Status::failed && !visible.get(),
+          "A visible-text copy reports allocation failure");
+    session.composing = true;
+    session.selection = {0, 129};
+    check(session.visible().status == Status::invalidValue, "An out-of-range composition selection is a usage error");
+}
+
+void diagnosticsAllocationFailureLeavesLogIntact() {
+    const auto creation = [] {
+        RejectAllocations reject(0);
+        return Diagnostics::create();
+    }();
+    check(rejectedAllocations == 1 && creation.status == Status::failed && !creation.get(),
+          "Failed diagnostics creation returns no log");
+    const auto log = test::requireValue(Diagnostics::create(1));
+    RenderDiagnostic observation;
+    observation.nativeCode = 73;
+    check(bool(log->record(observation)), "Start with one retained record");
+    RenderDiagnostic failure;
+    failure.nativeMessage.assign(128, 'x');
+    for (bool first : {false, true}) {
+        const auto result = [&] {
+            RejectAllocations reject(0);
+            return first ? log->recordFailure(failure) : log->record(failure);
+        }();
+        check(rejectedAllocations == 1 && result.status == Status::failed, "A failed record returns failed");
+        check(!log->firstFailure() && log->recent().size() == 1 && log->recent().front().nativeCode == 73,
+              "A failed record preserves the first failure and the bounded recent log");
+    }
+}
 
 void standaloneMeasurementReturnsFailure() {
     ThrowingMeasure measure;
@@ -149,6 +224,10 @@ int main() {
     const test::Case cases[] = {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
         {"Checked query access", queryAccessChecksStatusAndPresence},
+        {"Allocation-free frame lookup", frameFindDoesNotCopyTheHandle},
+        {"Clipboard default and custom callbacks", clipboardDefaultsContainExceptions},
+        {"Edit session visible text failure", visibleEditTextReportsAllocationFailure},
+        {"Diagnostics allocation failure", diagnosticsAllocationFailureLeavesLogIntact},
         {"Standalone measurement failure", standaloneMeasurementReturnsFailure},
         {"Layout builder allocation failure", builderFailurePropagatesThroughComposition},
         {"Custom measurement failure during arrange", arrangeClassifiesCustomMeasurement},

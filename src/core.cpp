@@ -23,6 +23,13 @@ void outputDiagnostic(const std::string& message) {
 #endif
 }
 }
+void detail::outputStandaloneUsage(const char* message) noexcept {
+#ifdef _WIN32
+    OutputDebugStringA(message);
+#else
+    std::fputs(message, stderr);
+#endif
+}
 namespace {
 bool validText(std::u16string_view text, std::size_t maxLength, bool allowLineFeed) {
     if (text.size() > maxLength) return false;
@@ -88,10 +95,19 @@ void EditSession::updateComposition(std::u16string value, unsigned caret) {
     preeditCaret = std::min(caret, static_cast<unsigned>(preedit.size()));
 }
 void EditSession::cancelComposition() { composing = false; preedit.clear(); preeditCaret = 0; }
-std::u16string EditSession::visible() const {
-    auto value = text;
-    if (composing) value.replace(begin(), end() - begin(), preedit);
+std::u16string detail::visibleText(const EditSession& session) {
+    auto value = session.text;
+    if (session.composing) value.replace(session.begin(), session.end() - session.begin(), session.preedit);
     return value;
+}
+Query<std::u16string> EditSession::visible() const noexcept {
+    return detail::UiState::publicOperation(nullptr, [&]() -> Query<std::u16string> {
+        if (composing && end() > text.size()) {
+            detail::outputStandaloneUsage("Isoduo usageError EditSession::visible: Selection is outside the text\n");
+            return {Status::invalidValue, {}, {}};
+        }
+        return {Status::ok, {}, detail::visibleText(*this)};
+    });
 }
 namespace {
 // A handle query that reads one member of the handle's own description: the description's failure, or the member.
@@ -1834,7 +1850,7 @@ void detail::UiState::hoverClear() {
     hoverSet(std::nullopt);
 }
 void detail::UiState::hoverFromFrame(const Frame& frame, int x, int y) {
-    const auto* hit = frame.hit(x, y);
+    const auto* hit = hitPlacement(frame, x, y);
     tooltipHover(hit && !hit->popup ? std::string_view(hit->id) : std::string_view{});
     if (!windowActive_ || hoverLocked()) return;
     std::optional<HoverTarget> target;
@@ -3181,6 +3197,18 @@ Result detail::UiState::paste(std::string_view id, std::u16string_view text) {
     if (auto result = writable(id, field); !result) return result;
     return replaceSelection(id, *field, find(id)->multiline ? pasteAsMultiLine(text) : pasteAsSingleLine(text));
 }
+bool Clipboard::write(std::u16string_view text) noexcept {
+    return detail::UiState::publicOperation(nullptr, [&] { return writeText(text); });
+}
+bool Clipboard::writeRich(std::u16string_view text, std::string_view payload) noexcept {
+    return detail::UiState::publicOperation(nullptr, [&] { return writeRichText(text, payload); });
+}
+Query<std::u16string> Clipboard::read() noexcept {
+    return detail::UiState::publicOperation(nullptr, [&] { return readText(); });
+}
+Query<std::string> Clipboard::readRich() noexcept {
+    return detail::UiState::publicOperation(nullptr, [&] { return readRichText(); });
+}
 Result detail::UiState::copy(std::string_view id) {
     OperationScope operation(this);
     if (auto result = available(id); !result) return result;
@@ -3198,7 +3226,10 @@ Result detail::UiState::writeSelection(std::string_view id, Field& field, Clipbo
                                           sliceSpans(field.spans, session.begin(), session.end())});
     }
     if (!clipboard_ && asyncClipboard_) return beginClipboard(id, field, action, std::move(data));
-    const bool written = clipboard_ && (field.rich ? clipboard_->writeRich(data.text, data.rich) : clipboard_->write(data.text));
+    const bool written = clipboard_ && (field.rich
+        ? clipboardCallback("Clipboard::writeRich", [&] { return clipboard_->writeRichText(data.text, data.rich); })
+        : clipboardCallback("Clipboard::write", [&] { return clipboard_->writeText(data.text); }));
+    if (stopped()) return {Status::failed, {}};
     if (!written) return {Status::failed, u"Cannot write to the clipboard"};
     return action == ClipboardAction::cut ? replaceSelection(id, field, u"") : Result{};
 }
@@ -3210,9 +3241,13 @@ Result detail::UiState::pasteClipboard(std::string_view id) {
         if (auto result = writable(id, field); !result) return result;
         return beginClipboard(id, *field, ClipboardAction::paste);
     }
-    auto content = clipboard_->read();
-    if (!content) return {content.status, content.message};
-    auto payload = isRich(id) ? clipboard_->readRich() : Query<std::string>{};
+    auto content = clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); });
+    if (stopped()) return {Status::failed, {}};
+    if (!content) return {content.status, std::move(content.message)};
+    auto payload = isRich(id)
+        ? clipboardCallback("Clipboard::readRich", [&] { return clipboard_->readRichText(); })
+        : Query<std::string>{};
+    if (stopped()) return {Status::failed, {}};
     return applyClipboard(id, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
 }
 // The private payload must describe the same text as its plain representation.
@@ -3283,7 +3318,7 @@ void detail::UiState::settleLines(std::string_view id, TextFieldView& view, int 
     auto& f = it->second;
     auto& m = f.multi;
     const auto& session = f.session;
-    auto text = session.visible();
+    auto text = visibleText(session);
     const auto count = static_cast<unsigned>(view.lines.size());
     const unsigned most = count > view.visible ? count - view.visible : 0;
     auto styles = visibleStyleSpans(id);
@@ -3784,7 +3819,7 @@ Result detail::UiState::editKey(KeyPress key) {
 TextFieldView detail::UiState::verticalView(const Id& id) {
     auto& field = edits_.find(id)->second;
     auto fresh = [&] {
-        return field.multi.placed && field.multi.revision == layoutRevision_ && field.multi.text == field.session.visible() &&
+        return field.multi.placed && field.multi.revision == layoutRevision_ && field.multi.text == visibleText(field.session) &&
                field.multi.styles == visibleStyleSpans(id);
     };
     if (!fresh() && relayout_) relayout_();
@@ -3823,7 +3858,7 @@ Result detail::UiState::moveLines(const Id& id, int direction, unsigned count, b
     auto& session = field.session;
     auto view = verticalView(id);
     const unsigned from = view.lineOf(session.selection.caret);
-    const bool real = field.multi.placed && field.multi.text == session.visible();
+    const bool real = field.multi.placed && field.multi.text == visibleText(session);
     // One run of Up/Down presses keeps the column it started at.
     if (field.multi.wantFrom != session.selection.caret || !real) field.multi.wantX = view.xInLine(from, session.selection.caret);
     const long target = std::clamp(static_cast<long>(from) + static_cast<long>(direction) * static_cast<long>(count), 0L, static_cast<long>(view.lines.size()) - 1);

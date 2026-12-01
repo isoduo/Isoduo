@@ -633,7 +633,7 @@ public:
         p.bounds = {0, 0, c.width, p.textField.height};
         const auto* session = c.ui.edit(control.id);
         if (control.multiline) { arrangeLines(c, line, row); return; }
-        p.run = c.measure.measure(session->visible(), p.textSize);
+        p.run = c.measure.measure(visibleText(*session), p.textSize);
         p.textTop = (row - line) / 2;
         float offset = c.ui.textOffset(control.id) * c.scale;
         if (c.ui.focused() != control.id) {
@@ -673,7 +673,7 @@ public:
         if (!c.settle) return;  // a measurement probe only needs the fixed height
         const int slack = scaled(c.scale, c.presentation().inset);  // room for a caret at a line end
         const int wrapWidth = std::max(1, view.text.w - slack);
-        const auto visibleText = c.ui.edit(c.control.id)->visible();
+        const auto visibleText = detail::visibleText(*c.ui.edit(c.control.id));
         if (c.control.rich) {  // wrap and measure every run in its own face
             const auto styles = c.ui.visibleStyleSpans(c.control.id);
             view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, &styles);
@@ -728,7 +728,7 @@ public:
             c.rounded(view.thumb, view.thumb.w / 2, enabled ? p.outline : p.border);  // a control edge: outline when usable
         }
         c.clip(view.text);
-        const auto text = session->visible();
+        const auto text = visibleText(*session);
         const unsigned first = session->begin();
         const unsigned last = session->composing ? first + static_cast<unsigned>(session->preedit.size()) : session->end();
         const unsigned endLine = static_cast<unsigned>(std::min<std::size_t>(view.first + view.visible, view.lines.size()));
@@ -816,7 +816,7 @@ public:
                 else marked(c, PaintRole::selection, [&] { c.fill({at(first), editor.y, at(last) - at(first), editor.h}, p.selection); });
             }
         }
-        c.text(session->visible(), item.textSize, item.caretX(0), editor.y + item.textTop, enabled ? p.text : p.muted);
+        c.text(visibleText(*session), item.textSize, item.caretX(0), editor.y + item.textTop, enabled ? p.text : p.muted);
         if (focused && c.windowFocused && enabled) marked(c, PaintRole::caret, [&] { c.fill({at(session->visibleCaret()), editor.y, d(c.presentation().thin) + 1, editor.h}, p.accent); });
     }
     bool selectsText() const override { return true; }

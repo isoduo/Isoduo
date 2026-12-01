@@ -220,19 +220,33 @@ enum class WordSegmentation {
 // Host-provided system clipboard. Core never touches OS services directly.
 // Core writes text with LF line breaks; the host stores it in its platform's convention (the Windows host
 // writes CRLF). Text read back may use any line break: pasting normalizes it.
+namespace detail { class UiState; class WindowsClipboard; }
 class Clipboard {
 public:
     virtual ~Clipboard() = default;
-    virtual bool write(std::u16string_view text) = 0;
+    // A direct call reports a thrown callback as a failed read or a false write. When Isoduo calls a
+    // custom clipboard during an edit or menu operation, a callback exception stops that UI.
+    bool write(std::u16string_view text) noexcept;
     // notSupported means no text; failed means the clipboard could not be read.
-    virtual Query<std::u16string> read() = 0;
+    Query<std::u16string> read() noexcept;
     // Rich text. A copy from a rich text field hands the plain text together with an opaque payload that
     // carries the styles; the host stores the payload under one private format beside the plain text and
     // returns it unchanged. A host that does not know the format keeps these defaults, so only plain text
     // moves. A plain write replaces every format, as on Windows, so a stale payload never outlives its text.
-    virtual bool writeRich(std::u16string_view text, std::string_view payload) { (void)payload; return write(text); }
+    bool writeRich(std::u16string_view text, std::string_view payload) noexcept;
     // notSupported means no payload is on the clipboard.
-    virtual Query<std::string> readRich() { return {Status::notSupported, u"No rich text", std::nullopt}; }
+    Query<std::string> readRich() noexcept;
+protected:
+    Clipboard() = default;
+    virtual bool writeText(std::u16string_view text) = 0;
+    virtual Query<std::u16string> readText() = 0;
+    virtual bool writeRichText(std::u16string_view text, std::string_view) { return writeText(text); }
+    virtual Query<std::string> readRichText() { return {Status::notSupported, {}, {}}; }
+private:
+    friend class detail::UiState;
+    friend class detail::WindowsClipboard;
+    explicit Clipboard(bool framework) noexcept : framework_(framework) {}
+    bool framework_ = false;
 };
 // Pasted CRLF counts as one line break, lone CR and LF as one each; every break becomes a space.
 std::u16string pasteAsSingleLine(std::u16string_view text);
@@ -258,7 +272,8 @@ public:
     void startComposition();
     void updateComposition(std::u16string value, unsigned caret);
     void cancelComposition();
-    std::u16string visible() const;
+    // Returns the committed text with active preedit substituted, or failed if the copy cannot be made.
+    [[nodiscard]] Query<std::u16string> visible() const noexcept;
     unsigned visibleCaret() const { return composing ? begin() + preeditCaret : selection.caret; }
 };
 // Well-formed UTF-16, no control characters, within the given length.

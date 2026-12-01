@@ -109,8 +109,13 @@ int main(int argc, char** argv) {
         auto loaded=store.load();
         auto about=settingsDemo::desktopAboutInfo(appearance);
 #ifdef ISODUO_DEMO_DIAGNOSTICS
-        isoduo::Diagnostics diagnostics;
-        about.diagnostics = true;
+        auto log = isoduo::Diagnostics::create();
+        auto* diagnostics = log ? log.get()->get() : nullptr;
+        if (!diagnostics) {
+            std::cerr << "Cannot create diagnostics log\n";
+            if (!diagnosticsOut.empty()) return 1;
+        }
+        about.diagnostics = diagnostics != nullptr;
 #endif
         auto pathText = store.path().u16string();
         about.settingsPath = pathText;
@@ -118,12 +123,20 @@ int main(int argc, char** argv) {
         if (loaded.document) demo.loadDocument(*loaded.document);
         demo.onSave([&store](const auto& document) { return store.save(document); },pathText);
 #ifdef ISODUO_DEMO_DIAGNOSTICS
-        options.onDiagnostic = [&](const isoduo::RenderDiagnostic& event) { diagnostics.record(event); };
+        if (diagnostics) options.onDiagnostic = [&](const isoduo::RenderDiagnostic& event) {
+            if (!diagnostics->record(event)) std::cerr << "Cannot record diagnostic\n";
+        };
         // Evidence runs (TD01) save the in-memory record; normal runs never write it.
         auto exportDiagnostics = [&] {
             if (diagnosticsOut.empty()) return;
             std::ofstream out(diagnosticsOut, std::ios::binary | std::ios::trunc);
-            if (!out || !diagnostics.save(out)) std::cerr << "Cannot write diagnostics export\n";
+            if (!out || !diagnostics->save(out)) std::cerr << "Cannot write diagnostics export\n";
+        };
+        auto recordFailure = [&](const isoduo::Desktop& desktop, const isoduo::RendererFailure& failure) {
+            if (!diagnostics) return;
+            if (!diagnostics->recordFailure(settingsDemo::failureDiagnostic(failure, desktop.capabilities().renderBackend)))
+                std::cerr << "Cannot record renderer failure\n";
+            exportDiagnostics();
         };
 #endif
         options.title = u"Isoduo Settings Demo — " + std::u16string(name.begin(), name.end());
@@ -135,8 +148,7 @@ int main(int argc, char** argv) {
         };
         options.onRendererFailed = [&](isoduo::Desktop& desktop, const isoduo::RendererFailure& failure) {
 #ifdef ISODUO_DEMO_DIAGNOSTICS
-            diagnostics.recordFailure(settingsDemo::failureDiagnostic(failure,desktop.capabilities().renderBackend));
-            exportDiagnostics();
+            recordFailure(desktop, failure);
 #endif
             WindowsPrompt prompt(desktop.nativeWindow());
             closeController.failure(desktop, failure, prompt);
@@ -146,8 +158,7 @@ int main(int argc, char** argv) {
         options.onCloseRequested = [&](isoduo::Desktop& desktop) { return prompt.requestClose(desktop); };
         options.onRendererFailed = [&](isoduo::Desktop& desktop, const isoduo::RendererFailure& failure) {
 #ifdef ISODUO_DEMO_DIAGNOSTICS
-            diagnostics.recordFailure(settingsDemo::failureDiagnostic(failure,desktop.capabilities().renderBackend));
-            exportDiagnostics();
+            recordFailure(desktop, failure);
 #endif
             prompt.show(desktop, failure.message);
         };
@@ -192,7 +203,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
         UINT_PTR noticeTimer = pendingDemo ? SetTimer(nullptr, 0, 1, showPendingNotice) : 0;
 #endif
-        auto caps = creation.desktop->capabilities();
+        const auto& caps = creation.desktop->capabilities();
         demo.setRenderer(caps.version + u" — " + caps.renderer);
 #ifdef _WIN32
         if (smoke) {

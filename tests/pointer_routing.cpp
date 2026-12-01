@@ -97,7 +97,7 @@ struct ThumbFixture {
     ScrollState page;
     Frame frame;
     ThumbFixture() {
-        frame.ownerState = &core(ui);
+        core(ui).bindFrameOwner(frame);
         ScrollRegion region;
         region.state = &page;
         region.viewport = region.clip = {0, 0, 400, 300};

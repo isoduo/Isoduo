@@ -869,7 +869,7 @@ void presentationReflowKeepsTooltipAndModal() {
     auto it = std::find_if(frame.overlays.begin(), frame.overlays.end(), [](const Placement& p) { return p.tooltip; });
     check(it != frame.overlays.end() && test::inside(it->bounds, {0,0,640,480}), "PS05 tooltip fits client");
     for (const auto& line : it->lines) check(test::inside(line.bounds, it->bounds), "PS05 tooltip line fits");
-    check(frame.hit(it->bounds.x + 1, it->bounds.y + 1) != &*it, "PS05 tooltip is pointer transparent");
+    check(test::hitAt(frame, it->bounds.x + 1, it->bounds.y + 1) != &*it, "PS05 tooltip is pointer transparent");
     h.dialogOpen.invoke(); settings.textSize = 12; settings.density = Density::compact; form.ui.setPresentation(settings);
     frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll);
     check(test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogCancel.describe()).focused && h.progressFull.invoke().status == Status::blockedByModal, "PS06 modal and focus survive");
@@ -1610,7 +1610,7 @@ void tooltipLayoutIsReadableAndPointerTransparent() {
           "Tooltip wraps and stays inside a narrow window");
     for (const auto& line : popup.lines)
         check(test::inside(line.bounds, popup.bounds), "Each line remains within the tooltip");
-    check(frame.hit(popup.bounds.x + 1, popup.bounds.y + 1) != &popup, "Tooltip does not intercept pointer input");
+    check(test::hitAt(frame, popup.bounds.x + 1, popup.bounds.y + 1) != &popup, "Tooltip does not intercept pointer input");
 }
 
 struct PaintRoleProbe : detail::ComponentPaint {
@@ -1926,7 +1926,7 @@ void hiddenAndClippedComponentsAreNotVisibleOrAdmitted() {
     check(area.w == 0 || area.h == 0, "X04 apply starts fully clipped in this viewport");
     check(!test::requireValue(h.apply.describe()).visible && !test::requireValue(form.list->handles.list.describe()).visible && test::requireValue(h.tabs.describe()).visible,
           "X04 semantics distinguish a clipped component, a hidden page and visible tabs");
-    auto* hit = first.hit(std::max(0, apply->bounds.x), std::max(0, apply->bounds.y));
+    auto* hit = test::hitAt(first, std::max(0, apply->bounds.x), std::max(0, apply->bounds.y));
     check(!hit || hit->id != apply->id, "X04 a clipped button is not a hit target");
     h.tabs.activate({"v02"});
     auto second = frame();
@@ -2034,7 +2034,7 @@ void x04ClippedInventoryAtEachSizeAndScale() {
                 ClippedPaintProbe paint(detail::access(form.ui), *owner, *ownerSemantic, *appearance, scale, measure, *semantic);
                 detail::componentType(owner->kind).paint(paint);
                 if (intersection.w == 0 || intersection.h == 0) {
-                    auto* hit = frame.hit(geometry->x + std::max(0, geometry->w / 2), geometry->y + std::max(0, geometry->h / 2));
+                    auto* hit = test::hitAt(frame, geometry->x + std::max(0, geometry->w / 2), geometry->y + std::max(0, geometry->h / 2));
                     check(!semantic->visible && !paint.visible && (!hit || hit->id != (semantic->target.empty() ? semantic->id : semantic->target)),
                           (message + " fully clipped semantics, paint and hit").c_str());
                     fully = true;
@@ -2170,7 +2170,7 @@ void x04TooltipAtEachSizeAndScale() {
         check(test::requireValue(form.handles.progressTip.visible()) && tip != frame.overlays.end(), "X04 tooltip visible");
         std::u16string text; for (const auto& line : tip->lines) text += line.text;
         check(text.find(test::requireValue(form.handles.progressHalf.describe()).description) != std::u16string::npos &&
-              (!frame.hit(tip->bounds.x + 1, tip->bounds.y + 1) || !frame.hit(tip->bounds.x + 1, tip->bounds.y + 1)->tooltip),
+              (!test::hitAt(frame, tip->bounds.x + 1, tip->bounds.y + 1) || !test::hitAt(frame, tip->bounds.x + 1, tip->bounds.y + 1)->tooltip),
               "X04 tooltip text and pointer transparency");
         state.keyDown({Key::escape});
         check(!test::requireValue(form.handles.progressTip.visible()) && test::requireValue(form.handles.progressHalf.describe()).focused, "X04 tooltip Escape");
@@ -2501,7 +2501,7 @@ void d01TextSurvivesScaleChange() {
         check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 &&
               session->selection.caret == 3 && test::requireValue(h.name.describe()).focused, "D01 scale change preserves text, selection and focus");
         int x = field->caretX(2), y = field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2;
-        auto* hit = moved.hit(x, y);
+        auto* hit = test::hitAt(moved, x, y);
         check(hit && hit->id == ids.name && moved.textOffset(h.name, x) == 2, "D01 scaled field hits the expected caret position");
         check(bool(host.pointerDown(hit->id)) && bool(host.select(hit->id, moved.textOffset(h.name, x), moved.textOffset(h.name, x))) &&
               bool(host.pointerUp(hit->id)) && session->selection.anchor == 2 && session->selection.caret == 2,
@@ -2566,10 +2566,10 @@ void popupAndScrollMatrix() {
         auto pop = std::find_if(dropdown.overlays.begin(), dropdown.overlays.end(), [](const Placement& p) { return p.popup && !p.tooltip; });
         check(bool(test::popupInClient(dropdown, {0, 0, w, height}, dropdownId)) && !pop->options.empty(), "X02 dropdown stays in window and receives center hits after reveal");
         auto row = pop->options.front();
-        auto hit = dropdown.hit(row.x + row.w / 2, row.y + row.h / 2);
+        auto hit = test::hitAt(dropdown, row.x + row.w / 2, row.y + row.h / 2);
         check(hit && hit->popup && hit->id == dropdownId, "X02 dropdown receives the topmost hit");
         int wheelBefore = form.scroll.offset;
-        check(!dropdown.wheel(form.ui, row.x + row.w / 2, row.y + row.h / 2, -48) &&
+        check(!test::requireValue(dropdown.wheel(form.ui, row.x + row.w / 2, row.y + row.h / 2, -48)) &&
               form.scroll.offset == wheelBefore && test::requireValue(h.region.describe()).expanded,
               "X02 wheel input inside the dropdown does not move the background or dismiss it");
         host.keyDown({Key::down}); host.keyDown({Key::down}); host.keyDown({Key::escape});
@@ -2582,7 +2582,7 @@ void popupAndScrollMatrix() {
         auto outsideFrame = draw(dropdownId);
         const auto* tabs = outsideFrame.find(h.tabs);
         auto tab = tabs->options.front();
-        auto* outsideHit = outsideFrame.hit(tab.x + tab.w / 2, tab.y + tab.h / 2);
+        auto* outsideHit = test::hitAt(outsideFrame, tab.x + tab.w / 2, tab.y + tab.h / 2);
         check(outsideHit && outsideHit->id == test::requireValue(h.tabs.describe()).id && !outsideHit->popup, "X02 outside hit reaches the page tab");
         host.closePopup(); host.pointerDown(outsideHit->id, outsideFrame.optionAt(*outsideHit, tab.x + tab.w / 2, tab.y + tab.h / 2));
         host.pointerUp(outsideHit->id, outsideFrame.optionAt(*outsideHit, tab.x + tab.w / 2, tab.y + tab.h / 2));
@@ -2608,20 +2608,20 @@ void popupAndScrollMatrix() {
         check(test::requireValue(h.region.describe()).candidate == OptionValue{"south"}, "X02 scroll starts with an unconfirmed candidate");
         int before = form.scroll.offset;
         int destination = before < scrollFrame.maximum ? before + 1 : before - 1;
-        check(!scrollFrame.scrollTo(form.ui, form.scroll, before) && test::requireValue(h.region.describe()).expanded,
+        check(!test::requireValue(scrollFrame.scrollTo(form.ui, form.scroll, before)) && test::requireValue(h.region.describe()).expanded,
               "X02 a stationary viewport does not cancel the popup");
-        check(scrollFrame.scrollTo(form.ui, form.scroll, destination) && !test::requireValue(h.region.describe()).expanded &&
+        check(test::requireValue(scrollFrame.scrollTo(form.ui, form.scroll, destination)) && !test::requireValue(h.region.describe()).expanded &&
               !test::requireValue(h.region.describe()).candidate && test::requireValue(h.region.describe()).focused && test::requireValue(h.region.draft()) == OptionValue{"north"},
               "X02 a moving viewport cancels the dropdown without changing focus or value");
         h.region.open(); host.keyDown({Key::down}); host.keyDown({Key::down});
         auto wheelFrame = draw();
         auto viewport = wheelFrame.regions.front().clip;
         int wheelStep = form.scroll.offset + 3 <= wheelFrame.maximum ? -1 : 1;
-        check(wheelFrame.wheel(form.ui, viewport.x + 1, viewport.y + 1, wheelStep) &&
+        check(test::requireValue(wheelFrame.wheel(form.ui, viewport.x + 1, viewport.y + 1, wheelStep)) &&
               !test::requireValue(h.region.describe()).expanded && !test::requireValue(h.region.describe()).candidate && test::requireValue(h.region.describe()).focused &&
               test::requireValue(h.region.draft()) == OptionValue{"north"}, "X02 wheel outside the popup cancels through the shared frame path");
         int afterFirstWheel = form.scroll.offset;
-        check(wheelFrame.wheel(form.ui, viewport.x + 1, viewport.y + 1, wheelStep) &&
+        check(test::requireValue(wheelFrame.wheel(form.ui, viewport.x + 1, viewport.y + 1, wheelStep)) &&
               form.scroll.offset == afterFirstWheel - wheelStep,
               "X02 consecutive wheel messages accumulate before the next frame");
         auto stalePopup = std::find_if(wheelFrame.overlays.begin(), wheelFrame.overlays.end(),
@@ -2630,7 +2630,7 @@ void popupAndScrollMatrix() {
             int x = stalePopup->bounds.x + stalePopup->bounds.w / 2;
             int y = stalePopup->bounds.y + stalePopup->bounds.h / 2;
             if (viewport.contains(x, y))
-                check(wheelFrame.wheel(form.ui, x, y, wheelStep),
+                check(test::requireValue(wheelFrame.wheel(form.ui, x, y, wheelStep)),
                       "X02 a dismissed popup no longer intercepts wheel input before repaint");
         }
 
@@ -2657,11 +2657,11 @@ void popupAndScrollMatrix() {
                           << size.w << 'x' << size.h << ' ' << int(scale * 100) << "% with this assembled page\n";
                 continue;
             }
-            geometry.scrollTo(form.ui, form.scroll, movement->before); geometry = draw();
+            test::requireValue(geometry.scrollTo(form.ui, form.scroll, movement->before)); geometry = draw();
             h.region.open(); host.keyDown({Key::down}); host.keyDown({Key::down});
             check(test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).candidate == OptionValue{"south"},
                   "X02 edge sample opens with an unconfirmed dropdown candidate");
-            check(geometry.scrollTo(form.ui, form.scroll, movement->after), "X02 edge sample moves the viewport");
+            check(test::requireValue(geometry.scrollTo(form.ui, form.scroll, movement->after)), "X02 edge sample moves the viewport");
             auto after = draw(); anchor = after.find(h.region);
             auto visibleArea = intersect(anchor->bounds, anchor->clip);
             bool correctEdge = partial ? visibleArea.h > 0 && visibleArea.h < anchor->bounds.h : visibleArea.h == 0;
@@ -2682,12 +2682,12 @@ void popupAndScrollMatrix() {
                              bottomCutoff >= 0 && bottomCutoff <= visibleFrame.maximum ? bottomCutoff : -1;
         if (clippedOffset >= 0 && clippedOffset != form.scroll.offset) {
             int previous = form.scroll.offset;
-            check(test::requireValue(regionTip.visible()) && visibleFrame.scrollTo(form.ui, form.scroll, clippedOffset),
+            check(test::requireValue(regionTip.visible()) && test::requireValue(visibleFrame.scrollTo(form.ui, form.scroll, clippedOffset)),
                   "X02 start with a visible tooltip and scroll its source completely out");
             auto clippedFrame = draw(); tipNow += 200; host.tooltipTime(tipNow);
             check(!test::requireValue(regionTip.visible()) && test::requireValue(h.region.describe()).focused,
                   "X02 tooltip stays hidden while its focused source is fully clipped");
-            clippedFrame.scrollTo(form.ui, form.scroll, previous); draw();
+            test::requireValue(clippedFrame.scrollTo(form.ui, form.scroll, previous)); draw();
             tipNow += 99; host.tooltipTime(tipNow);
             check(!test::requireValue(regionTip.visible()), "X02 returning a clipped source starts a new dwell");
             ++tipNow; host.tooltipTime(tipNow);
@@ -2717,7 +2717,7 @@ void popupAndScrollMatrix() {
         if (tooltip.maximum > 0) {
             int current = form.scroll.offset;
             int next = current < tooltip.maximum ? current + 1 : current - 1;
-            check(tooltip.scrollTo(form.ui, form.scroll, next) && !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused,
+            check(test::requireValue(tooltip.scrollTo(form.ui, form.scroll, next)) && !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused,
                   "X02 viewport movement hides the tooltip without moving focus");
             now += 499; host.tooltipTime(now);
             check(!test::requireValue(h.progressTip.visible()), "X02 tooltip needs a fresh full dwell after scrolling");
@@ -2745,19 +2745,19 @@ void popupAndScrollMatrix() {
             int next = current < beforeModal.maximum ? current + 1 : current - 1;
             auto pageClip = beforeModal.regions.front().clip;
             int delta = next > current ? -1 : 1;
-            check(!beforeModal.scrollTo(form.ui, form.scroll, next) &&
-                  !beforeModal.wheel(form.ui, pageClip.x + 1, pageClip.y + 1, delta) && form.scroll.offset == current,
+            check(!test::requireValue(beforeModal.scrollTo(form.ui, form.scroll, next)) &&
+                  !test::requireValue(beforeModal.wheel(form.ui, pageClip.x + 1, pageClip.y + 1, delta)) && form.scroll.offset == current,
                   "X02 a newly opened modal blocks scrolling through the preceding frame");
         }
         auto dialog = draw();
         auto* cancel = dialog.find(h.dialogCancel);
-        auto* dialogHit = cancel ? dialog.hit(cancel->bounds.x + cancel->bounds.w / 2, cancel->bounds.y + cancel->bounds.h / 2) : nullptr;
+        auto* dialogHit = cancel ? test::hitAt(dialog, cancel->bounds.x + cancel->bounds.w / 2, cancel->bounds.y + cancel->bounds.h / 2) : nullptr;
         check(dialog.modal && inside(dialog.modalPanel) && cancel && dialogHit && dialogHit->id == cancel->id && !test::requireValue(h.progressTip.visible()),
               "X02 dialog bounds and hit are valid and tooltip closes");
         if (dialog.maximum > 0) {
             int current = form.scroll.offset;
             int next = current < dialog.maximum ? current + 1 : current - 1;
-            check(!dialog.scrollTo(form.ui, form.scroll, next) && form.scroll.offset == current,
+            check(!test::requireValue(dialog.scrollTo(form.ui, form.scroll, next)) && form.scroll.offset == current,
                   "X02 a modal blocks a movable background viewport");
         } else {
             std::cout << "X02 modal background scroll N/A: no overflow at " << size.w << 'x' << size.h << ' ' << int(scale * 100) << "%\n";
@@ -2854,7 +2854,7 @@ void dialogConfinesInputAndConfirmsOnce() {
     h.dialogOpen.invoke();
     auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll);
     const auto* cancel = frame.find(h.dialogCancel);
-    check(cancel && frame.hit(cancel->bounds.x + 2, cancel->bounds.y + 2) == cancel && !frame.hit(1, 1),
+    check(cancel && test::hitAt(frame, cancel->bounds.x + 2, cancel->bounds.y + 2) == cancel && !test::hitAt(frame, 1, 1),
           "Dialog controls are above an input-blocking mask");
     check(h.progressFull.invoke().status == Status::blockedByModal &&
           h.tabs.activate({"v01"}).status == Status::blockedByModal && form.progress() == 50,

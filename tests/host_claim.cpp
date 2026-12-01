@@ -83,8 +83,8 @@ static void partialAttachmentRollsBack() {
     field.connectSource({[] { return u"original"; }, test::ignoreNotifications});
     field.connectConfirmed([](const auto&) { return Result{}; });
     struct ClipboardProbe : Clipboard {
-        bool write(std::u16string_view) override { return true; }
-        Query<std::u16string> read() override { return {Status::ok, {}, u"copied"}; }
+        bool writeText(std::u16string_view) override { return true; }
+        Query<std::u16string> readText() override { return {Status::ok, {}, u"copied"}; }
     } clipboard;
     {
         HostClaim partial(ui);

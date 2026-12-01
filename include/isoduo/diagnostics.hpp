@@ -1,4 +1,5 @@
 #pragma once
+#include "isoduo/core.hpp"
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -35,17 +36,23 @@ struct RenderDiagnostic {
 struct DiagnosticLoadResult { std::optional<RenderDiagnostic> firstFailure; std::vector<RenderDiagnostic> records; bool incomplete = false; };
 class Diagnostics {
 public:
-    explicit Diagnostics(std::size_t capacity = 64);
+    [[nodiscard]] static Query<std::unique_ptr<Diagnostics>> create(std::size_t capacity = 64) noexcept;
+    Diagnostics(const Diagnostics&) = delete;
+    Diagnostics& operator=(const Diagnostics&) = delete;
     // Record observations normally; call recordFailure for an actual failure.
-    // Severity alone does not imply that the renderer failed.
-    void record(const RenderDiagnostic& event);
-    void recordFailure(const RenderDiagnostic& event);
-    const std::optional<RenderDiagnostic>& firstFailure() const;
-    const std::deque<RenderDiagnostic>& recent() const;
+    // A failed record leaves the log intact. Severity alone does not imply that the renderer failed.
+    Result record(const RenderDiagnostic& event) noexcept;
+    Result recordFailure(const RenderDiagnostic& event) noexcept;
+    const std::optional<RenderDiagnostic>& firstFailure() const noexcept;
+    const std::deque<RenderDiagnostic>& recent() const noexcept;
     // Save the first failure and recent events to a versioned, checksummed stream.
-    bool save(std::ostream& out) const;
-    static DiagnosticLoadResult load(std::istream& in);
+    // A failed write can leave a partial stream. Load returns a verified prefix with incomplete=true
+    // for damaged or truncated input, and failed for stream or allocation errors.
+    Result save(std::ostream& out) const noexcept;
+    [[nodiscard]] static Query<DiagnosticLoadResult> load(std::istream& in) noexcept;
 private:
+    explicit Diagnostics(std::size_t capacity);
+    void append(const RenderDiagnostic& event);
     std::size_t capacity_;
     std::optional<RenderDiagnostic> first_;
     std::deque<RenderDiagnostic> recent_;

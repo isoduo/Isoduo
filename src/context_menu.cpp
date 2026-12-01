@@ -131,7 +131,10 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     OpenMenu menu;
     menu.target = target; menu.item = std::move(item); menu.at = at;
     if (type.hasBuiltinMenu())
-        menu.clipboardText = clipboard_ ? bool(clipboard_->read()) : asyncClipboard_ && asyncClipboard_->hasText();
+        menu.clipboardText = clipboard_
+            ? bool(clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); }))
+            : asyncClipboard_ && asyncClipboard_->hasText();
+    if (stopped()) return {Status::failed, {}};
     menu_ = std::move(menu);
     if (invalidate_) invalidate_();
     return {};

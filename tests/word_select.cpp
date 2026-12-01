@@ -287,11 +287,11 @@ void draggingAfterADoubleClickGrowsByWordsAndKeepsTheFirstWord() {
     f.host().focus("t");
     Laid laid(f);
     check(bool(f.handle.doubleClick(4)) && f.selection().anchor == 3 && f.selection().caret == 6, "bb and its space");
-    check(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y()) && f.selection().anchor == 3 && f.selection().caret == 11, "Dragging into dd selects through it");
-    check(laid.frame.selectTo(f.ui, f.handle, laid.xOf(7), laid.y()) && f.selection().anchor == 3 && f.selection().caret == 9, "Back into cc ends after cc and its space");
-    check(laid.frame.selectTo(f.ui, f.handle, laid.xOf(4), laid.y()) && f.selection().anchor == 3 && f.selection().caret == 6, "Back inside the first word it stays selected");
-    check(laid.frame.selectTo(f.ui, f.handle, laid.xOf(0), laid.y()) && f.selection().anchor == 6 && f.selection().caret == 0, "Before it, the selection starts at the new word and the first word stays");
-    check(!laid.frame.selectTo(f.ui, f.handle, laid.xOf(0), laid.y()), "Dragging to the same place changes nothing");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y())) && f.selection().anchor == 3 && f.selection().caret == 11, "Dragging into dd selects through it");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(7), laid.y())) && f.selection().anchor == 3 && f.selection().caret == 9, "Back into cc ends after cc and its space");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(4), laid.y())) && f.selection().anchor == 3 && f.selection().caret == 6, "Back inside the first word it stays selected");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(0), laid.y())) && f.selection().anchor == 6 && f.selection().caret == 0, "Before it, the selection starts at the new word and the first word stays");
+    check(!test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(0), laid.y())), "Dragging to the same place changes nothing");
 }
 
 void draggingAfterATripleClickGrowsByParagraphs() {
@@ -301,8 +301,8 @@ void draggingAfterATripleClickGrowsByParagraphs() {
     check(bool(f.handle.tripleClick(10)) && f.selection().anchor == 8 && f.selection().caret == 18, "The middle paragraph");
     const auto& p = laid.placed();
     const int lineH = p.view.lineHeight, top = p.view.text.y;
-    check(laid.frame.selectTo(f.ui, f.handle, p.view.text.x + 8, top + 2 * lineH + 2) && f.selection().anchor == 8 && f.selection().caret == 23, "Into the last paragraph");
-    check(laid.frame.selectTo(f.ui, f.handle, p.view.text.x + 8, top + 2) && f.selection().anchor == 18 && f.selection().caret == 0, "Into the first paragraph");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, p.view.text.x + 8, top + 2 * lineH + 2)) && f.selection().anchor == 8 && f.selection().caret == 23, "Into the last paragraph");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, p.view.text.x + 8, top + 2)) && f.selection().anchor == 18 && f.selection().caret == 0, "Into the first paragraph");
 }
 
 void aSelectionChangeEndsTheUnitDrag() {
@@ -311,11 +311,11 @@ void aSelectionChangeEndsTheUnitDrag() {
     Laid laid(f);
     f.handle.doubleClick(4);
     check(bool(f.handle.select(3, 5)), "Select by program");
-    check(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y()) && f.selection().anchor == 3 && (f.selection().caret == 9 || f.selection().caret == 10),
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y())) && f.selection().anchor == 3 && (f.selection().caret == 9 || f.selection().caret == 10),
           "A drag after an unrelated selection moves by character from its anchor");
     f.handle.doubleClick(4);
     f.host().endTextDrag();
-    laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y());
+    test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y()));
     check(f.selection().anchor == 3 && f.selection().caret != 11, "After the button is released a stray drag is by character");
 }
 

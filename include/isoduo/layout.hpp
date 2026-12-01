@@ -6,6 +6,7 @@
 #include "isoduo/appearance.hpp"
 #include "isoduo/core.hpp"
 #include <initializer_list>
+#include <thread>
 #include <span>
 #include <string>
 #include <string_view>
@@ -297,43 +298,49 @@ struct Frame {
     Rect modalPanel;
     Rect viewport, track, thumb;  // scroll region and its bar; thumb empty when nothing scrolls
     int extent = 0, maximum = 0, offset = 0;
-    const Placement* find(const TextFieldHandle& handle) const;
-    const Placement* find(const ButtonHandle& handle) const;
-    const Placement* find(const LabelHandle& handle) const;
-    const Placement* find(const CheckboxHandle& handle) const;
-    const Placement* find(const RadioGroupHandle& handle) const;
-    const Placement* find(const SliderHandle& handle) const;
-    const Placement* find(const DrawingAreaHandle& handle) const;
-    const Placement* find(const ProgressHandle& handle) const;
-    const Placement* find(const DropdownHandle& handle) const;
-    const Placement* find(const TabsHandle& handle) const;
-    const Placement* find(const NavigationListHandle& handle) const;
-    const Placement* find(const ListHandle& handle) const;
+    const Placement* find(const TextFieldHandle& handle) const noexcept;
+    const Placement* find(const ButtonHandle& handle) const noexcept;
+    const Placement* find(const LabelHandle& handle) const noexcept;
+    const Placement* find(const CheckboxHandle& handle) const noexcept;
+    const Placement* find(const RadioGroupHandle& handle) const noexcept;
+    const Placement* find(const SliderHandle& handle) const noexcept;
+    const Placement* find(const DrawingAreaHandle& handle) const noexcept;
+    const Placement* find(const ProgressHandle& handle) const noexcept;
+    const Placement* find(const DropdownHandle& handle) const noexcept;
+    const Placement* find(const TabsHandle& handle) const noexcept;
+    const Placement* find(const NavigationListHandle& handle) const noexcept;
+    const Placement* find(const ListHandle& handle) const noexcept;
     std::optional<std::size_t> optionAt(const Placement& item, int x, int y) const;
-    const Placement* hit(int x, int y) const;        // topmost focusable-or-label item under the point; never the context menu
+    // Topmost item under the point, excluding context menus. A miss returns notFound.
+    [[nodiscard]] Query<const Placement*> hit(int x, int y) const noexcept;
     const Placement* menuPanel() const;             // the open context menu's overlay
     bool menuContains(int x, int y) const;          // inside the open menu's panel
     std::optional<std::string> menuItemAt(int x, int y) const;  // id of the row under the point (separators included)
-    // Apply an input-driven scroll to a region in this frame. Returns true only when it moved.
-    bool scrollTo(Ui& ui, ScrollState& state, int requestedOffset) const;
+    // Apply input to this frame. The query value is true when the input changed the UI and false
+    // when it was a no-op. Check the query status for rejected or failed input.
+    [[nodiscard]] Query<bool> scrollTo(Ui& ui, ScrollState& state, int requestedOffset) const noexcept;
     // Use a region from this frame without dereferencing its possibly retired component's state.
-    bool scrollTo(Ui& ui, const ScrollRegion& region, int requestedOffset) const;
+    [[nodiscard]] Query<bool> scrollTo(Ui& ui, const ScrollRegion& region, int requestedOffset) const noexcept;
     // Route a wheel step at window coordinates; delta is in physical pixels, positive upwards.
     // With sidewaysOnly (Shift held), only sideways-scrolling labels take the step; a vertical wheel step down
     // on a vertical-writing label moves toward the end of the text.
-    bool wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly = false) const;
+    [[nodiscard]] Query<bool> wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly = false) const noexcept;
     // Route a horizontal wheel step (delta in physical pixels, positive to the right) to a sideways-scrolling label.
-    bool hwheel(Ui& ui, int x, int y, int delta) const;
-    unsigned textOffset(const TextFieldHandle& handle, int x) const;  // text field caret offset for a pointer x
+    [[nodiscard]] Query<bool> hwheel(Ui& ui, int x, int y, int delta) const noexcept;
+    unsigned textOffset(const TextFieldHandle& handle, int x) const noexcept;  // text field caret offset for a pointer x
     // Multi-line text fields: caret offset for a pointer position. Above or below the lines it clamps to
     // the first or last visible line.
-    unsigned textOffset(const TextFieldHandle& handle, int x, int y) const;
+    unsigned textOffset(const TextFieldHandle& handle, int x, int y) const noexcept;
     // Extend the text field's selection to the pointer, as a drag does. Outside the top or bottom edge the
     // text field also scrolls one line toward the pointer; hosts repeat this on a timer. True if anything changed.
-    bool selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y) const;
-    const detail::UiState* ownerState = nullptr; // identity only; never dereferenced
+    [[nodiscard]] Query<bool> selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y) const noexcept;
     int offsetForThumb(int thumbTop) const;       // scroll offset when the thumb top is dragged here
     Result result = {};
+private:
+    friend class detail::UiState;
+    detail::UiState* ownerState_ = nullptr;
+    std::weak_ptr<void> ownerLifetime_;
+    std::thread::id ownerThread_;
 };
 // reveal: when not empty, scroll so that the component with this id is fully visible (top-aligned if taller).
 // Updates each focused text field's display offset in ui so its caret stays visible.

@@ -385,21 +385,21 @@ void aConfirmationGroupTakesARichFieldInTheMixedForm() {
 struct MemoryClipboard final : Clipboard {
     std::optional<std::u16string> content;
     std::optional<std::string> payload;
-    bool write(std::u16string_view text) override { content = std::u16string(text); payload.reset(); return true; }
-    bool writeRich(std::u16string_view text, std::string_view rich) override { content = std::u16string(text); payload = std::string(rich); return true; }
-    Query<std::u16string> read() override {
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); payload.reset(); return true; }
+    bool writeRichText(std::u16string_view text, std::string_view rich) override { content = std::u16string(text); payload = std::string(rich); return true; }
+    Query<std::u16string> readText() override {
         if (!content) return {Status::notSupported, u"Clipboard has no text", std::nullopt};
         return {Status::ok, {}, content};
     }
-    Query<std::string> readRich() override {
+    Query<std::string> readRichText() override {
         if (!payload) return {Status::notSupported, u"Clipboard has no rich text", std::nullopt};
         return {Status::ok, {}, payload};
     }
 };
 struct PlainOnlyClipboard final : Clipboard {  // a host that never learned the private format
     std::optional<std::u16string> content;
-    bool write(std::u16string_view text) override { content = std::u16string(text); return true; }
-    Query<std::u16string> read() override { return {Status::ok, {}, content}; }
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); return true; }
+    Query<std::u16string> readText() override { return {Status::ok, {}, content}; }
 };
 
 

@@ -206,7 +206,7 @@ void scrolledOffscreen() {
         ScrollState scroll;
         const auto root = layout::scroll(layout::column({layout::component(subject.handle), layout::component(filler)}));
         auto frame = arrange(root, w.ui, webAppearance(), w.measure, 400, 100, 1.f, scroll);
-        check(frame.maximum > 0 && frame.scrollTo(w.ui, scroll, frame.maximum), "scrolled_offscreen: scroll past subject");
+        check(frame.maximum > 0 && test::requireValue(frame.scrollTo(w.ui, scroll, frame.maximum)), "scrolled_offscreen: scroll past subject");
         arrange(root, w.ui, webAppearance(), w.measure, 400, 100, 1.f, scroll);
         compareAll(w, "scrolled_offscreen");
         check(!test::requireValue(describe(subject.handle)).visible && !test::requireValue(w.ui.semantics().get({subject.id})).bounds,

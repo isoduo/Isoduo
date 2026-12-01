@@ -110,7 +110,7 @@ void pointerHidesEverywhereButWheelDoesNot() {
     f.state().keyDown({Key::right});
     auto laid = f.frame();
     check(f.ui.focusIndicatorVisible(), "Keyboard use shows the indicator");
-    laid.wheel(f.ui, 1, 1, 48);
+    test::requireValue(laid.wheel(f.ui, 1, 1, 48));
     check(f.ui.focusIndicatorVisible(), "The wheel does not change the state");
     f.state().pointerPressed();  // empty space or a component that ignores the pointer
     check(!f.ui.focusIndicatorVisible() && f.indicator("first") == 0, "A press on nothing hides it");

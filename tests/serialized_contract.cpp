@@ -23,7 +23,7 @@ int main() {
         "R 0047004c 2 4 7265736574 42 7361766564206661696c757265 3000000000 1 2000000000 70616e656c 64726177 6f7061717565 7 50aa30d9\n"
         "R 0047004c 2 4 6c61746572 43 7361766564206661696c757265 3000000000 1 2000000000 70616e656c 64726177 6f7061717565 7 19054ed5\n";
     std::istringstream input("LCARSDIAG 1 0\n" + std::string(records));
-    auto loaded = isoduo::Diagnostics::load(input);
+    auto loaded = test::requireValue(isoduo::Diagnostics::load(input));
     check(!loaded.incomplete && loaded.firstFailure && loaded.records.size() == 2,
           "old diagnostics retain first failure and both recent records");
     const auto& first = *loaded.firstFailure;
@@ -41,10 +41,11 @@ int main() {
           "old recent records retain their order and values");
     // recordFailure also adds a recent record. Consume that slot on replay by
     // limiting the buffer to the legacy record count.
-    isoduo::Diagnostics replay(loaded.records.size());
-    replay.recordFailure(first);
-    for (const auto& record : loaded.records) replay.record(record);
+    auto replay = test::requireValue(isoduo::Diagnostics::create(loaded.records.size()));
+    check(bool(replay->recordFailure(first)), "Record the legacy first failure");
+    for (const auto& record : loaded.records)
+        check(bool(replay->record(record)), "Record a legacy recent observation");
     std::ostringstream saved;
-    check(replay.save(saved) && saved.str() == "ISODUODIAG 1 0\n" + std::string(records),
+    check(replay->save(saved) && saved.str() == "ISODUODIAG 1 0\n" + std::string(records),
           "old diagnostics rewrite with canonical magic and identical records");
 }

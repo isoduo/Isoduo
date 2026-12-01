@@ -165,7 +165,7 @@ struct Fixture {
                       bounds.y + bounds.h <= geometry.height, "The dropdown panel stays inside the drawable");
                 const auto option = panel->options.front();
                 const int x = option.x + option.w / 2, y = option.y + option.h / 2;
-                check(frame.hit(x, y) == &*panel && frame.optionAt(*panel, x, y).has_value(), "The shown dropdown option can be hit");
+                check(test::hitAt(frame, x, y) == &*panel && frame.optionAt(*panel, x, y).has_value(), "The shown dropdown option can be hit");
                 std::cout << " option " << x << ' ' << y;
             }
             const auto atlas = detail::LinuxDesktopTest::atlasStats(desktop);
@@ -203,7 +203,7 @@ void compare(Fixture& fixture, Desktop& desktop) {
     const auto& view = frame.find(fixture.rich)->view;
     check(view.lines.front().soft, "The first display line ends at a soft wrap");
     const unsigned wrapPoint = view.lines.front().end;
-    check(frame.selectTo(fixture.ui, fixture.rich, view.text.x + view.text.w - 1, view.text.y + 1),
+    check(test::requireValue(frame.selectTo(fixture.ui, fixture.rich, view.text.x + view.text.w - 1, view.text.y + 1)),
           "Extend the selection to the end of the first line");
     frame = detail::LinuxDesktopTest::layoutFrame(desktop, width, height, 1.f);
     check(test::caretMatchesHit(frame, fixture.rich, 0, wrapPoint), "The upstream caret stays on the first row");

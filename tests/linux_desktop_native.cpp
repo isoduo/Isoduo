@@ -443,7 +443,7 @@ void applicationFrames(DesktopConfig config) {
         ++presents;
         if (scrollFrame && calls == scrollFrame && !clipped) {
             clipped = test::drawingFramesPaused(ui);
-            check(frame.scrollTo(ui, scroll, 0) && spacer.enable(false), "Scroll the pending area back into view");
+            check(test::requireValue(frame.scrollTo(ui, scroll, 0)) && spacer.enable(false), "Scroll the pending area back into view");
         }
     });
     const bool wayland = host.nativeWindow()->backend == DesktopBackendKind::wayland;

@@ -29,7 +29,7 @@ void coreBehavior(){
     check(name.setValue(std::u16string(4097,u'x')).status==Status::invalidValue,"Oversize text must fail");
     check(test::requireValue(name.describe()).value==u"繁體中文","Rejected writes must preserve value");
     auto* session=detail::access(ui).edit("name");session->select(1,3);session->startComposition();session->updateComposition(u"測",1);
-    check(session->visible()==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
+    check(test::requireValue(session->visible())==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
     check(name.setValue(u"x").status==Status::busy,"Semantic write must not interrupt composition");
     session->cancelComposition();
     check(session->text==u"繁體中文"&&session->selection.anchor==1&&session->selection.caret==3,"Cancel must retain committed text and selection");

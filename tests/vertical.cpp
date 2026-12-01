@@ -226,16 +226,16 @@ void theWheelMovesASidewaysLabelTowardTheEndOfTheText() {
     Page page(cjk(25));
     auto frame = page.arrangeIn(48, 200);
     int x = placed(frame, page.label).bounds.x + 10, y = 50;
-    check(frame.wheel(page.ui, x, y, -10) && page.outer.offset == 0, "A wheel step down scrolls the label, not the page");
+    check(test::requireValue(frame.wheel(page.ui, x, y, -10)) && page.outer.offset == 0, "A wheel step down scrolls the label, not the page");
     frame = page.arrangeIn(48, 200);
     check(frame.regions[0].offset == 10, "The view moved 10 px toward the later columns");
-    check(frame.hwheel(page.ui, x, y, 4), "A horizontal wheel to the right moves back toward the start");
+    check(test::requireValue(frame.hwheel(page.ui, x, y, 4)), "A horizontal wheel to the right moves back toward the start");
     frame = page.arrangeIn(48, 200);
     check(frame.regions[0].offset == 6, "The horizontal wheel moved the view 4 px back");
-    frame.wheel(page.ui, x, y, -1000);
+    test::requireValue(frame.wheel(page.ui, x, y, -1000));
     frame = page.arrangeIn(48, 200);
     check(frame.regions[0].offset == 24 + 2 * ring, "Scrolling stops at the last column");
-    check(!frame.wheel(page.ui, x, y, -10), "At the end the step is not consumed");
+    check(!test::requireValue(frame.wheel(page.ui, x, y, -10)), "At the end the step is not consumed");
 }
 void theScrollbarThumbMapsBackToAnOffset() {
     Page page(cjk(25));
@@ -308,8 +308,8 @@ void shiftWheelReachesOnlyTheSidewaysLabel() {
     Page page(cjk(25));
     auto frame = page.arrangeIn(48, 200);
     int x = placed(frame, page.label).bounds.x + 10;
-    check(!frame.wheel(page.ui, x, 390, -10, true), "Shift+wheel outside the label scrolls nothing");
-    check(frame.wheel(page.ui, x, 50, -10, true), "Shift+wheel over the label scrolls it");
+    check(!test::requireValue(frame.wheel(page.ui, x, 390, -10, true)), "Shift+wheel outside the label scrolls nothing");
+    check(test::requireValue(frame.wheel(page.ui, x, 50, -10, true)), "Shift+wheel over the label scrolls it");
     frame = page.arrangeIn(48, 200);
     check(frame.regions[0].offset == 10, "...toward the later columns, like the plain wheel");
 }
@@ -324,13 +324,13 @@ void aVerticalLabelInsideAScrollingPageChainsTheWheelToThePage() {
     const auto* item = frame.find(label);
     int x = item->bounds.x + 10, y = item->bounds.y + 10;
     check(item->clip.contains(x, y), "The label is on screen");
-    check(frame.wheel(ui, x, y, -10) && outer.offset == 0, "The label takes the step first");
+    check(test::requireValue(frame.wheel(ui, x, y, -10)) && outer.offset == 0, "The label takes the step first");
     frame = arrange(page, ui, look, measure, 48 + 16, 200, 1.f, outer);
-    frame.wheel(ui, x, y, -1000);
+    test::requireValue(frame.wheel(ui, x, y, -1000));
     frame = arrange(page, ui, look, measure, 48 + 16, 200, 1.f, outer);
     item = frame.find(label);
     check(frame.regions[1].offset == frame.regions[1].maximum, "The label is scrolled to its end");
-    check(frame.wheel(ui, item->bounds.x + 10, item->bounds.y + 10, -20) && outer.offset > 0, "Then the page takes it");
+    check(test::requireValue(frame.wheel(ui, item->bounds.x + 10, item->bounds.y + 10, -20)) && outer.offset > 0, "Then the page takes it");
     frame = arrange(page, ui, look, measure, 48 + 16, 200, 1.f, outer);
     item = frame.find(label);
     check(frame.regions[1].viewport == item->bounds && frame.regions[1].track.y + frame.regions[1].track.h + ring == item->bounds.y + item->bounds.h,
