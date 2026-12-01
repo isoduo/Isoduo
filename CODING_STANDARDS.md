@@ -71,3 +71,44 @@ the words public names use are these.
   `OptionSnapshot`, `MenuSnapshot`, `MenuItemSnapshot`, `NodeSnapshot`). A struct that holds a part of such state, or
   that the application passes in, keeps its own name (`CommonState`, `Placement`, `Frame`, `Palette`, `TextSpan`, `TextFieldScroll`,
   `HoverTarget`, `OptionValue`); so do `describe()`, `SemanticTree`, `NodeRef` and `Ui::semantics()`.
+
+## Failure reporting
+
+Classify a failure by its source and by whether correct application code could have prevented it.
+
+- **Environmental failure.** Even correct application code can encounter an external failure such as a driver reset.
+  Return the applicable result value, such as `Status`, `StartupFailure` or `RendererFailure`, and follow the existing
+  startup or renderer recovery rules.
+- **Usage error.** When application code fails to meet a precondition, return `Status::invalidValue` and emit a diagnostic.
+  Validate before changing state so the rejected operation leaves it intact and sends no operation notifications or callbacks.
+- **Internal framework error.** Stop the affected UI environment when an Isoduo defect causes a failure.
+- **Application code exception.** When application code throws during a framework call into it, report the failure and
+  stop only the affected scope if Isoduo can still guarantee correct state. For example, blank the affected custom draw
+  area when its read-only draw function throws. If correct state can no longer be guaranteed, stop the UI environment,
+  as when a frame callback that can modify the UI throws.
+
+Catch exceptions at these three boundaries on both Windows and Linux.
+
+1. **Framework calls into application code.** Apply the application code exception rules above. For example, a data
+   source's `subscribe` failure returns `failed` while the UI environment continues running.
+2. **OS and other external entry points into the framework.** Handle failures according to their category. If an
+   unexpected exception reaches this boundary without having been handled at the application code boundary, treat
+   it as an internal framework error. Return the native failure result where the interface provides one (for example,
+   `E_FAIL` for UIA COM or a D-Bus error for AT-SPI). Emit a diagnostic for exceptions caught in UIA worker threads
+   or OpenGL debug callbacks. Delegate UI environment stops to the UI thread.
+3. **Public functions called by the application.** Catch exceptions inside the function. Convert environmental failures
+   to the existing failure result and usage errors to `invalidValue` with a diagnostic. For an internal framework
+   error, return `failed` and stop the affected UI environment.
+
+Use `catch (...)` only at these boundaries or to clean up and rethrow. Prefer RAII for cleanup. A boundary catch
+must return a failure result, stop the UI environment or emit a diagnostic. Empty catches are prohibited.
+
+For internal environmental exceptions, use `StartupError` during startup or rebuild and `FrameError` during a
+frame. Internal code may use `std::invalid_argument` to propagate a usage error to the public function that
+received the argument, which must convert it to `invalidValue`. Treat other exceptions from framework code as
+internal framework errors at the boundary. Reuse existing exception types and keep test-only `std::runtime_error`
+out of production paths.
+
+Emit diagnostics for usage errors and UI environment stops in every build. Use the existing diagnostic channel and
+emit the stop diagnostic before closing windows. If `onDiagnostic` throws, disable that receiver and write a debug
+message. Route diagnostics produced while the receiver runs directly to debug output.
