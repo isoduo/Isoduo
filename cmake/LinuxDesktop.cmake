@@ -131,6 +131,12 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_accessibility_host)
   target_include_directories(isoduo_linux_accessibility_host PRIVATE src)
   target_link_libraries(isoduo_linux_accessibility_host PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb PkgConfig::ISODUO_LINUX_DESKTOP)
+  find_program(ISODUO_DBUS_RUN_SESSION dbus-run-session)
+  if(ISODUO_DBUS_RUN_SESSION)
+    add_test(NAME desktop_atspi_handler_failure COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
+      $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-handler-failure)
+    set_tests_properties(desktop_atspi_handler_failure PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+  endif()
   # Opens a native window: run it in a GNOME Wayland or Xfce Xorg session.
   add_executable(isoduo_desktop_post_tests tests/desktop_post.cpp)
   isoduo_target(isoduo_desktop_post_tests)

@@ -13,7 +13,7 @@ class EglWindow;
 #endif
 struct VulkanSession;
 struct RendererTestHooks {
-    enum class InternalErrorSite { windowProcedure, uiaProvider, linuxEventDispatch };
+    enum class InternalErrorSite { windowProcedure, uiaProvider, linuxEventDispatch, atSpiHandler };
     std::optional<InternalErrorSite> internalErrorOnce;
     bool failContext33 = false, failRebuildOnce = false, hideRobustness = false, hideKhrDebug = false, misuseOnce = false;
     std::optional<std::uint32_t> apiVersionOverride;

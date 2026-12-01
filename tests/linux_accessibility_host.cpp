@@ -5,7 +5,9 @@
 #include "linux_accessibility.hpp"
 #include "linux_window.hpp"
 #include "renderer.hpp"
-#include <glib.h>
+#include <gio/gio.h>
+#include <cstdlib>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <syncstream>
@@ -14,6 +16,108 @@
 using namespace isoduo;
 
 namespace {
+// Failure reporting case 3-4 (Q9). Use the registry to discover the host from
+// an independent D-Bus connection on the test's private session bus.
+int runAtSpiHandlerFailure(std::string_view protocol) {
+    if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return 77;
+    using Bus = std::unique_ptr<GDBusConnection, decltype(&g_object_unref)>;
+    using Variant = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
+    using namespace std::chrono_literals;
+    constexpr auto accessible = "org.a11y.atspi.Accessible";
+    constexpr auto root = "/org/a11y/atspi/accessible/root";
+    Ui ui;
+    ScrollState scroll;
+    detail::RendererTestHooks hooks;
+    Desktop* host = nullptr;
+    DesktopConfig config;
+    config.platformAccessibilityEnabled = true;
+    const auto owner = std::this_thread::get_id();
+    bool diagnosticOnOwnerWithWindow = false;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::uiStopped)
+            diagnosticOnOwnerWithWindow = std::this_thread::get_id() == owner && host->nativeWindow();
+    };
+    auto created = detail::LinuxDesktopTest::create(ui, webAppearance(), [] { return layout::column({}); },
+                                                   scroll, config, &hooks);
+    if (!created.desktop) return 1;
+    host = created.desktop.get();
+    const auto backend = host->nativeWindow()->backend;
+    if ((protocol == "wayland" && backend != DesktopBackendKind::wayland) ||
+        (protocol == "x11" && backend != DesktopBackendKind::x11)) return 2;
+    std::cout << "AT-SPI desktop: " << (backend == DesktopBackendKind::wayland ? "wayland" : "x11") << '\n';
+
+    std::promise<void> armed;
+    auto ready = armed.get_future();
+    int clientStatus = 0;
+    const auto client = [&]() -> int {
+        const Bus session(g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr), g_object_unref);
+        if (!session) return 1;
+        const Variant address(g_dbus_connection_call_sync(session.get(), "org.a11y.Bus", "/org/a11y/bus",
+            "org.a11y.Bus", "GetAddress", nullptr, G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE,
+            2000, nullptr, nullptr), g_variant_unref);
+        if (!address) return 2;
+        const gchar* busAddress;
+        g_variant_get(address.get(), "(&s)", &busAddress);
+        const Bus bus(g_dbus_connection_new_for_address_sync(busAddress,
+            GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+            nullptr, nullptr, nullptr), g_object_unref);
+        if (!bus) return 3;
+
+        std::string destination;
+        auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < deadline && destination.empty()) {
+            const Variant children(g_dbus_connection_call_sync(bus.get(), "org.a11y.atspi.Registry", root,
+                accessible, "GetChildren", nullptr, G_VARIANT_TYPE("(a(so))"), G_DBUS_CALL_FLAGS_NONE,
+                1000, nullptr, nullptr), g_variant_unref);
+            if (children) {
+                const Variant entries(g_variant_get_child_value(children.get(), 0), g_variant_unref);
+                if (g_variant_n_children(entries.get()) == 1) {
+                    const gchar* name;
+                    const gchar* path;
+                    g_variant_get_child(entries.get(), 0, "(&s&o)", &name, &path);
+                    if (std::string_view(path) == root) destination = name;
+                }
+            }
+            if (destination.empty()) std::this_thread::sleep_for(20ms);
+        }
+        if (destination.empty()) return 4;
+        if (!host->post([&] {
+            hooks.internalErrorOnce = detail::RendererTestHooks::InternalErrorSite::atSpiHandler;
+            armed.set_value();
+        }) || ready.wait_for(3s) != std::future_status::ready) return 5;
+
+        GError* error = nullptr;
+        const Variant reply(g_dbus_connection_call_sync(bus.get(), destination.c_str(), root, accessible,
+            "GetRoleName", nullptr, G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &error),
+            g_variant_unref);
+        const std::unique_ptr<GError, decltype(&g_error_free)> failure(error, g_error_free);
+        if (reply || !error || !g_dbus_error_is_remote_error(error) ||
+            !g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED) ||
+            !std::string_view(error->message).ends_with("Injected AT-SPI handler failure")) return 6;
+        std::cout << "D-Bus client received " << error->message << '\n';
+        return 0;
+    };
+    std::jthread worker([&] {
+        clientStatus = client();
+        host->post([&] { host->close(); });
+    });
+    const auto result = host->run();
+    worker.join();
+    if (clientStatus) {
+        std::cerr << "AT-SPI client check failed: " << clientStatus << '\n';
+        return 3;
+    }
+    const auto& stop = ui.stopReason();
+    if (result.status != Status::failed || !stop || stop->kind != StopReasonKind::internalError ||
+        !result.stop || result.stop->kind != stop->kind || host->nativeWindow() ||
+        !diagnosticOnOwnerWithWindow) {
+        std::cerr << "Expected an internal-error diagnostic on the owner thread before teardown and a failed run\n";
+        return 4;
+    }
+    std::cout << "Run stopped with internalError after reporting on the owner thread\n";
+    return 0;
+}
+
 constexpr auto boundaryText = u"First words. Second sentence!";
 constexpr auto unicodeBoundaryText = u"Caf\u00e9,\u00a0\U00020000! \nLast?";
 
@@ -221,6 +325,7 @@ int runFixture(std::string mode) {
 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "default";
+    if (mode == "atspi-handler-failure") return runAtSpiHandlerFailure(argc > 2 ? argv[2] : "");
     if (mode == "text-boundaries" || mode == "text-boundaries-headless")
         return runTextFixture(mode == "text-boundaries-headless");
     if (mode != "dual") return runFixture(mode);

@@ -772,7 +772,8 @@ RunResult Desktop::run() {
     } run{host};
     try {
         if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
-            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title, host.closing);
+            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title,
+                                       host.closing, host.hooks);
         while (!host.closing && !host.ui.stopReason()) {
             if (host.frameReady()) {
                 host.paint();
@@ -817,7 +818,14 @@ RunResult Desktop::run() {
             if (host.ui.stopReason()) break;
             if (!host.closing) host.runPosted();
             if (host.ui.stopReason()) break;
-            if (!host.closing && host.preferences->changed()) host.refreshPreferences();
+            if (!host.closing) {
+                const bool preferencesChanged = host.preferences->changed();
+                if (host.accessibility) {
+                    if (auto failure = host.accessibility->takeHandlerFailure())
+                        host.claim.stop(StopReasonKind::internalError, "AT-SPI D-Bus handler", failure);
+                }
+                if (preferencesChanged && !host.ui.stopReason()) host.refreshPreferences();
+            }
             if (host.ui.stopReason()) break;
             if (!host.failure && !host.closing) {
                 auto& state = access(host.ui);

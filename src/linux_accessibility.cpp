@@ -2,6 +2,7 @@
 #include "linux_accessibility_protocol.hpp"
 #include "linux_window.hpp"
 #include "core_internal.hpp"
+#include "renderer.hpp"
 #include "utf.hpp"
 #include "word_break.hpp"
 #include <gio/gio.h>
@@ -10,6 +11,7 @@
 #include <array>
 #include <charconv>
 #include <ranges>
+#include <stdexcept>
 #include <clocale>
 #include <cmath>
 #include <limits>
@@ -157,6 +159,8 @@ struct LinuxAccessibility::Impl {
     LinuxWindow& native;
     const Frame& frame;
     const bool& closing;
+    RendererTestHooks* hooks;
+    std::exception_ptr handlerFailure;
     Bus bus{nullptr, g_object_unref};
     Schema schema{nullptr, g_dbus_node_info_unref};
     guint subtree = 0, cache = 0;
@@ -178,8 +182,9 @@ struct LinuxAccessibility::Impl {
     std::optional<unsigned> focused;
     bool layoutPending = false, registered = false;
 
-    Impl(GMainContext* context, Ui& ui, LinuxWindow& native, const Frame& frame, std::u16string_view title, const bool& closing)
-        : ui(ui), native(native), frame(frame), closing(closing), title(wireText(title)) {
+    Impl(GMainContext* context, Ui& ui, LinuxWindow& native, const Frame& frame, std::u16string_view title,
+         const bool& closing, RendererTestHooks* hooks)
+        : ui(ui), native(native), frame(frame), closing(closing), hooks(hooks), title(wireText(title)) {
         ContextScope current(context);
         bus = connectAccessibilityBus();
         if (!bus) return;
@@ -281,24 +286,38 @@ struct LinuxAccessibility::Impl {
     }
     static gchar** enumerate(GDBusConnection*, const gchar*, const gchar*, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        auto names = g_new0(gchar*, self.nodes.size() + 3);
-        names[0] = g_strdup("root");
-        names[1] = g_strdup("n1");
-        unsigned count = 2;
-        for (const auto& [id, key] : self.nodes)
-            if (self.parents.contains(id)) names[count++] = g_strdup(("n" + std::to_string(id)).c_str());
-        return names;
+        if (self.handlerFailure) return g_new0(gchar*, 1);
+        try {
+            std::unique_ptr<gchar*, decltype(&g_strfreev)> names(g_new0(gchar*, self.nodes.size() + 3), g_strfreev);
+            names.get()[0] = g_strdup("root");
+            names.get()[1] = g_strdup("n1");
+            unsigned count = 2;
+            for (const auto& [id, key] : self.nodes)
+                if (self.parents.contains(id)) names.get()[count++] = g_strdup(("n" + std::to_string(id)).c_str());
+            return names.release();
+        } catch (...) {
+            self.recordHandlerFailure();
+            return g_new0(gchar*, 1);
+        }
     }
     static GDBusInterfaceInfo** introspect(GDBusConnection*, const gchar*, const gchar*,
                                            const gchar* child, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        auto id = child ? idOf(child) : std::nullopt;
-        if (!id || (*id > window && !self.nodes.contains(*id))) return nullptr;
-        auto node = self.snapshot(*id);
-        auto interfaces = self.interfacesFor(*id, node ? &*node : nullptr);
-        auto out = g_new0(GDBusInterfaceInfo*, interfaces.size() + 1);
-        for (std::size_t i = 0; i < interfaces.size(); ++i) out[i] = g_dbus_interface_info_ref(self.info(interfaces[i]));
-        return out;
+        if (self.handlerFailure) return nullptr;
+        try {
+            auto id = child ? idOf(child) : std::nullopt;
+            if (!id || (*id > window && !self.nodes.contains(*id))) return nullptr;
+            auto node = self.snapshot(*id);
+            auto interfaces = self.interfacesFor(*id, node ? &*node : nullptr);
+            std::unique_ptr<GDBusInterfaceInfo*, decltype(&g_free)> out(
+                g_new0(GDBusInterfaceInfo*, interfaces.size() + 1), g_free);
+            for (std::size_t i = 0; i < interfaces.size(); ++i) out.get()[i] = self.info(interfaces[i]);
+            for (std::size_t i = 0; i < interfaces.size(); ++i) g_dbus_interface_info_ref(out.get()[i]);
+            return out.release();
+        } catch (...) {
+            self.recordHandlerFailure();
+            return nullptr;
+        }
     }
     static const GDBusInterfaceVTable& vtable() {
         static const GDBusInterfaceVTable callbacks{call, getProperty, setProperty, {}};
@@ -310,16 +329,24 @@ struct LinuxAccessibility::Impl {
         return &vtable();
     }
 
+    void recordHandlerFailure() noexcept {
+        if (!handlerFailure) handlerFailure = std::current_exception();
+    }
+
     static void call(GDBusConnection*, const gchar*, const gchar* path, const gchar* iface, const gchar* method,
                      GVariant* args, GDBusMethodInvocation* invocation, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        // A prior call in the same GLib dispatch batch may already have closed the host.
-        if (self.closing) {
+        // A prior call in this dispatch batch can already have requested shutdown.
+        if (self.closing || self.handlerFailure) {
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT,
                 "The accessible window is closing");
             return;
         }
         try {
+            if (self.hooks && self.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::atSpiHandler) {
+                self.hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected AT-SPI handler failure");
+            }
             if (std::string_view(path) == atspi::cachePath) {
                 // A live tree: clients obtain objects through Accessible and receive change signals.
                 g_dbus_method_invocation_return_value(invocation,
@@ -337,18 +364,32 @@ struct LinuxAccessibility::Impl {
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_NOT_SUPPORTED,
                 "The accessible object or operation is unavailable");
         } catch (const std::exception& error) {
+            self.recordHandlerFailure();
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, error.what());
+        } catch (...) {
+            self.recordHandlerFailure();
+            g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
+                "AT-SPI handler failed");
         }
     }
     static GVariant* getProperty(GDBusConnection*, const gchar*, const gchar* path, const gchar*,
         const gchar* property, GError** error, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
+        if (self.handlerFailure) {
+            g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
+            return nullptr;
+        }
         try {
             if (std::string_view(property) == "version") return g_variant_new_uint32(1);
             auto id = idOf(std::string_view(path).substr(std::char_traits<char>::length(atspi::objectBase) + 1));
             if (id) if (auto value = self.property(*id, property)) return value;
         } catch (const std::exception& failure) {
+            self.recordHandlerFailure();
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, failure.what());
+            return nullptr;
+        } catch (...) {
+            self.recordHandlerFailure();
+            g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "AT-SPI handler failed");
             return nullptr;
         }
         g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_PROPERTY, "Accessible property is unavailable");
@@ -357,7 +398,7 @@ struct LinuxAccessibility::Impl {
     static gboolean setProperty(GDBusConnection*, const gchar* sender, const gchar* path, const gchar*,
         const gchar* property, GVariant* value, GError** error, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        if (self.closing) {
+        if (self.closing || self.handlerFailure) {
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
             return FALSE;
         }
@@ -380,7 +421,12 @@ struct LinuxAccessibility::Impl {
                 return FALSE;
             }
         } catch (const std::exception& failure) {
+            self.recordHandlerFailure();
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, failure.what());
+            return FALSE;
+        } catch (...) {
+            self.recordHandlerFailure();
+            g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "AT-SPI handler failed");
             return FALSE;
         }
         g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS, "Value must be a supported integer");
@@ -879,10 +925,18 @@ void LinuxAccessibility::Impl::flushLayout() {
 
 
 LinuxAccessibility::LinuxAccessibility(GMainContext* context, Ui& ui, LinuxWindow& native,
-                                       const Frame& frame, std::u16string_view title, const bool& closing)
-    : impl_(std::make_unique<Impl>(context, ui, native, frame, title, closing)) {}
+                                       const Frame& frame, std::u16string_view title, const bool& closing,
+                                       RendererTestHooks* hooks)
+    : impl_(std::make_unique<Impl>(context, ui, native, frame, title, closing, hooks)) {}
 LinuxAccessibility::~LinuxAccessibility() = default;
 void LinuxAccessibility::flushLayout() { impl_->flushLayout(); }
+std::exception_ptr LinuxAccessibility::takeHandlerFailure() {
+    if (!impl_->handlerFailure) return {};
+    // GDBus can enqueue a property error only after its callback returns.
+    // Send pending replies before the host closes the accessibility connection.
+    g_dbus_connection_flush_sync(impl_->bus.get(), nullptr, nullptr);
+    return std::exchange(impl_->handlerFailure, {});
+}
 void LinuxAccessibility::title(std::u16string_view value) {
     auto& bridge = *impl_;
     auto next = wireText(value);
