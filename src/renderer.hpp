@@ -22,6 +22,7 @@ struct RendererTestHooks {
         atSpiHandler,
         uiaWorker,
         openGLDebugCallback,
+        stopCleanup,
     };
     std::optional<InternalErrorSite> internalErrorOnce;
     bool failContext33 = false, failRebuildOnce = false, hideRobustness = false, hideKhrDebug = false, misuseOnce = false;

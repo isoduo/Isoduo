@@ -75,6 +75,7 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_desktop_native)
   target_include_directories(isoduo_linux_desktop_native PRIVATE src third_party)
   target_link_libraries(isoduo_linux_desktop_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb Isoduo::AppearanceMaterial)
+  add_test(NAME retained_item_painting COMMAND isoduo_linux_desktop_native auto retained-item-painting)
   add_test(NAME desktop_opengl_debug_error_opengl
     COMMAND isoduo_linux_desktop_native auto opengl-debug-error --render-backend opengl)
   set_tests_properties(desktop_opengl_debug_error_opengl PROPERTIES SKIP_RETURN_CODE 77 LABELS opengl TIMEOUT 45)
@@ -91,6 +92,12 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME desktop_event_dispatch_error_${backend}
       COMMAND isoduo_linux_desktop_native auto event-dispatch-error --render-backend ${backend})
     set_tests_properties(desktop_event_dispatch_error_${backend} PROPERTIES LABELS ${backend} TIMEOUT 45)
+    add_test(NAME desktop_layout_retained_${backend}
+      COMMAND isoduo_linux_desktop_native auto layout-retained --render-backend ${backend})
+    add_test(NAME desktop_layout_initially_invalid_${backend}
+      COMMAND isoduo_linux_desktop_native auto layout-initially-invalid --render-backend ${backend})
+    set_tests_properties(desktop_layout_retained_${backend} desktop_layout_initially_invalid_${backend}
+      PROPERTIES LABELS ${backend} TIMEOUT 45)
     foreach(callback IN ITEMS page post close renderer first-cause)
       set(case desktop_application_exception_${callback}_${backend})
       add_test(NAME ${case} COMMAND isoduo_linux_desktop_native auto ${callback}-exception --render-backend ${backend})
@@ -101,7 +108,7 @@ if(ISODUO_BUILD_TESTS)
     endforeach()
     if(NOT ISODUO_REQUIRE_VULKAN_TESTS)
       set_tests_properties(renderer_fault_sweep_${backend} drawing_frames_${backend} desktop_ui_stop_${backend}
-        desktop_event_dispatch_error_${backend}
+        desktop_event_dispatch_error_${backend} desktop_layout_retained_${backend} desktop_layout_initially_invalid_${backend}
         PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   endforeach()

@@ -156,6 +156,7 @@ struct Desktop::Impl {
     float atlasScale = 0;
     LinuxClientGeometry layoutGeometry;
     std::function<void(const Frame&, const LinuxClientGeometry&)> observeFrame;
+    std::function<void(const Frame&, const DrawList&)> observePaint;
     std::function<void(const LinuxFrameMeasurement&)> measureFrame;
     std::function<void()> observeRedraw;
     std::chrono::milliseconds paintDelay{};
@@ -300,7 +301,19 @@ struct Desktop::Impl {
         layoutDirty = false;
         layoutGeometry = window->geometry();
         const auto target = std::exchange(reveal, {});
-        frame = arrangePage(layoutGeometry.width, layoutGeometry.height, layoutGeometry.scale, target);
+        auto next = arrangePage(layoutGeometry.width, layoutGeometry.height, layoutGeometry.scale, target);
+        if (ui.stopReason()) return;
+        if (next.result) {
+            frame = std::move(next);
+        } else if (next.result.status == Status::invalidValue) {
+            // Keep the previous geometry. Retired instances can no longer be painted or hit.
+            const auto retired = [this](const auto& entry) {
+                return claim.state().retiredComponent(entry.component);
+            };
+            std::erase_if(frame.items, retired);
+            std::erase_if(frame.overlays, retired);
+            std::erase_if(frame.regions, retired);
+        }
         if (measureFrame) pendingLayoutMs += elapsedMs(start, PerfClock::now());
     }
     void stopIme() {
@@ -421,6 +434,7 @@ struct Desktop::Impl {
                 renderer->draw(canvas.list, width, height);
             }
             if (!ui.stopReason() && observeFrame) observeFrame(frame, layoutGeometry);
+            if (!ui.stopReason() && observePaint) observePaint(frame, canvas.list);
         } catch (const DeferredFrame&) {
             if (ui.stopReason()) return;
             dirty = true;
@@ -745,8 +759,21 @@ void LinuxDesktopTest::setVisible(Desktop& desktop, bool visible) {
 void LinuxDesktopTest::queueCloseRequest(Desktop& desktop) {
     desktop.impl_->window->events.emplace_back(NativeEvent::Kind::close);
 }
+void LinuxDesktopTest::click(Desktop& desktop, int x, int y) {
+    auto& host = *desktop.impl_;
+    for (auto kind : {NativeEvent::Kind::press, NativeEvent::Kind::release}) {
+        NativeEvent event(kind);
+        event.x = x;
+        event.y = y;
+        host.pointer(event);
+        if (host.ui.stopReason()) return;
+    }
+}
 void LinuxDesktopTest::observeFrames(Desktop& desktop, std::function<void(const Frame&, const LinuxClientGeometry&)> observer) {
     desktop.impl_->observeFrame = std::move(observer);
+}
+void LinuxDesktopTest::observePaint(Desktop& desktop, std::function<void(const Frame&, const DrawList&)> observer) {
+    desktop.impl_->observePaint = std::move(observer);
 }
 void LinuxDesktopTest::measureFrames(Desktop& desktop, std::chrono::milliseconds delay,
                                     std::function<void(const LinuxFrameMeasurement&)> observer,
@@ -847,16 +874,25 @@ RunResult Desktop::run() {
         host.claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
     }
     if (const auto& stop = host.ui.stopReason()) {
-        // Report while the window is live. RunScope releases the host before returning.
         host.closing = true;
-        RenderDiagnostic event;
-        event.severity = DiagnosticSeverity::error;
-        event.kind = DiagnosticKind::uiStopped;
-        event.code = stopReasonCode(stop->kind);
-        event.operationId = stop->where;
-        event.nativeMessage = stop->message;
-        host.diagnostics.notifyStop(std::move(event));
-        return {Status::failed, {}, {}, stop};
+        try {
+            // Report while the window is live. RunScope releases the host before returning.
+            RenderDiagnostic event;
+            event.severity = DiagnosticSeverity::error;
+            event.kind = DiagnosticKind::uiStopped;
+            event.code = stopReasonCode(stop->kind);
+            event.operationId = stop->where;
+            event.nativeMessage = stop->message;
+            host.diagnostics.notifyStop(std::move(event));
+            if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+                host.hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected stop cleanup failure");
+            }
+            return {Status::failed, {}, {}, stop};
+        } catch (...) {
+            // Terminate before RunScope can start further cleanup.
+            std::terminate();
+        }
     }
     if (host.failure) return {Status::rendererFailed, host.failure, {}};
     return {};

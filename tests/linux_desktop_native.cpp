@@ -1,12 +1,14 @@
 #include "drawing_frame_checks.hpp"
 #include "isoduo/desktop.hpp"
 #include "desktop_linux_test.hpp"
+#include "desktop_paint.hpp"
 #include "renderer.hpp"
 #include "check.hpp"
 #include "core_internal.hpp"
 #include "perf.hpp"
 #include <ctime>
 #include "utf.hpp"
+#include <algorithm>
 #include <atomic>
 #include <barrier>
 #include <clocale>
@@ -193,6 +195,168 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
           "The same stop is recorded in the core diagnostics");
     return 0;
 }
+// Failure reporting spec, cases 2-3 and 2-4.
+int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
+    Ui ui;
+    ScrollState scroll;
+    const auto original = ui.addButton({.id = "original", .label = u"Original"}).value.value();
+    const auto replacement = ui.addButton({.id = "replacement", .label = u"Replacement"}).value.value();
+    const auto removed = ui.addButton({.id = "removed", .label = u"Will be removed"}).value.value();
+    const OptionItem firstItem{.value = {"first"}, .label = u"First"};
+    const OptionItem survivingItem{.value = {"second"}, .label = u"Second"};
+    const auto list = ui.addList({.id = "items", .label = u"Items"}, {firstItem, survivingItem}).value.value();
+    std::optional<OptionValue> selected;
+    check(bool(list.connectSource({[&] { return selected; }, [](auto) { return [] {}; }})), "Connect the list selection");
+    check(bool(list.connectImmediate([&](const auto& change) { selected = change.value; return Result{}; })),
+          "Record clicks on list items");
+    const auto originalPage = layout::column({layout::component(removed), layout::component(original), layout::component(list)});
+    if (initiallyInvalid) check(bool(removed.remove()), "Remove a component before the first layout");
+    int originalClicks = 0, replacementClicks = 0;
+    check(bool(original.bind([&] { ++originalClicks; return Result{}; })), "Bind the original button");
+    check(bool(replacement.bind([&] { ++replacementClicks; return Result{}; })), "Bind the replacement button");
+
+    enum class Page { original, invalid, replacement };
+    auto page = initiallyInvalid ? Page::invalid : Page::original;
+    int layoutDiagnostics = 0;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::usageError && event.operationId == "arrange" &&
+            event.uiEnvironment == &ui && !event.nativeMessage.empty())
+            ++layoutDiagnostics;
+    };
+    auto opened = Desktop::create(ui, webAppearance(), [&] {
+        return page == Page::replacement ? layout::component(replacement) : originalPage;
+    }, scroll, config);
+    if (config.renderBackend == RenderBackendKind::vulkan && opened.failure &&
+        (opened.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         opened.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(opened);
+    auto& host = *opened.desktop;
+    const auto* window = host.nativeWindow();
+    const auto caps = host.capabilities();
+    check(window && (!config.backend || window->backend == *config.backend) &&
+          caps.renderBackend == config.renderBackend && !caps.renderer.empty(),
+          "Use the selected native desktop and renderer");
+    std::cout << "Backend " << (window->backend == DesktopBackendKind::wayland ? "wayland" : "x11")
+              << "\nRenderer " << utf8FromUtf16(caps.renderer)
+              << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
+
+    Rect originalBounds{}, firstItemBounds{};
+    bool checkedInvalid = false, invalidPresentation = false, checkedRecovery = false, workQueued = false;
+    LinuxDesktopTest::observePaint(host, [&](const Frame& frame, const DrawList& drawing) {
+        if (workQueued) return;
+        std::vector<std::string_view> painted;
+        for (const auto& command : drawing.commands)
+            if (command.type == DrawCommand::Type::beginGroup) painted.push_back(command.owner);
+        const auto* placed = frame.find(original);
+        if (page == Page::original) {
+            check(placed && placed->bounds.w > 0 && placed->bounds.h > 0 &&
+                  painted == std::vector<std::string_view>{"removed", "original", "items"},
+                  "Present the original page");
+            originalBounds = placed->bounds;
+            const auto* placedList = frame.find(list);
+            check(placedList && placedList->options.size() == 2, "Place both original list items");
+            firstItemBounds = placedList->options.front();
+        } else if (page == Page::invalid) {
+            invalidPresentation = initiallyInvalid ? frame.items.empty() && frame.overlays.empty() && painted.empty()
+                                                  : placed && placed->bounds == originalBounds &&
+                                                    painted == std::vector<std::string_view>{"original", "items"};
+            checkedInvalid = true;
+        } else {
+            placed = frame.find(replacement);
+            check(placed && painted == std::vector<std::string_view>{"replacement"}, "Present the corrected page");
+            checkedRecovery = true;
+        }
+
+        const auto clickBounds = page == Page::invalid && !initiallyInvalid ? originalBounds :
+                                 placed ? placed->bounds : Rect{0, 0, 40, 40};
+        workQueued = true;
+        check(bool(host.post([&, clickBounds] {
+            workQueued = false;
+            if (page != Page::original) {
+                LinuxDesktopTest::click(host, clickBounds.x + clickBounds.w / 2, clickBounds.y + clickBounds.h / 2);
+                if (page == Page::replacement || initiallyInvalid) {
+                    host.close();
+                    return;
+                }
+                LinuxDesktopTest::click(host, firstItemBounds.x + firstItemBounds.w / 2, firstItemBounds.y + firstItemBounds.h / 2);
+            }
+            if (page == Page::original) {
+                page = Page::invalid;
+                check(bool(removed.remove()), "Invalidate the current page by removing its first component");
+                check(bool(list.setItems({survivingItem})), "Remove the first list item while retaining its layout");
+            } else {
+                page = Page::replacement;
+                auto settings = ui.presentation();
+                settings.focusIndicator = FocusIndicatorMode::always;
+                check(bool(ui.setPresentation(settings)), "Invalidate layout for the corrected page");
+            }
+        })), "Post click or page change after presentation");
+    });
+    const auto result = host.run();
+    check(checkedInvalid && (initiallyInvalid || checkedRecovery), "Present every expected page state");
+    check(invalidPresentation, initiallyInvalid ? "Present a blank page after the first layout fails" :
+                                                  "Present the last successful layout for the surviving button");
+    check(originalClicks == (initiallyInvalid ? 0 : 1) && replacementClicks == (initiallyInvalid ? 0 : 1),
+          "Hit testing follows the blank, retained and corrected layouts");
+    check(initiallyInvalid ? !selected : selected == survivingItem.value, "The surviving list item remains clickable");
+    check(layoutDiagnostics > 0, "Deliver an arrange usage diagnostic");
+    check(result.status == Status::ok && !ui.stopReason() && !result.stop && !result.failure,
+          "Layout usage errors leave the UI and renderer running");
+    return 0;
+}
+
+void retainedItemPainting() {
+    Ui ui;
+    ScrollState scroll;
+    const OptionItem first{.value = {"first"}, .label = u"First row"};
+    const OptionItem second{.value = {"second"}, .label = u"Second row"};
+    const auto list = ui.addList({.id = "list", .label = u"List"}, {first, second}).value.value();
+    const auto dropdown = ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, {first, second}).value.value();
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{}; }, [](auto) { return [] {}; }})),
+          "Connect the dropdown selection");
+    check(bool(dropdown.connectImmediate([](const auto&) { return Result{}; })), "Set an explicit dropdown write timing");
+    check(bool(dropdown.open()), "Open the dropdown before retaining its layout");
+    const auto& appearance = webAppearance();
+    Text text;
+    ShapedMeasure measure(text);
+    constexpr int width = 480, height = 320;
+    const auto page = layout::column({layout::component(list), layout::component(dropdown)});
+    const auto retained = arrange(page, ui, appearance, measure, width, height, 1, scroll);
+    check(bool(retained.result), "Arrange the list and open dropdown before changing their items");
+    auto draw = [&] {
+        RecordingCanvas canvas(width, height, appearance.palette().background);
+        std::vector<PaintObservation> observations;
+        paintDesktop(canvas, retained, 1, true, ui, appearance, text, measure, &observations);
+        return std::move(canvas.list);
+    };
+    auto drawsRow = [](const DrawList& drawing, std::string_view owner, std::u16string_view label) {
+        return std::ranges::any_of(drawing.observations, [&](const DrawObservation& entry) {
+            return entry.type == DrawObservation::Type::text && entry.owner == owner &&
+                   (owner != "dropdown" || entry.popup) && entry.text.ends_with(label);
+        });
+    };
+
+    const auto before = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(drawsRow(before, owner, first.label) && drawsRow(before, owner, second.label),
+              "Both items are painted before the live collections change");
+    check(bool(list.setItems({})) && bool(dropdown.setItems({})), "Empty both collections while retaining their geometry");
+    const auto empty = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(!drawsRow(empty, owner, first.label) && !drawsRow(empty, owner, second.label),
+              "Empty collections do not paint their retained rows");
+    check(bool(list.setItems({first})) && bool(dropdown.setItems({first})), "Restore only the first live item");
+    const auto shrunk = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(drawsRow(shrunk, owner, first.label) && !drawsRow(shrunk, owner, second.label),
+              "Paint the surviving row in its retained layout");
+    check(bool(list.setItems({second})) && bool(dropdown.setItems({second})), "Move the second item into the first slot");
+    const auto moved = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(drawsRow(moved, owner, second.label) && !drawsRow(moved, owner, first.label),
+              "Paint the current item in its retained row bounds");
+}
+
 void applicationFrames(DesktopConfig config) {
     Ui ui;
     ScrollState scroll;
@@ -479,9 +643,10 @@ int main(int argc, char** argv) {
     const bool rendererCase = argc == 5 && std::string_view(argv[3]) == "--render-backend";
     if (argc != 3 && !rendererCase) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
-                     "<faults|close|program|wrapper|low-version|locale|configured-locale"
+                     "<faults|close|program|wrapper|low-version|locale|configured-locale|retained-item-painting"
                      "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
-                     "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error} --render-backend {opengl|vulkan}>\n";
+                     "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error"
+                     "|layout-retained|layout-initially-invalid} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -506,13 +671,16 @@ int main(int argc, char** argv) {
             if (mode == "renderer-exception") return uiStop(config, StopScenario::renderer);
             if (mode == "first-cause-exception") return uiStop(config, StopScenario::firstCause);
             if (mode == "event-dispatch-error") return uiStop(config, StopScenario::eventDispatch);
+            if (mode == "layout-retained") return layoutUsageError(config, false);
+            if (mode == "layout-initially-invalid") return layoutUsageError(config, true);
             if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
                 return uiStop(config, StopScenario::openGLDebug);
             check(mode == "frames", "Unknown renderer verification mode");
             applicationFrames(config);
             return 0;
         }
-        if (mode == "locale") concurrentX11Locale(config);
+        if (mode == "retained-item-painting") retainedItemPainting();
+        else if (mode == "locale") concurrentX11Locale(config);
         else if (mode == "configured-locale") configuredX11Locale(config);
         else if (mode == "faults") checkFaults(config);
         else if (mode == "low-version") lowVersion(config);

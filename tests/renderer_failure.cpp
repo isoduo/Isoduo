@@ -137,6 +137,83 @@ static int applicationException(RenderBackendKind backend, std::string_view wher
     return 0;
 }
 
+// Spec #206, cases 2-3 and 2-4 (Q7).
+static int layoutUsage(RenderBackendKind backend, bool initiallyInvalid) {
+    Ui ui;
+    ScrollState scroll;
+    auto original = ui.addButton({.id = "original", .label = u"Original"}).value.value();
+    auto replacement = ui.addButton({.id = "replacement", .label = u"Replacement"}).value.value();
+    auto missing = ui.addButton({.id = "missing", .label = u"Missing"}).value.value();
+    if (initiallyInvalid) check(bool(missing.remove()), "Make the first layout invalid");
+    int originalClicks = 0;
+    int replacementClicks = 0;
+    check(bool(original.bind([&] { ++originalClicks; return Result{}; })), "Bind the original button");
+    check(bool(replacement.bind([&] { ++replacementClicks; return Result{}; })), "Bind the replacement button");
+
+    int usageErrors = 0;
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::usageError && event.operationId == "arrange" && event.uiEnvironment == &ui)
+            ++usageErrors;
+    };
+    bool recovered = false;
+    auto created = Desktop::create(ui, webAppearance(), [&] {
+        if (recovered) return layout::component(replacement);
+        return layout::column({layout::component(original), layout::component(missing)});
+    }, scroll, config);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the layout usage test window");
+    auto& desktop = *created.desktop;
+    const auto caps = desktop.capabilities();
+    check(caps.renderBackend == backend, "Use the requested renderer");
+    std::cout << "Renderer: " << std::string(caps.renderer.begin(), caps.renderer.end()) << " / "
+              << std::string(caps.vendor.begin(), caps.vendor.end()) << " / "
+              << std::string(caps.version.begin(), caps.version.end()) << '\n';
+    const auto window = static_cast<HWND>(desktop.nativeWindow());
+    const auto paint = [&] {
+        InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
+    };
+    const auto click = [&] {
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+        SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(5, 5));
+    };
+
+    int clicksWithInvalidPage = 0;
+    bool originalVisible = false;
+    bool removed = initiallyInvalid;
+    check(bool(desktop.post([&] {
+        if (!initiallyInvalid) {
+            paint();
+            click();
+            removed = bool(missing.remove());
+        }
+        paint();
+        const auto snapshot = original.describe();
+        originalVisible = snapshot && snapshot.value->visible;
+        click();
+        clicksWithInvalidPage = originalClicks;
+        recovered = true;
+        paint();
+        click();
+        desktop.close();
+    })), "Queue layout changes and native clicks");
+    const auto result = desktop.run();
+    check(result.status == Status::ok && !result.stop && !result.failure && !ui.stopReason(),
+          "The desktop runs to a normal close after a layout usage error");
+    check(removed, "Remove the button referenced by the invalid page");
+    check(usageErrors > 0, "The desktop reports an arrange usage error");
+    if (initiallyInvalid)
+        check(!originalVisible && clicksWithInvalidPage == 0, "An invalid first layout has no visible or clickable button");
+    else
+        check(clicksWithInvalidPage == 2, "The last valid button remains clickable during an invalid layout");
+    check(originalClicks == clicksWithInvalidPage && replacementClicks == 1, "The next valid layout becomes clickable");
+    return 0;
+}
+
 // Spec #206, case 3-2 (Q9).
 static int windowProcedureError(RenderBackendKind backend) {
     Ui ui;
@@ -636,6 +713,10 @@ int main(int argc, char** argv) {
             return uiStop(test::rendererFaultSweep::renderBackend(argv[2]));
         if (argc == 4 && std::string_view(argv[1]) == "--application-exception")
             return applicationException(test::rendererFaultSweep::renderBackend(argv[2]), argv[3]);
+        if (argc == 3 && std::string_view(argv[1]) == "--layout-usage")
+            return layoutUsage(test::rendererFaultSweep::renderBackend(argv[2]), false);
+        if (argc == 3 && std::string_view(argv[1]) == "--layout-usage-initial")
+            return layoutUsage(test::rendererFaultSweep::renderBackend(argv[2]), true);
         if (argc == 3 && std::string_view(argv[1]) == "--window-procedure-error")
             return windowProcedureError(test::rendererFaultSweep::renderBackend(argv[2]));
         if (argc == 2 && std::string_view(argv[1]) == "--opengl-debug-error")
