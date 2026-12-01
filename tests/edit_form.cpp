@@ -50,15 +50,15 @@ void themeVariantsHaveAccessiblePalettes() {
     };
     auto contrast = [&](Color a, Color b) { auto x = luminance(a), y = luminance(b); return (std::max(x,y)+0.05)/(std::min(x,y)+0.05); };
     for (auto variant : {ThemeVariant::light(), ThemeVariant::dark()}) {
-        check(appearance->supports(variant), "PV01 official variant supported");
-        auto p = appearance->palette(variant);
+        check(test::requireValue(appearance->supports(variant)), "PV01 official variant supported");
+        auto p = test::requireValue(appearance->palette(variant));
         for (auto ink : {p.text, p.muted, p.error})
             for (auto surface : {p.background, p.panel, p.surface})
                 check(contrast(ink, surface) >= 4.5, "PV01 text contrast");
         check(contrast(p.text, p.selection) >= 4.5 && contrast(p.onAccent, p.accent) >= 4.5, "PV01 selection and accent contrast");
         check(p.scrimAlpha == (variant == ThemeVariant::dark() ? 160 : 110), "Variant scrim opacity");
     }
-    check(!appearance->supports(ThemeVariant::highContrast()), "High contrast is unsupported");
+    check(!test::requireValue(appearance->supports(ThemeVariant::highContrast())), "High contrast is unsupported");
 }
 
 void themeSwitchPreservesShowcaseGeometry() {
@@ -300,7 +300,7 @@ void semanticNotifications() {
     tree.dispatchEvents();
     check(std::count_if(events.begin(), events.end(), [](const auto& e) { return e.kind == SemanticEventKind::layoutChanged; }) == 1,
           "layout changes coalesce per arrangement");
-    subscription.reset(); events.clear();
+    check(bool(subscription.reset()), "Semantic subscription disconnects"); events.clear();
     tree.perform({prefix + "v02.search"}, Verb::setValue, std::u16string(u"c")); tree.dispatchEvents();
     check(events.empty(), "unsubscribed listener receives no events");
 }
@@ -1742,7 +1742,7 @@ void darkFocusInventory() {
         check(item && semantic->focused && semantic->visible, ("Dark focus visible " + semantic->id).c_str());
         PaintRoleProbe paint(detail::access(form.ui), *item, *semantic, *appearance, 1.f, true);
         detail::componentType(item->kind).paint(paint);
-        auto accent = appearance->palette(ThemeVariant::dark()).accent;
+        auto accent = test::requireValue(appearance->palette(ThemeVariant::dark())).accent;
         bool cue = std::any_of(paint.recording.list.commands.begin(), paint.recording.list.commands.end(), [&](const auto& c) {
             auto r = intersect(c.rect, item->clip);
             return (static_cast<unsigned>(c.role) & static_cast<unsigned>(detail::PaintRole::focusIndicator)) && r.w > 0 && r.h > 0 &&
@@ -1829,8 +1829,8 @@ void paintedStatesAgreeWithSemantics() {
         });
     };
     auto contains = [](const Observation& o, const std::u16string& text) { return o.text.find(text) != std::u16string::npos; };
-    const auto& wording = appearance->componentPresentation();
-    const auto palette = appearance->palette();
+    const auto& wording = test::requireValue(appearance->componentPresentation());
+    const auto palette = test::requireValue(appearance->palette());
 
     h.name.focus(); h.name.select(0, 2);
     check(hasColor(observe(h.name), palette.selection), "X04 selected text has a selection highlight");
@@ -1982,7 +1982,7 @@ void x04ExecutingInventoryAtEachSizeAndScale() {
                 observed = test::requireValue(semantic).visible && test::requireValue(semantic).executing &&
                     std::find(test::requireValue(semantic).verbs.begin(), test::requireValue(semantic).verbs.end(), Verb::invoke) == test::requireValue(semantic).verbs.end() &&
                     button->invoke().status == Status::busy && paint.drawn.find(test::requireValue(semantic).name) != std::u16string::npos &&
-                    paint.drawn.find(appearance->componentPresentation().executingSuffix) != std::u16string::npos;
+                    paint.drawn.find(test::requireValue(appearance->componentPresentation()).executingSuffix) != std::u16string::npos;
                 return Result{};
             }), (message + " bind or confirmation observer").c_str());
             check(bool(button->invoke()) && observed && !test::requireValue(button->executing()), (message + " callback").c_str());
@@ -2069,11 +2069,11 @@ void x04ErrorInventoryAtEachSizeAndScale(bool dark = false) {
             PaintTextProbe paint(detail::access(form.ui), *item, *ownerSemantic, *appearance, scale, true);
             detail::componentType(item->kind).paint(paint);
             if (semantic->kind == ComponentKind::tabs) {
-                check(paint.drawn.find(appearance->componentPresentation().invalidTabMarker) != std::u16string::npos &&
-                      std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { auto e = appearance->palette(form.ui.presentation().variant).text; return c.r == e.r && c.g == e.g && c.b == e.b; }),
+                check(paint.drawn.find(test::requireValue(appearance->componentPresentation()).invalidTabMarker) != std::u16string::npos &&
+                      std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { auto e = test::requireValue(appearance->palette(form.ui.presentation().variant)).text; return c.r == e.r && c.g == e.g && c.b == e.b; }),
                       (message + " tab cue").c_str());
             } else {
-                auto color = appearance->palette(form.ui.presentation().variant).error;
+                auto color = test::requireValue(appearance->palette(form.ui.presentation().variant)).error;
                 check(paint.drawn.find(x04::errorMessage) != std::u16string::npos &&
                       std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { return c.r == color.r && c.g == color.g && c.b == color.b; }),
                       (message + " error text and cue").c_str());
@@ -2105,7 +2105,7 @@ void x04CandidateInventoryAtEachSizeAndScale() {
                   (message + " semantics").c_str());
             PaintTextProbe paint(state, *item, *semantic, *appearance, scale, true);
             detail::componentType(item->kind).paint(paint);
-            auto cue = semantic->kind == ComponentKind::dropdown ? appearance->palette().selection : appearance->palette().accent;
+            auto cue = semantic->kind == ComponentKind::dropdown ? test::requireValue(appearance->palette()).selection : test::requireValue(appearance->palette()).accent;
             check(paint.drawn.find(*x04::candidateLabel(*semantic)) != std::u16string::npos &&
                   std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { return c.r == cue.r && c.g == cue.g && c.b == cue.b; }),
                   (message + " paint").c_str());
@@ -2131,7 +2131,7 @@ void x04SearchReadOnlyAtEachSizeAndScale() {
         detail::componentType(item->kind).paint(paint);
         check(paint.drawn.find(test::requireValue(semantic).name) != std::u16string::npos &&
               paint.drawn.find(test::requireValue(semantic).value) != std::u16string::npos &&
-              paint.drawn.find(appearance->componentPresentation().readOnlySuffix) != std::u16string::npos,
+              paint.drawn.find(test::requireValue(appearance->componentPresentation()).readOnlySuffix) != std::u16string::npos,
               "X04 search read-only paint");
         check(x04::restoreSearchReadOnly(form) && !test::requireValue(search.describe()).readOnly, "X04 search read-only recovery");
     }
@@ -2242,7 +2242,7 @@ void x04NormalInventoryAtEachSizeAndScale() {
                 PaintTextProbe paint(state, *item, *ownerSemantic, *appearance, scale, true);
                 detail::componentType(item->kind).paint(paint);
                 if (semantic->kind == ComponentKind::drawingArea) {
-                    auto accent = appearance->palette(form.ui.presentation().variant).accent;
+                    auto accent = test::requireValue(appearance->palette(form.ui.presentation().variant)).accent;
                     check(std::find(paint.colors.begin(), paint.colors.end(), accent) != paint.colors.end(),
                           "showcase drawing uses the current accent");
                     if (semantic->id == test::requireValue(form.handles.chart.describe()).id)
@@ -2279,7 +2279,7 @@ void x04DisabledInventoryAtEachSizeAndScale(bool dark = false) {
                       "X04 disabled tab restriction");
                 PaintTextProbe paint(state, *item, test::requireValue(semantic), *appearance, scale, true);
                 detail::componentType(item->kind).paint(paint);
-                check(paint.drawn.find(appearance->componentPresentation().disabledTabMarker) != std::u16string::npos,
+                check(paint.drawn.find(test::requireValue(appearance->componentPresentation()).disabledTabMarker) != std::u16string::npos,
                       "X04 disabled tab cue");
                 state.pointerDown(test::requireValue(semantic).id, 1);
                 check(state.pointerUp(test::requireValue(semantic).id, 1).status == Status::disabled && test::requireValue(tabs.active()) == OptionValue{"v01"},
@@ -2306,8 +2306,8 @@ void x04DisabledInventoryAtEachSizeAndScale(bool dark = false) {
                   (message + " restriction").c_str());
             PaintTextProbe paint(state, *item, *semantic, *appearance, scale, true);
             detail::componentType(item->kind).paint(paint);
-            check(paint.drawn.find(appearance->componentPresentation().disabledSuffix) != std::u16string::npos &&
-                  std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { auto m = appearance->palette(form.ui.presentation().variant).muted; return c.r == m.r && c.g == m.g && c.b == m.b; }),
+            check(paint.drawn.find(test::requireValue(appearance->componentPresentation()).disabledSuffix) != std::u16string::npos &&
+                  std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { auto m = test::requireValue(appearance->palette(form.ui.presentation().variant)).muted; return c.r == m.r && c.g == m.g && c.b == m.b; }),
                   (message + " non-color cue").c_str());
             auto snapshot = x04::snapshot(form);
             check(state.pointerDown(semantic->id).status == Status::disabled, (message + " pointer").c_str());
@@ -2327,7 +2327,7 @@ void x04DisabledInventoryAtEachSizeAndScale(bool dark = false) {
                       "X04 disabled radio option rejects public selection");
                 PaintTextProbe optionPaint(state, *optionItem, test::requireValue(optionSemantic), *appearance, scale, true);
                 detail::componentType(optionItem->kind).paint(optionPaint);
-                check(optionPaint.drawn.find(test::requireValue(optionSemantic).items[2].label + appearance->componentPresentation().disabledSuffix) != std::u16string::npos,
+                check(optionPaint.drawn.find(test::requireValue(optionSemantic).items[2].label + test::requireValue(appearance->componentPresentation()).disabledSuffix) != std::u16string::npos,
                       "X04 disabled radio option has a text cue");
                 state.pointerDown(test::requireValue(optionSemantic).id, 2);
                 check(state.pointerUp(test::requireValue(optionSemantic).id, 2).status == Status::disabled, "X04 disabled radio option rejects pointer");
@@ -2364,11 +2364,11 @@ void x04GroupConflictsAtEachSizeAndScale() {
             check(item && semantic->visible && semantic->sourceConflict, (message + " field visibility").c_str());
             PaintTextProbe paint(detail::access(form.ui), *item, *semantic, *appearance, scale, true);
             detail::componentType(item->kind).paint(paint);
-            check(paint.drawn.find(appearance->componentPresentation().conflictSuffix) != std::u16string::npos &&
+            check(paint.drawn.find(test::requireValue(appearance->componentPresentation()).conflictSuffix) != std::u16string::npos &&
                   paint.drawn.find(semantic->name) != std::u16string::npos &&
                   (semantic->kind == ComponentKind::checkbox || semantic->value.empty() || paint.drawn.find(semantic->value) != std::u16string::npos) &&
                   (semantic->kind != ComponentKind::checkbox || (semantic->checked == true &&
-                   std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { auto a = appearance->palette().accent; return c.r == a.r && c.g == a.g && c.b == a.b; }))),
+                   std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { auto a = test::requireValue(appearance->palette()).accent; return c.r == a.r && c.g == a.g && c.b == a.b; }))),
                   (message + " field paint").c_str());
             auto latest = x04::latestFor(form, entry);
             check(test::requireValue(latest.describe()).enabled, (message + " latest enabled").c_str());
@@ -2407,7 +2407,7 @@ void x04SelectedInventoryAtEachSizeAndScale(bool dark = false) {
             PaintTextProbe paint(detail::access(form.ui), *item, *semantic, *appearance, scale, true);
             detail::componentType(item->kind).paint(paint);
             const auto cue = semantic->kind == ComponentKind::checkbox || semantic->kind == ComponentKind::radioGroup
-                ? appearance->palette(form.ui.presentation().variant).accent : appearance->palette(form.ui.presentation().variant).selection;
+                ? test::requireValue(appearance->palette(form.ui.presentation().variant)).accent : test::requireValue(appearance->palette(form.ui.presentation().variant)).selection;
             check(std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) {
                 return c.r == cue.r && c.g == cue.g && c.b == cue.b;
             }) && paint.drawn.find(semantic->kind == ComponentKind::checkbox ? semantic->name : semantic->value) != std::u16string::npos,
@@ -2949,7 +2949,7 @@ void x04NameConflictIsDrawnAtField() {
             for (const auto& line : field->labelLines) caption += line.text;
         }
         auto semantic = h.name.describe();
-        auto cue = appearance->componentPresentation().conflictSuffix;
+        auto cue = test::requireValue(appearance->componentPresentation()).conflictSuffix;
         bool associated = test::requireValue(h.nameLabel.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameLabel.describe()).labelKind == LabelKind::name &&
             test::requireValue(h.nameHelp.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameHelp.describe()).labelKind == LabelKind::description &&
             test::requireValue(h.nameError.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameError.describe()).labelKind == LabelKind::error && test::requireValue(semantic).labels.size() == 3;
@@ -2975,7 +2975,7 @@ void x04NameReadOnlySizeScale() {
             for (const auto& line : field->labelLines) caption += line.text;
             for (const auto& line : field->descriptionLines) description += line.text;
         }
-        auto suffix = appearance->componentPresentation().readOnlySuffix;
+        auto suffix = test::requireValue(appearance->componentPresentation()).readOnlySuffix;
         auto& h = form.handles;
         bool associated = test::requireValue(h.nameLabel.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameLabel.describe()).labelKind == LabelKind::name &&
             test::requireValue(h.nameHelp.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameHelp.describe()).labelKind == LabelKind::description &&

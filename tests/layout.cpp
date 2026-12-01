@@ -13,19 +13,19 @@ layout::Node hostControl(Ui& ui, std::string_view id, int textSize = 0) {
 }
 struct AlternatePresentation final : Appearance {
     const Appearance& base = webAppearance();
-    std::string_view name() const override { return "alternate"; }
-    Palette palette() const override { return base.palette(); }
-    int radius() const override { return base.radius(); }
-    TextFieldLayout arrangeTextField(int w, const TextFieldHeights& text, float scale) const override { return base.arrangeTextField(w, text, scale); }
-    int buttonHeight(int line, float scale) const override { return base.buttonHeight(line, scale); }
-    int buttonPadding(float scale) const override { return base.buttonPadding(scale); }
+    std::string_view onName() const override { return "alternate"; }
+    Palette onPalette() const override { return test::requireValue(base.palette()); }
+    int onRadius() const override { return test::requireValue(base.radius()); }
+    TextFieldLayout onArrangeTextField(int w, const TextFieldHeights& text, float scale) const override { return test::requireValue(base.arrangeTextField(w, text, scale)); }
+    int onButtonHeight(int line, float scale) const override { return test::requireValue(base.buttonHeight(line, scale)); }
+    int onButtonPadding(float scale) const override { return test::requireValue(base.buttonPadding(scale)); }
     ComponentPresentation presentation = [] {
         ComponentPresentation value;
         value.disabledSuffix = u" [off]";
         value.radioLabelOffset = 42;
         return value;
     }();
-    const ComponentPresentation& componentPresentation() const override { return presentation; }
+    const ComponentPresentation* onComponentPresentation() const override { return &presentation; }
 };
 void appearanceControlsComponentWordsAndGeometry() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -192,7 +192,7 @@ void disabledButtonCueFitsNarrowBounds() {
             check(intersect(line.bounds, item->bounds) == line.bounds, "Each disabled button line stays inside its bounds");
         }
         check(text.find(u"A long control name") != std::u16string::npos &&
-              text.find(look->componentPresentation().disabledSuffix) != std::u16string::npos &&
+              text.find(test::requireValue(look->componentPresentation()).disabledSuffix) != std::u16string::npos &&
               following->bounds.y >= item->bounds.y + item->bounds.h + 8,
               "Name and disabled cue fit without covering the following control");
     }

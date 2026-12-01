@@ -313,7 +313,10 @@ struct Frame {
     const Placement* hit(int x, int y) const;        // topmost focusable-or-label item under the point; never the context menu
     const Placement* menuPanel() const;             // the open context menu's overlay
     bool menuContains(int x, int y) const;          // inside the open menu's panel
-    std::optional<std::string> menuItemAt(int x, int y) const;  // id of the row under the point (separators included)
+    // The row under the point, including separators. The pointer is valid while this frame's
+    // overlay storage remains intact. A point outside the rows returns nullptr.
+    const MenuRow* menuItemAt(int x, int y) const & noexcept;
+    const MenuRow* menuItemAt(int x, int y) const && = delete;
     // Apply an input-driven scroll to a region in this frame. Returns true only when it moved.
     bool scrollTo(Ui& ui, ScrollState& state, int requestedOffset) const;
     // Use a region from this frame without dereferencing its possibly retired component's state.

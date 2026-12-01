@@ -16,7 +16,7 @@ using test::check;
 namespace {
 const Appearance* const builtins[] = {&webAppearance(), &materialAppearance()};
 const ThemeVariant variants[] = {ThemeVariant::light(), ThemeVariant::dark()};
-std::string nameOf(const Appearance& a) { return std::string(a.name()); }
+std::string nameOf(const Appearance& a) { return std::string(test::requireValue(a.name())); }
 std::string labelOf(const Appearance& a, const ThemeVariant& v) { return nameOf(a) + " " + v.name; }
 
 // ---- fixture: one of every pointer-operable component, plus a dialog ------------------------
@@ -412,10 +412,10 @@ void contextMenuRowsHoverAsTheirHighlight() {
         auto context = labelOf(*look, variant) + (density == Density::compact ? " compact" : " standard");
         for (const auto& row : panel->menuRows) {
             auto at = middle(row.bounds);
-            check(frame.menuItemAt(at.first, at.second) == row.id, (context + ": the row is under its own middle").c_str());
+            check(frame.menuItemAt(at.first, at.second) == &row, (context + ": the row is under its own middle").c_str());
             auto before = highlightedItem(page);
             move(page, frame, at);  // the host's WM_MOUSEMOVE: hover first, then the menu row
-            if (auto id = frame.menuItemAt(at.first, at.second)) page.state().menuHighlight(*id);
+            if (auto hit = frame.menuItemAt(at.first, at.second)) page.state().menuHighlight(hit->id);
             if (row.separator) { check(highlightedItem(page) == before, (context + ": a line keeps the highlight").c_str()); continue; }
             ++rowsSeen;
             check(highlightedItem(page) == row.id, (context + ": hovering " + row.id + " highlights it").c_str());
@@ -428,7 +428,7 @@ void contextMenuRowsHoverAsTheirHighlight() {
         // Touch moves do not highlight; the typed simulation is refused while the menu owns the pointer.
         check(page.ui.simulateHover(page.save).status == Status::blockedByModal, "typed simulation answers blocked_by_modal");
         auto& tree = page.ui.semantics();
-        const auto menu = menuNodeId("field");
+        const auto menu = test::requireValue(menuNodeId("field"));
         check(tree.perform({"field"}, Verb::hover).status == Status::blockedByModal, "the semantic verb agrees with the typed entry");
         check(tree.perform({menu}, Verb::hover).status == Status::notSupported, "the menu panel itself is not hoverable");
         check(bool(tree.perform({menu, OptionValue{"isoduo.select_all"}}, Verb::hover)) && highlightedItem(page) == "isoduo.select_all", "the semantic hover on a row highlights it");
@@ -677,10 +677,10 @@ void hoverIsInvisibleToTheSemanticTreeAndItsEvents() {
 // Literal proposal values of the ticket: Material overlays the text color at 8% (20/255);
 // Minimal Web overlays 6% black on light (15/255) and 8% white on dark (20/255).
 void hoverOverlayValuesAreTheProposedOnes() {
-    auto materialLight = materialAppearance().palette(ThemeVariant::light());
-    auto materialDark = materialAppearance().palette(ThemeVariant::dark());
-    auto webLight = webAppearance().palette(ThemeVariant::light());
-    auto webDark = webAppearance().palette(ThemeVariant::dark());
+    auto materialLight = test::requireValue(materialAppearance().palette(ThemeVariant::light()));
+    auto materialDark = test::requireValue(materialAppearance().palette(ThemeVariant::dark()));
+    auto webLight = test::requireValue(webAppearance().palette(ThemeVariant::light()));
+    auto webDark = test::requireValue(webAppearance().palette(ThemeVariant::dark()));
     // 8% would leave the muted field label at 4.22:1 on the hovered surface; 10/255 (4%) keeps 4.56:1.
     check(materialLight.hover == materialLight.text && materialLight.hoverAlpha == 10, "material light: text color at 4% (the contrast rule caps it below 8%)");
     check(materialDark.hover == materialDark.text && materialDark.hoverAlpha == 20, "material dark: text color at 8%");
@@ -692,7 +692,7 @@ void hoverRolesAreNamedPaletteRoles() {
     auto roles = paletteRoles();
     check(std::find(roles.begin(), roles.end(), "hover") != roles.end(), "hover is a color role");
     check(std::find(roles.begin(), roles.end(), "hover_alpha") != roles.end(), "hover_alpha is an int role");
-    Palette p = webAppearance().palette();
+    Palette p = test::requireValue(webAppearance().palette());
     check(setPaletteValue(p, "hover", Color{9, 8, 7}) && p.hover == Color{9, 8, 7}, "hover color is settable");
     check(setPaletteValue(p, "hover_alpha", 31) && p.hoverAlpha == 31, "hover_alpha is settable");
     check(!setPaletteValue(p, "hover_alpha", 256) && !setPaletteValue(p, "hover_alpha", -1), "hover_alpha is 0-255");
@@ -724,7 +724,7 @@ Color blended(Color over, unsigned char alpha, Color under) {
 void hoverKeepsTextAndAccentReadableOnEveryHoveredSurface() {
     std::string failures;
     for (const auto* look : builtins) for (const auto& variant : variants) {
-        auto p = look->palette(variant);
+        auto p = test::requireValue(look->palette(variant));
         struct Surface { const char* name; Color color; };
         for (const auto& surface : {Surface{"background", p.background}, Surface{"panel", p.panel}, Surface{"surface", p.surface}, Surface{"selection", p.selection}}) {
             auto hovered = blended(p.hover, p.hoverAlpha, surface.color);

@@ -159,6 +159,27 @@ If you provide a custom `TextMeasure`, override `measureText` and `measureLineHe
 Direct measurement methods return queries, including when an implementation throws. If a custom measurement
 throws while arranging a UI, `arrange()` returns an empty failed frame and records an application exception.
 
+The standalone text, menu ID, palette contrast, and font helpers also use checked queries. A failed query has
+no payload. `menuTargetId()` reports `notFound` if the ID has no menu owner. `Frame::menuItemAt()` returns
+a pointer to a row in the frame's overlay storage, or null outside the rows. Use the pointer while that
+storage remains intact. `paletteRoles()` returns a span over static role names.
+
+Check `EditSession::updateComposition()` before relying on the new preedit. A failed update preserves the
+previous composition. Check `Subscription::reset()` when explicitly disconnecting. It consumes the callback
+even when the callback throws and reports `failed`. A callback that throws during move assignment or
+destruction terminates the process.
+
+Direct `Appearance` calls return checked queries. Custom appearances override the protected
+`onName`, `onPalette`, `onRadius`, `onArrangeTextField`, `onButtonHeight`, and `onButtonPadding` hooks.
+Optional hooks keep variant and density forwarding. `onComponentPresentation()` can point to the
+appearance's own wording and dimensions, and `onComponentPresentation(Density)` can supply a density-specific
+value. Direct callers receive an owned presentation. A custom appearance exception during arrange or native
+painting stops the affected UI and records the hook that failed.
+
+`systemFontCatalog()` returns a query containing a pointer to the immutable process snapshot.
+`FontCatalog::resolve()` returns a query containing the resolved family and its fallback choices.
+A resolution for an unavailable requested family still succeeds with `requestedAvailable == false`.
+
 A list keeps no draft, so it only writes immediately, and its write gets a change record like every other field: `value` is the newly selected item, `origin` the item the source held just before. When `setItems` drops the selected item (leaves it out, or keeps it but disabled), the write gets no value and that item as `origin`. A label reads its text from a read function, or from a full read source when background work changes the text, so that a notification repaints it:
 
 ```cpp
@@ -585,6 +606,12 @@ The Windows CTest `clipboard_contract` exercises native clipboard formats in a
 private window station. It requires Windows Secondary Logon to start the local
 worker and fails if it cannot establish isolation. The `serialized_contract`
 test checks the same rich-text wire round trip without Windows.
+
+Run `ctest --test-dir <build-dir> --output-on-failure -R "^(public_api_failure|subscription_termination|desktop_stop_admission_.*)$"`
+for the helper exception contracts. A core-only build exercises helper faults and subscription cleanup.
+A desktop build adds font catalog faults and custom appearance repaint tests on both renderers. Run the
+desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The demos exercise successful
+appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
 
 ## Continuous integration
 

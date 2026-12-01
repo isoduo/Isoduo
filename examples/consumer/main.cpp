@@ -240,8 +240,8 @@ static_assert(std::same_as<decltype(isoduo::Placement::textField), isoduo::TextF
 static_assert(std::same_as<decltype(isoduo::TextFieldView::lines), std::vector<isoduo::TextFieldLine>> &&
               std::same_as<decltype(isoduo::NodeSnapshot::scroll), std::optional<isoduo::TextFieldScroll>>);
 static_assert(std::same_as<decltype(isoduo::ScrollRegion::textField), std::string>);
-static_assert(std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f)), isoduo::TextFieldLayout> &&
-              std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f, isoduo::Density::compact)), isoduo::TextFieldLayout>);
+static_assert(std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f)), isoduo::Query<isoduo::TextFieldLayout>> &&
+              std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f, isoduo::Density::compact)), isoduo::Query<isoduo::TextFieldLayout>>);
 // The desktop module (when the package has it): creation parameters are a Config, creation hands back a Result, and a
 // diagnostic says which kind of problem it is.
 #if !defined(ISODUO_CONSUMER_CORE_ONLY) && __has_include("isoduo/desktop.hpp")
@@ -386,7 +386,7 @@ void drawingBars() {
     auto page = layout::column({layout::drawingArea(upper, 12), layout::drawingArea(lower, 12)}, 0, 0);
     auto place = [&] { arrange(page, ui, materialAppearance(), measure, 100, 40, 1.f, scroll); };
     auto expectBars = [&](float width) {
-        auto accent = materialAppearance().palette(ThemeVariant::light()).accent;
+        auto accent = example::requireValue(materialAppearance().palette(ThemeVariant::light())).accent;
         DrawingCommand bar{DrawingCommandKind::roundedRect, {0, 0, width, 12}, accent, 192, 2};
         DrawingContent expected{DrawingStatus::drawn, false, {100, 12}, {bar}};
         for (auto area : {upper, lower}) {

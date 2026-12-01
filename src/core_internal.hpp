@@ -6,6 +6,7 @@
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "animation.hpp"
+#include "appearance_calls.hpp"
 #include "word_break.hpp"
 #include <array>
 #include <atomic>
@@ -22,6 +23,7 @@ class Desktop;
 struct RenderDiagnostic;
 using Id = std::string;
 namespace detail {
+std::u16string compositionText(const EditSession& session);
 inline const char* stopReasonCode(StopReasonKind kind) noexcept {
     return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
 }
@@ -31,10 +33,6 @@ struct DrawingTextLayout {
     double x = 0, y = 0;
     FontStyle face{};
     float width = 0;
-};
-struct MeasurementException {
-    const char* where;
-    std::exception_ptr exception;
 };
 // Internal layout calls preserve the origin of a throw until the owning public operation handles it.
 class LayoutMeasure {
@@ -59,7 +57,7 @@ private:
         try {
             return body();
         } catch (...) {
-            throw MeasurementException{where, std::current_exception()};
+            throw ApplicationCallbackException{where, std::current_exception()};
         }
     }
     TextMeasure& measure_;
@@ -139,7 +137,7 @@ public:
                     if (hasStopped() && result.status != Status::failed) return failed();
                 return result;
             }
-        } catch (const MeasurementException& failure) {
+        } catch (const ApplicationCallbackException& failure) {
             if (owner) state->stop(failure.where, failure.exception);
             return failed();
         } catch (...) {

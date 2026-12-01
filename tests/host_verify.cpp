@@ -285,7 +285,7 @@ int drawingTextPixels() {
                     auto result = host.compareGpu(96, 96, scale);
                     if (!result) return 1;
                     const auto& image = result.reference;
-                    const int background = webAppearance().palette().background.r;
+                    const int background = test::requireValue(webAppearance().palette()).background.r;
                     bool secondLine = false;
                     for (int y = 0; y < image.height; ++y) {
                         for (int x = 0; x < image.width; ++x) {
@@ -331,7 +331,7 @@ int drawingAreaPixels() {
         const auto& image = result.reference;
         // Compare the complete CPU image to the DIP scene as well as both backends to the CPU image.
         const auto edge = [scale](float dip) { return std::lround(dip * scale); };
-        auto background = webAppearance().palette().background;
+        auto background = test::requireValue(webAppearance().palette()).background;
         for (int y = 0; y < image.height; ++y) {
             for (int x = 0; x < image.width; ++x) {
                 Color expected = background;
@@ -386,9 +386,9 @@ int drawingAreaPixels() {
             pixel(edge(29), middle) != blended ||
             pixel(edge(40), edge(1)) != pixel(edge(57), middle) ||
             pixel(edge(52), edge(1)) == pixel(edge(57), middle) ||
-            pixel(edge(64), edge(1)) != webAppearance().palette().background ||
+            pixel(edge(64), edge(1)) != test::requireValue(webAppearance().palette()).background ||
             pixel(edge(71), middle) != blue ||
-            pixel(edge(1), edge(12)) != webAppearance().palette().background) return 1;
+            pixel(edge(1), edge(12)) != test::requireValue(webAppearance().palette()).background) return 1;
     }
     return 0;
 }
@@ -614,7 +614,7 @@ int drawingRecovery() {
         auto i = (y * image.width + 2) * 4;
         return Color{image.pixels[i], image.pixels[i+1], image.pixels[i+2]};
     };
-    if (sample(2) != ink || sample(12) != replay || sample(22) != webAppearance().palette().background)
+    if (sample(2) != ink || sample(12) != replay || sample(22) != test::requireValue(webAppearance().palette()).background)
         throw std::runtime_error("recovered, retained or failed drawing pixels");
     return 0;
 }
@@ -629,7 +629,7 @@ void gpuDrawListSmoke(const Appearance& appearance, Report& report, const std::f
     auto dark = f.form.ui.presentation(); dark.variant = ThemeVariant::dark();
     bool accepted = bool(f.form.ui.setPresentation(dark));
     auto darkImage = f.host.compareGpu(960, 720, 1.f);
-    auto background = appearance.palette(dark.variant).background;
+    auto background = test::requireValue(appearance.palette(dark.variant)).background;
     report.check("GPU-dark-background", accepted && bool(darkImage) &&
         darkImage.reference.pixels[0] == background.r && darkImage.reference.pixels[1] == background.g &&
         darkImage.reference.pixels[2] == background.b, "comparison uses the selected dark background");
@@ -651,12 +651,12 @@ void paletteOverrideNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance, true);
     f.host.forceScale(1.f);
     f.settle();
-    auto original = appearance.palette().background;
+    auto original = test::requireValue(appearance.palette()).background;
     const Color changed{240, 240, 240};
     auto firstPixel = [](const auto& image) { return Color{image.reference.pixels[0], image.reference.pixels[1], image.reference.pixels[2]}; };
     auto before = f.host.compareGpu(960, 720, 1.f);
     report.check("PO-before", bool(before) && firstPixel(before) == original, "built-in background paints before any override");
-    auto result = f.form.ui.setPaletteOverrides({{std::string(appearance.name()), ThemeVariant::light(), "background", changed}});
+    auto result = f.form.ui.setPaletteOverrides({{std::string(test::requireValue(appearance.name())), ThemeVariant::light(), "background", changed}});
     auto after = f.host.compareGpu(960, 720, 1.f);
     report.check("PO-override", bool(result) && bool(after) && firstPixel(after) == changed, "the next host frame paints the overridden background and the GPU agrees");
     auto semantic = f.form.ui.semantics().effectivePalette();
@@ -836,10 +836,10 @@ int demoCompare(const std::filesystem::path& evidence) {
                     auto placement = frame.find(area);
                     pass = pass && placement && intersect(placement->bounds, placement->clip) == placement->bounds &&
                         test::requireValue(area.content()).status == DrawingStatus::drawn &&
-                        containsColor(result.reference, placement->bounds, appearance->palette(variant).accent) &&
+                        containsColor(result.reference, placement->bounds, test::requireValue(appearance->palette(variant)).accent) &&
                         compareImages(result.reference, result.actual, {placement->bounds}).regionsOk;
                 }
-                auto key = std::string("showcase-") + std::string(appearance->name()) + "-" + variant.name + "-" + std::to_string(scale);
+                auto key = std::string("showcase-") + std::string(test::requireValue(appearance->name())) + "-" + variant.name + "-" + std::to_string(scale);
                 emitFailureIfNeeded(evidence, key, result, pass);
                 std::cout << key << (pass ? " PASS" : " FAIL") << '\n';
                 if (!pass) ++failures;
@@ -894,7 +894,7 @@ void progressNative(const Appearance& appearance, Report& report, const std::fil
             return Color{pixels.pixels[i], pixels.pixels[i + 1], pixels.pixels[i + 2]};
         };
         auto matches = [](Color a, Color b) { return a.r == b.r && a.g == b.g && a.b == b.b; };
-        auto palette = appearance.palette();
+        auto palette = test::requireValue(appearance.palette());
         auto quarter = at(track.x + track.w / 4), threeQuarters = at(track.x + 3 * track.w / 4);
         auto expectedLeft = c.displayed >= 50 ? palette.accent : palette.border;
         auto expectedRight = c.displayed == 100 ? palette.accent : palette.border;
@@ -1155,7 +1155,7 @@ void fontDiagnosticReachesApplication(const Appearance& appearance, Report& repo
     auto dark=ui.presentation(); dark.variant=ThemeVariant::dark();
     bool darkAccepted=bool(ui.setPresentation(dark));
     host.observePaint(true); host.paint();
-    auto darkText=appearance.palette(ThemeVariant::dark()).text;
+    auto darkText=test::requireValue(appearance.palette(ThemeVariant::dark())).text;
     bool darkMissing=std::any_of(host.paintObservations().begin(),host.paintObservations().end(),[&](const auto& event) {
         return event.owner=="missing-font-glyph" && event.type==detail::PaintObservation::Type::text && event.visible &&
             event.color.r==darkText.r && event.color.g==darkText.g && event.color.b==darkText.b;
@@ -2316,7 +2316,7 @@ void tabWalkAndVisibleFocus(const Appearance& appearance, Report& report, const 
         auto i = (static_cast<std::size_t>(y) * pixels.width + x) * 4;
         return Color{pixels.pixels[i], pixels.pixels[i + 1], pixels.pixels[i + 2]};
     };
-    auto accent = appearance.palette().accent, ring = colorAt(r.x + 1, r.y + r.h / 2);
+    auto accent = test::requireValue(appearance.palette()).accent, ring = colorAt(r.x + 1, r.y + r.h / 2);
     bool visible = ring.r == accent.r && ring.g == accent.g && ring.b == accent.b;
     const Placement* other = nullptr;
     for (const auto& item : frame.items) {
@@ -3071,7 +3071,7 @@ void x04SelectedMatrix(const Appearance& appearance, Report& report) {
                 auto semantic = x04::describe(entry.handle);
                 f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, semantic->id);
                 f.host.paint(); semantic = x04::describe(entry.handle);
-                const auto palette = appearance.palette(f.form.ui.presentation().variant);
+                const auto palette = test::requireValue(appearance.palette(f.form.ui.presentation().variant));
                 auto cue = semantic->kind == ComponentKind::checkbox || semantic->kind == ComponentKind::radioGroup
                     ? palette.accent : palette.selection;
                 std::u16string ink; bool cueVisible = false;
@@ -3117,7 +3117,7 @@ void x04ExecutingMatrix(const Appearance& appearance, Report& report) {
                     observed = item && test::requireValue(semantic).visible && test::requireValue(semantic).executing && button->invoke().status == Status::busy &&
                         std::find(test::requireValue(semantic).verbs.begin(), test::requireValue(semantic).verbs.end(), Verb::invoke) == test::requireValue(semantic).verbs.end() &&
                         ink.find(test::requireValue(semantic).name) != std::u16string::npos &&
-                        ink.find(appearance.componentPresentation().executingSuffix) != std::u16string::npos;
+                        ink.find(test::requireValue(appearance.componentPresentation()).executingSuffix) != std::u16string::npos;
                     return Result{};
                 });
                 bool invoked = bound && bool(button->invoke()) && observed && !test::requireValue(button->executing());
@@ -3206,13 +3206,13 @@ void x04ErrorMatrix(const Appearance& appearance, Report& report) {
                 f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, owner);
                 f.host.paint(); semantic = x04::describe(entry.handle);
                 auto* item = detail::findPlacement(f.host.frame(), owner);
-                std::u16string ink; bool color = false; auto errorColor = appearance.palette().error;
+                std::u16string ink; bool color = false; auto errorColor = test::requireValue(appearance.palette()).error;
                 for (const auto& draw : f.host.paintObservations()) {
                     if (draw.owner != owner || !draw.visible) continue;
                     if (draw.type == detail::PaintObservation::Type::text) ink += draw.text;
                     if (draw.color.r == errorColor.r && draw.color.g == errorColor.g && draw.color.b == errorColor.b) color = true;
                 }
-                bool cue = semantic->kind == ComponentKind::tabs ? ink.find(appearance.componentPresentation().invalidTabMarker) != std::u16string::npos :
+                bool cue = semantic->kind == ComponentKind::tabs ? ink.find(test::requireValue(appearance.componentPresentation()).invalidTabMarker) != std::u16string::npos :
                     ink.find(x04::errorMessage) != std::u16string::npos && color;
                 bool semanticState = x04::errorSemantics(f.form, *semantic);
                 bool compared = item && semantic->visible && semanticState && cue;
@@ -3244,7 +3244,7 @@ void x04CandidateMatrix(const Appearance& appearance, Report& report) {
                 SendMessageW(f.host.window(), WM_KEYUP, vk, keyLparam(vk, false, true));
                 f.host.paint(); auto semantic = x04::describe(entry.handle);
                 auto* item = x04::candidatePlacement(f.host.frame(), *semantic); auto label = x04::candidateLabel(*semantic);
-                auto cue = semantic->kind == ComponentKind::dropdown ? appearance.palette().selection : appearance.palette().accent;
+                auto cue = semantic->kind == ComponentKind::dropdown ? test::requireValue(appearance.palette()).selection : test::requireValue(appearance.palette()).accent;
                 std::u16string ink; bool cueVisible = false;
                 for (const auto& draw : f.host.paintObservations()) {
                     if (draw.owner != semantic->id || !draw.visible || draw.tooltip ||
@@ -3279,7 +3279,7 @@ void x04SearchReadOnlyMatrix(const Appearance& appearance, Report& report) {
             restricted = restricted && test::requireValue(search.describe()).value == test::requireValue(semantic).value;
             bool compared = test::requireValue(semantic).visible && test::requireValue(semantic).enabled && test::requireValue(semantic).readOnly &&
                 ink.find(test::requireValue(semantic).name) != std::u16string::npos && ink.find(test::requireValue(semantic).value) != std::u16string::npos &&
-                ink.find(appearance.componentPresentation().readOnlySuffix) != std::u16string::npos;
+                ink.find(test::requireValue(appearance.componentPresentation()).readOnlySuffix) != std::u16string::npos;
             bool restored = x04::restoreSearchReadOnly(f.form) && !test::requireValue(search.describe()).readOnly;
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
                 std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + test::requireValue(semantic).id;
@@ -3361,7 +3361,7 @@ void x04NormalMatrix(const Appearance& appearance, Report& report) {
                 f.host.paint(); semantic = x04::describe(entry.handle);
                 auto* item = detail::findPlacement(f.host.frame(), owner);
                 std::u16string ink; bool visibleOwnerInk = false, accent = false, selected = false;
-                auto palette = appearance.palette();
+                auto palette = test::requireValue(appearance.palette());
                 for (const auto& draw : f.host.paintObservations()) {
                     const bool blankPiece = draw.type == detail::PaintObservation::Type::text && x04::blankOnly(draw.text);  // no ink, but part of the text
                     if (draw.owner != owner || !(draw.visible || blankPiece)) continue;
@@ -3430,7 +3430,7 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                     f.host.paint(); auto sem = tabs.describe(); auto* placed = f.host.frame().find(tabs);
                     bool cue = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& draw) {
                         return draw.owner == test::requireValue(sem).id && draw.visible && draw.type == detail::PaintObservation::Type::text &&
-                               draw.text.find(appearance.componentPresentation().disabledTabMarker) != std::u16string::npos;
+                               draw.text.find(test::requireValue(appearance.componentPresentation()).disabledTabMarker) != std::u16string::npos;
                     });
                     bool rejected = tabs.activate({"v02"}).status == Status::disabled && !test::requireValue(sem).items[1].enabled;
                     bool pointer = false;
@@ -3463,7 +3463,7 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                     if (draw.bounds.w > 0 && visibleWidth == draw.bounds.w) visibleText += draw.text;
                 }
                 bool cue = sem->visible && !sem->enabled && !sem->focused &&
-                    visibleText.find(appearance.componentPresentation().disabledSuffix) != std::u16string::npos;
+                    visibleText.find(test::requireValue(appearance.componentPresentation()).disabledSuffix) != std::u16string::npos;
                 auto snapshot = x04::snapshot(f.form);
                 bool rejected = x04::disabledRetry(entry.handle);
                 bool pointer = false;
@@ -3489,7 +3489,7 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                     bool publicReject = !test::requireValue(optionSemantic).items[2].enabled && radio.select({"offline"}).status == Status::disabled;
                     bool cueOption = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& draw) {
                         return draw.owner == sem->id && draw.visible && draw.type == detail::PaintObservation::Type::text &&
-                            draw.text.find(test::requireValue(optionSemantic).items[2].label + appearance.componentPresentation().disabledSuffix) != std::u16string::npos;
+                            draw.text.find(test::requireValue(optionSemantic).items[2].label + test::requireValue(appearance.componentPresentation()).disabledSuffix) != std::u16string::npos;
                     });
                     bool pointerOption = false;
                     if (optionItem && optionItem->options.size() > 2) {
@@ -3539,14 +3539,14 @@ void x04GroupConflictMatrix(const Appearance& appearance, Report& report) {
                 bool driven = baseline && x04::driveGroupConflict(f.form, entry);
                 reveal(semantic->id); semantic = x04::describe(entry.handle);
                 std::u16string ink; bool checkedCue = false;
-                auto accent = appearance.palette().accent;
+                auto accent = test::requireValue(appearance.palette()).accent;
                 for (const auto& draw : f.host.paintObservations()) {
                     if (draw.owner != semantic->id || !draw.visible) continue;
                     if (draw.type == detail::PaintObservation::Type::text) ink += draw.text;
                     else if (draw.color.r == accent.r && draw.color.g == accent.g && draw.color.b == accent.b) checkedCue = true;
                 }
                 bool field = semantic->visible && semantic->sourceConflict && ink.find(semantic->name) != std::u16string::npos &&
-                    ink.find(appearance.componentPresentation().conflictSuffix) != std::u16string::npos &&
+                    ink.find(test::requireValue(appearance.componentPresentation()).conflictSuffix) != std::u16string::npos &&
                     (semantic->kind == ComponentKind::checkbox ? semantic->checked == true && checkedCue :
                         semantic->value.empty() || ink.find(semantic->value) != std::u16string::npos);
                 auto latest = x04::latestFor(f.form, entry); auto action = latest.describe();
@@ -3573,7 +3573,7 @@ void x04NameReadOnlyMatrix(const Appearance& appearance, Report& report) {
             f.x04Size(size.first, size.second, scale);
             bool driven = bool(x04::nameReadOnly.drive(f.form)) && bool(name.focus());
             f.host.observePaint(true); f.settle();
-            auto semantic = name.describe(); auto suffix = appearance.componentPresentation().readOnlySuffix;
+            auto semantic = name.describe(); auto suffix = test::requireValue(appearance.componentPresentation()).readOnlySuffix;
             std::u16string ink;
             for (const auto& event : f.host.paintObservations())
                 if (event.owner == test::requireValue(semantic).id && event.visible && event.type == detail::PaintObservation::Type::text) ink += event.text;
@@ -3608,7 +3608,7 @@ void x04NameConflictMatrix(const Appearance& appearance, Report& report) {
             std::u16string ink;
             for (const auto& event : f.host.paintObservations())
                 if (event.owner == test::requireValue(semantic).id && event.visible && event.type == detail::PaintObservation::Type::text) ink += event.text;
-            const auto& cue = appearance.componentPresentation().conflictSuffix;
+            const auto& cue = test::requireValue(appearance.componentPresentation()).conflictSuffix;
             bool associations = test::requireValue(h.nameLabel.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameLabel.describe()).labelKind == LabelKind::name &&
                 test::requireValue(h.nameHelp.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameHelp.describe()).labelKind == LabelKind::description &&
                 test::requireValue(h.nameError.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameError.describe()).labelKind == LabelKind::error &&
@@ -3643,7 +3643,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
         dark.host.layout(960, 720, 1.f, dark.form.scroll, test::requireValue(d.name.describe()).id);
         Image image{1, 1, {}};
         auto darkFrame = dark.host.render(960, 720, 1.f, folder / (report.appearance + "-pv03-dark.bmp"), &image);
-        auto* field = darkFrame.find(d.name); auto colors = appearance.palette(ThemeVariant::dark());
+        auto* field = darkFrame.find(d.name); auto colors = test::requireValue(appearance.palette(ThemeVariant::dark()));
         bool errorInk = field && !field->errorLines.empty() && containsColor(image, intersect(field->errorLines.front().bounds, field->clip), colors.error);
         bool invalid = test::requireValue(d.name.describe()).invalid;
         auto errorCompare = dark.host.compareGpu(960, 720, 1.f);
@@ -3660,7 +3660,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
         d.disabled.invoke();
         dark.host.observePaint(true); dark.host.paint();
         bool disabled = !test::requireValue(d.name.describe()).enabled && std::any_of(dark.host.paintObservations().begin(), dark.host.paintObservations().end(), [&](const auto& event) {
-            return event.visible && event.text.find(appearance.componentPresentation().disabledSuffix) != std::u16string::npos;
+            return event.visible && event.text.find(test::requireValue(appearance.componentPresentation()).disabledSuffix) != std::u16string::npos;
         });
         dark.host.render(960, 720, 1.f, folder / (report.appearance + "-pv03-disabled.bmp"));
         auto disabledCompare = dark.host.compareGpu(960, 720, 1.f);
@@ -3689,7 +3689,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
     auto frame = sample("v01-error", pixels);
     auto* field = frame.find(h.name);
     bool error = field && test::requireValue(h.name.describe()).invalid && !test::requireValue(h.name.describe()).error.empty() && !field->errorLines.empty() &&
-        containsColor(pixels, intersect(field->errorLines.front().bounds, field->clip), appearance.palette().error);
+        containsColor(pixels, intersect(field->errorLines.front().bounds, field->clip), test::requireValue(appearance.palette()).error);
     report.check("X04-v01-raster", error, "Name semantics report an error and the real host raster contains error-colored pixels in the error line");
 
     h.normal.invoke(); h.name.setValue(u"Tester"); h.notices.toggle();
@@ -3699,7 +3699,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
     auto boxId = test::requireValue(h.notices.describe()).id;
     bool conflictInk = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& event) {
         return event.owner == boxId && event.visible && event.type == detail::PaintObservation::Type::text &&
-               event.text.find(appearance.componentPresentation().conflictSuffix) != std::u16string::npos;
+               event.text.find(test::requireValue(appearance.componentPresentation()).conflictSuffix) != std::u16string::npos;
     });
     bool checkboxConflict = rejected.status == Status::invalidValue && test::requireValue(h.notices.describe()).sourceConflict &&
         test::requireValue(h.noticesLatest.describe()).enabled && conflictInk;
@@ -3724,7 +3724,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
         executingPainted = test::requireValue(semantic).executing &&
             std::none_of(test::requireValue(semantic).verbs.begin(), test::requireValue(semantic).verbs.end(), [](Verb op) { return op == Verb::invoke; }) &&
             executingInk.find(test::requireValue(semantic).name) != std::u16string::npos &&
-            executingInk.find(appearance.componentPresentation().executingSuffix) != std::u16string::npos;
+            executingInk.find(test::requireValue(appearance.componentPresentation()).executingSuffix) != std::u16string::npos;
         return Result{};
     });
     bool invoked = bool(h.normal.invoke());
@@ -3739,7 +3739,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
     auto* item = frame.find(list);
     auto semantic = list.describe();
     bool selected = item && test::requireValue(semantic).items.size() > 2 && test::requireValue(semantic).items[2].selected && item->options.size() > 2 &&
-        containsColor(pixels, intersect(item->options[2], item->clip), appearance.palette().selection);
+        containsColor(pixels, intersect(item->options[2], item->clip), test::requireValue(appearance.palette()).selection);
     report.check("X04-v02-raster", selected, "T003 is semantically selected and its visible real-host row contains the selection color");
     f.host.paint();
     auto paintedName = [&](const ComponentSnapshot& s) {
@@ -3755,7 +3755,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
     auto* title = frame.find(h.dialogTitle); auto* body = frame.find(h.dialogBody);
     auto* cancel = frame.find(h.dialogCancel); auto* confirm = frame.find(h.dialogConfirm);
     auto ink = [&](const Placement* p) {
-        return p && !p->lines.empty() && containsColor(pixels, intersect(p->lines.front().bounds, p->clip), appearance.palette().text);
+        return p && !p->lines.empty() && containsColor(pixels, intersect(p->lines.front().bounds, p->clip), test::requireValue(appearance.palette()).text);
     };
     bool modal = frame.modal && !test::requireValue(h.dialogTitle.describe()).value.empty() && !test::requireValue(h.dialogBody.describe()).value.empty() &&
         !test::requireValue(h.dialogCancel.describe()).name.empty() && !test::requireValue(h.dialogConfirm.describe()).name.empty() &&
@@ -4655,13 +4655,13 @@ void checkUserFonts(Report& report) {
         if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
                                        reinterpret_cast<IUnknown**>(factory.GetAddressOf()))))
             throw std::runtime_error("Cannot create DirectWrite font factory");
-        const auto& catalog = systemFontCatalog();
+        const auto& catalog  = *test::requireValue(systemFontCatalog());
         for (const auto& path : paths) {
             try {
                 for (const auto& family : fileFontFamilies(*factory.Get(), path)) {
                     PresentationSettings settings;
                     settings.fontFamily = family;
-                    const auto resolved = catalog.resolve(settings);
+                    const auto resolved = test::requireValue(catalog.resolve(settings));
                     report.check("PR03", catalog.contains(family) && resolved.requestedAvailable && resolved.primary == family,
                                  narrow(family) + " | " + narrow(path.native()));
                 }
@@ -4685,7 +4685,7 @@ int runPresentationIdle(const std::filesystem::path& folder) {
         try {
             Live live(*appearance); Profiles profiles;
             if (!profiles.chinese()) throw Blocked("Microsoft Bopomofo unavailable");
-            if (!systemFontCatalog().contains(u"Microsoft JhengHei") || !systemFontCatalog().contains(u"MingLiU"))
+            if (!test::requireValue(systemFontCatalog())->contains(u"Microsoft JhengHei") || !test::requireValue(systemFontCatalog())->contains(u"MingLiU"))
                 throw Blocked("PR01 requires installed Microsoft JhengHei and MingLiU");
             auto settings = live.form.ui.presentation(); settings.fontFamily = u"Microsoft JhengHei";
             if (!live.form.ui.setPresentation(settings)) throw Blocked("initial font setting rejected");
@@ -4757,7 +4757,7 @@ int trialScreenshots(const std::filesystem::path& folder, Report* report) {
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
         const std::string name = appearance == &webAppearance() ? "web" : "material";
         Fixture f(*appearance, true);
-        if (systemFontCatalog().contains(u"MingLiU")) {
+        if (test::requireValue(systemFontCatalog())->contains(u"MingLiU")) {
             auto settings = f.form.ui.presentation(); settings.fontFamily = u"MingLiU";
             auto start = std::chrono::steady_clock::now();
             bool accepted = bool(f.form.ui.setPresentation(settings));
@@ -4883,7 +4883,7 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
     settingsDemo::Demo form;
     if (alternateFont) {
         auto document=form.document();
-        const auto& fonts=systemFontCatalog().families();
+        const auto& fonts=test::requireValue(systemFontCatalog())->families();
         auto found=std::find_if(fonts.begin(),fonts.end(),[](const auto& family) { return family.key!=u"Segoe UI" && !family.key.empty(); });
         if(found==fonts.end()) throw std::runtime_error("No non-default font available");
         document.presentation.fontFamily=found->key; form.loadDocument(document);

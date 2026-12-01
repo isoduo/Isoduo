@@ -152,7 +152,7 @@ int wmain(int argc, wchar_t** argv) {
         bool sourceBound = false;
         editForm::Form form(editForm::defaultIds(), true, [](std::u16string_view family) {
             isoduo::PresentationSettings settings; settings.fontFamily = family;
-            return isoduo::systemFontCatalog().resolve(settings);
+            return test::requireValue(test::requireValue(isoduo::systemFontCatalog())->resolve(settings));
         });
         for (int i = 0; i <= static_cast<int>(isoduo::Status::rendererFailed); ++i) {
             auto id = "fixture.status." + std::to_string(i);

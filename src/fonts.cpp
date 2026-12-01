@@ -131,7 +131,7 @@ const Snapshot& snapshot() {
 bool FontCatalog::contains(std::u16string_view key) const noexcept {
  return std::any_of(families_.begin(),families_.end(),[&](const auto& f){return f.key==key;});
 }
-FontResolution FontCatalog::resolve(const PresentationSettings& settings) const {
+FontResolution FontCatalog::resolveImpl(const PresentationSettings& settings) const {
     FontResolution result;
     result.requested=settings.fontFamily;
     result.requestedAvailable=settings.fontFamily.empty() || contains(settings.fontFamily);
@@ -179,7 +179,11 @@ FontFile systemFontFile(std::u16string_view family) {
  return std::filesystem::exists(path,error)?FontFile{path,0}:FontFile{};
 }
 }
-const FontCatalog& systemFontCatalog() {
+Query<const FontCatalog*> systemFontCatalog() noexcept {
+    try { return {Status::ok, {}, &detail::FontCatalogAccess::system()}; }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+const FontCatalog& detail::FontCatalogAccess::system() {
  static const FontCatalog catalog=[] { FontCatalog result; result.families_=snapshot().families; return result; }(); return catalog;
 }
 }

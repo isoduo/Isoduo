@@ -1,3 +1,4 @@
+#include "../require_query.hpp"
 #include "../startup_report.hpp"
 // Launches the V01 edit form. The appearance is chosen at link time (web or material);
 // the form, its data and behavior are the same source for both executables.
@@ -13,19 +14,19 @@ int main(int argc, char** argv) {
     try {
         auto resolveFont = [](std::u16string_view family) {
             isoduo::PresentationSettings settings; settings.fontFamily = family;
-            return isoduo::systemFontCatalog().resolve(settings);
+            return example::requireValue(example::requireValue(isoduo::systemFontCatalog())->resolve(settings));
         };
 #ifdef _WIN32
         editForm::Form form(editForm::defaultIds(), true, resolveFont);
 #else
-        editForm::Form form(editForm::defaultIds(), true, resolveFont, isoduo::systemFontCatalog().families());
+        editForm::Form form(editForm::defaultIds(), true, resolveFont, example::requireValue(isoduo::systemFontCatalog())->families());
 #endif
 #ifdef ISODUO_APPEARANCE_material
         const auto& appearance = isoduo::materialAppearance();
 #else
         const auto& appearance = isoduo::webAppearance();
 #endif
-        auto name = appearance.name();
+        auto name = example::requireValue(appearance.name());
         isoduo::DesktopConfig options;
         if (argc == 3 && std::filesystem::path(argv[1]) == "--render-backend")
             options.renderBackend = parseRenderBackend(argv[2]);

@@ -7,7 +7,7 @@ bool routeMenuPointer(UiState& ui, const Frame& frame, PointerAction action, int
     const auto row = frame.menuItemAt(x, y);
     switch (action) {
     case PointerAction::move:
-        if (row) ui.menuHighlight(*row);
+        if (row) ui.menuHighlight(row->id);
         return false;
     case PointerAction::press:
     case PointerAction::rightPress:
@@ -15,16 +15,17 @@ bool routeMenuPointer(UiState& ui, const Frame& frame, PointerAction action, int
             ui.closeMenu();
             return true;
         }
-        if (action == PointerAction::press && row) ui.menuPointerDown(*row);
+        if (action == PointerAction::press && row) ui.menuPointerDown(std::string(row->id));
         return false;
     case PointerAction::release:
         // Releasing over the row that was pressed runs it; separators and disabled items do nothing.
-        ui.menuPointerUp(row ? *row : std::string{});
+        ui.menuPointerUp(row ? row->id : std::string{});
         return false;
     case PointerAction::rightRelease:
         if (row) {
-            ui.menuPointerDown(*row);
-            ui.menuPointerUp(*row);
+            const auto id = row->id; // The first call can invalidate the frame before the second.
+            ui.menuPointerDown(id);
+            ui.menuPointerUp(id);
         }
         return false;
     }

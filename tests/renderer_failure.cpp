@@ -583,7 +583,7 @@ static void presentationDuringFailure(const Appearance& appearance) {
     int frames = host.frames();
     auto settings = form.ui.presentation();
     settings.textSize = 28; settings.variant = ThemeVariant::dark(); settings.density = Density::compact;
-    const auto& families = systemFontCatalog().families();
+    const auto& families = test::requireValue(systemFontCatalog())->families();
     auto font = std::find_if(families.begin(), families.end(), [](const FontFamily& family) { return family.key != u"Segoe UI"; });
     settings.fontFamily = font == families.end() ? u"Isoduo missing PS10 font" : font->key;
     check(bool(form.ui.setPresentation(settings)) && form.ui.presentation() == settings, "PS10 settings accepted while failed");
@@ -597,7 +597,7 @@ static void presentationDuringFailure(const Appearance& appearance) {
     host.observePaint(true);
     host.paint();
     auto field = host.frame().find(form.handles.name);
-    auto dark = appearance.palette(ThemeVariant::dark()).text;
+    auto dark = test::requireValue(appearance.palette(ThemeVariant::dark())).text;
     bool darkText = std::any_of(host.paintObservations().begin(), host.paintObservations().end(), [&](const auto& event) {
         return event.type == PaintObservation::Type::text && event.visible && event.color.r == dark.r && event.color.g == dark.g && event.color.b == dark.b;
     });

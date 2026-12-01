@@ -314,7 +314,7 @@ TextProbe painted(Ui& ui, const Frame& frame, const Handle& handle, const char* 
 }
 // 20 wide characters in a field 190 px wide: the text area is 152 px, lines wrap at 150, so nine fit (144 px).
 const std::u16string twenty = u"一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
-const int inset = webAppearance().componentPresentation(Density::standard).inset;
+const int inset = test::requireValue(webAppearance().componentPresentation(Density::standard)).inset;
 
 void aJustifiedMultiLineFieldStretchesEachWrappedLineToTheWrapEdge() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -780,7 +780,7 @@ Rows fieldRows(Ui& ui, const TextFieldHandle& handle, const std::u16string& text
         out.rows.push_back({true, origin, origin + p->run.x(static_cast<unsigned>(text.find_last_not_of(u' ') + 1))});
         return out;
     }
-    out.area = static_cast<float>(p->view.text.w - look.componentPresentation(ui.presentation().density).inset);
+    out.area = static_cast<float>(p->view.text.w - test::requireValue(look.componentPresentation(ui.presentation().density)).inset);
     for (unsigned i = 0; i < p->view.lines.size(); ++i) {
         // Positions come from the pieces and the fake backend's glyph widths, not from the stops being compared with themselves.
         const auto& line = p->view.lines[i];

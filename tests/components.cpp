@@ -282,7 +282,7 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).focus("name");
     detail::access(ui).select("name", 5, 5);
     detail::access(ui).compositionUpdate(u"ㄨㄛˇ", 3);
-    check(detail::access(ui).edit("name")->visible() == u"測試使用者ㄨㄛˇ" && detail::access(ui).text("name") == u"測試使用者",
+    check(test::requireValue(detail::access(ui).edit("name")->visible()) == u"測試使用者ㄨㄛˇ" && detail::access(ui).text("name") == u"測試使用者",
           "Preedit is shown but not committed");
     check(detail::access(ui).keyDown(ctrl(u'Z')).status == Status::busy && detail::access(ui).keyDown(press(Key::backspace)).status == Status::busy,
           "Editing keys belong to the IME while composing");
@@ -411,24 +411,24 @@ void standaloneEditSessionPreeditReplacesAReverseSelection() {
     session.select(4, 2);
     check(session.selection == Selection{4, 1} && session.begin() == 1 && session.end() == 4,
           "Reverse selection snaps to the start of the surrogate pair and sorts its endpoints");
-    session.updateComposition(u"中\U0001f600", 3);
-    check(session.visible() == u"A中\U0001f600C" && session.visibleCaret() == 4 && session.text == u"A\U0001f600BC",
+    check(bool(session.updateComposition(u"中\U0001f600", 3)), "Preedit update succeeds");
+    check(test::requireValue(session.visible()) == u"A中\U0001f600C" && session.visibleCaret() == 4 && session.text == u"A\U0001f600BC",
           "Preedit replaces only the visible selection and positions its caret in UTF-16 units");
     session.cancelComposition();
-    check(session.visible() == u"A\U0001f600BC" && session.visibleCaret() == 1 &&
+    check(test::requireValue(session.visible()) == u"A\U0001f600BC" && session.visibleCaret() == 1 &&
           session.selection == Selection{4, 1}, "Cancel restores both the committed text and the reverse selection");
 }
 
 void publicValidationAndPasteNormalizationAgree() {
-    const auto plain = pasteAsSingleLine(u"a\r\n\U0001f600\rb\n");
-    const auto multiline = pasteAsMultiLine(u"a\r\n\U0001f600\rb\n");
+    const auto plain = test::requireValue(pasteAsSingleLine(u"a\r\n\U0001f600\rb\n"));
+    const auto multiline = test::requireValue(pasteAsMultiLine(u"a\r\n\U0001f600\rb\n"));
     check(plain == u"a \U0001f600 b " && multiline == u"a\n\U0001f600\nb\n",
           "CRLF, CR, and LF each contribute one separator");
     check(validSingleLine(plain, 7) && !validSingleLine(plain, 6) &&
           validMultiLine(multiline, 7) && !validSingleLine(multiline) && !validMultiLine(u"a\r\nb"),
           "The validators count UTF-16 units and only the multiline validator accepts LF");
     const std::u16string invalid{static_cast<char16_t>(0xdc00)};
-    check(!validSingleLine(pasteAsSingleLine(invalid)) && !validMultiLine(pasteAsMultiLine(invalid)),
+    check(!validSingleLine(test::requireValue(pasteAsSingleLine(invalid))) && !validMultiLine(test::requireValue(pasteAsMultiLine(invalid))),
           "Line-break normalization does not make malformed text valid");
     check(normalizeRichText({multiline, {{.start = 3, .length = 1, .bold = true, .color = {}}}}).status == Status::invalidValue,
           "A rich span cannot start between the halves of the surrogate pair");

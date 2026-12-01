@@ -227,7 +227,7 @@ struct Text::Impl {
 Text::Text():Text(systemFontFile,diagnostic) {
     impl_->styledLookup=systemStyledFontFile;
 #ifndef _WIN32
-    setFontResolution(systemFontCatalog().resolve({}), systemEmojiFamily());
+    setFontResolution(FontCatalogAccess::resolve({}), systemEmojiFamily());
 #endif
 }
 Text::Text(std::function<FontFile(std::u16string_view)> lookup,std::function<void(std::string_view)> report)

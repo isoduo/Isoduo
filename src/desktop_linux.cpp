@@ -1,3 +1,4 @@
+#include "font_files.hpp"
 #include "linux_window.hpp"
 #include "renderer_vulkan.hpp"
 #include "linux_preferences.hpp"
@@ -311,7 +312,7 @@ struct Desktop::Impl {
         const auto& settings = ui.presentation();
         if (settings.textSize == textSize && settings.fontFamily == fontFamily) return;
         if (!textSize || settings.fontFamily != fontFamily) {
-            const auto resolution = systemFontCatalog().resolve(settings);
+            const auto resolution = FontCatalogAccess::resolve(settings);
             if (resolution.requestedAvailable || unavailableFamilies.insert(resolution.requested).second)
                 enqueueFontDiagnostics(diagnostics, textSize ? 0 : systemFontCatalogError(), resolution);
             text.setFontResolution(resolution, systemEmojiFamily());
@@ -485,6 +486,8 @@ struct Desktop::Impl {
             }
             if (!ui.stopReason() && observeFrame) observeFrame(frame, layoutGeometry);
             if (!ui.stopReason() && observePaint) observePaint(frame, canvas.list);
+        } catch (const ApplicationCallbackException& error) {
+            claim.stop(error.where, error.exception);
         } catch (const DeferredFrame&) {
             if (ui.stopReason()) return;
             dirty = true;

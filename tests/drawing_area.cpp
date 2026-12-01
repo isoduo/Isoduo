@@ -230,7 +230,7 @@ void presentationRedraw() {
     ui.setPresentation(settings);
     place();
     test::check(calls == 4, "text size redraws");
-    ui.setPaletteOverrides({{std::string(webAppearance().name()), variant, "border", Color{17,34,51}}});
+    ui.setPaletteOverrides({{std::string(test::requireValue(webAppearance().name())), variant, "border", Color{17,34,51}}});
     place();
     place();
     test::check(calls == 5 && border == Color{17,34,51}, "palette override draws once with new color");
