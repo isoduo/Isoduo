@@ -660,7 +660,9 @@ Desktop::~Desktop() = default;
 
 CreateResult Desktop::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                              ScrollState& scroll, DesktopConfig config) {
-    return LinuxDesktopTest::create(ui, appearance, std::move(page), scroll, std::move(config), nullptr);
+    return UiState::publicOperation(&access(ui), [&] {
+        return LinuxDesktopTest::create(ui, appearance, std::move(page), scroll, std::move(config), nullptr);
+    });
 }
 CreateResult LinuxDesktopTest::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                                       ScrollState& scroll, DesktopConfig config, RendererTestHooks* hooks) {
@@ -732,7 +734,10 @@ RunResult Desktop::run() {
     auto& host = *impl_;
     if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, {}, {}};
     if (host.running) return {Status::busy, {}, {}};
-    if (!host.window) return {Status::notFound, {}, {}};
+    if (!host.window) {
+        if (const auto& stop = host.ui.stopReason()) return {Status::failed, {}, {}, stop};
+        return {Status::notFound, {}, {}};
+    }
     host.running = true;
     struct RunScope {
         Impl& host;
@@ -824,6 +829,7 @@ bool Desktop::rendererFailed() const { return impl_->failure.has_value(); }
 Result Desktop::rebuildRenderer() {
     auto& host = *impl_;
     if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
+    if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
     if (!host.window) return {Status::notFound, u"Desktop window is closed"};
     if (host.painting) return {Status::busy, u"Painting in progress"};
     if (!host.failure) return {Status::invalidValue, u"Renderer is not failed"};
