@@ -146,10 +146,12 @@ void allEightKindsCanBeRemoved() {
               "The semantic tree announces the removed structure");
         for (int mode = 0; mode < 3; ++mode) {
             std::cout << "layout " << mode << '\n';
-            auto actual = frame(mode, true), compact = frame(mode, false);
-            check(actual.items.size() == 2 && actual.extent == compact.extent, "Removal leaves no height or vertical gap");
-            check(actual.find(first)->bounds == compact.find(first)->bounds && actual.find(last)->bounds == compact.find(last)->bounds,
-                  "Column, row and grid match a page assembled without the removed component");
+            auto stale = frame(mode, true);
+            check(stale.result.status == Status::invalidValue && stale.items.empty(),
+                  "A reference to a removed component invalidates column, row and grid layouts");
+            auto updated = frame(mode, false);
+            check(updated.result.status == Status::ok && updated.items.size() == 2 && updated.find(first) && updated.find(last),
+                  "A tree rebuilt without the removed component lays out both survivors");
         }
         auto replacement = make(ui, kind);
         check(handle != replacement && describe(handle).status == Status::notFound, "Reusing an id never revives the old handle");

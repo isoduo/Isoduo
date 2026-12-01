@@ -58,7 +58,7 @@ std::string pack(const RenderDiagnostic& e) {
 }
 bool unpack(const std::string& line, RenderDiagnostic& e) {
     std::istringstream s(line); std::string b,c,m,component,operation,detail,extra; int severity,category,has; long long received,source;
-    if (!(s>>b>>severity>>category>>c>>e.nativeCode>>m>>received>>has>>source>>component>>operation>>detail>>e.omittedBefore) || (s>>extra) || severity<0 || severity>2 || category<0 || category>static_cast<int>(DiagnosticKind::uiStopped) || (has!=0 && has!=1)) return false;
+    if (!(s>>b>>severity>>category>>c>>e.nativeCode>>m>>received>>has>>source>>component>>operation>>detail>>e.omittedBefore) || (s>>extra) || severity<0 || severity>2 || category<0 || category>static_cast<int>(DiagnosticKind::usageError) || (has!=0 && has!=1)) return false;
     std::string backend;
     if (!unhex(b,backend) || backend.size()%2 || !unhex(c,e.code) || !unhex(m,e.nativeMessage) || !unhex(component,e.componentId) || !unhex(operation,e.operationId) || !unhex(detail,e.backendDetail)) return false;
     for (std::size_t i=0;i<backend.size();i+=2) e.backend += static_cast<char16_t>((static_cast<unsigned char>(backend[i])<<8)|static_cast<unsigned char>(backend[i+1]));

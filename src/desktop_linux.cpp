@@ -175,7 +175,10 @@ struct Desktop::Impl {
                 [this](RenderDiagnostic event){ diagnostics.push(std::move(event)); });
         } else {
             renderer = std::make_unique<Renderer>(window->renderWindow(), hooks, config.debugContext,
-                [this](auto event) { diagnostics.push(std::move(event)); });
+                [this](auto event) { diagnostics.push(std::move(event)); },
+                [this](std::string_view where, std::exception_ptr error) noexcept {
+                    claim.stop(StopReasonKind::internalError, where, std::move(error));
+                });
         }
         caps = renderer->capabilities();
     }
@@ -206,6 +209,7 @@ struct Desktop::Impl {
             reveal = access(ui).focused();
             invalidateFrame();
         });
+        state.onUsageDiagnostic([this](RenderDiagnostic event) { diagnostics.notifyCore(std::move(event)); });
     }
     void refreshPreferences() {
         applyLinuxDesktopPreferences(claim.state(), readLinuxDesktopPreferences());
@@ -409,21 +413,25 @@ struct Desktop::Impl {
                 double submissionMs = 0;
                 PerfClock::time_point presented;
                 const auto gpuMs = renderer->draw(canvas.list, width, height, true, false, &submissionMs, &presented);
+                if (ui.stopReason()) return;
                 measureFrame({frame, layoutGeometry, presented, std::exchange(pendingLayoutMs, 0),
                     elapsedMs(listStart, beforeDelay), submissionMs, gpuMs, delayMs, focused,
                     access(ui).animationRunning()});
             } else {
                 renderer->draw(canvas.list, width, height);
             }
-            if (observeFrame) observeFrame(frame, layoutGeometry);
+            if (!ui.stopReason() && observeFrame) observeFrame(frame, layoutGeometry);
         } catch (const DeferredFrame&) {
+            if (ui.stopReason()) return;
             dirty = true;
             window->deferFrame();
             if (config.backend == DesktopBackendKind::x11) retryAt = nowMs() + 16;
         } catch (const FrameError& error) {
+            if (ui.stopReason()) return;
             for (auto code : error.codes) diagnostics.push(frameDiagnostic(code));
             fail(error.failure);
         } catch (const std::exception& error) {
+            if (ui.stopReason()) return;
             fail({RendererFailureKind::resourceFailed, 0, utf16FromUtf8(error.what())});
         }
     }
@@ -683,7 +691,9 @@ Desktop::~Desktop() = default;
 
 CreateResult Desktop::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                              ScrollState& scroll, DesktopConfig config) {
-    return LinuxDesktopTest::create(ui, appearance, std::move(page), scroll, std::move(config), nullptr);
+    return UiState::publicOperation(&access(ui), [&] {
+        return LinuxDesktopTest::create(ui, appearance, std::move(page), scroll, std::move(config), nullptr);
+    });
 }
 CreateResult LinuxDesktopTest::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                                       ScrollState& scroll, DesktopConfig config, RendererTestHooks* hooks) {
@@ -758,63 +768,83 @@ RunResult Desktop::run() {
     auto& host = *impl_;
     if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, {}, {}};
     if (host.running) return {Status::busy, {}, {}};
-    if (!host.window) return {Status::notFound, {}, {}};
+    if (!host.window) {
+        if (const auto& stop = host.ui.stopReason()) return {Status::failed, {}, {}, stop};
+        return {Status::notFound, {}, {}};
+    }
     host.running = true;
     struct RunScope {
         Impl& host;
         ~RunScope() { host.release(); host.running = false; }
     } run{host};
-    if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
-        host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title, host.closing);
-    while (!host.closing && !host.ui.stopReason()) {
-        if (host.frameReady()) {
-            host.paint();
-            if (host.ui.stopReason()) break;
-            if (host.failure && host.config.onRendererFailed) {
-                const auto error = *host.failure;
-                try {
-                    host.config.onRendererFailed(*this, error);
-                } catch (...) {
-                    host.claim.stop("onRendererFailed", std::current_exception());
+    try {
+        if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
+            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title,
+                                       host.closing, host.hooks);
+        while (!host.closing && !host.ui.stopReason()) {
+            if (host.frameReady()) {
+                host.paint();
+                if (host.ui.stopReason()) break;
+                if (host.failure && host.config.onRendererFailed) {
+                    const auto error = *host.failure;
+                    try {
+                        host.config.onRendererFailed(*this, error);
+                    } catch (...) {
+                        host.claim.stop("onRendererFailed", std::current_exception());
+                    }
                 }
             }
-        }
-        if (host.ui.stopReason()) break;
-        host.diagnostics.drain([&host] { return host.ui.stopReason().has_value(); });
-        if (host.ui.stopReason()) break;
-        host.ui.semantics().dispatchEvents();
-        if (host.ui.stopReason()) break;
-        if (host.accessibility) host.accessibility->flushLayout();
-        if (host.closing) break;
-        host.syncIme();
-        const bool polled = host.window->poll(host.frameReady() ? 0 : host.delay());
-        if (host.ui.stopReason()) break;
-        if (!polled) return {Status::failed, {}, {}};
-        if (host.layoutGeometry != host.window->geometry()) {
-            if (host.renderer) host.renderer->resized();
-            host.invalidateFrame();
-        }
-        auto events = std::exchange(host.window->events, {});
-        for (auto& event : events) {
             if (host.ui.stopReason()) break;
-            host.dispatch(event, *this);
-            if (host.closing || host.ui.stopReason()) break;
-            if (host.dirty && !host.failure) host.arrangeIfNeeded();
+            host.diagnostics.drain([&host] { return host.ui.stopReason().has_value(); });
             if (host.ui.stopReason()) break;
-            host.syncIme(event.kind != NativeEvent::Kind::imeEdit);
+            host.ui.semantics().dispatchEvents();
+            if (host.ui.stopReason()) break;
+            if (host.accessibility) host.accessibility->flushLayout();
+            if (host.closing) break;
+            host.syncIme();
+            const bool polled = host.window->poll(host.frameReady() ? 0 : host.delay());
+            if (host.ui.stopReason()) break;
+            if (!polled) return {Status::failed, {}, {}};
+            if (host.layoutGeometry != host.window->geometry()) {
+                if (host.renderer) host.renderer->resized();
+                host.invalidateFrame();
+            }
+            auto events = std::exchange(host.window->events, {});
+            for (auto& event : events) {
+                if (host.ui.stopReason()) break;
+                if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::linuxEventDispatch) {
+                    host.hooks->internalErrorOnce.reset();
+                    throw std::runtime_error("Injected Linux event dispatch failure");
+                }
+                host.dispatch(event, *this);
+                if (host.closing || host.ui.stopReason()) break;
+                if (host.dirty && !host.failure) host.arrangeIfNeeded();
+                if (host.ui.stopReason()) break;
+                host.syncIme(event.kind != NativeEvent::Kind::imeEdit);
+            }
+            if (host.ui.stopReason()) break;
+            if (!host.closing) host.runPosted();
+            if (host.ui.stopReason()) break;
+            if (!host.closing) {
+                const bool preferencesChanged = host.preferences->changed();
+                if (host.accessibility) {
+                    if (auto failure = host.accessibility->takeHandlerFailure())
+                        host.claim.stop(StopReasonKind::internalError, "AT-SPI D-Bus handler", failure);
+                }
+                if (preferencesChanged && !host.ui.stopReason()) host.refreshPreferences();
+            }
+            if (host.ui.stopReason()) break;
+            if (!host.failure && !host.closing) {
+                auto& state = access(host.ui);
+                const auto deadline = state.tooltipDeadline();
+                if (deadline && *deadline <= nowMs()) state.refreshTooltips();
+                if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
+                    host.dragText(host.textDragPoint.first, host.textDragPoint.second);
+            }
         }
-        if (host.ui.stopReason()) break;
-        if (!host.closing) host.runPosted();
-        if (host.ui.stopReason()) break;
-        if (!host.closing && host.preferences->changed()) host.refreshPreferences();
-        if (host.ui.stopReason()) break;
-        if (!host.failure && !host.closing) {
-            auto& state = access(host.ui);
-            const auto deadline = state.tooltipDeadline();
-            if (deadline && *deadline <= nowMs()) state.refreshTooltips();
-            if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
-                host.dragText(host.textDragPoint.first, host.textDragPoint.second);
-        }
+        if (!host.ui.stopReason()) host.window->handoffClipboard();
+    } catch (...) {
+        host.claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
     }
     if (const auto& stop = host.ui.stopReason()) {
         host.closing = true;
@@ -837,7 +867,6 @@ RunResult Desktop::run() {
             std::terminate();
         }
     }
-    host.window->handoffClipboard();
     if (host.failure) return {Status::rendererFailed, host.failure, {}};
     return {};
 }
@@ -863,6 +892,7 @@ bool Desktop::rendererFailed() const { return impl_->failure.has_value(); }
 Result Desktop::rebuildRenderer() {
     auto& host = *impl_;
     if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
+    if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
     if (!host.window) return {Status::notFound, u"Desktop window is closed"};
     if (host.painting) return {Status::busy, u"Painting in progress"};
     if (!host.failure) return {Status::invalidValue, u"Renderer is not failed"};
@@ -870,7 +900,9 @@ Result Desktop::rebuildRenderer() {
     host.renderer.reset();
     try {
         host.createRenderer();
+        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
         host.renderer->restoreAtlas(host.text.atlasPages());
+        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
     } catch (const StartupError& error) {
         host.renderer.reset();
         return {Status::failed, error.failure.message};

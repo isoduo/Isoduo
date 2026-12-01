@@ -2,6 +2,8 @@
 #include "component_type.hpp"
 #include "utf.hpp"
 #include "rich_text.hpp"
+#include "isoduo/diagnostics.hpp"
+#include <source_location>
 #include <stdexcept>
 #include <cmath>
 #include <limits>
@@ -674,13 +676,13 @@ Query<DrawingContent> DrawingAreaHandle::content() const {
 }
 
 DrawingAreaHandle detail::UiState::addDrawingArea(Component control) {
-    OperationScope operation(this);
     const ComponentConfig defaults{};
     if (control.id.empty() || find(control.id) || !control.value.empty() || control.readOnly || control.checked ||
         !control.target.empty() || control.labelKind != defaults.labelKind || control.maxLength != defaults.maxLength ||
         control.multiline || control.visibleLines != defaults.visibleLines || control.writingMode != defaults.writingMode ||
         control.verticalDigits != defaults.verticalDigits || control.rich)
-        throw std::invalid_argument("Invalid drawing area component");
+        throw std::invalid_argument("config contains fields a drawing area does not support");
+    OperationScope operation(this);
     Id id = control.id;
     controls_.push_back(std::move(control));
     drawings_.try_emplace(id);
@@ -688,9 +690,9 @@ DrawingAreaHandle detail::UiState::addDrawingArea(Component control) {
 }
 
 ProgressHandle detail::UiState::addProgress(Component control) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid progress component");
+    OperationScope operation(this);
     Id id = control.id;
     controls_.push_back(std::move(control));
     progresses_.emplace(id, ProgressField{});
@@ -717,9 +719,9 @@ Query<ComponentSnapshot> ProgressHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 TextFieldHandle detail::UiState::addTextField(Component control) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id) || !detail::validTextControl(control))
-        throw std::invalid_argument("Invalid text component");
+        throw std::invalid_argument("config.value, config.visibleLines, or config.rich is invalid for the text field");
+    OperationScope operation(this);
     Field field;
     field.session.text = control.value; field.rich = control.rich;
     Id id = control.id;
@@ -728,9 +730,9 @@ TextFieldHandle detail::UiState::addTextField(Component control) {
     return TextFieldHandle(this, componentLifetime(id), id);
 }
 ButtonHandle detail::UiState::addButton(Component control) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid button component");
+    OperationScope operation(this);
     Id id = control.id;
     controls_.push_back(std::move(control));
     auto token = std::make_shared<int>(0);
@@ -738,17 +740,17 @@ ButtonHandle detail::UiState::addButton(Component control) {
     return ButtonHandle(this, token, std::move(id));
 }
 LabelHandle detail::UiState::addLabel(Component control) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid label component");
+    OperationScope operation(this);
     Id id = control.id;
     controls_.push_back(std::move(control));
     return LabelHandle(this, componentLifetime(id), id);
 }
 CheckboxHandle detail::UiState::addCheckbox(Component control) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid checkbox component");
+    OperationScope operation(this);
     Id id = control.id;
     controls_.push_back(std::move(control));
     bools_.emplace(id, BoolField{});
@@ -840,22 +842,25 @@ Query<bool> CheckboxHandle::draft() const {
     });
 }
 RadioGroupHandle detail::UiState::addRadioGroup(Component control, std::vector<OptionItem> options) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid radio group");
     std::set<std::string> ids;
     for (const auto& option : options)
-        if (option.value.id.empty() || !ids.insert(option.value.id).second) throw std::invalid_argument("Invalid radio option");
+        if (option.value.id.empty() || !ids.insert(option.value.id).second)
+            throw std::invalid_argument("items must have distinct nonempty IDs");
+    OperationScope operation(this);
     auto id = control.id;
     controls_.push_back(std::move(control));
     RadioField field; field.options = std::move(options); radios_.emplace(id, std::move(field));
     return RadioGroupHandle(this, componentLifetime(id), id);
 }
 ListHandle detail::UiState::addList(Component control, std::vector<OptionItem> items) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid list");
     std::set<std::string> ids;
-    for (const auto& item : items) if (item.value.id.empty() || !ids.insert(item.value.id).second) throw std::invalid_argument("Invalid list identity");
+    for (const auto& item : items)
+        if (item.value.id.empty() || !ids.insert(item.value.id).second)
+            throw std::invalid_argument("items must have distinct nonempty IDs");
+    OperationScope operation(this);
     auto id = control.id; controls_.push_back(std::move(control));
     ListField field; field.items = std::move(items); lists_.emplace(id, std::move(field));
     return ListHandle(this, componentLifetime(id), id);
@@ -1064,11 +1069,12 @@ Query<std::optional<OptionValue>> RadioGroupHandle::draft() const {
     });
 }
 DropdownHandle detail::UiState::addDropdown(Component control, std::vector<OptionItem> options) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid dropdown");
     std::set<std::string> ids;
     for (const auto& option : options)
-        if (option.value.id.empty() || !ids.insert(option.value.id).second) throw std::invalid_argument("Invalid dropdown option");
+        if (option.value.id.empty() || !ids.insert(option.value.id).second)
+            throw std::invalid_argument("items must have distinct nonempty IDs");
+    OperationScope operation(this);
     auto id = control.id; controls_.push_back(std::move(control));
     DropdownField field; field.options = std::move(options); dropdowns_.emplace(id, std::move(field));
     return DropdownHandle(this, componentLifetime(id), id);
@@ -1234,9 +1240,9 @@ int snapSlider(SliderRange range, int input) {
 }
 }
 SliderHandle detail::UiState::addSlider(Component control, SliderRange range) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id) || range.minimum >= range.maximum || range.step <= 0)
         throw std::invalid_argument("Invalid slider component or range");
+    OperationScope operation(this);
     auto id = control.id;
     controls_.push_back(std::move(control));
     NumericField field{}; field.range = range; field.value = field.sourceValue = field.origin = range.minimum;
@@ -1587,19 +1593,20 @@ bool detail::UiState::retiredComponent(const ComponentHandle& handle) const {
     }, handle);
 }
 TabsHandle detail::UiState::addTabs(Component control, std::vector<TabPage> pages) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id) || pages.empty() || !pages.front().enabled)
-        throw std::invalid_argument("Invalid tabs component");
+        throw std::invalid_argument("pages must start with an enabled tab");
     std::set<std::string> values;
     std::set<Id> members;
     for (const auto& page : pages) {
-        if (page.value.id.empty() || !values.insert(page.value.id).second) throw std::invalid_argument("Duplicate page identity");
+        if (page.value.id.empty() || !values.insert(page.value.id).second)
+            throw std::invalid_argument("pages must have distinct nonempty IDs");
         for (const auto& handle : page.members) {
             auto member = layoutId(handle);
             if (!member || removalPending(*member) || pageMembers_.contains(*member) || !members.insert(*member).second)
-                throw std::invalid_argument("Invalid or duplicate page member");
+                throw std::invalid_argument("pages must have distinct live members that belong to no page");
         }
     }
+    OperationScope operation(this);
     Id id = control.id;
     controls_.push_back(std::move(control));
     for (std::size_t i = 0; i < pages.size(); ++i)
@@ -1609,23 +1616,24 @@ TabsHandle detail::UiState::addTabs(Component control, std::vector<TabPage> page
     return TabsHandle(this, componentLifetime(id), id);
 }
 NavigationListHandle detail::UiState::addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial) {
-    OperationScope operation(this);
     if (control.id.empty() || find(control.id) || pages.empty())
-        throw std::invalid_argument("Invalid navigation list");
+        throw std::invalid_argument("pages must contain at least one navigation page");
     auto selected = std::find_if(pages.begin(), pages.end(), [&](const auto& p) { return p.value == initial && p.enabled; });
-    if (selected == pages.end()) throw std::invalid_argument("Invalid initial page");
+    if (selected == pages.end()) throw std::invalid_argument("initial must identify an enabled page");
     auto index = static_cast<std::size_t>(selected - pages.begin());
     std::set<std::string> values;
     std::set<Id> members;
     for (const auto& page : pages) {
-        if (page.value.id.empty() || page.value.id.find_first_not_of(" \t\r\n") == std::string::npos || !values.insert(page.value.id).second) throw std::invalid_argument("Invalid page identity");
+        if (page.value.id.empty() || page.value.id.find_first_not_of(" \t\r\n") == std::string::npos || !values.insert(page.value.id).second)
+            throw std::invalid_argument("pages must have distinct IDs that are neither empty nor whitespace");
         for (const auto& handle : page.members) {
             auto member = layoutId(handle);
             if (!member || !find(*member) || removalPending(*member) || pageMembers_.contains(*member) ||
                 dialogMember(*member) || !members.insert(*member).second)
-                throw std::invalid_argument("Invalid page member");
+                throw std::invalid_argument("pages must have distinct live members that belong to no page or dialog");
         }
     }
+    OperationScope operation(this);
     Id id = control.id;
     controls_.push_back(std::move(control));
     for (std::size_t i = 0; i < pages.size(); ++i)
@@ -1634,10 +1642,12 @@ NavigationListHandle detail::UiState::addNavigationList(Component control, std::
     return NavigationListHandle(this, componentLifetime(id), id);
 }
 TooltipHandle detail::UiState::addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs) {
-    OperationScope operation(this);
     auto id = layoutId(source);
-    if (!id || !find(*id) || removalPending(*id) || text.empty() || tooltips_.contains(*id))
-        throw std::invalid_argument("Invalid tooltip source or text");
+    if (!id || !find(*id) || removalPending(*id))
+        throw std::invalid_argument("source must identify a live component in this UI");
+    if (text.empty()) throw std::invalid_argument("text must not be empty");
+    if (tooltips_.contains(*id)) throw std::invalid_argument("source already has a tooltip");
+    OperationScope operation(this);
     tooltips_.emplace(*id, TooltipState{std::move(text), delayMs});
     refreshTooltips();
     auto sourceLifetime = std::visit([](const auto& h) -> std::weak_ptr<void> {
@@ -1678,6 +1688,7 @@ void detail::HostClaim::release() {
     state_ = nullptr;
 }
 void detail::UiState::resetHost() {
+    onUsageDiagnostic({});
     onInvalidate({});
     onRelayout({});
     onSemanticPending({});
@@ -1905,18 +1916,24 @@ bool detail::UiState::dialogMember(std::string_view id) const {
     return false;
 }
 DialogHandle detail::UiState::addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name) {
-    OperationScope operation(this);
     auto first = layoutId(initial), backup = layoutId(fallback);
-    if (!first || !backup || !find(*first) || !find(*backup) || removalPending(*first) || removalPending(*backup) || !result || members.empty() || !componentType(find(*first)->kind).canFocus()) throw std::invalid_argument("Invalid dialog");
+    if (!first || !find(*first) || removalPending(*first) || !componentType(find(*first)->kind).canFocus())
+        throw std::invalid_argument("initial must identify a live focusable component in this UI");
+    if (!backup || !find(*backup) || removalPending(*backup))
+        throw std::invalid_argument("fallback must identify a live button in this UI");
+    if (!result) throw std::invalid_argument("result callback is required");
+    if (members.empty()) throw std::invalid_argument("members must contain at least one component");
     std::set<Id> unique;
     for (const auto& member : members) {
         auto item = layoutId(member);
         if (!item || !find(*item) || removalPending(*item) || pageMembers_.contains(*item) || dialogMember(*item) || !unique.insert(*item).second)
-            throw std::invalid_argument("Invalid dialog member");
+            throw std::invalid_argument("members must be distinct live components in this UI and belong to no page or dialog");
     }
-    if (!unique.contains(*first) || unique.contains(*backup)) throw std::invalid_argument("Invalid dialog focus targets");
+    if (!unique.contains(*first)) throw std::invalid_argument("initial must be a dialog member");
+    if (unique.contains(*backup)) throw std::invalid_argument("fallback must be outside the dialog members");
     auto nameId = name ? layoutId(*name) : std::optional<Id>{};
-    if (name && (!nameId || !unique.contains(*nameId))) throw std::invalid_argument("Dialog name must be a member label");
+    if (name && (!nameId || !unique.contains(*nameId))) throw std::invalid_argument("name must identify a member label");
+    OperationScope operation(this);
     DialogState dialog;
     dialog.members.assign(unique.begin(), unique.end());
     dialog.initial = *first; dialog.fallback = *backup; dialog.result = std::move(result); dialog.configured = true;
@@ -2154,9 +2171,9 @@ Result LabelHandle::connectSource(Source<std::u16string> source) const {
 }
 Result detail::UiState::writingSupport(const Component& control) {
     if (control.verticalDigits < 0 || control.verticalDigits > maxVerticalDigits)
-        return {Status::invalidValue, u"The digit limit of vertical writing is 0-3"};
+        return {Status::invalidValue, u"verticalDigits must be between 0 and 3"};
     if (!detail::componentType(control.kind).supportsVerticalWriting() && control.writingMode == WritingMode::vertical)
-        return {Status::invalidValue, u"Only labels support vertical writing"};
+        return {Status::invalidValue, u"writingMode can be vertical only for labels"};
     return {};
 }
 Result LabelHandle::setWritingMode(WritingMode mode) const {
@@ -3919,18 +3936,43 @@ void detail::UiState::seedTestControls(std::vector<Component> controls) {
         type.adopt(*this, controls_.back());
     }
 }
-bool detail::UiState::registerable(std::string_view id) {
+Result detail::UiState::validateCreationId(std::string_view id) const {
+    if (id.empty()) return {Status::invalidValue, u"id must not be empty"};
     const auto* existing = find(id);
     auto overlay = overlayIds.find(id);
-    if (!id.empty() && !existing && overlay == overlayIds.end()) return true;
-#ifndef NDEBUG
+    if (!existing && overlay == overlayIds.end()) return {};
     const auto* registered = existing ? findComponentType(existing->kind) : nullptr;
-    std::string type = existing ? std::string(registered ? registered->name() : "custom") : overlay != overlayIds.end() ? overlay->second : "none";
-    std::string message = "Invalid component ID '" + std::string(id) + "'; existing component type: " + type;
-    diagnosticMessages.push_back(message);
-    outputDiagnostic(message);
-#endif
-    return false;
+    const auto type = existing ? std::string_view(registered ? registered->name() : "custom") : std::string_view(overlay->second);
+    // Component IDs are opaque bytes. Escape nonprinting bytes for the diagnostic.
+    std::u16string displayId;
+    constexpr std::u16string_view hex = u"0123456789abcdef";
+    for (unsigned char byte : id) {
+        if (byte >= 0x20 && byte <= 0x7e && byte != '\\' && byte != '\'') {
+            displayId.push_back(byte);
+        } else {
+            displayId += u"\\x";
+            displayId.push_back(hex[byte >> 4]);
+            displayId.push_back(hex[byte & 0x0f]);
+        }
+    }
+    return {Status::invalidValue, u"id '" + displayId + u"' is already in use; existing component type: " + utf16FromUtf8(type)};
+}
+Result detail::UiState::rejectUsage(std::string_view operation, std::u16string message, std::string_view component) {
+    RenderDiagnostic event;
+    event.severity = DiagnosticSeverity::error;
+    event.kind = DiagnosticKind::usageError;
+    event.code = "usageError";
+    event.operationId = operation;
+    event.componentId = component;
+    event.nativeMessage = utf8FromUtf16(message);
+    auto diagnostic = "Isoduo usageError " + event.operationId + ": " + event.nativeMessage;
+    diagnosticMessages.push_back(diagnostic);
+    outputDiagnostic(diagnostic + "\n");
+    if (usageDiagnostic_) usageDiagnostic_(std::move(event));
+    return {Status::invalidValue, std::move(message)};
+}
+void detail::UiState::onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback) {
+    usageDiagnostic_ = std::move(callback);
 }
 Result detail::UiState::mutationAccess() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
@@ -3945,18 +3987,30 @@ Result detail::UiState::creationAccess() const {
 }
 const std::vector<std::string>& Ui::diagnostics() const { return state_->diagnosticMessages; }
 const std::optional<StopReason>& Ui::stopReason() const noexcept { return state_->stopReason(); }
-// Every Ui::add_x: one component of `kind`, the same checks in the same order, then `create` (the matching
+template <class Handle>
+static Query<Handle> rejectCreation(detail::UiState& state, std::string_view operation, std::string_view id, std::u16string message) {
+    auto failure = state.rejectUsage(operation, std::move(message), id);
+    return {failure.status, std::move(failure.message), std::nullopt};
+}
+// Every component creation: one component of `kind`, the same checks in the same order, then `create` (the matching
 // UiState::add_x). `extra` is a check of the type's own parameters (the slider's range), made after the shared ones.
 template <class Handle, class Create>
-static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, ComponentConfig config, Create create, Result extra = {}) {
+static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, ComponentConfig config, Create create,
+                                  Result extra = {}, std::source_location site = std::source_location::current()) {
     detail::Component component(kind, std::move(config));
     if (auto access = state.creationAccess(); !access) return {access.status, access.message, std::nullopt};
-    if (!state.registerable(component.id)) return {Status::invalidValue, u"Invalid or duplicate ID", std::nullopt};
-    if (!validTextFlow(component)) return {Status::invalidValue, u"Invalid text alignment or spacing", std::nullopt};
-    if (auto support = detail::UiState::writingSupport(component); !support) return {support.status, support.message, std::nullopt};
-    if (!extra) return {extra.status, extra.message, std::nullopt};
+    auto reject = [&](std::u16string message) {
+        return rejectCreation<Handle>(state, site.function_name(), component.id, std::move(message));
+    };
+    if (auto id = state.validateCreationId(component.id); !id) return reject(std::move(id.message));
+    if (!validTextFlow(component)) return reject(u"config has invalid text alignment, justification, or spacing");
+    if (auto support = detail::UiState::writingSupport(component); !support) return reject(std::move(support.message));
+    if (!extra) return reject(std::move(extra.message));
+    const auto id = component.id;
     try { return {Status::ok, {}, create(std::move(component))}; }
-    catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid component", std::nullopt}; }
+    catch (const std::invalid_argument& error) {
+        return rejectCreation<Handle>(state, site.function_name(), id, detail::utf16FromUtf8(error.what()));
+    }
 }
 Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TextFieldHandle> {
@@ -3986,7 +4040,8 @@ Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<Op
 }
 Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<SliderHandle> {
-        Result validRange = range.minimum >= range.maximum || range.step <= 0 ? Result{Status::invalidValue, u"Invalid slider range"} : Result{};
+        Result validRange = range.minimum >= range.maximum || range.step <= 0
+            ? Result{Status::invalidValue, u"range needs minimum < maximum and a positive step"} : Result{};
         return addComponent<SliderHandle>(*state_, ComponentKind::slider, std::move(config),
             [&](auto c) { return state_->addSlider(std::move(c), range); }, std::move(validRange));
     });
@@ -4028,25 +4083,31 @@ Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> it
 Query<TooltipHandle> Ui::addTooltip(std::string id, ComponentHandle source, std::u16string text, unsigned delayMs) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TooltipHandle> {
         if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
-        if (!state_->registerable(id)) return {Status::invalidValue, u"Invalid or duplicate ID", std::nullopt};
+        if (auto valid = state_->validateCreationId(id); !valid)
+            return rejectCreation<TooltipHandle>(*state_, "Ui::addTooltip", id, std::move(valid.message));
         try {
             auto sourceId = state_->layoutId(source);
             auto handle = state_->addTooltip(std::move(source), std::move(text), delayMs);
             state_->tooltipIds.emplace(*sourceId, id);
             state_->overlayIds.emplace(std::move(id), "tooltip");
             return {Status::ok, {}, std::move(handle)};
-        } catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid tooltip", std::nullopt}; }
+        } catch (const std::invalid_argument& error) {
+            return rejectCreation<TooltipHandle>(*state_, "Ui::addTooltip", id, detail::utf16FromUtf8(error.what()));
+        }
     });
 }
 Query<DialogHandle> Ui::addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<DialogHandle> {
         if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
-        if (!state_->registerable(id)) return {Status::invalidValue, u"Invalid or duplicate ID", std::nullopt};
+        if (auto valid = state_->validateCreationId(id); !valid)
+            return rejectCreation<DialogHandle>(*state_, "Ui::addDialog", id, std::move(valid.message));
         try {
             auto handle = state_->addDialog(id, std::move(members), initial, fallback, std::move(result), std::move(name));
             state_->overlayIds.emplace(std::move(id), "dialog");
             return {Status::ok, {}, std::move(handle)};
-        } catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid dialog", std::nullopt}; }
+        } catch (const std::invalid_argument& error) {
+            return rejectCreation<DialogHandle>(*state_, "Ui::addDialog", id, detail::utf16FromUtf8(error.what()));
+        }
     });
 }
 Result Ui::addShortcut(Shortcut chord, ButtonHandle target, ComponentHandle scope) {

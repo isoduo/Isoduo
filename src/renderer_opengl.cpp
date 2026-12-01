@@ -186,14 +186,30 @@ struct Renderer::Impl {
     PFNGLGETGRAPHICSRESETSTATUSPROC resetStatus = nullptr;
     RendererCapabilities caps;
     std::function<void(RenderDiagnostic)> sink;
+    std::function<void(std::string_view, std::exception_ptr)> debugError;
+    mutable std::exception_ptr pendingDebugError;
     PFNGLDEBUGMESSAGECALLBACKPROC debugCallback = nullptr;
     PFNGLPUSHDEBUGGROUPPROC pushGroup = nullptr;
     PFNGLPOPDEBUGGROUPPROC popGroup = nullptr;
     std::string currentGroup;
-    static void APIENTRY receive(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void* user) {
+    // GL_DEBUG_OUTPUT_SYNCHRONOUS makes this the context owner's callback.
+    // Report after the GL calls unwind so the host can stop at its own boundary.
+    struct DebugErrorScope {
+        Impl& impl;
+        ~DebugErrorScope() {
+            if (auto error = std::exchange(impl.pendingDebugError, {}))
+                impl.debugError("OpenGL debug callback", std::move(error));
+        }
+    };
+    static void APIENTRY receive(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length,
+                                 const GLchar* message, const void* user) noexcept {
         auto& self=*static_cast<const Impl*>(user);
-        if (!self.sink) return;
+        if (!self.sink || self.pendingDebugError) return;
         try {
+            if (self.hooks && self.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::openGLDebugCallback) {
+                self.hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected OpenGL debug callback failure");
+            }
             RenderDiagnostic event; event.backend=u"OpenGL"; event.nativeCode=id;
             event.nativeMessage.assign(message, length > 0 ? static_cast<std::size_t>(length) : 0);
             event.severity=severity==GL_DEBUG_SEVERITY_HIGH ? DiagnosticSeverity::error : severity==GL_DEBUG_SEVERITY_MEDIUM ? DiagnosticSeverity::warning : DiagnosticSeverity::info;
@@ -201,10 +217,14 @@ struct Renderer::Impl {
             event.componentId=self.currentGroup;
             event.backendDetail="OpenGL:"+std::to_string(source)+":"+std::to_string(type)+":"+std::to_string(id);
             self.sink(std::move(event));
-        } catch (...) {}
+        } catch (...) {
+            self.pendingDebugError = std::current_exception();
+        }
     }
-    explicit Impl(Window handle, RendererTestHooks* test, DebugContext debug, std::function<void(RenderDiagnostic)> callback)
-        :window(handle), hooks(test), sink(std::move(callback)) {
+    explicit Impl(Window handle, RendererTestHooks* test, DebugContext debug, std::function<void(RenderDiagnostic)> callback,
+                  std::function<void(std::string_view, std::exception_ptr)> onDebugError)
+        :window(handle), hooks(test), sink(std::move(callback)), debugError(std::move(onDebugError)) {
+        DebugErrorScope report{*this};
         try {
 #ifdef NDEBUG
             const bool debugEnabled=debug==DebugContext::on;
@@ -504,8 +524,9 @@ struct Renderer::Impl {
         if (first!=GL_NO_ERROR) throw FrameError{{RendererFailureKind::frameError,first,u"OpenGL frame failed"},std::move(errors)};
     }
 };
-Renderer::Renderer(Window window, RendererTestHooks* hooks, DebugContext debug, std::function<void(RenderDiagnostic)> sink)
-    :impl_(std::make_unique<Impl>(window,hooks,debug,std::move(sink))){}
+Renderer::Renderer(Window window, RendererTestHooks* hooks, DebugContext debug, std::function<void(RenderDiagnostic)> sink,
+                   std::function<void(std::string_view, std::exception_ptr)> debugError)
+    :impl_(std::make_unique<Impl>(window, hooks, debug, std::move(sink), std::move(debugError))){}
 Renderer::Renderer()=default;
 Renderer::~Renderer()=default;
 RenderDiagnostic frameDiagnostic(unsigned code) {
@@ -514,6 +535,7 @@ RenderDiagnostic frameDiagnostic(unsigned code) {
     return diagnostic;
 }
 void Renderer::restoreAtlas(const std::vector<const AtlasPage*>& pages) {
+    Impl::DebugErrorScope report{*impl_};
     impl_->activateForStartup();
     auto& gl=impl_->gl;
     for (std::size_t i=0; i<pages.size() && i<4; ++i) {
@@ -523,6 +545,7 @@ void Renderer::restoreAtlas(const std::vector<const AtlasPage*>& pages) {
     require(gl.glGetError() == GL_NO_ERROR, StartupFailureKind::resource, u"Atlas upload failed");
 }
 double Renderer::draw(const DrawList& list,int width,int height,bool measure,bool offscreen,double* submissionMs,std::chrono::steady_clock::time_point* presented){
+    Impl::DebugErrorScope report{*impl_};
     auto start=std::chrono::steady_clock::now();
     impl_->activate();
     auto& gl=impl_->gl;
@@ -550,6 +573,7 @@ std::string Renderer::name() const {
     return utf8FromUtf16(impl_->caps.renderer) + " / " + utf8FromUtf16(impl_->caps.version);
 }
 Image Renderer::readBack(const DrawList& list,int width,int height){
+    Impl::DebugErrorScope report{*impl_};
     impl_->activate();
     impl_->execute(list,width,height,true);auto& gl=impl_->gl;gl.glFinish();
     Image result{width,height,std::vector<unsigned char>(static_cast<std::size_t>(width)*height*4)};

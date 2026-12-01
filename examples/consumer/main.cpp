@@ -175,6 +175,7 @@ namespace isoduo::consumerProbe { static_assert(std::same_as<Operation, ::remove
 // A layout node's kind is a Node::Kind, and the node that places one component is made by layout::component.
 static_assert(std::same_as<decltype(isoduo::layout::Node::kind), isoduo::layout::Node::Kind>);
 static_assert(std::same_as<decltype(isoduo::layout::component(isoduo::ComponentHandle{})), isoduo::layout::Node>);
+static_assert(std::same_as<decltype(isoduo::Frame::result), isoduo::Result>);
 template <class T> concept HasType = requires(T node) { node.type; };
 static_assert(!HasType<isoduo::layout::Node>);
 template <class T> concept HasMixedConfirmation = requires { &T::connect_mixed_confirmation; };
@@ -583,7 +584,8 @@ int main() {
     auto page = layout::column({layout::component(alias), layout::row({layout::component(save), layout::component(summary)})}, 8, 16);
     auto frame = arrange(page, ui, materialAppearance(), measure, 480, 320, 1.f, scroll);
     const auto* field = frame.find(alias);
-    expect(field && field->labelLines.size() == 1 && field->labelLines[0].text == u"Alias", "framework layout carries the consumer's label");
+    expect(frame.result.status == Status::ok && field && field->labelLines.size() == 1 && field->labelLines[0].text == u"Alias",
+           "framework layout succeeds and carries the consumer's label");
     const auto* placement = frame.find(save);
     const auto* hit = placement ? frame.hit(placement->bounds.x + 1, placement->bounds.y + 1) : nullptr;
     expect(hit && hit->id == "profile.save", "consumer IDs are hit-testable");

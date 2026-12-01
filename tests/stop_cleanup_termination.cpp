@@ -22,15 +22,18 @@ using isoduo::test::ProcessChar;
 constexpr int terminated = 86;
 
 // Spec #206, case 4-2 (Q17).
-int runChild() {
+int runScenario(bool injectCleanupFailure) {
     Ui ui;
     ScrollState scroll;
     RendererTestHooks hooks;
     DesktopConfig config;
     config.platformAccessibilityEnabled = false;
-    config.onDiagnostic = [](const RenderDiagnostic& event) {
-        if (event.kind == DiagnosticKind::uiStopped && event.operationId == "post")
-            std::set_terminate([] { std::_Exit(terminated); });
+    int stopDiagnostics = 0;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped || event.operationId != "post") return;
+        ++stopDiagnostics;
+        if (injectCleanupFailure) std::set_terminate([] { std::_Exit(terminated); });
+        throw std::runtime_error("Application stop diagnostic receiver failed");
     };
 #ifdef _WIN32
     using TestHost = isoduo::detail::DesktopHost;
@@ -46,27 +49,24 @@ int runChild() {
         return EXIT_FAILURE;
     }
     auto& desktop = *created.desktop;
-    hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::stopCleanup;
+    if (injectCleanupFailure) hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::stopCleanup;
     if (!desktop.post([] { throw std::runtime_error("Trigger UI stop"); }) ||
         !desktop.post([&] { desktop.close(); })) {
         std::cerr << "Could not post work to the desktop\n";
         return EXIT_FAILURE;
     }
     const auto result = desktop.run();
-    std::cerr << "Desktop run returned " << static_cast<int>(result.status) << " after the stop\n";
-    return EXIT_SUCCESS;
+    if (!injectCleanupFailure && result.status == Status::failed && result.stop &&
+        result.stop->kind == StopReasonKind::applicationException && result.stop->where == "post" &&
+        stopDiagnostics == 1 && !desktop.nativeWindow()) return EXIT_SUCCESS;
+    std::cerr << "Unexpected desktop outcome after the stop, status " << static_cast<int>(result.status) << '\n';
+    return EXIT_FAILURE;
 }
 
-int run(int argc, ProcessChar* argv[], ProcessChar* childMode) {
-    if (argc == 2 && std::basic_string_view<ProcessChar>(argv[1]) == childMode) {
-        try {
-            return runChild();
-        } catch (const std::exception& error) {
-            std::cerr << "Exception escaped the desktop: " << error.what() << '\n';
-            return EXIT_FAILURE;
-        }
-    }
-    if (argc != 1) return EXIT_FAILURE;
+int run(int argc, ProcessChar* argv[], ProcessChar* childMode) try {
+    if (argc == 2 && std::basic_string_view<ProcessChar>(argv[1]) == childMode) return runScenario(true);
+    // A receiver exception on its own must preserve the ordinary stop result.
+    if (argc != 1 || runScenario(false) != EXIT_SUCCESS) return EXIT_FAILURE;
 
     const auto exitCode = isoduo::test::subprocessExitCode(argv[0], childMode);
     if (exitCode == terminated) return EXIT_SUCCESS;
@@ -74,6 +74,9 @@ int run(int argc, ProcessChar* argv[], ProcessChar* childMode) {
         std::cerr << "Expected the terminate handler's exit code, got " << *exitCode << '\n';
     else
         std::cerr << "Child could not start or did not report an exit code\n";
+    return EXIT_FAILURE;
+} catch (const std::exception& error) {
+    std::cerr << "Exception escaped the desktop: " << error.what() << '\n';
     return EXIT_FAILURE;
 }
 }
