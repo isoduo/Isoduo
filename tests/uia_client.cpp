@@ -2,6 +2,7 @@
 #include "option_properties.hpp"
 #include <windows.h>
 #include <UIAutomation.h>
+#include <wrl/client.h>
 #include <iostream>
 #include <string>
 #include <atomic>
@@ -432,6 +433,50 @@ bool accessibilityCase(const wchar_t* host, const wchar_t* appearance) {
     }
     return pass;
 }
+static bool providerErrorCase(const wchar_t* host) {
+    using Microsoft::WRL::ComPtr;
+    std::wstring command = L"\"" + std::wstring(host) + L"\" --uia-provider-error";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+        return false;
+    CloseHandle(process.hThread);
+    Search search{process.dwProcessId};
+    for (int i = 0; i < 100 && !search.window; ++i) {
+        EnumWindows(findWindow, reinterpret_cast<LPARAM>(&search));
+        if (WaitForSingleObject(process.hProcess, 50) != WAIT_TIMEOUT) break;
+    }
+    ComPtr<IUIAutomation> automation;
+    ComPtr<IUIAutomationElement> root, field;
+    ComPtr<IUIAutomationValuePattern> value;
+    bool ready = search.window &&
+        SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation))) &&
+        SUCCEEDED(automation->ElementFromHandle(search.window, &root));
+    if (ready) {
+        field.Attach(findId(automation.Get(), root.Get(), L"uia.failure.field"));
+        ready = field && SUCCEEDED(field->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value;
+    }
+    bool failed = false;
+    if (ready) {
+        const HRESULT result = setTextValue(value.Get(), L"Attempted UIA write");
+        failed = result == E_FAIL;
+        std::cout << "Cross-process UIA Value write HRESULT: 0x" << std::hex << result << std::dec << '\n';
+    } else {
+        std::cerr << "Could not acquire the host's UIA Value provider\n";
+    }
+    const bool exited = WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0;
+    DWORD code = 0;
+    const bool stopped = exited && GetExitCodeProcess(process.hProcess, &code) && code == 0 &&
+        !IsWindow(search.window);
+    if (!exited) {
+        std::cerr << "The UIA host did not stop after the provider call\n";
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, 5000);
+    }
+    CloseHandle(process.hProcess);
+    return failed && stopped;
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::cout << std::unitbuf;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -440,6 +485,11 @@ int wmain(int argc, wchar_t** argv) {
         bool ok = imeProbe(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(std::stoull(argv[2])))); CoUninitialize(); return ok ? 0 : 1;
     }
     if ((argc != 3 && argc != 4) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    if (argc == 3 && std::wstring_view(argv[2]) == L"--uia-provider-error") {
+        const bool ok = providerErrorCase(argv[1]);
+        CoUninitialize();
+        return ok ? 0 : 1;
+    }
     if (argc == 4) { const std::wstring mode(argv[3]); bool ok = mode == L"--drawing-image" ? drawingImageCase(argv[1], argv[2]) : mode == L"--readiness" ? readinessCase(argv[1], argv[2]) : mode == L"--accessibility" ? accessibilityCase(argv[1], argv[2]) : mode == L"--uia18" ? rendererFailureCases(argv[1], argv[2]) : mode == L"--uia-dpi" ? dpiCase(argv[1], argv[2]) : mode == L"--preflight" ? preflight(argv[1], argv[2]) : mode == L"--ime-simulation" ? imeSimulation(argv[1], argv[2]) : false; CoUninitialize(); return ok ? 0 : 1; }
     std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" " + argv[2];
     STARTUPINFOW startup{sizeof(startup)}; PROCESS_INFORMATION process{};

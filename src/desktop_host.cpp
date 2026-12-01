@@ -142,7 +142,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
             RECT client{}; GetClientRect(window_, &client);
             if (client.right > 0 && client.bottom > 0) frame_ = arrange(client.right, client.bottom, scale());
             return frame_;
-        });
+        }, hooks_);
         inputContext_ = ImmGetContext(window_);
         if (inputContext_) ImmReleaseContext(window_, inputContext_);
         clipboard_ = std::make_unique<WindowsClipboard>(window_);
@@ -707,7 +707,13 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (uia_ && static_cast<LONG>(l) == UiaRootObjectId) return uia_->getObject(w, l);
         break;
     case uiaDispatchMessage:
-        if (uia_) uia_->dispatch();
+        if (uia_) {
+            if (auto error = uia_->takeInternalError()) {
+                access(ui_).stop(StopReasonKind::internalError, error->where, std::move(error->exception));
+            } else {
+                uia_->dispatch();
+            }
+        }
         return 0;
     case WM_APP+44:
         if (rendererFailure_) {
