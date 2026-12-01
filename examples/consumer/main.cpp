@@ -444,13 +444,15 @@ void nonStandardExceptionStopsUi() {
 }
 
 // #145 Q5 / #206 1-8.
+std::function<void()> subscribeWithoutChanges(std::function<void()>) { return {}; }
+
 void sourceReadStopsUi() {
     using namespace isoduo;
     Ui ui;
     auto checkbox = ui.addCheckbox({.id = "check"}).value.value();
     auto result = checkbox.connectSource({
         []() -> bool { throw std::runtime_error("source read"); },
-        [](std::function<void()>) -> std::function<void()> { return [] {}; },
+        subscribeWithoutChanges,
     });
     expect(result.status == Status::failed, "reading the installed source fails the connection");
     const auto& reason = ui.stopReason();
@@ -466,7 +468,7 @@ void valueChangeNotificationStopsUi() {
     auto field = ui.addTextField({.id = "field"}).value.value();
     expect(bool(field.connectSource({
         [] { return std::u16string{}; },
-        [](std::function<void()>) -> std::function<void()> { return [] {}; },
+        subscribeWithoutChanges,
     })), "connect the text source");
     expect(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "enable editing the field");
     expect(bool(ui.onChange([] { throw std::runtime_error("value change"); })), "bind throwing change notification");
