@@ -610,13 +610,29 @@ void theScrollPositionIsOneValueForCodeAndSemantics() {
           "The semantic node reports the same position, visible lines and total lines");
     check(std::find(node->verbs.begin(), node->verbs.end(), Verb::scroll) != node->verbs.end(), "The semantic node offers the scroll verb");
     check(bool(tree.perform({"note"}, Verb::scroll, 6)) && scrollLineOf(e.field) == 6, "Semantic scroll moves the same position");
+    const auto diagnostics = e.ui.diagnostics().size();
     check(e.field.setScrollLine(8).status == Status::invalidValue && tree.perform({"note"}, Verb::scroll, 8).status == Status::invalidValue &&
           scrollLineOf(e.field) == 6, "Both entry points reject a line past the last page, with the same status");
+    check(e.ui.diagnostics().size() == diagnostics + 1 && e.ui.diagnostics().back().find("setScrollLine") != std::string::npos,
+          "Only the typed request reports a usage diagnostic");
     check(tree.perform({"note"}, Verb::scroll, -1).status == Status::invalidValue, "A negative line is invalid");
     check(tree.perform({"note"}, Verb::scroll, std::u16string(u"x")).status == Status::invalidValue, "A scroll needs a number");
     check(bool(e.field.setScrollLine(7)) && scrollLineOf(e.field) == 7, "The last page is the last valid position");
     e.layout();
     check(e.first() == 7, "Arranging keeps a position set from code");
+}
+
+void invalidTypedSelectionIsDiagnosed() {
+    Editor e(u"an\nexample", 3);
+    auto& tree = e.ui.semantics();
+    check(bool(e.field.select(1, 2)), "Set a valid selection");
+    const auto diagnostics = e.ui.diagnostics().size();
+    check(e.field.select(1, 99).status == Status::invalidValue, "Reject an offset past the text");
+    check(tree.perform({"note"}, Verb::select, Selection{1, 99}).status == Status::invalidValue,
+          "Keep the semantic offset rejection");
+    check(tree.get({"note"})->textSelection == Selection{1, 2}, "Leave the existing selection intact");
+    check(e.ui.diagnostics().size() == diagnostics + 1 && e.ui.diagnostics().back().find("TextFieldHandle::select") != std::string::npos,
+          "Only the typed selection reports a usage diagnostic");
 }
 
 void theFirstVisibleLineSurvivesATextSizeChange() {
@@ -746,6 +762,7 @@ int main() {
         {"the wheel scrolls the field, then the page", theWheelScrollsTheFieldThenThePage},
         {"a dialog scrolls its own content and blocks the page", aDialogScrollsItsOwnContentAndBlocksThePage},
         {"the scroll position is one value for code and semantics", theScrollPositionIsOneValueForCodeAndSemantics},
+        {"invalid typed selection is diagnosed", invalidTypedSelectionIsDiagnosed},
         {"the first visible line survives a text size change", theFirstVisibleLineSurvivesATextSizeChange},
         {"the visible line count can change at run time", theVisibleLineCountCanChangeAtRunTime},
         {"dragging selects across lines and scrolls at the edges", draggingSelectsAcrossLinesAndScrollsAtTheEdges},

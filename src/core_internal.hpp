@@ -372,7 +372,7 @@ public:
     // C03 text field operations. Keyboard, pointer and these semantic calls share admission rules.
     // Offsets are UTF-16 and never split a surrogate pair. Each successful edit is one undo entry.
     Result textInput(std::u16string_view text);  // committed characters for the focused field
-    Result select(std::string_view id, unsigned anchor, unsigned caret);
+    Result select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage = false);
     Result undo(std::string_view id);
     Result redo(std::string_view id);
     Result paste(std::string_view id, std::u16string_view text);
@@ -404,7 +404,7 @@ public:
     Result selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream);
     // Multi-line configuration and view position, shared by the typed handle and the semantic verb.
     Result setVisibleLines(std::string_view id, unsigned lines);
-    Result setScrollLine(std::string_view id, unsigned first);
+    Result setScrollLine(std::string_view id, unsigned first, bool reportUsage = false);
     Query<unsigned> scrollLine(std::string_view id) const;
     // Text flow (#80), labels and text fields; shared by the typed handles and the semantic verbs.
     Result setTextAlign(std::string_view id, TextAlign align);
@@ -832,7 +832,8 @@ private:
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
     unsigned countClick(const Id& id, int x, int y);
-    Result selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm);
+    Result selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm,
+                      std::string_view usageOperation = {});
     Result focusable(const Component& control) const;
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one

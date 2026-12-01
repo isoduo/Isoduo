@@ -2367,7 +2367,7 @@ Result TextFieldHandle::redo() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->redo(id_); });
 }
 Result TextFieldHandle::select(unsigned anchor, unsigned caret) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->select(id_, anchor, caret); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->select(id_, anchor, caret, true); });
 }
 Result TextFieldHandle::copy() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->copy(id_); });
@@ -2642,7 +2642,7 @@ Query<unsigned> TextFieldHandle::visibleLines() const {
     });
 }
 Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setScrollLine(id_, firstVisibleLine); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setScrollLine(id_, firstVisibleLine, true); });
 }
 Query<unsigned> TextFieldHandle::scrollLine() const {
     return detail::UiState::operate(*this, [&]() -> Query<unsigned> { return ui_->scrollLine(id_); });
@@ -2669,16 +2669,24 @@ Query<unsigned> TextFieldHandle::previousWordStop(unsigned offset) const {
     return detail::UiState::operate(*this, [&]() -> Query<unsigned> { return ui_->wordStop(id_, offset, false); });
 }
 Result TextFieldHandle::selectWord(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectWord(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::word, false, "TextFieldHandle::selectWord");
+    });
 }
 Result TextFieldHandle::selectParagraph(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectParagraph(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::paragraph, false, "TextFieldHandle::selectParagraph");
+    });
 }
 Result TextFieldHandle::doubleClick(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->doubleClick(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::word, true, "TextFieldHandle::doubleClick");
+    });
 }
 Result TextFieldHandle::tripleClick(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->tripleClick(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::paragraph, true, "TextFieldHandle::tripleClick");
+    });
 }
 Result detail::UiState::setVisibleLines(std::string_view id, unsigned lines) {
     OperationScope operation(this);
@@ -2778,14 +2786,17 @@ Result LabelHandle::setParagraphSpacing(int dip) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
 }
 Query<int> LabelHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
-Result detail::UiState::setScrollLine(std::string_view id, unsigned first) {
+Result detail::UiState::setScrollLine(std::string_view id, unsigned first, bool reportUsage) {
     OperationScope operation(this);
     if (auto r = available(id); !r) return r;
     if (!find(id)->multiline) return {Status::notSupported, u"Not a multi-line field"};
     auto& m = edits_.find(id)->second.multi;
     if (!m.placed) { m.pendingFirst = first; if (invalidate_) invalidate_(); return {}; }  // clamped by the first arrange
     const auto count = static_cast<unsigned>(m.view.lines.size());
-    if (first > (count > m.view.visible ? count - m.view.visible : 0)) return {Status::invalidValue, u"No such scroll position"};
+    if (first > (count > m.view.visible ? count - m.view.visible : 0)) {
+        if (reportUsage) return rejectUsage("TextFieldHandle::setScrollLine", u"firstVisibleLine is past the last scroll position", id);
+        return {Status::invalidValue, u"No such scroll position"};
+    }
     scrollLinesTo(id, first);
     return {};
 }
@@ -3351,7 +3362,7 @@ Result detail::UiState::selectPointer(std::string_view id, unsigned anchor, unsi
     session.caretUpstream = upstream && session.selection.caret == caret;
     return {};
 }
-Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
+Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage) {
     OperationScope operation(this);
     if (auto result = available(id); !result) return result;
     auto it = edits_.find(id);
@@ -3362,7 +3373,10 @@ Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned ca
         return pos <= text.size() && !(pos > 0 && pos < text.size() &&
             text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff);
     };
-    if (!boundary(anchor) || !boundary(caret)) return {Status::invalidValue, {}};
+    if (!boundary(anchor) || !boundary(caret)) {
+        if (reportUsage) return rejectUsage("TextFieldHandle::select", u"anchor and caret must be valid UTF-16 offsets", id);
+        return {Status::invalidValue, {}};
+    }
     it->second.session.select(anchor, caret);
     it->second.drag = {};
     return {};
@@ -3424,7 +3438,8 @@ std::vector<unsigned> detail::UiState::paragraphBoundaries(std::string_view id) 
     auto it = edits_.find(id);
     return it == edits_.end() ? std::vector<unsigned>{} : paragraphBounds(it->second.session.text);
 }
-Result detail::UiState::selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm) {
+Result detail::UiState::selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm,
+                                   std::string_view usageOperation) {
     OperationScope operation(this);
     if (auto result = available(id); !result) return result;
     auto it = edits_.find(id);
@@ -3432,7 +3447,11 @@ Result detail::UiState::selectUnit(std::string_view id, unsigned offset, Field::
     auto& field = it->second;
     if (field.session.composing) return {Status::busy, u"Finish or cancel text composition first"};
     const auto& text = field.session.text;
-    if (offset > text.size()) return {Status::invalidValue, u"Offset is past the end of the text"};
+    if (offset > text.size()) {
+        constexpr auto message = u"Offset is past the end of the text";
+        if (!usageOperation.empty()) return rejectUsage(usageOperation, message, id);
+        return {Status::invalidValue, message};
+    }
     const bool word = unit == Field::UnitDrag::Unit::word;
     const TextSpan span = word ? wordSpan(text, wordsOf(field), offset) : paragraphSpan(text, offset);
     field.session.select(span.begin, span.end);
