@@ -1,5 +1,9 @@
 #include "check.hpp"
 #include "isoduo/layout.hpp"
+#include "isoduo/semantics.hpp"
+#ifdef ISODUO_TEST_FONT_CATALOG
+#include "isoduo/fonts.hpp"
+#endif
 #include <cstdlib>
 #include <new>
 
@@ -62,6 +66,163 @@ void queryAccessChecksStatusAndPresence() {
     check(zero.get() == nullptr, "An error status takes precedence over a stored value");
 }
 
+void explicitDisconnectionContainsCallbackFailure() {
+    int calls = 0;
+    Subscription subscription([&] {
+        ++calls;
+        throw std::runtime_error("disconnection failed");
+    });
+    check(subscription.reset().status == Status::failed, "Explicit reset reports an application callback exception");
+    check(bool(subscription.reset()), "An empty subscription resets successfully");
+    check(calls == 1, "Explicit reset consumes the failing callback once");
+}
+
+void pasteContainsAllocationFailure() {
+    const std::u16string text(128, u'x');
+    for (auto paste : {pasteAsSingleLine, pasteAsMultiLine}) {
+        const auto result = [&] {
+            RejectAllocations reject(0);
+            return paste(text);
+        }();
+        check(rejectedAllocations == 1 && result.status == Status::failed && !result.get(),
+              "Paste normalization reported the injected allocation failure");
+    }
+}
+
+void compositionContainsAllocationFailure() {
+    EditSession session;
+    session.text.assign(128, u'x');
+    check(bool(session.updateComposition(u"old", 2)), "Preedit starts successfully");
+    const std::u16string newPreedit(128, u'y');
+    const auto update = [&] {
+        RejectAllocations reject(0);
+        return session.updateComposition(newPreedit, 3);
+    }();
+    check(rejectedAllocations == 1 && update.status == Status::failed &&
+          session.composing && session.preedit == u"old" && session.preeditCaret == 2,
+          "A failed preedit update leaves the old composition intact");
+    const auto result = [&] {
+        RejectAllocations reject(0);
+        return session.visible();
+    }();
+    check(rejectedAllocations == 1 && result.status == Status::failed && !result.get(),
+          "Visible text reports the injected allocation failure");
+}
+
+void styleContainsAllocationFailure() {
+    const StyleSpan span{0, 1, true, false, false, std::string(128, 'x')};
+    const auto style = [&] {
+        RejectAllocations reject(0);
+        return span.style();
+    }();
+    check(rejectedAllocations == 1 && style.status == Status::failed && !style.get(),
+          "The style lookup reports the injected allocation failure");
+    const RichText text{std::u16string(128, u'x'), {span}};
+    const auto value = [&] {
+        RejectAllocations reject(0);
+        return normalizeRichText(text);
+    }();
+    check(rejectedAllocations == 1 && value.status == Status::failed && !value.get(),
+          "Normalizing a borrowed rich value contains failure while copying it");
+    check(test::requireValue(normalizeRichText(text)) == text, "The rich value remains available for retry");
+}
+
+void menuIdsContainAllocationFailure() {
+    const std::string target(128, 'x');
+    const auto node = target + "/menu";
+    const auto encoded = [&] {
+        RejectAllocations reject(0);
+        return menuNodeId(target);
+    }();
+    check(rejectedAllocations == 1 && encoded.status == Status::failed && !encoded.get(),
+          "Menu node ID reports the injected allocation failure");
+    const auto decoded = [&] {
+        RejectAllocations reject(0);
+        return menuTargetId(node);
+    }();
+    check(rejectedAllocations == 1 && decoded.status == Status::failed && !decoded.get(),
+          "Menu target ID reports the injected allocation failure");
+    check(menuTargetId(target).status == Status::notFound, "An ID without a menu owner is an ordinary miss");
+    check(test::requireValue(menuTargetId(test::requireValue(menuNodeId(target)))) == target,
+          "A successful menu lookup owns its decoded component ID");
+}
+
+void menuHitDoesNotAllocate() {
+    Frame frame;
+    const std::string id(128, 'x');
+    frame.overlays.push_back({.menu = true, .menuInner = {0, 0, 50, 20},
+                              .menuRows = {{id, {0, 0, 50, 20}}}});
+    auto row = [&] {
+        RejectAllocations reject(0);
+        return frame.menuItemAt(10, 10);
+    }();
+    check(rejectedAllocations == 0 && row && row->id == id, "A menu hit finds a long row ID without allocating");
+    check(!frame.menuItemAt(60, 10), "A hit outside the rows returns no row");
+}
+
+void paletteInspectionDoesNotAllocate() {
+    const auto roles = [] {
+        RejectAllocations reject(0);
+        return paletteRoles();
+    }();
+    check(rejectedAllocations == 0 && roles.size() == 16, "All palette roles are available without allocating");
+    const auto contrast = [] {
+        RejectAllocations reject(0);
+        return checkPaletteContrast(Palette{});
+    }();
+    check(rejectedAllocations == 1 && contrast.status == Status::failed && !contrast.get(),
+          "Contrast inspection distinguishes a failed inspection from a passing palette");
+}
+
+struct ThrowingAppearance final : Appearance {
+    std::string_view onName() const override { return "throwing appearance"; }
+    Palette onPalette() const override { throw std::runtime_error("palette callback failed"); }
+    int onRadius() const override { return 0; }
+    TextFieldLayout onArrangeTextField(int, const TextFieldHeights&, float) const override {
+        throw std::runtime_error("text field arrangement failed");
+    }
+    int onButtonHeight(int line, float) const override { return line; }
+    int onButtonPadding(float) const override { return 0; }
+};
+
+void appearanceDirectlyContainsCallbackFailure() {
+    const ThrowingAppearance appearance;
+    const auto palette = appearance.palette(ThemeVariant::light());
+    check(palette.status == Status::failed && !palette.get(),
+          "The inherited variant method contains failure from the base palette hook");
+    const auto layout = appearance.arrangeTextField(80, {}, 1.f, Density::compact);
+    check(layout.status == Status::failed && !layout.get(),
+          "The inherited density method contains failure from the base arrangement hook");
+    const auto presentation = test::requireValue(appearance.componentPresentation(Density::compact));
+    check(presentation.gap == 4 && presentation.disabledSuffix == u" (disabled)",
+          "Inherited presentation preserves compact spacing and default wording");
+}
+
+#ifdef ISODUO_TEST_FONT_CATALOG
+void fontQueriesContainAllocationFailure() {
+    const auto initial = [] {
+        RejectAllocations reject(0);
+        return systemFontCatalog();
+    }();
+    // A system without eligible fonts can produce an empty snapshot without allocating.
+    if (rejectedAllocations != 0)
+        check(initial.status == Status::failed && !initial.get(), "Initial catalog allocation fails as a query");
+    const auto* catalog = test::requireValue(systemFontCatalog());
+    check(catalog == test::requireValue(systemFontCatalog()), "A successful snapshot remains available");
+    PresentationSettings settings;
+    settings.fontFamily.assign(128, u'x');
+    const auto failed = [&] {
+        RejectAllocations reject(0);
+        return catalog->resolve(settings);
+    }();
+    check(rejectedAllocations == 1 && failed.status == Status::failed && !failed.get(),
+          "Font resolution distinguishes allocation failure from an unavailable family");
+    const auto resolved = test::requireValue(catalog->resolve(settings));
+    check(!resolved.requestedAvailable && resolved.requested == settings.fontFamily,
+          "An unavailable family remains a successful resolution with a fallback");
+}
+#endif
+
 struct ThrowingMeasure final : TextMeasure {
     TextRun measureText(std::u16string_view, int) override { throw std::bad_alloc{}; }
     int measureLineHeight(int) override { throw 5; }
@@ -71,6 +232,22 @@ struct EmptyMeasure final : TextMeasure {
     TextRun measureText(std::u16string_view, int) override { return {}; }
     int measureLineHeight(int pixels) override { return pixels; }
 };
+
+void arrangeClassifiesCustomAppearance() {
+    const ThrowingAppearance appearance;
+    auto ui = test::createUi();
+    const auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    EmptyMeasure measure;
+    ScrollState scroll;
+    auto frame = arrange(layout::component(field), *ui, appearance, measure, 100, 100, 1.f, scroll);
+    const auto& stop = ui->stopReason();
+    check(frame.result.status == Status::failed && frame.items.empty() && stop &&
+          stop->kind == StopReasonKind::applicationException && stop->where == "Appearance::arrangeTextField" &&
+          stop->message == "text field arrangement failed", "Arrange retains the custom appearance's origin");
+    const auto result = ui->effectivePalette(appearance, ThemeVariant::light());
+    check(result.status == Status::failed && !result.get() && stop->where == "Appearance::arrangeTextField",
+          "A stopped UI preserves the first appearance failure");
+}
 
 void standaloneMeasurementReturnsFailure() {
     ThrowingMeasure measure;
@@ -149,6 +326,18 @@ int main() {
     const test::Case cases[] = {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
         {"Checked query access", queryAccessChecksStatusAndPresence},
+        {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
+        {"Paste allocation failure", pasteContainsAllocationFailure},
+        {"Visible composition allocation failure", compositionContainsAllocationFailure},
+        {"Rich text style allocation failure", styleContainsAllocationFailure},
+        {"Menu ID allocation failure", menuIdsContainAllocationFailure},
+        {"Nonallocating menu hit", menuHitDoesNotAllocate},
+        {"Nonallocating palette inspection", paletteInspectionDoesNotAllocate},
+        {"Standalone appearance callback failure", appearanceDirectlyContainsCallbackFailure},
+        {"Custom appearance failure during arrange", arrangeClassifiesCustomAppearance},
+#ifdef ISODUO_TEST_FONT_CATALOG
+        {"Font catalog and resolution allocation failure", fontQueriesContainAllocationFailure},
+#endif
         {"Standalone measurement failure", standaloneMeasurementReturnsFailure},
         {"Layout builder allocation failure", builderFailurePropagatesThroughComposition},
         {"Custom measurement failure during arrange", arrangeClassifiesCustomMeasurement},

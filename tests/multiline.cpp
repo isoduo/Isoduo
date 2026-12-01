@@ -79,8 +79,8 @@ void pasteNormalizesEveryLineBreakToOneLineFeed() {
     check(valueOf(ui, "note").empty(), "One paste is one undo entry");
     host.keyDown(ctrl(u'Y'));
     check(valueOf(ui, "note") == u"a\nb\nc\nd", "Redo restores the paste");
-    check(pasteAsMultiLine(u"x\r\n\r\ny") == u"x\n\ny", "paste_as_multi_line counts CRLF once");
-    check(pasteAsSingleLine(u"x\r\ny") == u"x y", "paste_as_single_line is unchanged");
+    check(test::requireValue(pasteAsMultiLine(u"x\r\n\r\ny")) == u"x\n\ny", "paste_as_multi_line counts CRLF once");
+    check(test::requireValue(pasteAsSingleLine(u"x\r\ny")) == u"x y", "paste_as_single_line is unchanged");
     host.select("note", 0, 3);
     host.keyDown(ctrl(u'C'));
     const auto copied = test::copiedClipboardText(u"a\nb", test::ClipboardSeam::core);
@@ -245,7 +245,7 @@ void inputMethodReplacementIsOneUndoEntry() {
     field.focus();
     host.select("replace", 3, 5);
     host.compositionUpdate(u"中", 1);
-    check(field.draft().value == u"甲🙂舊文乙" && host.edit("replace")->visible() == u"甲🙂中乙",
+    check(field.draft().value == u"甲🙂舊文乙" && test::requireValue(host.edit("replace")->visible()) == u"甲🙂中乙",
           "Preedit temporarily replaces the selection only in visible text");
     check(field.setValue(u"other").status == Status::busy && host.keyDown(press(Key::enter)).status == Status::busy,
           "Competing edits and Enter leave the composition alone");

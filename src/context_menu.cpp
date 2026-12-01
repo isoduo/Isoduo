@@ -1,5 +1,6 @@
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "menu_ids.hpp"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -7,6 +8,17 @@
 // Context menu: one window-wide menu opened beside a component. It never moves core focus; the
 // component keeps it, so "focus returns to the component" is a property of closing, not an action.
 namespace isoduo {
+Query<std::string> menuNodeId(std::string_view target) noexcept {
+    try { return {Status::ok, {}, detail::makeMenuNodeId(target)}; }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+Query<std::string> menuTargetId(std::string_view node) noexcept {
+    if (auto owner = detail::menuOwnerId(node)) {
+        try { return {Status::ok, {}, std::string(*owner)}; }
+        catch (...) { return {Status::failed, {}, {}}; }
+    }
+    return {Status::notFound, {}, {}};
+}
 namespace {
 char16_t fold(char16_t ch) { return ch >= u'a' && ch <= u'z' ? static_cast<char16_t>(ch - u'a' + u'A') : ch; }
 bool reservedId(std::string_view id) { return id.starts_with("isoduo."); }
@@ -155,7 +167,7 @@ Result detail::UiState::menuPointerOpen(std::string_view id, std::optional<std::
 Result detail::UiState::closeMenu() {
     OperationScope operation(this);
     if (!menu_) return {};
-    semanticInstances_.erase(menuNodeId(menu_->target));
+    semanticInstances_.erase(detail::makeMenuNodeId(menu_->target));
     menu_.reset();
     semanticMenuRows_.clear();
     if (invalidate_) invalidate_();
@@ -315,7 +327,7 @@ void detail::UiState::menuFrame(const Frame& frame) {
 }
 std::optional<Query<NodeSnapshot>> detail::UiState::menuNode(const NodeRef& ref) {
     if (!menu_) return std::nullopt;
-    const auto menuId = menuNodeId(menu_->target);
+    const auto menuId = detail::makeMenuNodeId(menu_->target);
     if (ref.id != menuId) return std::nullopt;
     NodeSnapshot node;
     node.ref = ref;
@@ -347,7 +359,7 @@ std::optional<Query<NodeSnapshot>> detail::UiState::menuNode(const NodeRef& ref)
     return Query<NodeSnapshot>{Status::ok, {}, std::move(node)};
 }
 std::optional<std::vector<NodeRef>> detail::UiState::menuChildren(const NodeRef& parent) const {
-    if (!menu_ || parent.item || parent.id != menuNodeId(menu_->target)) return std::nullopt;
+    if (!menu_ || parent.item || parent.id != detail::makeMenuNodeId(menu_->target)) return std::nullopt;
     std::vector<NodeRef> children;
     for (const auto& entry : menuEntries(menu_->target)) children.push_back({parent.id, OptionValue{entry.id}});
     return children;

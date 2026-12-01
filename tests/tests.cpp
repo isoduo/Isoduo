@@ -28,8 +28,8 @@ void coreBehavior(){
     check(name.setValue(std::u16string(1,0xd800)).status==Status::invalidValue,"Malformed UTF16 must fail");
     check(name.setValue(std::u16string(4097,u'x')).status==Status::invalidValue,"Oversize text must fail");
     check(test::requireValue(name.describe()).value==u"繁體中文","Rejected writes must preserve value");
-    auto* session=detail::access(ui).edit("name");session->select(1,3);session->startComposition();session->updateComposition(u"測",1);
-    check(session->visible()==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
+    auto* session=detail::access(ui).edit("name");session->select(1,3);session->startComposition();check(bool(session->updateComposition(u"測",1)), "Preedit update succeeds");
+    check(test::requireValue(session->visible())==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
     check(name.setValue(u"x").status==Status::busy,"Semantic write must not interrupt composition");
     session->cancelComposition();
     check(session->text==u"繁體中文"&&session->selection.anchor==1&&session->selection.caret==3,"Cancel must retain committed text and selection");
@@ -107,7 +107,7 @@ void appearances(){
     auto& a=webAppearance();auto& b=materialAppearance();
     for(int size:{16,18,24,26,39}){
         TextFieldHeights heights{size + 8, 0, 0, size + 4};
-        auto web=a.arrangeTextField(500,heights,1.f),material=b.arrangeTextField(500,heights,1.f);
+        auto web=test::requireValue(a.arrangeTextField(500,heights,1.f)),material=test::requireValue(b.arrangeTextField(500,heights,1.f));
         check(web.label.y<web.surface.y,"Web label is outside the field surface");
         check(material.label.y>material.surface.y&&material.underline,"Material label is inside filled field");
         for(auto parts:{web,material}){

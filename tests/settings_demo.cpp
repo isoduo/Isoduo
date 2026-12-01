@@ -59,7 +59,7 @@ void darkNewComponentSweep() {
         test::check(bool(demo.nav.select({"items"})), "open items page");
         auto& state = detail::access(demo.ui);
         test::FakeMeasure measure; ScrollState scroll;
-        auto palette = appearance->palette(ThemeVariant::dark());
+        auto palette = test::requireValue(appearance->palette(ThemeVariant::dark()));
         std::vector<std::string> visited;
         auto sweep = [&] {
             auto frame = arrange(demo.page(), demo.ui, *appearance, measure, 960, 720, 1.f, scroll);
@@ -208,8 +208,8 @@ void accentChoicesPassContrastEverywhere() {
         for (const auto* appearance : {&webAppearance(), &materialAppearance()})
             for (const auto& variant : {ThemeVariant::light(), ThemeVariant::dark()}) {
                 auto palette = demo.ui.effectivePalette(*appearance, variant);
-                test::check(palette && checkPaletteContrast(test::requireValue(palette)).empty(), (std::string("accent ") + id + " passes contrast for " + std::string(appearance->name()) + " " + variant.name).c_str());
-                auto builtIn = appearance->palette(variant); builtIn.focus = builtIn.focusColor();  // the effective palette has its ring color settled
+                test::check(palette && test::requireValue(checkPaletteContrast(test::requireValue(palette))).empty(), (std::string("accent ") + id + " passes contrast for " + std::string(test::requireValue(appearance->name())) + " " + variant.name).c_str());
+                auto builtIn = test::requireValue(appearance->palette(variant)); builtIn.focus = builtIn.focusColor();  // the effective palette has its ring color settled
                 bool unchanged = palette && test::requireValue(palette) == builtIn;
                 test::check(unchanged == (std::string(id) == "default"), "default leaves built-in colors, other choices change them");
             }
@@ -233,7 +233,7 @@ void accentChoiceRepaintsThePageInTheChosenColor() {
             return colors;
         };
         auto has = [](const auto& colors, Color c) { return std::any_of(colors.begin(), colors.end(), [&](const auto& e) { return e.second == c; }); };
-        auto builtin = appearance->palette(ThemeVariant::dark());
+        auto builtin = test::requireValue(appearance->palette(ThemeVariant::dark()));
         test::check(has(painted(), builtin.accent), "built-in accent paints before any choice");
         test::check(bool(tree.perform({"appearance.accent", OptionValue{"green"}}, Verb::select)), "choose green");
         auto chosen = demo.ui.effectivePalette(*appearance, ThemeVariant::dark());
@@ -317,9 +317,9 @@ void uncheckingSameAsTheComponentStartsFromTheAppearancesOwnRadius() {
     for (const Appearance* appearance : {&webAppearance(), &materialAppearance()}) {
         settingsDemo::Demo demo; demo.nav.select({"appearance"}); demo.ui.bindAppearance(appearance);
         auto& tree = demo.ui.semantics();
-        const auto where = std::string(appearance->name());
-        test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && demo.ui.presentation().focusRingRadius == appearance->radius(), (where + ": the first unchecking starts at the appearance's own radius").c_str());
-        test::check(test::requireValue(tree.get({"appearance.focus_radius"})).numericValue == appearance->radius(), (where + ": and the slider shows it").c_str());
+        const auto where = std::string(test::requireValue(appearance->name()));
+        test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && demo.ui.presentation().focusRingRadius == test::requireValue(appearance->radius()), (where + ": the first unchecking starts at the appearance's own radius").c_str());
+        test::check(test::requireValue(tree.get({"appearance.focus_radius"})).numericValue == test::requireValue(appearance->radius()), (where + ": and the slider shows it").c_str());
         tree.perform({"appearance.focus_radius"}, Verb::setValue, 11);
         tree.perform({"appearance.focus_radius_same"}, Verb::toggle); tree.perform({"appearance.focus_radius_same"}, Verb::toggle);
         test::check(demo.ui.presentation().focusRingRadius == 11, (where + ": after that the last chosen value is kept").c_str());
@@ -350,11 +350,11 @@ void ringColorsPassThreeToOneEverywhereAndFollowTheAccentByDefault() {
         for (const auto* appearance : {&webAppearance(), &materialAppearance()})
             for (const auto& variant : {ThemeVariant::light(), ThemeVariant::dark()}) {
                 auto palette = demo.ui.effectivePalette(*appearance, variant);
-                const std::string where = std::string(id) + " " + std::string(appearance->name()) + " " + variant.name;
-                test::check(palette && checkPaletteContrast(test::requireValue(palette)).empty(), (where + " passes every contrast rule").c_str());
+                const std::string where = std::string(id) + " " + std::string(test::requireValue(appearance->name())) + " " + variant.name;
+                test::check(palette && test::requireValue(checkPaletteContrast(test::requireValue(palette))).empty(), (where + " passes every contrast rule").c_str());
                 for (auto surface : {test::requireValue(palette).background, test::requireValue(palette).panel, test::requireValue(palette).surface})
                     test::check(contrastRatio(test::requireValue(palette).focusColor(), surface) >= 3.0, (where + " ring is 3:1 on every surface").c_str());
-                test::check((test::requireValue(palette).focusColor() == appearance->palette(variant).focusColor()) == (std::string(id) == "default"), (where + ": default leaves the ring on the accent, the others change it").c_str());
+                test::check((test::requireValue(palette).focusColor() == test::requireValue(appearance->palette(variant)).focusColor()) == (std::string(id) == "default"), (where + ": default leaves the ring on the accent, the others change it").c_str());
             }
     }
     settingsDemo::Demo demo;
@@ -383,7 +383,7 @@ void ringColorsPaintTheFocusIndicator() {
         DarkProbe paint(state, *placed, *semantic, *appearance, 1.f, true);
         detail::componentType(semantic->kind).paint(paint);
         const auto orange = test::requireValue(demo.ui.effectivePalette(*appearance, demo.ui.presentation().variant)).focusColor();
-        test::check(paint.has(orange, detail::PaintRole::focusIndicator) && orange != appearance->palette(ThemeVariant::light()).accent, "the ring is painted in the chosen color");
+        test::check(paint.has(orange, detail::PaintRole::focusIndicator) && orange != test::requireValue(appearance->palette(ThemeVariant::light())).accent, "the ring is painted in the chosen color");
     }
 }
 void theFocusRingSettingsAreHistorySavedStateAndReset() {
@@ -1267,8 +1267,8 @@ void noteColorsAreReadableInEveryAppearanceAndTheme() {
     test::check(colors && test::requireValue(colors).size() == 3, "red, green and blue");
     for (const auto* appearance : {&webAppearance(), &materialAppearance()})
         for (const auto& variant : {ThemeVariant::light(), ThemeVariant::dark()}) {
-            if (!appearance->supports(variant)) continue;
-            const auto palette = appearance->palette(variant);
+            if (!test::requireValue(appearance->supports(variant))) continue;
+            const auto palette = test::requireValue(appearance->palette(variant));
             for (const auto& color : test::requireValue(colors)) {
                 const auto value = variant == ThemeVariant::dark() ? color.dark : color.light;
                 test::check(contrastRatio(value, palette.surface) >= 4.5, "a named note color is readable on the surface");

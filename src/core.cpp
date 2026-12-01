@@ -1,4 +1,6 @@
 #include "core_internal.hpp"
+#include "menu_ids.hpp"
+#include "palette.hpp"
 #include "component_type.hpp"
 #include "utf.hpp"
 #include "rich_text.hpp"
@@ -83,15 +85,26 @@ void EditSession::startComposition() {
     if (composing) return;
     composing = true; preedit.clear(); preeditCaret = 0;
 }
-void EditSession::updateComposition(std::u16string value, unsigned caret) {
-    startComposition(); preedit = std::move(value);
-    preeditCaret = std::min(caret, static_cast<unsigned>(preedit.size()));
-}
 void EditSession::cancelComposition() { composing = false; preedit.clear(); preeditCaret = 0; }
-std::u16string EditSession::visible() const {
-    auto value = text;
-    if (composing) value.replace(begin(), end() - begin(), preedit);
+namespace {
+void setComposition(EditSession& session, std::u16string value, unsigned caret) noexcept {
+    session.startComposition();
+    session.preedit = std::move(value);
+    session.preeditCaret = std::min(caret, static_cast<unsigned>(session.preedit.size()));
+}
+}
+std::u16string detail::compositionText(const EditSession& session) {
+    auto value = session.text;
+    if (session.composing) value.replace(session.begin(), session.end() - session.begin(), session.preedit);
     return value;
+}
+Result EditSession::updateComposition(std::u16string_view value, unsigned caret) noexcept {
+    try { setComposition(*this, std::u16string(value), caret); return {}; }
+    catch (...) { return {Status::failed, {}}; }
+}
+Query<std::u16string> EditSession::visible() const noexcept {
+    try { return {Status::ok, {}, detail::compositionText(*this)}; }
+    catch (...) { return {Status::failed, {}, {}}; }
 }
 namespace {
 // A handle query that reads one member of the handle's own description: the description's failure, or the member.
@@ -322,10 +335,6 @@ Result detail::UiState::setPresentation(const PresentationSettings& settings) {
     return {};
 }
 namespace {
-bool isBuiltinAppearance(const Appearance& appearance) {
-    const auto& list = detail::builtinAppearances();
-    return std::find(list.begin(), list.end(), &appearance) != list.end();
-}
 Palette applyOverrides(Palette palette, const std::vector<PaletteOverride>& overrides, std::string_view appearance, const ThemeVariant& variant) {
     for (const auto& entry : overrides)
         if (entry.appearance == appearance && entry.variant == variant) setPaletteValue(palette, entry.role, entry.value);
@@ -334,32 +343,16 @@ Palette applyOverrides(Palette palette, const std::vector<PaletteOverride>& over
 std::u16string ascii16(const std::string& text) { return std::u16string(text.begin(), text.end()); }
 }
 Palette detail::UiState::effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const {
-    Palette palette;
-    if (isBuiltinAppearance(appearance)) {
-        palette = appearance.palette(variant);
-        if (!paletteOverrides_.empty()) palette = applyOverrides(palette, paletteOverrides_, appearance.name(), variant);
-    } else {
-        try { palette = appearance.palette(variant); }
-        catch (...) {
-            const_cast<UiState&>(*this).stop("Appearance::palette", std::current_exception());
-            return {};
-        }
-    }
+    const AppearanceCalls calls(appearance);
+    auto palette = calls.palette(variant);
+    if (isBuiltinAppearance(appearance) && !paletteOverrides_.empty())
+        palette = applyOverrides(palette, paletteOverrides_, calls.name(), variant);
     palette.focus = palette.focusColor();  // settled here for every appearance: the ring is the accent unless the palette or an override pinned it
     return palette;
 }
 Query<Palette> detail::UiState::queryPalette(const Appearance& appearance, const ThemeVariant& variant) {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, {}, {}};
-    bool supported;
-    if (isBuiltinAppearance(appearance)) supported = appearance.supports(variant);
-    else {
-        try { supported = appearance.supports(variant); }
-        catch (...) {
-            stop("Appearance::supports", std::current_exception());
-            return {Status::failed, {}, {}};
-        }
-    }
-    if (!supported) return {Status::invalidValue, u"Appearance does not support this theme variant", {}};
+    if (!AppearanceCalls(appearance).supports(variant)) return {Status::invalidValue, u"Appearance does not support this theme variant", {}};
     return {Status::ok, {}, effectivePalette(appearance, variant)};
 }
 Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrides) {
@@ -372,8 +365,9 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
         const auto& entry = overrides[i];
         const auto* appearance = builtinAppearance(entry.appearance);
         if (!appearance) { reject("unknown appearance \"" + entry.appearance + "\""); continue; }
-        if (!appearance->supports(entry.variant)) { reject(entry.appearance + " does not support theme variant \"" + entry.variant.name + "\""); continue; }
-        Palette scratch = appearance->palette(entry.variant);
+        const AppearanceCalls calls(*appearance);
+        if (!calls.supports(entry.variant)) { reject(entry.appearance + " does not support theme variant \"" + entry.variant.name + "\""); continue; }
+        Palette scratch = calls.palette(entry.variant);
         if (!setPaletteValue(scratch, entry.role, entry.value)) { reject("invalid palette value for role \"" + entry.role + "\" of " + entry.appearance + " / " + entry.variant.name); continue; }
         bool repeated = false;
         for (std::size_t j = 0; j < i; ++j)
@@ -384,11 +378,13 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
     }
     if (problems.empty()) {
         for (const auto& [appearance, variant] : affected) {
-            auto failures = checkPaletteContrast(applyOverrides(appearance->palette(variant), overrides, appearance->name(), variant));
+            const AppearanceCalls calls(*appearance);
+            const auto name = calls.name();
+            auto failures = detail::paletteContrastFailures(applyOverrides(calls.palette(variant), overrides, name, variant));
             for (const auto& failure : failures) {
                 char numbers[64];
                 std::snprintf(numbers, sizeof numbers, "%.2f:1 (needs %.1f:1)", std::floor(failure.ratio * 100) / 100, failure.required);
-                reject(std::string(appearance->name()) + " / " + variant.name + ": " + failure.pair + " contrast " + numbers);
+                reject(std::string(name) + " / " + variant.name + ": " + failure.pair + " contrast " + numbers);
             }
         }
     }
@@ -3225,27 +3221,29 @@ Result detail::UiState::textInput(std::u16string_view text) {
     if (auto result = writable(focus_, field); !result) return result;
     return replaceSelection(focus_, *field, text);
 }
-std::u16string pasteAsSingleLine(std::u16string_view text) {
+namespace {
+std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak) {
     std::u16string result;
     for (std::size_t i = 0; i < text.size(); ++i) {
         if (text[i] == u'\r' && i + 1 < text.size() && text[i + 1] == u'\n') ++i;
-        result += text[i] == u'\r' || text[i] == u'\n' ? u' ' : text[i];
+        result += text[i] == u'\r' || text[i] == u'\n' ? lineBreak : text[i];
     }
     return result;
 }
-std::u16string pasteAsMultiLine(std::u16string_view text) {
-    std::u16string result;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == u'\r' && i + 1 < text.size() && text[i + 1] == u'\n') ++i;
-        result += text[i] == u'\r' ? u'\n' : text[i];
-    }
-    return result;
+}
+Query<std::u16string> pasteAsSingleLine(std::u16string_view text) noexcept {
+    try { return {Status::ok, {}, normalizePaste(text, u' ')}; }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+Query<std::u16string> pasteAsMultiLine(std::u16string_view text) noexcept {
+    try { return {Status::ok, {}, normalizePaste(text, u'\n')}; }
+    catch (...) { return {Status::failed, {}, {}}; }
 }
 Result detail::UiState::paste(std::string_view id, std::u16string_view text, std::string_view usageOperation) {
     OperationScope operation(this);
     Field* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
-    auto normalized = find(id)->multiline ? pasteAsMultiLine(text) : pasteAsSingleLine(text);
+    auto normalized = normalizePaste(text, find(id)->multiline ? u'\n' : u' ');
     return replaceSelection(id, *field, normalized, usageOperation);
 }
 Result detail::UiState::copy(std::string_view id) {
@@ -3286,7 +3284,7 @@ Result detail::UiState::pasteClipboard(std::string_view id) {
 Result detail::UiState::applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload) {
     if (!payload.empty() && isRich(id)) {
         auto rich = parseRichPayload(payload);
-        if (rich && rich->text == pasteAsMultiLine(text)) {
+        if (rich && rich->text == normalizePaste(text, u'\n')) {
             Field* field = nullptr;
             if (auto result = writable(id, field); !result) return result;
             return replaceRange(id, *field, field->session.begin(), field->session.end(), rich->text, &rich->spans);
@@ -3350,7 +3348,7 @@ void detail::UiState::settleLines(std::string_view id, TextFieldView& view, int 
     auto& f = it->second;
     auto& m = f.multi;
     const auto& session = f.session;
-    auto text = session.visible();
+    auto text = detail::compositionText(session);
     const auto count = static_cast<unsigned>(view.lines.size());
     const unsigned most = count > view.visible ? count - view.visible : 0;
     auto styles = visibleStyleSpans(id);
@@ -3664,7 +3662,7 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
         pendingClipboard_.reset();
         composing_ = focus_;
     }
-    edits_.at(composing_).session.updateComposition(std::move(preedit), caret);
+    setComposition(edits_.at(composing_).session, std::move(preedit), caret);
     return {};
 }
 Result detail::UiState::compositionCommit(std::u16string_view text, unsigned before, unsigned after) {
@@ -3869,7 +3867,7 @@ Result detail::UiState::editKey(KeyPress key) {
 TextFieldView detail::UiState::verticalView(const Id& id) {
     auto& field = edits_.find(id)->second;
     auto fresh = [&] {
-        return field.multi.placed && field.multi.revision == layoutRevision_ && field.multi.text == field.session.visible() &&
+        return field.multi.placed && field.multi.revision == layoutRevision_ && field.multi.text == detail::compositionText(field.session) &&
                field.multi.styles == visibleStyleSpans(id);
     };
     if (!fresh() && relayout_) relayout_();
@@ -3908,7 +3906,7 @@ Result detail::UiState::moveLines(const Id& id, int direction, unsigned count, b
     auto& session = field.session;
     auto view = verticalView(id);
     const unsigned from = view.lineOf(session.selection.caret);
-    const bool real = field.multi.placed && field.multi.text == session.visible();
+    const bool real = field.multi.placed && field.multi.text == detail::compositionText(session);
     // One run of Up/Down presses keeps the column it started at.
     if (field.multi.wantFrom != session.selection.caret || !real) field.multi.wantX = view.xInLine(from, session.selection.caret);
     const long target = std::clamp(static_cast<long>(from) + static_cast<long>(direction) * static_cast<long>(count), 0L, static_cast<long>(view.lines.size()) - 1);
@@ -4464,7 +4462,7 @@ Query<std::vector<NodeRef>> SemanticTree::children(const NodeRef& parent) const 
                     if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
             } else if (!parent.item) {
                 auto s = u.describe(parent.id); if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
-                if (u.menu_ && u.menu_->target == parent.id) result.push_back({menuNodeId(parent.id)});
+                if (u.menu_ && u.menu_->target == parent.id) result.push_back({detail::makeMenuNodeId(parent.id)});
             }
         }
         return {Status::ok, {}, result};
@@ -4575,7 +4573,7 @@ void detail::UiState::semanticDiff() {
         emit(SemanticEventKind::focusChanged, nextFocus->ref, {}, {}, nextFocus->instance);
     // A menu's structure changes belong to the component that owns it.
     auto ownerOf = [](const NodeRef& ref) -> NodeRef {
-        if (auto target = menuTargetId(ref.id)) return NodeRef{*target};
+        if (auto target = detail::menuOwnerId(ref.id)) return NodeRef{std::string(*target)};
         return ref.item ? NodeRef{ref.id} : NodeRef{};
     };
     for (const auto& old : semanticBefore_) {

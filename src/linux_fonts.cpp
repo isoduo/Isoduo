@@ -167,7 +167,7 @@ bool FontCatalog::contains(std::u16string_view key) const noexcept {
     return std::ranges::binary_search(families_, key, std::less<>{}, &FontFamily::key);
 }
 
-FontResolution FontCatalog::resolve(const PresentationSettings& settings) const {
+FontResolution FontCatalog::resolveImpl(const PresentationSettings& settings) const {
     FontResolution result;
     result.requested = settings.fontFamily;
     result.requestedAvailable = result.requested.empty() || contains(result.requested);
@@ -179,7 +179,11 @@ FontResolution FontCatalog::resolve(const PresentationSettings& settings) const 
     return result;
 }
 
-const FontCatalog& systemFontCatalog() {
+Query<const FontCatalog*> systemFontCatalog() noexcept {
+    try { return {Status::ok, {}, &detail::FontCatalogAccess::system()}; }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+const FontCatalog& detail::FontCatalogAccess::system() {
     static const auto catalog = [] {
         FontCatalog fonts;
         for (const auto& [key, family] : snapshot().families)

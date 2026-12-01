@@ -355,7 +355,7 @@ void Demo::connectSlider(SliderHandle& slider, const char* id, std::function<Res
 int Demo::focusRadiusStart() const {
     if (focusRadiusMemory_) return *focusRadiusMemory_;
     const auto* appearance = isoduo::detail::access(ui).boundAppearance();
-    return appearance ? appearance->radius() : 6;
+    return appearance ? example::requireValue(appearance->radius()) : 6;
 }
 void Demo::refreshFonts() {
     std::vector<OptionItem> options{{{"default"},about_.defaultFontLabel}};

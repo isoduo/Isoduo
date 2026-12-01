@@ -3,6 +3,7 @@
 #include "uia_provider.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
+#include "menu_ids.hpp"
 #include "component_type.hpp"
 #include "rich_text.hpp"
 #include "renderer.hpp"
@@ -273,7 +274,7 @@ public:
         if (!out) return E_POINTER; *out=nullptr; auto result=std::make_shared<Provider*>(nullptr); AddRef();
         auto hr=ctx->call([this,direction,result] { auto h=check(); if (FAILED(h)) return h;
             NodeRef parent; if (ref.item) parent.id=ref.id;
-            else if (auto menuOwner = menuTargetId(ref.id)) parent.id=*menuOwner;  // a menu hangs under its component
+            else if (auto menuOwner = detail::menuOwnerId(ref.id)) parent.id=*menuOwner;  // a menu hangs under its component
             else if (!root()) {
                 auto roots = ctx->ui->semantics().children({});
                 if (roots) for (const auto& candidate : *roots.get()) {
@@ -1308,7 +1309,7 @@ void UiaBridge::Impl::observe() {
             // The closed menu no longer exists as a node, so its closing is raised on the component it hung from.
             const bool opened = event.kind == SemanticEventKind::menuOpened;
             NodeRef source = event.ref;
-            if (!opened) { auto owner = menuTargetId(event.ref.id); if (!owner) return; source = NodeRef{*owner}; }
+            if (!opened) { auto owner = detail::menuOwnerId(event.ref.id); if (!owner) return; source = NodeRef{std::string(*owner)}; }
             auto p = ctx->provider(source); p->AddRef();
             ctx->overlayEvents->post([p, opened] { UiaRaiseAutomationEvent(p, opened ? UIA_MenuOpenedEventId : UIA_MenuClosedEventId); p->Release(); });
         }
@@ -1454,7 +1455,7 @@ std::optional<UiaBridge::InternalError> UiaBridge::takeInternalError() {
 }
 void UiaBridge::close() {
     if (!impl_) return; auto ctx=impl_; { std::lock_guard lock(ctx->mutex); if (!ctx->alive) return; ctx->alive=false; }
-    ctx->subscription.reset(); ctx->dispatch(); UiaReturnRawElementProvider(ctx->hwnd,0,0,nullptr);
+    ctx->subscription = Subscription{}; ctx->dispatch(); UiaReturnRawElementProvider(ctx->hwnd,0,0,nullptr);
     for (auto p:ctx->providers) { p->disconnecting=true; p->valid=false; UiaDisconnectProvider(p); p->disconnecting=false; p->Release(); } ctx->providers.clear();
     ctx->identityAvailable = false;
     if (SUCCEEDED(ctx->comInit)) { CoUninitialize(); ctx->comInit = E_FAIL; }

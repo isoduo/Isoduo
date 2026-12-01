@@ -86,7 +86,7 @@ int main() {
         bounded.drain();
         if(count!=256 || omitted!=44) return 42;
     }
-    const auto& catalog = isoduo::systemFontCatalog();
+    const auto& catalog  = *test::requireValue(isoduo::systemFontCatalog());
     std::cout << "Font families: " << catalog.families().size() << '\n';
     if (catalog.families().empty()) return 1;
     if (catalog.contains(u"Wingdings") || catalog.contains(u"Marlett")) return 6;
@@ -97,10 +97,10 @@ int main() {
     }
     if (!isoduo::detail::systemFontFile(u"Microsoft JhengHei").path.empty() && !catalog.contains(u"Microsoft JhengHei")) return 50;
     isoduo::PresentationSettings settings;
-    auto resolved = catalog.resolve(settings);
+    auto resolved = test::requireValue(catalog.resolve(settings));
     if (resolved.requested != u"" || !resolved.requestedAvailable || resolved.primary != u"Segoe UI") return 27;
     settings.fontFamily = u"Isoduo nonexistent font family";
-    resolved = catalog.resolve(settings);
+    resolved = test::requireValue(catalog.resolve(settings));
     if (resolved.requestedAvailable || resolved.requested != settings.fontFamily || resolved.primary != u"Segoe UI") return 28;
     FT_Library library = nullptr;
     if (FT_Init_FreeType(&library)) return 23;

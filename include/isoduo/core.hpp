@@ -2,6 +2,7 @@
 #include <chrono>
 #include "isoduo/appearance.hpp"
 #include "isoduo/presentation.hpp"
+#include "isoduo/result.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -20,28 +21,12 @@ namespace isoduo {
 enum class ComponentKind { textField, button, label, checkbox, radioGroup, slider, dropdown, list, tabs, progress, navigationList, drawingArea };
 // What a label says about its target. Association is by logical ID, never by position or appearance.
 enum class LabelKind { plain, name, description, error };
-enum class Status { ok, notFound, disabled, readOnly, blockedByModal, busy, invalidValue, wrongThread, failed, notSupported, emptyHistory, hidden, rendererFailed };
 // A framework error or an application exception that stopped the UI environment.
 enum class StopReasonKind { internalError, applicationException };
 struct StopReason {
     StopReasonKind kind;
     std::string where;    // Human-readable call site. Wording may change.
     std::string message;  // std::exception::what(), or empty for other exceptions.
-};
-struct Result {
-    Status status = Status::ok;
-    std::u16string message;
-    explicit operator bool() const { return status == Status::ok; }
-};
-// A query reports failure separately from a legitimate false or empty value.
-template<class T> struct Query {
-    Status status = Status::ok;
-    std::u16string message;
-    std::optional<T> value;
-    explicit operator bool() const noexcept { return status == Status::ok && value.has_value(); }
-    // The pointer belongs to this query and is null for failure or an absent value.
-    T* get() noexcept { return *this ? std::addressof(*value) : nullptr; }
-    const T* get() const noexcept { return *this ? std::addressof(*value) : nullptr; }
 };
 // Public text field limit in UTF-16 units. A text field may choose its own; an edit that would
 // exceed it is rejected whole, leaving text and history untouched.
@@ -107,7 +92,7 @@ struct StyleSpan {
     unsigned start = 0, length = 0;
     bool bold = false, italic = false, underline = false;
     std::string color;
-    TextStyle style() const { return {bold, italic, underline, color}; }
+    [[nodiscard]] Query<TextStyle> style() const noexcept;
     bool operator==(const StyleSpan&) const = default;
 };
 // Plain text (the multi-line rule: LF only) plus the styled runs of it. Only styled text is listed.
@@ -121,7 +106,8 @@ struct RichText {
 // style removed, adjacent spans of equal style merged, so equal content always reads back as an equal
 // value. Spans that overlap, run past the text or start/end inside a surrogate pair, and text that is not
 // valid multi-line text within maxLength, give invalidValue.
-Query<RichText> normalizeRichText(RichText value, std::size_t maxLength = defaultMaxTextLength);
+[[nodiscard]] Query<RichText> normalizeRichText(const RichText& value, std::size_t maxLength = defaultMaxTextLength) noexcept;
+[[nodiscard]] Query<RichText> normalizeRichText(RichText&& value, std::size_t maxLength = defaultMaxTextLength) noexcept;
 // An edit of a style: unset members are left as they are, a set member replaces it.
 // color == "" returns the text to the normal color.
 struct StyleChange {
@@ -235,9 +221,9 @@ public:
     virtual Query<std::string> readRich() { return {Status::notSupported, u"No rich text", std::nullopt}; }
 };
 // Pasted CRLF counts as one line break, lone CR and LF as one each; every break becomes a space.
-std::u16string pasteAsSingleLine(std::u16string_view text);
+[[nodiscard]] Query<std::u16string> pasteAsSingleLine(std::u16string_view text) noexcept;
 // Multi-line text fields keep breaks: CRLF, a lone CR and a lone LF each become one LF.
-std::u16string pasteAsMultiLine(std::u16string_view text);
+[[nodiscard]] Query<std::u16string> pasteAsMultiLine(std::u16string_view text) noexcept;
 // One session owns text and transient composition. Offsets are UTF-16.
 // The text backend supplies navigation stops; this is not a Unicode segmenter.
 class EditSession {
@@ -256,9 +242,10 @@ public:
     unsigned end() const { return std::max(selection.anchor, selection.caret); }
     void select(unsigned anchor, unsigned caret);
     void startComposition();
-    void updateComposition(std::u16string value, unsigned caret);
+    // Allocation failure leaves the existing composition unchanged.
+    [[nodiscard]] Result updateComposition(std::u16string_view value, unsigned caret) noexcept;
     void cancelComposition();
-    std::u16string visible() const;
+    [[nodiscard]] Query<std::u16string> visible() const noexcept;
     unsigned visibleCaret() const { return composing ? begin() + preeditCaret : selection.caret; }
 };
 // Well-formed UTF-16, no control characters, within the given length.

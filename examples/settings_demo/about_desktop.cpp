@@ -1,3 +1,4 @@
+#include "../require_query.hpp"
 #include "about_desktop.hpp"
 #include "isoduo/third_party_notices.hpp"
 #include "about_licenses.hpp"
@@ -6,10 +7,10 @@
 #include <memory>
 namespace settingsDemo {
 AboutInfo desktopAboutInfo(const isoduo::Appearance& appearance) {
-    auto name = appearance.name();
+    auto name = example::requireValue(appearance.name());
     AboutInfo about;
-    about.fonts = isoduo::systemFontCatalog().families();
-    about.resolveFont = [](const isoduo::PresentationSettings& settings) { return isoduo::systemFontCatalog().resolve(settings); };
+    about.fonts = example::requireValue(isoduo::systemFontCatalog())->families();
+    about.resolveFont = [](const isoduo::PresentationSettings& settings) { return example::requireValue(example::requireValue(isoduo::systemFontCatalog())->resolve(settings)); };
 #ifdef __linux__
     const auto primary = about.resolveFont({}).primary;
     about.defaultFontLabel = primary.empty() ? u"Default" : u"Default (" + primary + u")";

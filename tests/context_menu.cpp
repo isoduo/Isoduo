@@ -418,7 +418,7 @@ void everyWayOfClosingAnnouncesMenuClosed() {
         {"F10", [](Ui& ui, Field&) { press(ui, Key::f10); }},
         {"the window losing activation", [](Ui& ui, Field&) { core(ui).windowActive(false); core(ui).windowActive(true); }},
         {"close_context_menu", [](Ui& ui, Field&) { ui.closeContextMenu(); }},
-        {"the semantic cancel verb", [](Ui& ui, Field&) { ui.semantics().perform({menuNodeId("note")}, Verb::cancel); }},
+        {"the semantic cancel verb", [](Ui& ui, Field&) { ui.semantics().perform({test::requireValue(menuNodeId("note"))}, Verb::cancel); }},
     };
     for (const auto& [name, close] : closers) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
@@ -576,7 +576,8 @@ void menuPanelSitsBesideThePointerFlipsAndScrolls() {
     check(panel && panel->bounds.x == 100 && panel->bounds.y == 60, "the panel's corner is at the pointer");
     check(panel->menuRows.size() == 9 && panel->menuRows[2].separator && !panel->menuRows[0].separator, "one row per item, lines included");
     check(panel->menuMaximum == 0 && inside(panel->bounds, {0, 0, 600, 400}), "it fits, so nothing scrolls");
-    check(frame.hit(110, 70) != frame.menuPanel() && frame.menuContains(110, 70) && frame.menuItemAt(110, 70) == "isoduo.undo",
+    const auto* row = frame.menuItemAt(110, 70);
+    check(frame.hit(110, 70) != frame.menuPanel() && frame.menuContains(110, 70) && row && row->id == "isoduo.undo",
           "a point on the first row hits the first item (and the page's hit test never returns the menu)");
     check(!frame.menuContains(99, 59) && !frame.menuItemAt(99, 59), "just outside is outside");
     const auto size = panel->bounds;
@@ -690,7 +691,7 @@ void semanticTreeShowsMenuAndItemsWhileOpen() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
     auto field = addField(ui, "note", u"hello");
     auto& tree = ui.semantics();
-    const auto menuId = menuNodeId("note");
+    const auto menuId = test::requireValue(menuNodeId("note"));
     {
         auto before = tree.children({"note"});
         check(!tree.get({menuId}) && std::find(test::requireValue(before).begin(), test::requireValue(before).end(), NodeRef{menuId}) == test::requireValue(before).end(), "no menu node while closed");
@@ -733,7 +734,7 @@ void semanticEventsAnnounceOpeningFocusAndClosing() {
     auto has = [&](SemanticEventKind kind, const NodeRef& ref) {
         return std::any_of(events.begin(), events.end(), [&](const auto& e) { return e.first == kind && e.second == ref; });
     };
-    const auto menuId = menuNodeId("note");
+    const auto menuId = test::requireValue(menuNodeId("note"));
     ui.openContextMenu(field.handle);
     ui.semantics().dispatchEvents();
     check(has(SemanticEventKind::menuOpened, {menuId}), "opening is announced");
@@ -761,7 +762,7 @@ void rapidMenuTransitionsReachOneSubscriberInOrder() {
     std::vector<std::pair<SemanticEventKind, int>> transitions;
     std::vector<std::uint64_t> instances;
     bool onOwnerThread = true;
-    auto subscription = tree.subscribe([&, menuId = menuNodeId("note"), sequence = 0](const SemanticEvent& event) mutable {
+    auto subscription = tree.subscribe([&, menuId = test::requireValue(menuNodeId("note")), sequence = 0](const SemanticEvent& event) mutable {
         if (event.ref.id != menuId || (event.kind != SemanticEventKind::menuOpened && event.kind != SemanticEventKind::menuClosed)) return;
         onOwnerThread &= std::this_thread::get_id() == owner;
         transitions.emplace_back(event.kind, ++sequence);

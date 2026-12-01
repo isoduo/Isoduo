@@ -669,11 +669,11 @@ void styleChangesRaiseAPropertyEventAndColorsResolveForTheTheme() {
     check(std::find(properties.begin(), properties.end(), "styles") != properties.end() && std::find(properties.begin(), properties.end(), "value") == properties.end(),
           "A style change raises a 'styles' property event, and no 'value' event (the text did not change)");
     check(tree.textColor({"note"}, "red").value == std::optional<Color>(Color{200, 0, 0}), "A named color resolves to its light value");
-    check(tree.textColor({"note"}, "").value == std::optional<Color>(webAppearance().palette().text), "No name resolves to the theme's normal text color");
-    check(tree.textColor({"note"}, "nope").value == std::optional<Color>(webAppearance().palette().text), "An unknown name resolves to the normal text color too");
+    check(tree.textColor({"note"}, "").value == std::optional<Color>(test::requireValue(webAppearance().palette()).text), "No name resolves to the theme's normal text color");
+    check(tree.textColor({"note"}, "nope").value == std::optional<Color>(test::requireValue(webAppearance().palette()).text), "An unknown name resolves to the normal text color too");
     ui.setPresentation({.variant = ThemeVariant::dark()});
     check(tree.textColor({"note"}, "red").value == std::optional<Color>(Color{255, 120, 120}), "After a theme change it resolves to the dark value");
-    check(tree.textColor({"note"}, "").value == std::optional<Color>(webAppearance().palette(ThemeVariant::dark()).text), "...and the normal color to the dark text color");
+    check(tree.textColor({"note"}, "").value == std::optional<Color>(test::requireValue(webAppearance().palette(ThemeVariant::dark())).text), "...and the normal color to the dark text color");
     auto otherOwner = test::createUi(); auto& other = *otherOwner;
     check(connectPlain(other, {.id = "p", .multiline = true}).describe().value->rich == false && other.semantics().textColor({"p"}, "").status == Status::notSupported,
           "Only rich fields resolve colors");

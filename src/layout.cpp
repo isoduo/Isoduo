@@ -1,6 +1,8 @@
 #include <limits>
 #include "isoduo/layout.hpp"
 #include "core_internal.hpp"
+#include "rich_text.hpp"
+#include "menu_ids.hpp"
 #include "component_type.hpp"
 #include <algorithm>
 #include <cmath>
@@ -90,7 +92,7 @@ TextRun styledRun(detail::LayoutMeasure& measure, std::u16string_view text, int 
         const unsigned from = std::max(span.start, begin), to = std::min(span.start + span.length, end);
         if (from >= to || from < cursor) continue;
         emit(cursor, from, {});
-        emit(from, to, span.style());
+        emit(from, to, detail::styleOf(span));
         cursor = to;
     }
     emit(cursor, end, {});
@@ -428,11 +430,11 @@ bool Frame::menuContains(int x, int y) const {
     const auto* panel = menuPanel();
     return panel && panel->bounds.contains(x, y);
 }
-std::optional<std::string> Frame::menuItemAt(int x, int y) const {
+const MenuRow* Frame::menuItemAt(int x, int y) const & noexcept {
     const auto* panel = menuPanel();
-    if (!panel || !panel->menuInner.contains(x, y)) return std::nullopt;
-    for (const auto& row : panel->menuRows) if (row.bounds.contains(x, y)) return row.id;
-    return std::nullopt;
+    if (!panel || !panel->menuInner.contains(x, y)) return nullptr;
+    for (const auto& row : panel->menuRows) if (row.bounds.contains(x, y)) return &row;
+    return nullptr;
 }
 const Placement* Frame::hit(int x, int y) const {
     for (auto it = overlays.rbegin(); it != overlays.rend(); ++it)
@@ -948,7 +950,7 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
                 int width, int height, float scale) {
     auto view = state.menuView();
     if (!view) return;
-    const auto look = appearance.componentPresentation(state.presentation().density);
+    const auto look = detail::AppearanceCalls(appearance).componentPresentation(state.presentation().density);
     auto d = [&](int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); };
     const Placement* target = detail::findPlacement(frame, view->target);
     const int pixels = target && target->textSize ? target->textSize : static_cast<int>(std::lround(state.presentation().textSize * scale));
@@ -979,7 +981,7 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
     else if (spaceAbove >= h) y = anchor.y - h;
     else y = std::clamp(below, 0, std::max(0, height - h));
     Placement popup;
-    popup.id = menuNodeId(view->target); popup.kind = target ? target->kind : ComponentKind::label;
+    popup.id = detail::makeMenuNodeId(view->target); popup.kind = target ? target->kind : ComponentKind::label;
     popup.component = state.layoutHandle(view->target);
     popup.menu = popup.popup = true;
     popup.textSize = pixels; popup.menuPad = padX;
@@ -1055,7 +1057,7 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         Placement popup; popup.id = source.id; popup.kind = source.kind; popup.popup = true; popup.dropdownPanel = true;
         popup.component = source.component;
         popup.textSize = source.textSize; popup.clip = window;
-        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).gap * scale)));
+        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).gap * scale)));
         int h = std::min(height, row * std::max(1, std::min(10, static_cast<int>(s->items.size()))));
         int w = std::min(width, source.bounds.w);
         int x = std::clamp(source.bounds.x, 0, std::max(0, width - w));
@@ -1065,7 +1067,7 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         if (h > belowSpace && h > above) h = std::max(belowSpace, above);
         int y = h <= belowSpace ? below : above - h;
         popup.bounds = {x, y, w, h};
-        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, appearance.componentPresentation(ui.presentation().density).noOptions});
+        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).noOptions});
         auto& state = detail::access(ui).dropdownScroll(source.id);
         int extent = row * static_cast<int>(s->items.size());
         int maximum = std::max(0, extent - h);
@@ -1087,7 +1089,7 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         for (std::size_t i = first; i < last; ++i) {
             Rect r{x, y + static_cast<int>(i) * row - state.offset, w - bar, row};
             popup.options.push_back(r);
-            popup.lines.push_back({{r.x + static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
+            popup.lines.push_back({{r.x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
         }
         if (maximum) {
             ScrollRegion region; region.state=&state; region.viewport=region.clip=popup.bounds;

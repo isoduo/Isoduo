@@ -1,4 +1,5 @@
 #include "../startup_report.hpp"
+#include "../require_query.hpp"
 #include "settings_demo.hpp"
 #include "isoduo/desktop.hpp"
 #include "about_desktop.hpp"
@@ -68,7 +69,7 @@ int main(int argc, char** argv) {
 #else
         const auto& appearance = isoduo::webAppearance();
 #endif
-        auto name = appearance.name();
+        auto name = example::requireValue(appearance.name());
         isoduo::DesktopConfig options;
         std::filesystem::path directory, diagnosticsOut;
 #ifdef _WIN32

@@ -13,12 +13,9 @@ struct StyleEdit { unsigned begin = 0, end = 0; StyleChange change; };
 using Argument = std::variant<std::monostate, std::u16string, int, Selection, OptionValue, TextAlign, double, MenuPosition, WritingMode, RichText, StyleEdit, TextStyle, WordSegmentation, JustifyMethod>;
 enum class SemanticEventKind { focusChanged, propertyChanged, structureChanged, textChanged, textSelectionChanged, layoutChanged, menuOpened, menuClosed };
 // An open menu is a child node of its component with this id; its items are {menu id, item id}.
-inline std::string menuNodeId(std::string_view target) { return std::string(target) + "/menu"; }
-inline std::optional<std::string> menuTargetId(std::string_view node) {
-    constexpr std::string_view suffix = "/menu";
-    if (node.size() <= suffix.size() || node.substr(node.size() - suffix.size()) != suffix) return std::nullopt;
-    return std::string(node.substr(0, node.size() - suffix.size()));
-}
+[[nodiscard]] Query<std::string> menuNodeId(std::string_view target) noexcept;
+// Returns notFound for a node ID without a nonempty menu owner.
+[[nodiscard]] Query<std::string> menuTargetId(std::string_view node) noexcept;
 struct SemanticTextChange {
     std::u16string before, after;
     bool operator==(const SemanticTextChange&) const = default;
@@ -33,18 +30,23 @@ struct SemanticEvent {
     // instead ask listeners to refresh the current tree.
     std::optional<std::uint64_t> instance = {};
 };
-// The disconnection function must not throw. Throwing is a usage error and calls std::terminate
-// if the function is invoked during destruction or move assignment.
+// A throw from the disconnection function during destruction or move assignment is a usage
+// error and calls std::terminate. Explicit reset reports a disconnection exception as failed.
 class Subscription {
 public:
     explicit Subscription(std::function<void()> disconnect = {}) : disconnect_(std::move(disconnect)) {}
     Subscription(const Subscription&) = delete;
     Subscription& operator=(const Subscription&) = delete;
     Subscription(Subscription&& other) noexcept : disconnect_(std::exchange(other.disconnect_, {})) {}
-    Subscription& operator=(Subscription&& other) noexcept { if (this != &other) { reset(); disconnect_ = std::exchange(other.disconnect_, {}); } return *this; }
-    ~Subscription() { reset(); }
-    void reset() { if (auto f = std::exchange(disconnect_, {})) f(); }
+    Subscription& operator=(Subscription&& other) noexcept { if (this != &other) { disconnect(); disconnect_ = std::exchange(other.disconnect_, {}); } return *this; }
+    ~Subscription() { disconnect(); }
+    // Consumes the disconnection function even if it throws. Resetting an empty subscription succeeds.
+    [[nodiscard]] Result reset() noexcept {
+        try { disconnect(); return {}; }
+        catch (...) { return {Status::failed, {}}; }
+    }
 private:
+    void disconnect() { if (auto f = std::exchange(disconnect_, {})) f(); }
     std::function<void()> disconnect_;
 };
 // Option nodes describe only the option itself; properties it does not have keep their default values.

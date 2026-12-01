@@ -324,7 +324,7 @@ void retainedItemPainting() {
     const auto retained = arrange(page, ui, appearance, measure, width, height, 1, scroll);
     check(bool(retained.result), "Arrange the list and open dropdown before changing their items");
     auto draw = [&] {
-        RecordingCanvas canvas(width, height, appearance.palette().background);
+        RecordingCanvas canvas(width, height, test::requireValue(appearance.palette()).background);
         std::vector<PaintObservation> observations;
         paintDesktop(canvas, retained, 1, true, ui, appearance, text, measure, &observations);
         return std::move(canvas.list);

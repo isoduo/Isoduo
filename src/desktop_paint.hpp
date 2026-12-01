@@ -100,7 +100,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             for (int y = 0; y < canvas.height; ++y)
                 for (int x = 0; x < canvas.width; ++x) canvas.blend(x, y, p.scrim, p.scrimAlpha);
         }
-        canvas.rounded(frame.modalPanel, static_cast<int>(appearance.radius() * s), p.surface);
+        canvas.rounded(frame.modalPanel, static_cast<int>(AppearanceCalls(appearance).radius() * s), p.surface);
     }
     for (const auto& item : frame.overlays) {
         canvas.clip = intersect(item.clip, whole);
@@ -117,8 +117,8 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
                         canvas.clip, color, true, false, begin, canvas.list.commands.size()});
                 }
             };
-            const int radius = static_cast<int>(appearance.radius() * s);
-            const int border = std::max(1, static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).thin * s)));
+            const int radius = static_cast<int>(AppearanceCalls(appearance).radius() * s);
+            const int border = std::max(1, static_cast<int>(std::lround(AppearanceCalls(appearance).componentPresentation(ui.presentation().density).thin * s)));
             auto begin = cursor();
             canvas.rounded(item.bounds, radius, p.border);
             observeMenu(DrawObservation::Type::rounded, {}, item.bounds, p.border, begin);
@@ -174,13 +174,13 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
                 else return 0;
             };
             auto begin = cursor();
-            canvas.rounded(item.bounds, static_cast<int>(appearance.radius() * s), p.border);
+            canvas.rounded(item.bounds, static_cast<int>(AppearanceCalls(appearance).radius() * s), p.border);
             observeTooltip(DrawObservation::Type::rounded, {}, item.bounds, p.border, begin);
             int inset = std::max(1, static_cast<int>(std::lround(1 * s)));
             Rect inner{item.bounds.x + inset, item.bounds.y + inset,
                        std::max(0, item.bounds.w - 2 * inset), std::max(0, item.bounds.h - 2 * inset)};
             begin = cursor();
-            canvas.rounded(inner, static_cast<int>(appearance.radius() * s), p.surface);
+            canvas.rounded(inner, static_cast<int>(AppearanceCalls(appearance).radius() * s), p.surface);
             observeTooltip(DrawObservation::Type::rounded, {}, inner, p.surface, begin);
             canvas.clip = intersect(canvas.clip, inner);
             for (const auto& line : item.lines) {

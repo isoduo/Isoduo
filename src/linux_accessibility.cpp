@@ -2,6 +2,7 @@
 #include "linux_accessibility_protocol.hpp"
 #include "linux_window.hpp"
 #include "core_internal.hpp"
+#include "rich_text.hpp"
 #include "renderer.hpp"
 #include "utf.hpp"
 #include "word_break.hpp"
@@ -204,7 +205,7 @@ struct LinuxAccessibility::Impl {
     }
 
     ~Impl() {
-        subscription.reset();
+        subscription = Subscription{};
         if (!bus) return;
         if (registered) {
             signal(window, windowEvents, "Destroy");
@@ -714,7 +715,7 @@ GVariant* LinuxAccessibility::Impl::component(unsigned id, const NodeSnapshot* n
             };
             const int clientX = static_cast<int>(x), clientY = static_cast<int>(y);
             if (const auto* menu = frame.menuPanel(); menu && frame.menuContains(clientX, clientY)) {
-                if (auto item = frame.menuItemAt(clientX, clientY)) match = fromRef({menu->id, OptionValue{*item}});
+                if (auto item = frame.menuItemAt(clientX, clientY)) match = fromRef({menu->id, OptionValue{item->id}});
                 if (!match) match = fromRef({menu->id});
             }
             if (const auto* nativeHit = frame.hit(clientX, clientY); !match && nativeHit && nativeHit->dropdownPanel) {
@@ -1231,7 +1232,7 @@ GVariant* LinuxAccessibility::Impl::text(const NodeSnapshot& node, unsigned id, 
             const auto end = span.start + span.length;
             if (end <= offset) { first = end; continue; }
             if (span.start > offset) { last = span.start; break; }
-            first = span.start; last = end; style = span.style();
+            first = span.start; last = end; style = detail::styleOf(span);
             break;
         }
         run["weight"] = style.bold ? "700" : "400";

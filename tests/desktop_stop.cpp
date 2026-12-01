@@ -39,6 +39,72 @@ void checkStopWithoutText(const RunResult& result) {
           "A failed stop reason copy preserves the status and kind");
 }
 
+struct PaintAppearance final : Appearance {
+    bool broken = false;
+    std::function<void()> onPaint;
+    std::string_view onName() const override { return "Paint fixture"; }
+    Palette onPalette() const override { return test::requireValue(webAppearance().palette()); }
+    int onRadius() const override {
+        if (broken) throw std::runtime_error("appearance radius failed");
+        if (onPaint) onPaint();
+        return 6;
+    }
+    TextFieldLayout onArrangeTextField(int width, const TextFieldHeights& text, float scale) const override {
+        return test::requireValue(webAppearance().arrangeTextField(width, text, scale));
+    }
+    int onButtonHeight(int line, float) const override { return line; }
+    int onButtonPadding(float) const override { return 0; }
+};
+
+void appearancePaintFailure(DesktopConfig config) {
+    PaintAppearance appearance;
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    ScrollState scroll;
+    const auto field = test::requireValue(ui.addTextField({.id = "text", .value = u"Ready"}));
+    const auto area = test::requireValue(ui.addDrawingArea({.id = "redraw"}));
+    check(bool(area.onDraw([](const DrawingEnvironment& env) {
+        return env.fillRect({0, 0, 12, 12}, {20, 80, 140});
+    })), "Install a retained drawing to request the second paint");
+    unsigned stopEvents = 0, rendererEvents = 0;
+    bool diagnosticHadWindow = false, queued = false, paintedNormally = false;
+    std::unique_ptr<Desktop> desktop;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        ++stopEvents;
+        diagnosticHadWindow = desktop && desktop->nativeWindow();
+    };
+    config.onRendererFailed = [&](Desktop& failed, const RendererFailure&) {
+        ++rendererEvents;
+        failed.close();
+    };
+    auto result = Desktop::create(ui, appearance, [&] {
+        return layout::column({layout::component(field), layout::drawingArea(area, 24)});
+    }, scroll, config);
+    if (config.renderBackend == RenderBackendKind::vulkan && result.failure &&
+        (result.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         result.failure->kind == StartupFailureKind::contextVersion)) std::exit(77);
+    check(bool(result.desktop), "Open a desktop with the custom appearance");
+    desktop = std::move(result.desktop);
+    appearance.onPaint = [&] {
+        paintedNormally = true;
+        if (!queued) {
+            queued = bool(desktop->post([&] {
+                appearance.broken = true;
+                if (!area.requestRedraw()) desktop->close();
+            }));
+            if (!queued) desktop->close();
+        }
+    };
+
+    const auto run = desktop->run();
+    check(paintedNormally && queued && stopEvents == 1 && diagnosticHadWindow && !desktop->nativeWindow() &&
+          rendererEvents == 0 && !desktop->rendererFailed(),
+          "A drawing-time appearance exception reports a UI stop before closure");
+    checkStop(run, ui, StopReasonKind::applicationException, "Appearance::radius", "appearance radius failed");
+    checkStop(desktop->run(), ui, StopReasonKind::applicationException, "Appearance::radius", "appearance radius failed");
+}
+
 std::unique_ptr<Desktop> open(Ui& ui, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig config,
                               detail::RendererTestHooks* hooks = nullptr) {
 #ifdef _WIN32
@@ -261,6 +327,8 @@ int main(int argc, char** argv) {
         std::cout << "PASS UI stop isolation\n";
         internalHostFailure(config, true);
         std::cout << "PASS allocation failure on a posting thread\n";
+        appearancePaintFailure(config);
+        std::cout << "PASS custom appearance paint failure\n";
 #ifdef _WIN32
         internalHostFailure(config, false);
         std::cout << "PASS internal error after native dispatch\n";

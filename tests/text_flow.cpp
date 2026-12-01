@@ -446,7 +446,7 @@ void everySubjectAlignsInEveryAppearanceAndDensity() {
             const auto drawn = subject.lay(ui, align, *look);
             check(drawn.bounds == baseline.bounds, "The component's own bounds do not depend on the alignment");
             check(drawn.starts.size() == baseline.starts.size(), subject.name);
-            const int inset = subject.field ? look->componentPresentation(density).inset : 0;
+            const int inset = subject.field ? test::requireValue(look->componentPresentation(density)).inset : 0;
             const int room = drawn.areaW - inset;
             // Hand-computed widths: "ab" 16 px, "cde" 24 px; a single-line field holds only "cde".
             const bool singleLine = std::string_view(subject.name) == "single-line field";
