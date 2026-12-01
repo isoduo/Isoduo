@@ -464,6 +464,28 @@ void sourceReadStopsUi() {
 }
 
 // #145 Q5 / #206 1-8.
+void sliderInitialSourceReadStopsUi() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi();
+    auto& ui = *uiOwner;
+    auto slider = example::requireValue(ui.addSlider({.id = "slider"}, {0, 10, 1}));
+    bool subscribed = false;
+    auto result = slider.connectSource({
+        []() -> int { throw std::runtime_error("initial slider source read"); },
+        [&](std::function<void()>) -> std::function<void()> {
+            subscribed = true;
+            return {};
+        },
+    });
+    expect(result.status == Status::failed && !subscribed, "the initial read fails before subscribing");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "initial slider source read",
+           "the throwing initial slider source read stops the UI");
+    expect(slider.setValue(5).status == Status::failed, "the stopped UI rejects subsequent changes");
+}
+
+// #145 Q5 / #206 1-8.
 void valueChangeNotificationStopsUi() {
     using namespace isoduo;
     auto uiOwner = example::createUi(); auto& ui = *uiOwner;
@@ -504,7 +526,7 @@ void drawingExceptionStaysLocal() {
 }
 
 // #206 1-10, first-reason retention from the #145 follow-up specification.
-void laterExceptionKeepsFirstStopReason() {
+void semanticDispatchRespectsTerminalStop() {
     using namespace isoduo;
     auto uiOwner = example::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "throwing"}).value.value();
@@ -513,17 +535,38 @@ void laterExceptionKeepsFirstStopReason() {
     auto& tree = ui.semantics();
     auto subscription = tree.subscribe([&](const SemanticEvent&) {
         subscriberRan = true;
-        throw std::runtime_error("second");
     });
-    expect(bool(button.focus()), "queue a semantic notification before the stop");
+    expect(bool(button.focus()), "queue a semantic notification while running");
+    expect(!subscriberRan, "the notification waits for dispatch");
+    tree.dispatchEvents();
+    expect(subscriberRan, "the running UI delivers queued notifications");
+    subscriberRan = false;
+    expect(bool(ui.addLabel({.id = "queued"})), "queue another semantic notification");
     expect(tree.perform({"throwing"}, Verb::invoke).status == Status::failed, "the first failure stops the UI");
     auto first = ui.stopReason();
     tree.dispatchEvents();
-    expect(subscriberRan, "the queued notification throws after the first stop");
+    expect(!subscriberRan, "the stopped UI skips queued subscribers");
     const auto& reason = ui.stopReason();
     expect(first && first->message == "first" && reason &&
                reason->kind == first->kind && reason->where == first->where && reason->message == first->message,
-           "the later exception leaves the original stop reason intact");
+           "dispatch leaves the original stop reason intact");
+}
+
+void failingSemanticSubscriberEndsDispatch() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi();
+    auto& ui = *uiOwner;
+    auto button = example::requireValue(ui.addButton({.id = "focus-target"}));
+    unsigned calls = 0;
+    auto& tree = ui.semantics();
+    auto subscription = tree.subscribe([&](const SemanticEvent&) {
+        ++calls;
+        throw std::runtime_error("subscriber failed");
+    });
+    expect(bool(button.focus()) && bool(ui.addLabel({.id = "second-event"})), "queue multiple semantic notifications");
+    tree.dispatchEvents();
+    expect(calls == 1 && ui.stopReason() && ui.stopReason()->message == "subscriber failed",
+           "the subscriber failure stops the current dispatch batch");
 }
 
 int main() try {
@@ -531,9 +574,11 @@ int main() try {
     semanticCommandStopsUi();
     nonStandardExceptionStopsUi();
     sourceReadStopsUi();
+    sliderInitialSourceReadStopsUi();
     valueChangeNotificationStopsUi();
     drawingExceptionStaysLocal();
-    laterExceptionKeepsFirstStopReason();
+    semanticDispatchRespectsTerminalStop();
+    failingSemanticSubscriberEndsDispatch();
     using namespace isoduo;
     Profile profile;
     std::function<void()> changed;

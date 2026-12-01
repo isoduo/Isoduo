@@ -175,7 +175,7 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
           "Stopping bypasses remaining application handlers");
     if (scenario == StopScenario::renderer)
         check(rendererFailedBeforeCallback, "The renderer handler receives the environmental failure");
-    check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::notFound,
+    check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::failed,
           "The stop closes the window and detaches the host before returning");
     const auto& reason = ui.stopReason();
     const bool internalError = dispatchError || openGLDebug;

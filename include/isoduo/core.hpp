@@ -270,9 +270,9 @@ bool validMultiLine(std::u16string_view text, std::size_t maxLength = defaultMax
 // connection. Its subscription returns a disconnection function that must not throw. Throwing from that function is
 // a usage error and calls std::terminate if it is invoked during Subscription destruction or move assignment.
 // Connecting calls the new subscribe before it cancels the previous subscription: a subscribe that throws fails the
-// call (Status::failed) and keeps the previous connection working; a read that throws while connecting fails it too,
-// and stops the Ui once the previous connection is gone (ADR 0003). One template told apart by value type (#95), so a
-// source of one value type never converts to another: Source<std::u16string> (text fields), Source<RichText> (text
+// call (Status::failed) and keeps the previous connection working. A read that throws while connecting fails the call
+// and stops the Ui, including when the previous subscription is still installed (ADR 0003).
+// Source types are distinct: Source<std::u16string> (text fields), Source<RichText> (text
 // fields created with ComponentConfig::rich), Source<bool> (checkboxes), Source<int> (sliders, progress displays) and
 // Source<std::optional<OptionValue>> (radio groups, dropdowns, lists). Write one as `{read, subscribe}`.
 // Integer sources (Source<int>) also feed read-only progress displays, which accept values outside 0-100.

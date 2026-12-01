@@ -31,6 +31,7 @@ private:
 };
 
 class DesktopHost {
+    friend class isoduo::Desktop;
 public:
     static CreateResult createForTest(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig, RendererTestHooks*);
     DesktopHost(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll,
@@ -96,7 +97,7 @@ public:
     UINT scheduledFrameInterval() const { return frameInterval_; }
     void deliverFrameTimerForTest();
     bool windowHidden() const { return hidden_; }
-    void close() { release(); }
+    void close();
     void requestQuit() { quit_ = true; }
     void onCloseRequest(std::function<CloseDecision()> callback) { closeCallback_ = std::move(callback); }
     // Any thread: queues work for the window's thread (Desktop::post).
@@ -112,6 +113,7 @@ private:
                 ScrollState& scroll, const DesktopConfig& options, bool trace, bool background, RendererTestHooks* hooks);
     HostClaim claim_;
     Ui& ui_;
+    const std::shared_ptr<const std::atomic<bool>> stopAdmission_ = access(ui_).stopAdmission();
     std::unique_ptr<UiaBridge> uia_;
     const Appearance& appearance_;
     std::function<layout::Node()> page_;
@@ -159,9 +161,12 @@ private:
     enum class Drag { none, text, thumb, slider } drag_ = Drag::none;
     std::optional<ThumbGrab> thumbGrab_;
     static constexpr UINT postedWorkMessage_ = WM_APP + 47;  // Desktop::post wakes the window thread
-    std::mutex postMutex_;                      // guards postWindow_ and posted_
-    HWND postWindow_ = nullptr;                 // set while the host accepts posted work
+    std::mutex postMutex_;                      // guards admission, work and failure handoff
+    HWND postWindow_ = nullptr;                 // cleared before destroying the native window
     std::vector<std::function<void()>> posted_;
+    std::exception_ptr postFailure_;
+    bool postClosing_ = false;
+    void checkPostFailure(bool closeAdmission = false);
     void runPosted();
     char16_t pendingHigh_ = 0;
     bool swallowLeft_ = false, swallowRight_ = false;  // a press that only closed a menu: its release is dropped too
