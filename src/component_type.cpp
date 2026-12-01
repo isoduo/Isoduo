@@ -303,7 +303,7 @@ public:
             return it == errors.end() ? std::u16string{} : it->second;
         }
         auto& providers = UiState::Internals::providers(ui);
-        if (auto it = providers.find(c.id); it != providers.end()) return it->second.read();
+        if (auto it = providers.find(c.id); it != providers.end()) return ui.readSource(it->second.read, "Label::displayText: read");
         return std::nullopt;
     }
     bool acceptsTextProvider() const override { return true; }
@@ -1131,7 +1131,13 @@ public:
         auto& lists = UiState::Internals::lists(ui);
         auto it = lists.find(c.id);
         if (it == lists.end()) return;
-        const auto& f = it->second; auto value = f.source.read ? f.source.read() : std::optional<OptionValue>{};
+        const auto& f = it->second;
+        std::optional<OptionValue> value;
+        if (f.source.read) {
+            auto read = ui.readSource(f.source.read, "List::describe: read");
+            if (!read) return;
+            value = std::move(*read);
+        }
         s.candidate = f.cursor;
         for (const auto& item : f.items) {
             bool selected = value && *value == item.value;
@@ -1544,7 +1550,9 @@ public:
         if (it == progresses.end()) return;
         s.readOnly = true;
         if (it->second.source.read) {
-            int displayed = std::clamp(it->second.source.read(), 0, 100);
+            auto read = ui.readSource(it->second.source.read, "Progress::describe: read");
+            if (!read) return;
+            int displayed = std::clamp(*read, 0, 100);
             s.numericValue = displayed;
             s.value = numberText(displayed) + u"%";
         }

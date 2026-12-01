@@ -206,7 +206,8 @@ Result detail::UiState::menuExecute(std::string_view itemId) {
     closeMenu();  // the menu is gone before its command runs, so the command sees the restored focus
     if (builtin) return menuRunBuiltin(target, itemId);
     if (!action) return {};
-    try { return action(MenuContext{layoutHandle(target), std::move(item)}); }
+    MenuContext context{layoutHandle(target), std::move(item)};
+    try { return action(context); }
     catch (...) {
         stop("menuExecute: item action", std::current_exception());
         return {Status::failed, u"Menu item invocation failed and the UI stopped"};
@@ -442,34 +443,50 @@ Query<std::vector<MenuItemSnapshot>> ContextMenuHandle::items() const {
 }
 
 Query<ContextMenuHandle> Ui::addContextMenu(ComponentHandle target, std::vector<MenuItem> items, MenuMode mode) {
-    if (auto access = state_->mutationAccess(); !access) return {access.status, access.message, {}};
-    detail::UiState::OperationScope operation(state_.get());
-    auto id = state_->layoutId(target);
-    if (!id) return {Status::notFound, u"Component no longer exists", std::nullopt};
-    return state_->attachMenu(*id, std::move(items), mode);
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ContextMenuHandle> {
+        if (auto access = state_->mutationAccess(); !access) return {access.status, access.message, {}};
+        detail::UiState::OperationScope operation(state_.get());
+        auto id = state_->layoutId(target);
+        if (!id) return {Status::notFound, u"Component no longer exists", std::nullopt};
+        return state_->attachMenu(*id, std::move(items), mode);
+    });
 }
 Result Ui::openContextMenu(ComponentHandle target, std::optional<MenuPosition> at, std::optional<OptionValue> item) {
-    if (auto access = state_->mutationAccess(); !access) return access;
-    detail::UiState::OperationScope operation(state_.get());
-    auto id = state_->layoutId(target);
-    if (!id) return {Status::notFound, u"Component no longer exists"};
-    return state_->openMenu(*id, at, std::move(item));
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        if (auto access = state_->mutationAccess(); !access) return access;
+        detail::UiState::OperationScope operation(state_.get());
+        auto id = state_->layoutId(target);
+        if (!id) return {Status::notFound, u"Component no longer exists"};
+        return state_->openMenu(*id, at, std::move(item));
+    });
 }
 Result Ui::closeContextMenu() {
-    detail::UiState::OperationScope operation(state_.get());
-    if (auto r = state_->creationAccess(); !r && r.status != Status::rendererFailed) return r;
-    return state_->closeMenu();
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        detail::UiState::OperationScope operation(state_.get());
+        if (auto r = state_->creationAccess(); !r && r.status != Status::rendererFailed) return r;
+        return state_->closeMenu();
+    });
 }
 Query<bool> detail::UiState::menuOpenQuery() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
     if (stopped()) return {Status::failed, u"UI is stopped", std::nullopt};
     return {Status::ok, {}, menu_.has_value()};
 }
-Query<bool> Ui::contextMenuOpen() const { return state_->menuOpenQuery(); }
-Query<MenuSnapshot> Ui::contextMenu() const { return state_->menuInfo(); }
+Query<bool> Ui::contextMenuOpen() const {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<bool> {
+        return state_->menuOpenQuery();
+    });
+}
+Query<MenuSnapshot> Ui::contextMenu() const {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<MenuSnapshot> {
+        return state_->menuInfo();
+    });
+}
 Result Ui::invokeMenuItem(std::string id) {
-    detail::UiState::OperationScope operation(state_.get());
-    if (auto r = state_->creationAccess(); !r) return r;
-    return state_->menuExecute(id);
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        detail::UiState::OperationScope operation(state_.get());
+        if (auto r = state_->creationAccess(); !r) return r;
+        return state_->menuExecute(id);
+    });
 }
 }

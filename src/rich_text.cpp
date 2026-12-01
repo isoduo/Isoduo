@@ -1,6 +1,7 @@
 #include "rich_text.hpp"
 #include "utf.hpp"
 #include <algorithm>
+#include <stdexcept>
 
 namespace isoduo {
 namespace {
@@ -11,6 +12,10 @@ StyleSpan spanOf(unsigned start, unsigned end, const TextStyle& style) {
 }
 }
 Query<RichText> normalizeRichText(RichText value, std::size_t maxLength) {
+    try { return detail::normalizeRichValue(std::move(value), maxLength); }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+Query<RichText> detail::normalizeRichValue(RichText value, std::size_t maxLength) {
     if (!validMultiLine(value.text, maxLength)) return {Status::invalidValue, u"The text is not valid multi-line text within the limit", std::nullopt};
     auto spans = std::move(value.spans);
     std::stable_sort(spans.begin(), spans.end(), [](const StyleSpan& a, const StyleSpan& b) { return a.start < b.start; });
@@ -172,9 +177,9 @@ std::optional<RichText> parseRichPayload(std::string_view payload) {
             value.spans.push_back(std::move(span));
         }
         if (!in.rest.empty()) return std::nullopt;
-        auto normal = normalizeRichText(std::move(value), static_cast<std::size_t>(-1));
+        auto normal = normalizeRichValue(std::move(value), static_cast<std::size_t>(-1));
         return normal ? std::optional<RichText>(std::move(*normal)) : std::nullopt;
-    } catch (const std::exception&) { return std::nullopt; }
+    } catch (const std::range_error&) { return std::nullopt; } // Malformed UTF-8 in the clipboard payload.
 }
 }
 }

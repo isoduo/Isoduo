@@ -625,6 +625,7 @@ private:
     friend class detail::UiState;
     DrawingEnvironment() = default;
     Result access() const;
+    detail::UiState* activeState() const noexcept;
     std::thread::id owner_ = std::this_thread::get_id();
     MotionPreference motionPreference_ = MotionPreference::noPreference;
     TextMeasure* measure_ = nullptr;
@@ -634,6 +635,8 @@ private:
     Palette palette_;
     ThemeVariant variant_;
     bool enabled_ = true;
+    detail::UiState* state_ = nullptr;
+    bool* callbackFailed_ = nullptr;
     std::weak_ptr<std::vector<DrawingCommand>> commands_;
 };
 struct FrameInfo {

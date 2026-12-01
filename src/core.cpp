@@ -93,27 +93,32 @@ std::u16string EditSession::visible() const {
 }
 namespace {
 // A handle query that reads one member of the handle's own description: the description's failure, or the member.
-template <class Value, class Owner> Query<Value> semanticProperty(const Query<ComponentSnapshot>& semantics, Value Owner::*member) {
-    if (!semantics) return {semantics.status, semantics.message, std::nullopt};
-    return {Status::ok, {}, (*semantics).*member};
+template <class Value, class Owner> Query<Value> semanticProperty(Query<ComponentSnapshot> semantics, Value Owner::*member) {
+    if (!semantics) return {semantics.status, std::move(semantics.message), std::nullopt};
+    return {Status::ok, {}, std::move(*semantics.value).*member};
 }
 }
 detail::UiState::OperationScope::OperationScope(UiState* state)
-    : state_(state && std::this_thread::get_id() == state->owner_ ? state : nullptr) {
-    if (state_ && ++state_->operationDepth_ == 1 && !state_->semanticSubscribers_.empty() &&
+    : state_(state && std::this_thread::get_id() == state->owner_ ? state : nullptr),
+      uncaught_(std::uncaught_exceptions()) {
+    if (!state_) return;
+    if (state_->operationDepth_ == 0 && !state_->stopped() && !state_->semanticSubscribers_.empty() &&
         !state_->semanticInspecting_ && !state_->committingRemovals_) {
+        struct Reset { bool& inspecting; ~Reset() { inspecting = false; } } reset{state_->semanticInspecting_};
         state_->semanticInspecting_ = true;
         state_->semanticBefore_ = state_->semanticSnapshot();
-        state_->semanticInspecting_ = false;
     }
+    ++state_->operationDepth_;
 }
-detail::UiState::OperationScope::~OperationScope() {
-    if (state_ && --state_->operationDepth_ == 0 && !state_->committingRemovals_) {
+detail::UiState::OperationScope::~OperationScope() noexcept(false) {
+    // Do not publish changes or invoke more callbacks while a failed operation unwinds.
+    if (state_ && --state_->operationDepth_ == 0 && std::uncaught_exceptions() == uncaught_ &&
+        !state_->stopped() && !state_->committingRemovals_) {
         state_->commitRemovals();
-        if (!state_->semanticSubscribers_.empty() && !state_->semanticInspecting_) {
+        if (!state_->stopped() && !state_->semanticSubscribers_.empty() && !state_->semanticInspecting_) {
+            struct Reset { bool& inspecting; ~Reset() { inspecting = false; } } reset{state_->semanticInspecting_};
             state_->semanticInspecting_ = true;
             state_->semanticDiff();
-            state_->semanticInspecting_ = false;
         }
     }
 }
@@ -154,13 +159,6 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
             stop("replaceSource: unsubscribe", std::current_exception());
             return {Status::failed, u"Unsubscription failed"};
         }
-    }
-    return {};
-}
-template <class Read> Result detail::UiState::readInstalledSource(Read&& read) {
-    try { read(); } catch (...) {
-        stop("readInstalledSource", std::current_exception());
-        return {Status::failed, u"Source read failed"};
     }
     return {};
 }
@@ -215,7 +213,7 @@ void detail::UiState::commitRemovals() {
         blurCallbacks_.erase(id);
         if (focus_ == id) {
             try { moveFocus({}); } catch (...) {
-                stop("commitRemovals: move focus", std::current_exception());
+                stop(StopReasonKind::internalError, "commitRemovals: move focus", std::current_exception());
                 focus_.clear();
             }
         }
@@ -320,10 +318,33 @@ Palette applyOverrides(Palette palette, const std::vector<PaletteOverride>& over
 std::u16string ascii16(const std::string& text) { return std::u16string(text.begin(), text.end()); }
 }
 Palette detail::UiState::effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const {
-    auto palette = appearance.palette(variant);
-    if (!paletteOverrides_.empty() && isBuiltinAppearance(appearance)) palette = applyOverrides(palette, paletteOverrides_, appearance.name(), variant);
+    Palette palette;
+    if (isBuiltinAppearance(appearance)) {
+        palette = appearance.palette(variant);
+        if (!paletteOverrides_.empty()) palette = applyOverrides(palette, paletteOverrides_, appearance.name(), variant);
+    } else {
+        try { palette = appearance.palette(variant); }
+        catch (...) {
+            const_cast<UiState&>(*this).stop("Appearance::palette", std::current_exception());
+            return {};
+        }
+    }
     palette.focus = palette.focusColor();  // settled here for every appearance: the ring is the accent unless the palette or an override pinned it
     return palette;
+}
+Query<Palette> detail::UiState::queryPalette(const Appearance& appearance, const ThemeVariant& variant) {
+    if (std::this_thread::get_id() != owner_) return {Status::wrongThread, {}, {}};
+    bool supported;
+    if (isBuiltinAppearance(appearance)) supported = appearance.supports(variant);
+    else {
+        try { supported = appearance.supports(variant); }
+        catch (...) {
+            stop("Appearance::supports", std::current_exception());
+            return {Status::failed, {}, {}};
+        }
+    }
+    if (!supported) return {Status::invalidValue, u"Appearance does not support this theme variant", {}};
+    return {Status::ok, {}, effectivePalette(appearance, variant)};
 }
 Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrides) {
     if (auto access = mutationAccess(); !access) return access;
@@ -417,56 +438,70 @@ Result DrawingEnvironment::access() const {
     if (commands_.expired()) return {Status::notFound, u"Drawing has finished"};
     return {};
 }
+detail::UiState* DrawingEnvironment::activeState() const noexcept {
+    return std::this_thread::get_id() == owner_ && !commands_.expired() ? state_ : nullptr;
+}
 Query<DipSize> DrawingEnvironment::measureText(std::u16string_view text, DrawingTextStyle style, std::optional<float> width) const {
-    if (auto result = access(); !result) return {result.status, result.message, {}};
-    if (!validMultiLine(text) || (width && (!std::isfinite(*width) || *width < 0)))
-        return {Status::invalidValue, u"Invalid drawing text or wrap width", {}};
-    auto layout = layoutDrawingText(*measure_, textSize_, scale_, text, style, width);
-    return {Status::ok, {}, DipSize{layout.width / scale_, float(layout.lines.size()) * layout.lineHeight / scale_}};
+    return detail::UiState::publicOperation(activeState(), [&]() -> Query<DipSize> {
+        if (auto result = access(); !result) return {result.status, result.message, {}};
+        if (!validMultiLine(text) || (width && (!std::isfinite(*width) || *width < 0)))
+            return {Status::invalidValue, u"Invalid drawing text or wrap width", {}};
+        auto layout = layoutDrawingText(*measure_, textSize_, scale_, text, style, width);
+        return {Status::ok, {}, DipSize{layout.width / scale_, float(layout.lines.size()) * layout.lineHeight / scale_}};
+    });
 }
 Result DrawingEnvironment::drawText(std::u16string_view text, DipRect rect, DrawingTextStyle style, Color color, unsigned char opacity) const {
-    if (auto result = access(); !result) return result;
-    auto commands = commands_.lock();
-    if (!validMultiLine(text) || !validDrawingRect(rect)) return {Status::invalidValue, u"Invalid drawing text or rectangle"};
-    commands->push_back({DrawingCommandKind::drawText, rect, color, opacity, 0, {}, std::u16string(text), style});
-    return {};
+    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+        if (auto result = access(); !result) return result;
+        auto commands = commands_.lock();
+        if (!validMultiLine(text) || !validDrawingRect(rect)) return {Status::invalidValue, u"Invalid drawing text or rectangle"};
+        commands->push_back({DrawingCommandKind::drawText, rect, color, opacity, 0, {}, std::u16string(text), style});
+        return {};
+    });
 }
 Result DrawingEnvironment::clip(DipRect rect, const std::function<Result(const DrawingEnvironment&)>& draw) const {
-    if (auto result = access(); !result) return result;
-    auto commands = commands_.lock();
-    if (!validDrawingRect(rect) || !draw) return {Status::invalidValue, u"Invalid clip block"};
+    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+        if (auto result = access(); !result) return result;
+        auto commands = commands_.lock();
+        if (!validDrawingRect(rect) || !draw) return {Status::invalidValue, u"Invalid clip block"};
 
-    // All copies of the environment write to the active block, including a captured outer environment.
-    DrawingCommand block{DrawingCommandKind::clip, rect, {}};
-    commands->swap(block.children);
-    Result result;
-    try {
-        result = draw(*this);
-    } catch (...) {
+        // All copies of the environment write to the active block, including a captured outer environment.
+        DrawingCommand block{DrawingCommandKind::clip, rect, {}};
         commands->swap(block.children);
-        throw;
-    }
-    commands->swap(block.children);
-    commands->push_back(std::move(block));
-    return result;
+        Result result;
+        try {
+            result = draw(*this);
+        } catch (...) {
+            commands->swap(block.children);
+            *callbackFailed_ = true;
+            return {Status::failed, {}};
+        }
+        commands->swap(block.children);
+        commands->push_back(std::move(block));
+        return result;
+    });
 }
 
 Result DrawingEnvironment::roundedRect(DipRect rect, float radius, Color color, unsigned char opacity) const {
-    if (auto result = access(); !result) return result;
-    auto commands = commands_.lock();
-    if (!validDrawingRect(rect) || !std::isfinite(radius) || radius < 0)
-        return {Status::invalidValue, u"Invalid rounded rectangle"};
-    commands->push_back({DrawingCommandKind::roundedRect, rect, color, opacity, radius});
-    return {};
+    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+        if (auto result = access(); !result) return result;
+        auto commands = commands_.lock();
+        if (!validDrawingRect(rect) || !std::isfinite(radius) || radius < 0)
+            return {Status::invalidValue, u"Invalid rounded rectangle"};
+        commands->push_back({DrawingCommandKind::roundedRect, rect, color, opacity, radius});
+        return {};
+    });
 }
 
 Result DrawingEnvironment::fillRect(DipRect rect, Color color, unsigned char opacity) const {
-    if (auto result = access(); !result) return result;
-    auto commands = commands_.lock();
-    if (!validDrawingRect(rect))
-        return {Status::invalidValue, u"Drawing rectangles require finite coordinates and nonnegative dimensions"};
-    commands->push_back({DrawingCommandKind::fillRect, rect, color, opacity});
-    return {};
+    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+        if (auto result = access(); !result) return result;
+        auto commands = commands_.lock();
+        if (!validDrawingRect(rect))
+            return {Status::invalidValue, u"Drawing rectangles require finite coordinates and nonnegative dimensions"};
+        commands->push_back({DrawingCommandKind::fillRect, rect, color, opacity});
+        return {};
+    });
 }
 
 void detail::UiState::invalidateDrawings() {
@@ -500,10 +535,14 @@ void detail::UiState::arrangeDrawing(const Placement& placement, const Appearanc
     env.size_ = size;
     env.scale_ = scale;
     env.palette_ = effectivePalette(appearance);
+    if (stopped()) return;
     env.variant_ = presentation_.variant;
     env.enabled_ = find(placement.id)->enabled;
     auto commands = std::make_shared<std::vector<DrawingCommand>>();
     env.commands_ = commands;
+    env.state_ = this;
+    bool callbackFailed = false;
+    env.callbackFailed_ = &callbackFailed;
     Result result;
     drawing_ = true;
     try {
@@ -511,6 +550,7 @@ void detail::UiState::arrangeDrawing(const Placement& placement, const Appearanc
     } catch (...) {
         result.status = Status::failed;
     }
+    if (callbackFailed || stopped()) result.status = Status::failed;
     drawing_ = false;
     area.scale = scale;
     area.content = {result ? DrawingStatus::drawn : DrawingStatus::failed, false, size, {}};
@@ -737,7 +777,8 @@ Result CheckboxHandle::connectSource(Source<bool> source) const {
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->boolSourceChanged(id); };
         if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         field.connected = false;
-        return ui_->readInstalledSource([&] { ui_->boolSourceChanged(id_); });
+        ui_->boolSourceChanged(id_);
+        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
     });
 }
 // A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and the
@@ -746,7 +787,9 @@ void detail::UiState::boolSourceChanged(const Id& id) {
     OperationScope operation(this);
     auto& field = bools_.at(id);
     if (!field.source.read) return;
-    bool value = field.source.read();
+    auto read = readSource(field.source.read, "boolSourceChanged: read");
+    if (!read) return;
+    bool value = *read;
     bool clean = !field.connected || field.value == field.sourceValue;
     field.sourceValue = value; field.connected = true;
     if (clean && !field.submitting) field.value = field.origin = value;
@@ -838,10 +881,12 @@ Result ListHandle::select(OptionValue value) const {
         if (ui_->find(id_)->readOnly) return {Status::readOnly, u"List is read only"};
         if (!f.source.read || !f.immediate) return {Status::invalidValue, u"Connect an immediate write"};
         if (ui_->dispatching_ || f.writing) return {Status::busy, u"Operation is already executing"};
-        auto origin = f.source.read();
-        if (origin == value) { f.cursor = value; if (ui_->invalidate_) ui_->invalidate_(); return {}; }
+        auto origin = ui_->readSource(f.source.read, "ListHandle::select: read");
+        if (!origin) return {Status::failed, {}};
+        if (*origin == value) { f.cursor = value; if (ui_->invalidate_) ui_->invalidate_(); return {}; }
+        Change<ListHandle> change{*this, value, std::move(*origin)};
         f.writing = true; Result r;
-        try { r = f.immediate(Change<ListHandle>{*this, value, std::move(origin)}); }
+        try { r = f.immediate(change); }
         catch (...) {
             f.writing = false;
             ui_->stop("ListHandle::select: write", std::current_exception());
@@ -877,11 +922,17 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
         auto exists = [&](const OptionValue& value) {
             return std::any_of(items.begin(), items.end(), [&](const auto& item) { return item.enabled && item.value == value; });
         };
-        auto selected = f.source.read ? f.source.read() : std::optional<OptionValue>{};
+        std::optional<OptionValue> selected;
+        if (f.source.read) {
+            auto read = ui_->readSource(f.source.read, "ListHandle::setItems: read");
+            if (!read) return {Status::failed, {}};
+            selected = std::move(*read);
+        }
         if (selected && !exists(*selected)) {
             if (!f.immediate) return {Status::invalidValue, u"Cannot clear selection without a write connection"};
+            Change<ListHandle> change{*this, std::nullopt, selected};
             f.writing = true; Result result;
-            try { result = f.immediate(Change<ListHandle>{*this, std::nullopt, selected}); }
+            try { result = f.immediate(change); }
             catch (...) {
                 f.writing = false;
                 ui_->stop("ListHandle::setItems: write", std::current_exception());
@@ -946,13 +997,16 @@ Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->optionSourceChanged(id); };
         if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         field.connected = false;
-        return ui_->readInstalledSource([&] { ui_->optionSourceChanged(id_); });
+        ui_->optionSourceChanged(id_);
+        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
     });
 }
 void detail::UiState::optionSourceChanged(const Id& id) {
     OperationScope operation(this);
     auto& field = radios_.at(id); if (!field.source.read) return;
-    auto value = field.source.read();
+    auto read = readSource(field.source.read, "optionSourceChanged: read");
+    if (!read) return;
+    const auto& value = *read;
     bool clean = !field.connected || field.value == field.sourceValue;
     field.sourceValue = value; field.connected = true;
     if (clean && !field.submitting) field.value = field.origin = value;
@@ -1090,13 +1144,16 @@ Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) 
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->dropdownSourceChanged(id); };
         if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         f.connected = false;
-        return ui_->readInstalledSource([&] { ui_->dropdownSourceChanged(id_); });
+        ui_->dropdownSourceChanged(id_);
+        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
     });
 }
 void detail::UiState::dropdownSourceChanged(const Id& id) {
     OperationScope operation(this);
     auto& f = dropdowns_.at(id); if (!f.source.read) return;
-    auto value = f.source.read();
+    auto read = readSource(f.source.read, "dropdownSourceChanged: read");
+    if (!read) return;
+    const auto& value = *read;
     bool clean = !f.connected || f.value == f.sourceValue;
     f.sourceValue = value; f.connected = true;
     if (clean && !f.submitting) {
@@ -1218,13 +1275,16 @@ Result SliderHandle::connectSource(Source<int> source) const {
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->numericSourceChanged(id); };
         if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         f.connected = false;
-        return ui_->readInstalledSource([&] { ui_->numericSourceChanged(id_); });
+        ui_->numericSourceChanged(id_);
+        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
     });
 }
 void detail::UiState::numericSourceChanged(const Id& id) {
     OperationScope operation(this);
     auto& f = numerics_.at(id); if (!f.source.read) return;
-    int value = f.source.read();
+    auto read = readSource(f.source.read, "numericSourceChanged: read");
+    if (!read) return;
+    int value = *read;
     if (snapSlider(f.range, value) != value) {
         if (!f.sourceInvalid) { auto it = errors_.find(id); f.errorBeforeSource = it == errors_.end() ? u"" : it->second; }
         f.sourceInvalid = true; setError(id, u"Source value is outside the slider's valid values");
@@ -1456,16 +1516,17 @@ Result detail::UiState::dispatchFrames() {
         std::weak_ptr<void> lifetime = componentLifetimes_.at(id);
         auto callback = it->second.frame;
         it->second.admitted = 0;
-        try {
-            if (!(*callback)({frameTime_, motionPreference()})) {
-                auto current = drawings_.find(id);
-                if (current != drawings_.end() && !lifetime.expired()) current->second.request = 0;
-                auto message = id + " frame callback failed";
-                diagnosticMessages.push_back(message);
-                outputDiagnostic(message);
-            }
-        } catch (...) { stop("dispatchFrames: frame callback", std::current_exception()); }
+        Result result;
+        try { result = (*callback)({frameTime_, motionPreference()}); }
+        catch (...) { stop("dispatchFrames: frame callback", std::current_exception()); }
         if (stopped()) break;
+        if (!result) {
+            auto current = drawings_.find(id);
+            if (current != drawings_.end() && !lifetime.expired()) current->second.request = 0;
+            auto message = id + " frame callback failed";
+            diagnosticMessages.push_back(message);
+            outputDiagnostic(message);
+        }
     }
     dispatchingFrames_ = false;
     return stopped() ? Result{Status::failed, u"Frame callback stopped UI"} : Result{};
@@ -2137,6 +2198,7 @@ Result ButtonHandle::bind(std::function<Result()> action) const {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
         if (!action) return {Status::invalidValue, u"An action is required"};
         if (ui_->confirmationButtons_.contains(id_)) return {Status::invalidValue, u"Confirmation action cannot be rebound"};
+        if (auto failure = std::exchange(ui_->buttonBindFailure_, nullptr)) failure();
         ui_->bind(id_, std::move(action));
         return {};
     });
@@ -2322,8 +2384,9 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         ConfirmationResult outcome;
         try { outcome = submit(changes); }
         catch (...) {
+            stop("connectConfirmation: submit", std::current_exception());
             for (const auto& member : remaining) std::visit([&](const auto& h) { fieldsOf<std::decay_t<decltype(h)>>().at(h.id_).submitting = false; }, member);
-            throw;
+            return Result{Status::failed, {}};
         }
         for (std::size_t i = 0; i < remaining.size(); ++i) std::visit([&](const auto& h) {
             auto& f = fieldsOf<std::decay_t<decltype(h)>>().at(h.id_);
@@ -2425,7 +2488,8 @@ Result detail::UiState::connectSource(const Id& id, TextFieldSource source) {
                                 [&](const TextFieldSource& next) { return std::visit([&](const auto& s) { return s.subscribe(changed); }, next); }); !r)
         return r;
     field.connected = false;
-    return readInstalledSource([&] { sourceChanged(id); });
+    sourceChanged(id);
+    return stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
 }
 void detail::UiState::sourceChanged(const Id& id) {
     OperationScope operation(this);
@@ -2434,11 +2498,15 @@ void detail::UiState::sourceChanged(const Id& id) {
     auto& field = it->second;
     RichText latest;
     if (const auto* rich = std::get_if<Source<RichText>>(&field.source)) {  // only a value in normal form (or one that normalizes) is adopted
-        auto read = normalizeRichText(rich->read(), find(id)->maxLength);
+        auto read = readSource(rich->read, "sourceChanged: rich read");
         if (!read) return;
-        latest = std::move(*read);
+        auto normalized = normalizeRichValue(std::move(*read), find(id)->maxLength);
+        if (!normalized) return;
+        latest = std::move(*normalized);
     } else {
-        latest.text = std::get<Source<std::u16string>>(field.source).read();
+        auto read = readSource(std::get<Source<std::u16string>>(field.source).read, "sourceChanged: text read");
+        if (!read) return;
+        latest.text = std::move(*read);
         if (!validValue(*find(id), latest.text)) return;
     }
     const bool clean = !field.connected || sourceMatches(field);
@@ -2886,7 +2954,7 @@ Result detail::UiState::setRichValue(std::string_view id, RichText value) {
     OperationScope operation(this);
     Field* field = nullptr;
     if (auto result = richWritable(id, field); !result) return result;
-    auto normal = normalizeRichText(std::move(value), find(id)->maxLength);
+    auto normal = normalizeRichValue(std::move(value), find(id)->maxLength);
     if (!normal) return {normal.status, normal.message};
     field->session.select(0, static_cast<unsigned>(field->session.text.size()));
     return replaceRange(id, *field, 0, static_cast<unsigned>(field->session.text.size()), normal->text, &normal->spans);
@@ -3370,13 +3438,17 @@ Result detail::UiState::invoke(std::string_view id) {
         if (field.session.composing) return {Status::busy, u"Finish text composition first"};
     auto it = actions_.find(id);
     if (it == actions_.end()) return {Status::notSupported, u"Component does not support this action"};
-    invoking_ = true;
+    const auto kind = confirmationButtons_.contains(id) ? StopReasonKind::internalError : StopReasonKind::applicationException;
     executing_ = id;
-    try { auto result = it->second(); invoking_ = false; executing_.clear(); return result; }
+    invoking_ = true;
+    struct Reset {
+        bool& invoking;
+        Id& executing;
+        ~Reset() { invoking = false; executing.clear(); }
+    } reset{invoking_, executing_};
+    try { return it->second(); }
     catch (...) {
-        stop("invoke: action", std::current_exception());
-        invoking_ = false;
-        executing_.clear();
+        stop(kind, "invoke: action", std::current_exception());
         return {Status::failed, u"Action failed and the UI stopped"};
     }
 }
@@ -3424,7 +3496,13 @@ Result detail::UiState::moveFocus(Id next) {
     auto previous = std::exchange(focus_, std::move(next));
     refreshTooltips();
     if (auto it = lists_.find(focus_); it != lists_.end()) {
-        auto& f = it->second; auto selected = f.source.read ? f.source.read() : std::optional<OptionValue>{};
+        auto& f = it->second;
+        std::optional<OptionValue> selected;
+        if (f.source.read) {
+            auto read = readSource(f.source.read, "moveFocus: read list selection");
+            if (!read) return {Status::failed, {}};
+            selected = std::move(*read);
+        }
         auto valid = [&](const auto& item) { return item.enabled && selected && item.value == *selected; };
         auto target = std::find_if(f.items.begin(), f.items.end(), valid);
         if (target == f.items.end()) target = std::find_if(f.items.begin(), f.items.end(), [](const auto& item) { return item.enabled; });
@@ -3875,106 +3953,175 @@ static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, Co
     catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid component", std::nullopt}; }
 }
 Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
-    return addComponent<TextFieldHandle>(*state_, ComponentKind::textField, std::move(config), [&](auto c) { return state_->addTextField(std::move(c)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TextFieldHandle> {
+        return addComponent<TextFieldHandle>(*state_, ComponentKind::textField, std::move(config), [&](auto c) { return state_->addTextField(std::move(c)); });
+    });
 }
 Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
-    return addComponent<ButtonHandle>(*state_, ComponentKind::button, std::move(config), [&](auto c) { return state_->addButton(std::move(c)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ButtonHandle> {
+        return addComponent<ButtonHandle>(*state_, ComponentKind::button, std::move(config), [&](auto c) { return state_->addButton(std::move(c)); });
+    });
 }
 Query<LabelHandle> Ui::addLabel(ComponentConfig config) {
-    return addComponent<LabelHandle>(*state_, ComponentKind::label, std::move(config), [&](auto c) { return state_->addLabel(std::move(c)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<LabelHandle> {
+        return addComponent<LabelHandle>(*state_, ComponentKind::label, std::move(config), [&](auto c) { return state_->addLabel(std::move(c)); });
+    });
 }
 Query<CheckboxHandle> Ui::addCheckbox(ComponentConfig config) {
-    return addComponent<CheckboxHandle>(*state_, ComponentKind::checkbox, std::move(config), [&](auto c) { return state_->addCheckbox(std::move(c)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<CheckboxHandle> {
+        return addComponent<CheckboxHandle>(*state_, ComponentKind::checkbox, std::move(config), [&](auto c) { return state_->addCheckbox(std::move(c)); });
+    });
 }
 Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<OptionItem> items) {
-    return addComponent<RadioGroupHandle>(*state_, ComponentKind::radioGroup, std::move(config),
-        [&](auto c) { return state_->addRadioGroup(std::move(c), std::move(items)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<RadioGroupHandle> {
+        return addComponent<RadioGroupHandle>(*state_, ComponentKind::radioGroup, std::move(config),
+            [&](auto c) { return state_->addRadioGroup(std::move(c), std::move(items)); });
+    });
 }
 Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
-    Result validRange = range.minimum >= range.maximum || range.step <= 0 ? Result{Status::invalidValue, u"Invalid slider range"} : Result{};
-    return addComponent<SliderHandle>(*state_, ComponentKind::slider, std::move(config),
-        [&](auto c) { return state_->addSlider(std::move(c), range); }, std::move(validRange));
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<SliderHandle> {
+        Result validRange = range.minimum >= range.maximum || range.step <= 0 ? Result{Status::invalidValue, u"Invalid slider range"} : Result{};
+        return addComponent<SliderHandle>(*state_, ComponentKind::slider, std::move(config),
+            [&](auto c) { return state_->addSlider(std::move(c), range); }, std::move(validRange));
+    });
 }
 Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {
-    return addComponent<DrawingAreaHandle>(*state_, ComponentKind::drawingArea, std::move(config), [&](auto c) { return state_->addDrawingArea(std::move(c)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<DrawingAreaHandle> {
+        return addComponent<DrawingAreaHandle>(*state_, ComponentKind::drawingArea, std::move(config), [&](auto c) { return state_->addDrawingArea(std::move(c)); });
+    });
 }
 Query<ProgressHandle> Ui::addProgress(ComponentConfig config) {
-    return addComponent<ProgressHandle>(*state_, ComponentKind::progress, std::move(config), [&](auto c) { return state_->addProgress(std::move(c)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ProgressHandle> {
+        return addComponent<ProgressHandle>(*state_, ComponentKind::progress, std::move(config), [&](auto c) { return state_->addProgress(std::move(c)); });
+    });
 }
 Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages) {
-    return addComponent<TabsHandle>(*state_, ComponentKind::tabs, std::move(config),
-        [&](auto c) { return state_->addTabs(std::move(c), std::move(pages)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TabsHandle> {
+        return addComponent<TabsHandle>(*state_, ComponentKind::tabs, std::move(config),
+            [&](auto c) { return state_->addTabs(std::move(c), std::move(pages)); });
+    });
 }
 Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::vector<NavigationPage> pages, OptionValue initial) {
-    return addComponent<NavigationListHandle>(*state_, ComponentKind::navigationList, std::move(config),
-        [&](auto c) { return state_->addNavigationList(std::move(c), std::move(pages), std::move(initial)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<NavigationListHandle> {
+        return addComponent<NavigationListHandle>(*state_, ComponentKind::navigationList, std::move(config),
+            [&](auto c) { return state_->addNavigationList(std::move(c), std::move(pages), std::move(initial)); });
+    });
 }
 Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<OptionItem> items) {
-    return addComponent<DropdownHandle>(*state_, ComponentKind::dropdown, std::move(config),
-        [&](auto c) { return state_->addDropdown(std::move(c), std::move(items)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<DropdownHandle> {
+        return addComponent<DropdownHandle>(*state_, ComponentKind::dropdown, std::move(config),
+            [&](auto c) { return state_->addDropdown(std::move(c), std::move(items)); });
+    });
 }
 Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> items) {
-    return addComponent<ListHandle>(*state_, ComponentKind::list, std::move(config),
-        [&](auto c) { return state_->addList(std::move(c), std::move(items)); });
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ListHandle> {
+        return addComponent<ListHandle>(*state_, ComponentKind::list, std::move(config),
+            [&](auto c) { return state_->addList(std::move(c), std::move(items)); });
+    });
 }
 Query<TooltipHandle> Ui::addTooltip(std::string id, ComponentHandle source, std::u16string text, unsigned delayMs) {
-    if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
-    if (!state_->registerable(id)) return {Status::invalidValue, u"Invalid or duplicate ID", std::nullopt};
-    try {
-        auto sourceId = state_->layoutId(source);
-        auto handle = state_->addTooltip(std::move(source), std::move(text), delayMs);
-        state_->tooltipIds.emplace(*sourceId, id);
-        state_->overlayIds.emplace(std::move(id), "tooltip");
-        return {Status::ok, {}, std::move(handle)};
-    } catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid tooltip", std::nullopt}; }
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TooltipHandle> {
+        if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
+        if (!state_->registerable(id)) return {Status::invalidValue, u"Invalid or duplicate ID", std::nullopt};
+        try {
+            auto sourceId = state_->layoutId(source);
+            auto handle = state_->addTooltip(std::move(source), std::move(text), delayMs);
+            state_->tooltipIds.emplace(*sourceId, id);
+            state_->overlayIds.emplace(std::move(id), "tooltip");
+            return {Status::ok, {}, std::move(handle)};
+        } catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid tooltip", std::nullopt}; }
+    });
 }
 Query<DialogHandle> Ui::addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name) {
-    if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
-    if (!state_->registerable(id)) return {Status::invalidValue, u"Invalid or duplicate ID", std::nullopt};
-    try {
-        auto handle = state_->addDialog(id, std::move(members), initial, fallback, std::move(result), std::move(name));
-        state_->overlayIds.emplace(std::move(id), "dialog");
-        return {Status::ok, {}, std::move(handle)};
-    } catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid dialog", std::nullopt}; }
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<DialogHandle> {
+        if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
+        if (!state_->registerable(id)) return {Status::invalidValue, u"Invalid or duplicate ID", std::nullopt};
+        try {
+            auto handle = state_->addDialog(id, std::move(members), initial, fallback, std::move(result), std::move(name));
+            state_->overlayIds.emplace(std::move(id), "dialog");
+            return {Status::ok, {}, std::move(handle)};
+        } catch (const std::invalid_argument&) { return {Status::invalidValue, u"Invalid dialog", std::nullopt}; }
+    });
 }
 Result Ui::addShortcut(Shortcut chord, ButtonHandle target, ComponentHandle scope) {
-    return state_->addShortcut(chord, std::move(target), std::move(scope));
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->addShortcut(chord, std::move(target), std::move(scope));
+    });
 }
 Result Ui::connectConfirmation(ButtonHandle button, std::vector<ConfirmField> fields,
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit) {
-    return state_->connectConfirmation(std::move(button), std::move(fields), std::move(submit));
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->connectConfirmation(std::move(button), std::move(fields), std::move(submit));
+    });
 }
 Result Ui::onChange(std::function<void()> callback) {
-    if (auto access = state_->mutationAccess(); !access) return access;
-    state_->onChange(std::move(callback));
-    return {};
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        if (auto access = state_->mutationAccess(); !access) return access;
+        state_->onChange(std::move(callback));
+        return {};
+    });
 }
 MotionPreference Ui::motionPreference() const { return state_->motionPreference(); }
 Result Ui::onMotionPreferenceChange(std::function<void(MotionPreference)> callback) {
-    return state_->onMotionPreferenceChange(std::move(callback));
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->onMotionPreferenceChange(std::move(callback));
+    });
 }
-Result Ui::simulateFrame(std::chrono::steady_clock::duration advance) { return state_->simulateFrame(advance); }
-Result Ui::simulateSystemMotion(MotionPreference preference) { return state_->simulateSystemMotion(preference); }
-Result Ui::setPresentation(const PresentationSettings& settings) { return state_->setPresentation(settings); }
-Query<bool> Ui::animating() const { return state_->animating(); }
-Query<std::optional<HoverTarget>> Ui::hover() const { return state_->hoverQuery(); }
+Result Ui::simulateFrame(std::chrono::steady_clock::duration advance) {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->simulateFrame(advance);
+    });
+}
+Result Ui::simulateSystemMotion(MotionPreference preference) {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->simulateSystemMotion(preference);
+    });
+}
+Result Ui::setPresentation(const PresentationSettings& settings) {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->setPresentation(settings);
+    });
+}
+Query<bool> Ui::animating() const {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<bool> {
+        return state_->animating();
+    });
+}
+Query<std::optional<HoverTarget>> Ui::hover() const {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<std::optional<HoverTarget>> {
+        return state_->hoverQuery();
+    });
+}
 Result Ui::simulateHover(const ComponentHandle& target, std::optional<OptionValue> item) {
-    auto id = state_->layoutId(target);
-    if (!id) return {Status::notFound, u"Component no longer exists"};
-    return state_->simulateHover(*id, item);
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        auto id = state_->layoutId(target);
+        if (!id) return {Status::notFound, u"Component no longer exists"};
+        return state_->simulateHover(*id, item);
+    });
 }
-Result Ui::clearSimulatedHover() { return state_->clearSimulatedHover(); }
+Result Ui::clearSimulatedHover() {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->clearSimulatedHover();
+    });
+}
 const PresentationSettings& Ui::presentation() const { return state_->presentation(); }
-Result Ui::setPaletteOverrides(std::vector<PaletteOverride> overrides) { return state_->setPaletteOverrides(std::move(overrides)); }
+Result Ui::setPaletteOverrides(std::vector<PaletteOverride> overrides) {
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        return state_->setPaletteOverrides(std::move(overrides));
+    });
+}
 const std::vector<PaletteOverride>& Ui::paletteOverrides() const { return state_->paletteOverrides(); }
 Query<Palette> Ui::effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const {
-    if (!appearance.supports(variant)) return {Status::invalidValue, u"Appearance does not support this theme variant", {}};
-    return {Status::ok, {}, state_->effectivePalette(appearance, variant)};
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<Palette> {
+        return state_->queryPalette(appearance, variant);
+    });
 }
 Result Ui::bindAppearance(const Appearance* appearance) {
-    if (auto access = state_->mutationAccess(); !access) return access;
-    state_->bindAppearance(appearance);
-    return {};
+    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+        if (auto access = state_->mutationAccess(); !access) return access;
+        state_->bindAppearance(appearance);
+        return {};
+    });
 }
 
 bool Ui::focusIndicatorVisible() const { return state_->focusIndicatorVisible(); }
@@ -4046,34 +4193,36 @@ std::string detail::UiState::semanticPage(std::string_view id) const {
     return tabs_.at(it->second.first).pages[it->second.second].value.id;
 }
 Query<NodeSnapshot> SemanticTree::get(const NodeRef& ref) const {
-    auto& u = *state_;
-    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped()) return {Status::failed, {}, {}};
-    if (auto menu = u.menuNode(ref)) return *menu;
-    auto c = u.find(ref.id);
-    if (!c) {
-        auto overlay = u.overlayIds.find(ref.id);
-        if (overlay == u.overlayIds.end() || ref.item) return {Status::notFound, {}, {}};
-        NodeSnapshot n; n.ref = ref; n.role = overlay->second == "dialog" ? Role::dialog : Role::tooltip;
-        auto [instance, inserted] = u.semanticInstances_.try_emplace(ref.id, 0);
-        if (inserted) instance->second = ++u.nextSemanticInstance_;
-        n.instance = instance->second;
-        if (n.role == Role::dialog) {
-            n.hidden = !u.modal_ || u.activeDialog_ != ref.id;
-            const auto& label = u.dialogs_.at(ref.id).nameLabel;
-            if (!label.empty() && u.find(label)) { n.name = u.text(label); n.labelledBy.push_back({label}); }
+    return detail::UiState::publicOperation(state_, [&]() -> Query<NodeSnapshot> {
+        auto& u = *state_;
+        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+        if (u.stopped()) return {Status::failed, {}, {}};
+        if (auto menu = u.menuNode(ref)) return *menu;
+        auto c = u.find(ref.id);
+        if (!c) {
+            auto overlay = u.overlayIds.find(ref.id);
+            if (overlay == u.overlayIds.end() || ref.item) return {Status::notFound, {}, {}};
+            NodeSnapshot n; n.ref = ref; n.role = overlay->second == "dialog" ? Role::dialog : Role::tooltip;
+            auto [instance, inserted] = u.semanticInstances_.try_emplace(ref.id, 0);
+            if (inserted) instance->second = ++u.nextSemanticInstance_;
+            n.instance = instance->second;
+            if (n.role == Role::dialog) {
+                n.hidden = !u.modal_ || u.activeDialog_ != ref.id;
+                const auto& label = u.dialogs_.at(ref.id).nameLabel;
+                if (!label.empty() && u.find(label)) { n.name = u.text(label); n.labelledBy.push_back({label}); }
+            }
+            else for (const auto& [source, id] : u.tooltipIds) if (id == ref.id) {
+                auto tip = u.tooltips_.find(source);
+                if (tip != u.tooltips_.end()) { n.name = tip->second.text; n.hidden = !tip->second.visible; }
+            }
+            auto bounds = u.semanticBounds_.find(ref.id);
+            if (!n.hidden && bounds != u.semanticBounds_.end()) { n.bounds = bounds->second; n.visible = true; }
+            if (n.role == Role::dialog && !n.hidden && !u.rendererFailed_) n.verbs.push_back(Verb::cancel);
+            return {Status::ok, {}, n};
         }
-        else for (const auto& [source, id] : u.tooltipIds) if (id == ref.id) {
-            auto tip = u.tooltips_.find(source);
-            if (tip != u.tooltips_.end()) { n.name = tip->second.text; n.hidden = !tip->second.visible; }
-        }
-        auto bounds = u.semanticBounds_.find(ref.id);
-        if (!n.hidden && bounds != u.semanticBounds_.end()) { n.bounds = bounds->second; n.visible = true; }
-        if (n.role == Role::dialog && !n.hidden && !u.rendererFailed_) n.verbs.push_back(Verb::cancel);
-        return {Status::ok, {}, n};
-    }
-    if (u.removalPending(ref.id)) return {Status::notFound, {}, {}};
-    return u.semanticNode(ref, *u.describe(ref.id));
+        if (u.removalPending(ref.id)) return {Status::notFound, {}, {}};
+        return u.semanticNode(ref, *u.describe(ref.id));
+    });
 }
 Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const ComponentSnapshot& s) {
     auto& u = *this;
@@ -4107,72 +4256,94 @@ Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const Comp
     return {Status::ok, {}, n};
 }
 Query<std::vector<NodeRef>> SemanticTree::children(const NodeRef& parent) const {
-    auto& u = *state_;
-    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped()) return {Status::failed, {}, {}};
-    if (auto menu = u.menuChildren(parent)) return {Status::ok, {}, *menu};
-    std::vector<NodeRef> result;
-    if (parent.id.empty() && !parent.item) {
-        for (const auto& c : u.controls_) if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
-        for (const auto& [id, type] : u.overlayIds) result.push_back({id});
-        std::stable_sort(result.begin(), result.end(), [&](const NodeRef& a, const NodeRef& b) {
-            auto ai = u.semanticPositions_.find(a.id), bi = u.semanticPositions_.find(b.id);
-            if (ai == u.semanticPositions_.end()) return false;
-            if (bi == u.semanticPositions_.end()) return true;
-            return ai->second.y != bi->second.y ? ai->second.y < bi->second.y : ai->second.x < bi->second.x;
-        });
-    } else {
-        auto node = get(parent); if (!node) return {node.status, node.message, {}};
-        if (!parent.item && node->role == Role::dialog) {
-            const auto& members = u.dialogs_.at(parent.id).members;
-            for (const auto& c : u.controls_)
-                if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
-        } else if (!parent.item) {
-            auto s = u.describe(parent.id); if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
-            if (u.menu_ && u.menu_->target == parent.id) result.push_back({menuNodeId(parent.id)});
+    return detail::UiState::publicOperation(state_, [&]() -> Query<std::vector<NodeRef>> {
+        auto& u = *state_;
+        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+        if (u.stopped()) return {Status::failed, {}, {}};
+        if (auto menu = u.menuChildren(parent)) return {Status::ok, {}, *menu};
+        std::vector<NodeRef> result;
+        if (parent.id.empty() && !parent.item) {
+            for (const auto& c : u.controls_) if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
+            for (const auto& [id, type] : u.overlayIds) result.push_back({id});
+            std::stable_sort(result.begin(), result.end(), [&](const NodeRef& a, const NodeRef& b) {
+                auto ai = u.semanticPositions_.find(a.id), bi = u.semanticPositions_.find(b.id);
+                if (ai == u.semanticPositions_.end()) return false;
+                if (bi == u.semanticPositions_.end()) return true;
+                return ai->second.y != bi->second.y ? ai->second.y < bi->second.y : ai->second.x < bi->second.x;
+            });
+        } else {
+            auto node = get(parent); if (!node) return {node.status, node.message, {}};
+            if (!parent.item && node->role == Role::dialog) {
+                const auto& members = u.dialogs_.at(parent.id).members;
+                for (const auto& c : u.controls_)
+                    if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
+            } else if (!parent.item) {
+                auto s = u.describe(parent.id); if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
+                if (u.menu_ && u.menu_->target == parent.id) result.push_back({menuNodeId(parent.id)});
+            }
         }
-    }
-    return {Status::ok, {}, result};
+        return {Status::ok, {}, result};
+    });
 }
-Query<bool> SemanticTree::animating() const { return state_->animating(); }
+Query<bool> SemanticTree::animating() const {
+    return detail::UiState::publicOperation(state_, [&]() -> Query<bool> {
+        return state_->animating();
+    });
+}
 Query<Palette> SemanticTree::effectivePalette() const {
-    auto& u = *state_;
-    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped()) return {Status::failed, {}, {}};
-    if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
-    return {Status::ok, {}, u.effectivePalette(*u.boundAppearance())};
+    return detail::UiState::publicOperation(state_, [&]() -> Query<Palette> {
+        auto& u = *state_;
+        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+        if (u.stopped()) return {Status::failed, {}, {}};
+        if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
+        return {Status::ok, {}, u.effectivePalette(*u.boundAppearance())};
+    });
 }
 Query<std::optional<NodeRef>> SemanticTree::hover() const {
-    auto target = state_->hoverQuery();
-    if (!target) return {target.status, target.message, std::nullopt};
-    if (!*target) return {Status::ok, {}, std::optional<NodeRef>{}};
-    return {Status::ok, {}, std::optional<NodeRef>{NodeRef{(*target)->id, (*target)->item}}};
+    return detail::UiState::publicOperation(state_, [&]() -> Query<std::optional<NodeRef>> {
+        auto target = state_->hoverQuery();
+        if (!target) return {target.status, target.message, std::nullopt};
+        if (!*target) return {Status::ok, {}, std::optional<NodeRef>{}};
+        return {Status::ok, {}, std::optional<NodeRef>{NodeRef{(*target)->id, (*target)->item}}};
+    });
 }
-Result SemanticTree::clearSimulatedHover() { return state_->clearSimulatedHover(); }
+Result SemanticTree::clearSimulatedHover() {
+    return detail::UiState::publicOperation(state_, [&]() -> Result {
+        return state_->clearSimulatedHover();
+    });
+}
 Query<Color> SemanticTree::textColor(const NodeRef& ref, std::string_view name) const {
-    auto& u = *state_;
-    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped()) return {Status::failed, {}, {}};
-    if (ref.item || !u.find(ref.id) || u.removalPending(ref.id)) return {Status::notFound, {}, {}};
-    if (!u.isRich(ref.id)) return {Status::notSupported, u"Not a rich text field", {}};
-    if (auto named = u.namedColor(ref.id, name)) return {Status::ok, {}, *named};
-    if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
-    return {Status::ok, {}, u.effectivePalette(*u.boundAppearance()).text};
+    return detail::UiState::publicOperation(state_, [&]() -> Query<Color> {
+        auto& u = *state_;
+        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+        if (u.stopped()) return {Status::failed, {}, {}};
+        if (ref.item || !u.find(ref.id) || u.removalPending(ref.id)) return {Status::notFound, {}, {}};
+        if (!u.isRich(ref.id)) return {Status::notSupported, u"Not a rich text field", {}};
+        if (auto named = u.namedColor(ref.id, name)) return {Status::ok, {}, *named};
+        if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
+        return {Status::ok, {}, u.effectivePalette(*u.boundAppearance()).text};
+    });
 }
 Query<TextSpan> SemanticTree::textUnit(std::string_view id, TextUnitKind unit, unsigned offset) const {
-    auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
-    if (n->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
-    return unit == TextUnitKind::word ? state_->wordAt(id, offset) : state_->paragraphAt(id, offset);
+    return detail::UiState::publicOperation(state_, [&]() -> Query<TextSpan> {
+        auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
+        if (n->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
+        return unit == TextUnitKind::word ? state_->wordAt(id, offset) : state_->paragraphAt(id, offset);
+    });
 }
 Query<unsigned> SemanticTree::wordStop(std::string_view id, unsigned offset, bool forward) const {
-    auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
-    if (n->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
-    return state_->wordStop(id, offset, forward);
+    return detail::UiState::publicOperation(state_, [&]() -> Query<unsigned> {
+        auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
+        if (n->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
+        return state_->wordStop(id, offset, forward);
+    });
 }
 Query<std::u16string> SemanticTree::text(std::string_view id) const {
-    auto n = get({std::string(id)}); if (!n) return {n.status, n.message, {}};
-    if (n->role != Role::textField) return {Status::notSupported, {}, {}};
-    return {Status::ok, {}, n->value};
+    return detail::UiState::publicOperation(state_, [&]() -> Query<std::u16string> {
+        auto n = get({std::string(id)}); if (!n) return {n.status, n.message, {}};
+        if (n->role != Role::textField) return {Status::notSupported, {}, {}};
+        return {Status::ok, {}, n->value};
+    });
 }
 std::vector<NodeSnapshot> detail::UiState::semanticSnapshot() {
     SemanticTree tree(*this); std::vector<NodeSnapshot> nodes;
@@ -4282,71 +4453,79 @@ void detail::UiState::semanticDiff() {
     if (wasEmpty && !semanticPending_.empty() && semanticSchedule_) semanticSchedule_();
 }
 Subscription SemanticTree::subscribe(std::function<void(const SemanticEvent&)> callback) {
-    if (std::this_thread::get_id() != state_->owner_ || state_->drawing_ || !callback) return Subscription{};
-    auto id = ++state_->nextSemanticSubscriber_;
-    state_->semanticSubscribers_.emplace(id, std::make_shared<std::function<void(const SemanticEvent&)>>(std::move(callback)));
-    std::weak_ptr<void> lifetime = state_->lifetime_; auto state = state_;
-    return Subscription([state, lifetime, id] { if (!lifetime.expired()) state->semanticSubscribers_.erase(id); });
+    return detail::UiState::publicOperation(state_, [&]() -> Subscription {
+        if (std::this_thread::get_id() != state_->owner_ || state_->drawing_ || !callback) return Subscription{};
+        auto id = ++state_->nextSemanticSubscriber_;
+        std::weak_ptr<void> lifetime = state_->lifetime_; auto state = state_;
+        auto remove = Subscription([state, lifetime, id] { if (!lifetime.expired()) state->semanticSubscribers_.erase(id); });
+        state_->semanticSubscribers_.emplace(id, std::make_shared<std::function<void(const SemanticEvent&)>>(std::move(callback)));
+        return remove;
+    });
 }
 void SemanticTree::dispatchEvents() {
-    auto& u = *state_;
-    if (std::this_thread::get_id() != u.owner_ || u.drawing_ || u.semanticDispatching_) return;
-    u.semanticDispatching_ = true;
-    for (unsigned round = 0; round < 64 && !u.semanticPending_.empty(); ++round) {
-        auto batch = std::exchange(u.semanticPending_, {});
-        for (const auto& event : batch) {
-            // Keep callbacks alive through unsubscription without copying their state.
-            auto subscribers = u.semanticSubscribers_;
-            for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
-                try { (*callback)(event); } catch (...) { u.stop("SemanticTree::dispatchEvents: subscriber", std::current_exception()); }
+    return detail::UiState::publicOperation(state_, [&] {
+        auto& u = *state_;
+        if (std::this_thread::get_id() != u.owner_ || u.drawing_ || u.semanticDispatching_) return;
+        u.semanticDispatching_ = true;
+        struct Reset { bool& dispatching; ~Reset() { dispatching = false; } } reset{u.semanticDispatching_};
+        for (unsigned round = 0; round < 64 && !u.semanticPending_.empty(); ++round) {
+            auto batch = std::exchange(u.semanticPending_, {});
+            for (const auto& event : batch) {
+                // Keep callbacks alive through unsubscription without copying their state.
+                auto subscribers = u.semanticSubscribers_;
+                for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
+                    try { (*callback)(event); } catch (...) { u.stop("SemanticTree::dispatchEvents: subscriber", std::current_exception()); }
+                }
             }
+            u.commitRemovals();
         }
-        u.commitRemovals();
-    }
-    u.semanticDispatching_ = false;
-    if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();
+        u.semanticDispatching_ = false;
+        if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();
+    });
 }
 Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
-    if (auto access = state_->mutationAccess(); !access) return access;
-    auto node = get(ref);
-    if (!node) return {node.status, node.message};
-    if (state_->rendererFailed_) return {Status::rendererFailed, {}};
-    if (node->role == Role::menu) return verb == Verb::cancel ? state_->closeMenu() : Result{Status::notSupported, {}};
-    if (node->role == Role::menuSeparator) return {Status::notSupported, {}};
-    if (node->role == Role::menuItem) {
-        if (verb == Verb::invoke) return state_->menuExecute(ref.item->id);
-        if (verb == Verb::focus || verb == Verb::hover) return state_->menuHighlight(ref.item->id);  // a menu row's hover is its highlight
+    return detail::UiState::publicOperation(state_, [&]() -> Result {
+        if (auto access = state_->mutationAccess(); !access) return access;
+        auto node = get(ref);
+        if (!node) return {node.status, node.message};
+        if (state_->rendererFailed_) return {Status::rendererFailed, {}};
+        if (node->role == Role::menu) return verb == Verb::cancel ? state_->closeMenu() : Result{Status::notSupported, {}};
+        if (node->role == Role::menuSeparator) return {Status::notSupported, {}};
+        if (node->role == Role::menuItem) {
+            if (verb == Verb::invoke) return state_->menuExecute(ref.item->id);
+            if (verb == Verb::focus || verb == Verb::hover) return state_->menuHighlight(ref.item->id);  // a menu row's hover is its highlight
+            return {Status::notSupported, {}};
+        }
+        if (verb == Verb::hover) {
+            if (node->role == Role::dialog || node->role == Role::tooltip) return {Status::notSupported, {}};
+            return state_->simulateHover(ref.id, ref.item);
+        }
+        auto invalidArgument = [&]() -> Result {
+            if (auto result = state_->available(ref.id); !result) return result;
+            if ((verb == Verb::setValue || verb == Verb::paste) && node->readOnly) return {Status::readOnly, {}};
+            if (state_->textComposing(ref.id)) return {Status::busy, {}};
+            return {Status::invalidValue, {}};
+        };
+        if (verb == Verb::contextMenu) {
+            std::optional<MenuPosition> at; std::optional<OptionValue> item = ref.item;
+            if (auto position = std::get_if<MenuPosition>(&argument)) at = *position;
+            else if (auto value = std::get_if<OptionValue>(&argument)) item = *value;
+            else if (!std::holds_alternative<std::monostate>(argument)) return invalidArgument();
+            return state_->openMenu(ref.id, at, std::move(item));
+        }
+        const auto* control = state_->find(ref.id);
+        const detail::ComponentType* type = control ? &detail::componentType(control->kind) : nullptr;
+        if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
+        if (type && !ref.item && verb == Verb::focus && (type->canFocus() || node->focusable)) return state_->focus(ref.id);
+        if (node->role == Role::dialog && verb == Verb::cancel) return state_->settleDialog(ref.id, false);
+        if (!type) return {Status::notSupported, {}};
+        if (auto result = type->perform({*state_, ref, verb, argument, *node, invalidArgument})) return *result;
+        if (verb == Verb::confirm && !ref.item && type->confirmPending(*state_, *control))
+            return std::visit([](const auto& handle) -> Result {
+                if constexpr (requires { handle.confirm(); }) return handle.confirm();
+                else return {Status::notSupported, {}};
+            }, state_->layoutHandle(ref.id));
         return {Status::notSupported, {}};
-    }
-    if (verb == Verb::hover) {
-        if (node->role == Role::dialog || node->role == Role::tooltip) return {Status::notSupported, {}};
-        return state_->simulateHover(ref.id, ref.item);
-    }
-    auto invalidArgument = [&]() -> Result {
-        if (auto result = state_->available(ref.id); !result) return result;
-        if ((verb == Verb::setValue || verb == Verb::paste) && node->readOnly) return {Status::readOnly, {}};
-        if (state_->textComposing(ref.id)) return {Status::busy, {}};
-        return {Status::invalidValue, {}};
-    };
-    if (verb == Verb::contextMenu) {
-        std::optional<MenuPosition> at; std::optional<OptionValue> item = ref.item;
-        if (auto position = std::get_if<MenuPosition>(&argument)) at = *position;
-        else if (auto value = std::get_if<OptionValue>(&argument)) item = *value;
-        else if (!std::holds_alternative<std::monostate>(argument)) return invalidArgument();
-        return state_->openMenu(ref.id, at, std::move(item));
-    }
-    const auto* control = state_->find(ref.id);
-    const detail::ComponentType* type = control ? &detail::componentType(control->kind) : nullptr;
-    if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
-    if (type && !ref.item && verb == Verb::focus && (type->canFocus() || node->focusable)) return state_->focus(ref.id);
-    if (node->role == Role::dialog && verb == Verb::cancel) return state_->settleDialog(ref.id, false);
-    if (!type) return {Status::notSupported, {}};
-    if (auto result = type->perform({*state_, ref, verb, argument, *node, invalidArgument})) return *result;
-    if (verb == Verb::confirm && !ref.item && type->confirmPending(*state_, *control))
-        return std::visit([](const auto& handle) -> Result {
-            if constexpr (requires { handle.confirm(); }) return handle.confirm();
-            else return {Status::notSupported, {}};
-        }, state_->layoutHandle(ref.id));
-    return {Status::notSupported, {}};
+    });
 }
 }
