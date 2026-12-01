@@ -4,16 +4,26 @@
 #endif
 #include "render.hpp"
 #include "isoduo/desktop.hpp"
+#include <exception>
 #include <filesystem>
 #include <chrono>
 #include <memory>
+#include <string_view>
 namespace isoduo::detail {
 #ifndef _WIN32
 class EglWindow;
 #endif
 struct VulkanSession;
 struct RendererTestHooks {
-    enum class InternalErrorSite { windowProcedure, uiaProvider, linuxEventDispatch };
+    enum class InternalErrorSite {
+        windowProcedure,
+        uiaProvider,
+        linuxEventDispatch,
+        atSpiHandler,
+        uiaWorker,
+        openGLDebugCallback,
+        stopCleanup,
+    };
     std::optional<InternalErrorSite> internalErrorOnce;
     bool failContext33 = false, failRebuildOnce = false, hideRobustness = false, hideKhrDebug = false, misuseOnce = false;
     std::optional<std::uint32_t> apiVersionOverride;
@@ -70,8 +80,9 @@ public:
 #else
     using Window = EglWindow&;
 #endif
-    explicit Renderer(Window window, RendererTestHooks* hooks = nullptr, DebugContext debug = DebugContext::buildDefault,
-                      std::function<void(RenderDiagnostic)> sink = {});
+    explicit Renderer(Window window, RendererTestHooks* hooks, DebugContext debug,
+                      std::function<void(RenderDiagnostic)> sink,
+                      std::function<void(std::string_view, std::exception_ptr)> debugError);
     virtual ~Renderer();
     virtual double draw(const DrawList& list, int width, int height, bool measure = false, bool offscreen = false, double* submissionMs = nullptr, std::chrono::steady_clock::time_point* presented = nullptr);
     virtual Image readBack(const DrawList& list, int width, int height);

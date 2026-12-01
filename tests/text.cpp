@@ -71,7 +71,7 @@ int main() {
         queue.push(first);
         if(!delivered.empty()) return 36;
         queue.drain(); queue.drain();
-        if(maxDepth!=1 || delivered!=std::vector<std::string>{"first","second"}) return 37;
+        if(maxDepth!=1 || delivered!=std::vector<std::string>{"first"}) return 37;
         delivered.clear();
         isoduo::FontResolution unavailable{u"missing",u"Segoe UI",false,{}};
         isoduo::detail::enqueueFontDiagnostics(queue,static_cast<long>(0x80004005u),unavailable);

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "isoduo/diagnostics.hpp"
 #include "isoduo/fonts.hpp"
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -20,13 +21,15 @@ public:
     using Output = std::function<void(const std::wstring&)>;
     void setOutput(Output output) { output_ = std::move(output); }
 private:
+    void deliver(const RenderDiagnostic& event);
+    void writeOutput(const RenderDiagnostic& event) const;
     Callback callback_;
     Output output_;
     std::mutex mutex_;
     const void* environment_;
     std::deque<RenderDiagnostic> pending_;
     std::size_t omitted_ = 0;
-    bool dispatching_ = false;
+    std::atomic<bool> dispatching_ = false;
 };
 void enqueueFontDiagnostics(DiagnosticQueue& queue, long catalogError, const FontResolution& resolution);
 }

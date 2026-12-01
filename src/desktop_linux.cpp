@@ -175,7 +175,10 @@ struct Desktop::Impl {
                 [this](RenderDiagnostic event){ diagnostics.push(std::move(event)); });
         } else {
             renderer = std::make_unique<Renderer>(window->renderWindow(), hooks, config.debugContext,
-                [this](auto event) { diagnostics.push(std::move(event)); });
+                [this](auto event) { diagnostics.push(std::move(event)); },
+                [this](std::string_view where, std::exception_ptr error) noexcept {
+                    claim.stop(StopReasonKind::internalError, where, std::move(error));
+                });
         }
         caps = renderer->capabilities();
     }
@@ -410,21 +413,25 @@ struct Desktop::Impl {
                 double submissionMs = 0;
                 PerfClock::time_point presented;
                 const auto gpuMs = renderer->draw(canvas.list, width, height, true, false, &submissionMs, &presented);
+                if (ui.stopReason()) return;
                 measureFrame({frame, layoutGeometry, presented, std::exchange(pendingLayoutMs, 0),
                     elapsedMs(listStart, beforeDelay), submissionMs, gpuMs, delayMs, focused,
                     access(ui).animationRunning()});
             } else {
                 renderer->draw(canvas.list, width, height);
             }
-            if (observeFrame) observeFrame(frame, layoutGeometry);
+            if (!ui.stopReason() && observeFrame) observeFrame(frame, layoutGeometry);
         } catch (const DeferredFrame&) {
+            if (ui.stopReason()) return;
             dirty = true;
             window->deferFrame();
             if (config.backend == DesktopBackendKind::x11) retryAt = nowMs() + 16;
         } catch (const FrameError& error) {
+            if (ui.stopReason()) return;
             for (auto code : error.codes) diagnostics.push(frameDiagnostic(code));
             fail(error.failure);
         } catch (const std::exception& error) {
+            if (ui.stopReason()) return;
             fail({RendererFailureKind::resourceFailed, 0, utf16FromUtf8(error.what())});
         }
     }
@@ -772,7 +779,8 @@ RunResult Desktop::run() {
     } run{host};
     try {
         if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
-            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title, host.closing);
+            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title,
+                                       host.closing, host.hooks);
         while (!host.closing && !host.ui.stopReason()) {
             if (host.frameReady()) {
                 host.paint();
@@ -817,7 +825,14 @@ RunResult Desktop::run() {
             if (host.ui.stopReason()) break;
             if (!host.closing) host.runPosted();
             if (host.ui.stopReason()) break;
-            if (!host.closing && host.preferences->changed()) host.refreshPreferences();
+            if (!host.closing) {
+                const bool preferencesChanged = host.preferences->changed();
+                if (host.accessibility) {
+                    if (auto failure = host.accessibility->takeHandlerFailure())
+                        host.claim.stop(StopReasonKind::internalError, "AT-SPI D-Bus handler", failure);
+                }
+                if (preferencesChanged && !host.ui.stopReason()) host.refreshPreferences();
+            }
             if (host.ui.stopReason()) break;
             if (!host.failure && !host.closing) {
                 auto& state = access(host.ui);
@@ -832,16 +847,25 @@ RunResult Desktop::run() {
         host.claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
     }
     if (const auto& stop = host.ui.stopReason()) {
-        // Report while the window is live. RunScope releases the host before returning.
         host.closing = true;
-        RenderDiagnostic event;
-        event.severity = DiagnosticSeverity::error;
-        event.kind = DiagnosticKind::uiStopped;
-        event.code = stopReasonCode(stop->kind);
-        event.operationId = stop->where;
-        event.nativeMessage = stop->message;
-        host.diagnostics.notifyStop(std::move(event));
-        return {Status::failed, {}, {}, stop};
+        try {
+            // Report while the window is live. RunScope releases the host before returning.
+            RenderDiagnostic event;
+            event.severity = DiagnosticSeverity::error;
+            event.kind = DiagnosticKind::uiStopped;
+            event.code = stopReasonCode(stop->kind);
+            event.operationId = stop->where;
+            event.nativeMessage = stop->message;
+            host.diagnostics.notifyStop(std::move(event));
+            if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+                host.hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected stop cleanup failure");
+            }
+            return {Status::failed, {}, {}, stop};
+        } catch (...) {
+            // Terminate before RunScope can start further cleanup.
+            std::terminate();
+        }
     }
     if (host.failure) return {Status::rendererFailed, host.failure, {}};
     return {};
@@ -876,7 +900,9 @@ Result Desktop::rebuildRenderer() {
     host.renderer.reset();
     try {
         host.createRenderer();
+        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
         host.renderer->restoreAtlas(host.text.atlasPages());
+        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
     } catch (const StartupError& error) {
         host.renderer.reset();
         return {Status::failed, error.failure.message};
