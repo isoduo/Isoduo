@@ -463,6 +463,27 @@ void sourceReadStopsUi() {
 }
 
 // #145 Q5 / #206 1-8.
+void sliderInitialSourceReadStopsUi() {
+    using namespace isoduo;
+    Ui ui;
+    auto slider = ui.addSlider({.id = "slider"}, {0, 10, 1}).value.value();
+    bool subscribed = false;
+    auto result = slider.connectSource({
+        []() -> int { throw std::runtime_error("initial slider source read"); },
+        [&](std::function<void()>) -> std::function<void()> {
+            subscribed = true;
+            return {};
+        },
+    });
+    expect(result.status == Status::failed && !subscribed, "the initial read fails before subscribing");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "initial slider source read",
+           "the throwing initial slider source read stops the UI");
+    expect(slider.setValue(5).status == Status::failed, "the stopped UI rejects subsequent changes");
+}
+
+// #145 Q5 / #206 1-8.
 void valueChangeNotificationStopsUi() {
     using namespace isoduo;
     Ui ui;
@@ -550,6 +571,7 @@ int main() {
     semanticCommandStopsUi();
     nonStandardExceptionStopsUi();
     sourceReadStopsUi();
+    sliderInitialSourceReadStopsUi();
     valueChangeNotificationStopsUi();
     drawingExceptionStaysLocal();
     semanticDispatchRespectsTerminalStop();
