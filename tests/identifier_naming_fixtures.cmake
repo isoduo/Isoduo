@@ -8,7 +8,7 @@ foreach(sample IN ITEMS bad allowed)
   configure_file("${fixtures}/${sample}.cpp.txt"
     "${BUILD_DIR}/identifier_naming/${sample}.cpp" COPYONLY)
   execute_process(
-    COMMAND "${CLANG_TIDY}" "--config-file=${SOURCE_DIR}/.clang-tidy"
+    COMMAND "${CLANG_TIDY}" "--config-file=${SOURCE_DIR}/.clang-tidy" "--checks=-*,readability-identifier-naming"
       "${BUILD_DIR}/identifier_naming/${sample}.cpp" -- -std=c++20 -isystem "${fixtures}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
   find_private_static_naming_violations(violations "[/\\\\]identifier_naming[/\\\\](${sample}[.]cpp|bad_members[.]hpp)$"

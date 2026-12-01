@@ -1,0 +1,7 @@
+void propagateFailure() {
+    try {
+        throw 1;
+    } catch (...) {
+        throw;
+    }
+}

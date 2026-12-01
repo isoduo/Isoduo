@@ -1,0 +1,14 @@
+void swallowFailure() {
+    try {
+        throw 1;
+    } catch (...) {
+    }
+}
+
+void postponeHandlingFailure() {
+    try {
+        throw 1;
+    } catch (...) {
+        // @TODO Handle the failure.
+    }
+}
