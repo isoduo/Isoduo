@@ -339,12 +339,16 @@ void semanticFocusDriver() {
 }
 
 void semanticSubscriberExceptionBoundary() {
-    editForm::Form form(ids, true); auto& tree = form.ui.semantics(); int calls = 0;
+    editForm::Form form(ids, true); auto& tree = form.ui.semantics();
+    bool notifiedAfterStop = false;
     auto first = tree.subscribe([](const SemanticEvent&) { throw std::runtime_error("subscriber failure"); });
-    auto second = tree.subscribe([&](const SemanticEvent&) { ++calls; });
+    auto second = tree.subscribe([&](const SemanticEvent&) { notifiedAfterStop = form.ui.stopReason().has_value(); });
     check(bool(tree.perform({ids.apply}, Verb::focus)), "focus before subscriber failure");
     tree.dispatchEvents();
-    check(calls > 0, "a throwing subscriber does not prevent other listeners");
+    const auto& reason = form.ui.stopReason();
+    check(reason && reason->kind == StopReasonKind::applicationException && reason->message == "subscriber failure",
+          "the subscriber exception stops the UI");
+    check(!notifiedAfterStop, "the stopped UI skips remaining listeners");
 }
 
 void semanticRemovalNotification() {
