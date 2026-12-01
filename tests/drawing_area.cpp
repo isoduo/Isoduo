@@ -370,17 +370,25 @@ void restoredWindowWithoutPendingRedraw() {
 }
 
 void localizedFailure() {
-    for (bool throws : {false, true}) {
+    enum class FailureKind { result, drawException, clipException };
+    for (auto failure : {FailureKind::result, FailureKind::drawException, FailureKind::clipException}) {
         Ui ui;
         auto area = *ui.addDrawingArea({.id = "chart", .label = u"Chart"});
         auto neighbor = *ui.addDrawingArea({.id = "neighbor", .label = u"Neighbor"});
         auto field = *ui.addTextField({.id = "field", .label = u"Value"});
         int calls = 0;
+        Status clipStatus = Status::ok;
         area.onDraw([&](const DrawingEnvironment& env) {
             ++calls;
             env.fillRect({0,0,10,10}, {});
             if (calls > 1) return Result{};
-            if (throws) throw std::runtime_error("drawing failure");
+            if (failure == FailureKind::drawException) throw std::runtime_error("drawing failure");
+            if (failure == FailureKind::clipException) {
+                clipStatus = env.clip({0,0,10,10}, [](const DrawingEnvironment&) -> Result {
+                    throw std::runtime_error("clip failure");
+                }).status;
+                return Result{};
+            }
             return Result{Status::failed, {}};
         });
         neighbor.onDraw([](const DrawingEnvironment& env) { return env.fillRect({1,2,3,4}, {}); });
@@ -391,11 +399,14 @@ void localizedFailure() {
         auto before = ui.diagnostics().size();
         place();
         place();
+        if (failure == FailureKind::clipException)
+            test::check(clipStatus == Status::failed, "clip returns failure to the enclosing draw callback");
         test::check(calls == 1 && area.content()->status == DrawingStatus::failed && area.content()->commands.empty(),
                     "failure discards partial drawing without retry");
         test::check(ui.diagnostics().size() == before + 1 && ui.diagnostics().back().find("chart") != std::string::npos,
                     "one diagnostic identifies the failed drawing");
-        test::check(neighbor.content()->commands.size() == 1 && field.enable(false) && !field.describe()->enabled, "neighbor and UI remain usable");
+        test::check(!ui.stopReason() && neighbor.content()->commands.size() == 1 && field.enable(false) && !field.describe()->enabled,
+                    "neighbor and UI remain usable");
         area.requestRedraw();
         place();
         test::check(calls == 2 && area.content()->status == DrawingStatus::drawn, "explicit redraw recovers");

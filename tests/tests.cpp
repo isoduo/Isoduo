@@ -55,6 +55,25 @@ void coreBehavior(){
     Ui bad; bad.addButton({.id="x"}); bool duplicate = bad.addButton({.id="x"}).status == Status::invalidValue;
     check(duplicate,"Duplicate IDs must be rejected");
 }
+// #145 rules 4 and 15, acceptance case 3-1.
+void publicOperationStopsOnInternalError() {
+    Ui ui;
+    auto button = ui.addButton({.id = "run"}).value.value();
+    detail::access(ui).injectButtonBindFailure([] { throw std::runtime_error("injected button bind failure"); });
+    check(button.bind([] { return Result{}; }).status == Status::failed,
+          "Button bind must return failed when its internal operation throws");
+    const auto& stop = ui.stopReason();
+    check(stop && stop->kind == StopReasonKind::internalError && !stop->where.empty()
+              && stop->message == "injected button bind failure",
+          "The UI must record the internal error");
+    check(button.invoke().status == Status::failed && button.describe().status == Status::failed
+              && ui.addLabel({.id = "late"}).status == Status::failed
+              && ui.onChange([] {}).status == Status::failed
+              && ui.semantics().get({"run"}).status == Status::failed,
+          "A stopped UI must reject subsequent public operations");
+    Ui other;
+    check(bool(other.addButton({.id = "run"})), "Another UI can still accept work");
+}
 void rendererFailureAdmission() {
     Ui ui;
     auto name = ui.addTextField({.id="name", .value=u"draft"}).value.value();
@@ -97,9 +116,14 @@ void appearances(){
     }
 }
 }
-int main(){
+int main(int argc, char** argv){
     try {
-        coreBehavior(); rendererFailureAdmission(); appearances();
+        if (argc == 2 && std::string_view(argv[1]) == "3-1") {
+            publicOperationStopsOnInternalError();
+            std::cout << "PASS " << checks << " checks: case 3-1\n";
+            return 0;
+        }
+        coreBehavior(); publicOperationStopsOnInternalError(); rendererFailureAdmission(); appearances();
         std::cout << "PASS " << checks << " checks: core admission and appearance geometry\n"; return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL after " << checks << " checks: " << e.what() << '\n'; return 1;

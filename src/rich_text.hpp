@@ -7,6 +7,8 @@
 #include <string_view>
 
 namespace isoduo::detail {
+// Internal callers let unexpected failures reach the owning UI's operation boundary.
+Query<RichText> normalizeRichValue(RichText value, std::size_t maxLength);
 // Sorted, non-overlapping input: drops empty and plain spans and merges adjacent spans of equal style.
 std::vector<StyleSpan> canonicalSpans(std::vector<StyleSpan> spans);
 // The style of the UTF-16 unit at pos (plain past the end).
