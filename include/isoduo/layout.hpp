@@ -120,19 +120,22 @@ struct Node {
     int drawingHeight = 0;
     int verticalHeight = 0;      // component: height in DIP of a vertical-writing label; 0 = columns never wrap
     std::vector<Node> children;
+    std::u16string_view validationError = {}; // diagnostic text for an invalid argument to a layout builder
 };
 Node component(ComponentHandle component, int textSize = 0);
 Node column(std::vector<Node> children, int gap = 12, int padding = 0);
 Node row(std::vector<Node> children, int gap = 12);  // buttons keep natural width, others share the rest
 Node grid(std::vector<Node> children, int minColumn, int gap = 16);
 Node scroll(Node child);  // fills available space, using arrange's scroll state
-Node scroll(Node child, ScrollState& state, int height); // bounded nested viewport in DIP
+// A bounded viewport requires a positive height in DIP. These builders record invalid heights for arrange().
+Node scroll(Node child, ScrollState& state, int height);
 Node scrollText(LabelHandle label, ScrollState& state, int height);
+Node drawingArea(DrawingAreaHandle area, int height);
 // A label whose height the application gives (DIP). While the label is in vertical writing mode its text
 // fills columns of that height from right to left, and its width follows from the number of columns; when
 // the columns are wider than the space offered, the label scrolls sideways by itself (initially showing
 // the right end, where the text starts). In horizontal writing mode it lays out as an ordinary label.
-Node drawingArea(DrawingAreaHandle area, int height);
+// A negative height is recorded as an error for arrange().
 Node verticalText(LabelHandle label, int height);
 Node pinned(Node header, Node content); // fixed header above a scroll region
 Node stack(std::vector<Node> children); // later children are painted and hit above earlier children
@@ -269,9 +272,13 @@ struct Frame {
     bool selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y) const;
     const detail::UiState* ownerState = nullptr; // identity only; never dereferenced
     int offsetForThumb(int thumbTop) const;       // scroll offset when the thumb top is dragged here
+    Result result = {};
 };
 // reveal: when not empty, scroll so that the component with this id is fully visible (top-aligned if taller).
 // Updates each focused text field's display offset in ui so its caret stays visible.
+// Before layout, checks the tree in child order. For the first invalid node or missing component,
+// returns an empty Frame with an invalidValue result and reports one usage diagnostic. A successful
+// frame has an ok result. An internal framework error stops the UI and returns an empty failed frame.
 Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, TextMeasure& measure,
               int width, int height, float scale, ScrollState& scroll, std::string_view reveal = {});
 }
