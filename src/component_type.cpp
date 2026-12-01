@@ -1092,6 +1092,11 @@ public:
     }
 };
 class List final : public ComponentType {
+    static std::u16string rowText(const OptionSnapshot& item, const ComponentPresentation& presentation) {
+        auto text = (item.selected ? presentation.selectedMarker : presentation.unselectedMarker) + item.label;
+        if (!item.enabled) text += presentation.disabledSuffix;
+        return text;
+    }
 public:
     void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::lists(ui), id); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::candidate}); }
@@ -1192,9 +1197,7 @@ public:
         }
         for (const auto& item : s.items) {
             p.options.push_back({0, y, c.width, row});
-            auto text = (item.selected ? c.presentation().selectedMarker : c.presentation().unselectedMarker) + item.label;
-            if (!item.enabled) text += c.presentation().disabledSuffix;
-            p.lines.push_back({{textX, y + (row - line) / 2, roomAfter(c.width, scaled(c.scale, c.presentation().bodySpacing), textX, scaled(c.scale, c.presentation().gap)), line}, std::move(text)});
+            p.lines.push_back({{textX, y + (row - line) / 2, roomAfter(c.width, scaled(c.scale, c.presentation().bodySpacing), textX, scaled(c.scale, c.presentation().gap)), line}, rowText(item, c.presentation())});
             y += row;
         }
         p.bounds = {0, 0, c.width, y};
@@ -1202,8 +1205,11 @@ public:
     void paint(ComponentPaint& c) const override {
         auto palette = c.palette(); const auto& p = c.placement;
         paintLines(c, p.labelLines, p.textSize, c.semantics.enabled ? palette.text : palette.muted);
-        if (c.semantics.items.empty()) { paintLines(c, p.lines, p.textSize, palette.muted); return; }
-        for (std::size_t i = 0; i < p.options.size(); ++i) {
+        if (p.options.empty()) paintLines(c, p.lines, p.textSize, palette.muted);
+        // The desktop can keep this geometry after the live collection changes.
+        const auto rows = std::min(p.options.size(), c.semantics.items.size());
+        const auto presentation = c.presentation();
+        for (std::size_t i = 0; i < rows; ++i) {
             const auto& item = c.semantics.items[i]; const auto& row = p.options[i];
             // Avoid shaping and submitting text for rows entirely outside the viewport.
             const auto visible = intersect(row, p.clip);
@@ -1216,8 +1222,9 @@ public:
             }
             if (item.selected) marked(c, PaintRole::selection, [&] { if (shownRadius > 0) c.rounded(shown, shownRadius, palette.selection); else c.fill(shown, palette.selection); });
             if (c.hovered(item.value)) c.hover(shown, shownRadius);
-            const auto& line = p.lines[i];
-            c.text(line.text, p.textSize, line.bounds.x, line.bounds.y, item.enabled && c.semantics.enabled ? palette.text : palette.muted);
+            const auto bounds = p.lines[i].bounds;
+            c.text(rowText(item, presentation), p.textSize, bounds.x, bounds.y,
+                   item.enabled && c.semantics.enabled ? palette.text : palette.muted);
         }
     }
     bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && (key.key == Key::space || arrowKey(key.key)); }
@@ -1314,17 +1321,15 @@ public:
         if (c.placement.dropdownPanel) {
             c.clip(bounds);
             c.fill(bounds, palette.surface);
-            if (c.semantics.items.empty()) {
-                paintLines(c, c.placement.lines, c.placement.textSize, palette.muted);
-                return;
-            }
-            for (std::size_t i = 0; i < c.placement.options.size(); ++i) {
+            if (c.placement.options.empty()) paintLines(c, c.placement.lines, c.placement.textSize, palette.muted);
+            for (std::size_t i = 0; i < c.placement.options.size() &&
+                 c.placement.optionStart + i < c.semantics.items.size(); ++i) {
                 const auto& o = c.semantics.items[c.placement.optionStart + i];
                 const auto& r = c.placement.options[i];
                 if (c.semantics.candidate && *c.semantics.candidate == o.value) marked(c, PaintRole::selection, [&] { c.fill(r, palette.selection); });
                 if (c.hovered(o.value)) c.hover(r);
                 const auto& line = c.placement.lines[i];
-                c.text(o.enabled ? line.text : line.text + c.presentation().disabledSuffix, c.placement.textSize, line.bounds.x, line.bounds.y, o.enabled ? palette.text : palette.muted);
+                c.text(o.enabled ? o.label : o.label + c.presentation().disabledSuffix, c.placement.textSize, line.bounds.x, line.bounds.y, o.enabled ? palette.text : palette.muted);
             }
             return;
         }

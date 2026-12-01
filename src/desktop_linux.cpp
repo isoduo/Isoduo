@@ -156,6 +156,7 @@ struct Desktop::Impl {
     float atlasScale = 0;
     LinuxClientGeometry layoutGeometry;
     std::function<void(const Frame&, const LinuxClientGeometry&)> observeFrame;
+    std::function<void(const Frame&, const DrawList&)> observePaint;
     std::function<void(const LinuxFrameMeasurement&)> measureFrame;
     std::function<void()> observeRedraw;
     std::chrono::milliseconds paintDelay{};
@@ -297,7 +298,19 @@ struct Desktop::Impl {
         layoutDirty = false;
         layoutGeometry = window->geometry();
         const auto target = std::exchange(reveal, {});
-        frame = arrangePage(layoutGeometry.width, layoutGeometry.height, layoutGeometry.scale, target);
+        auto next = arrangePage(layoutGeometry.width, layoutGeometry.height, layoutGeometry.scale, target);
+        if (ui.stopReason()) return;
+        if (next.result) {
+            frame = std::move(next);
+        } else if (next.result.status == Status::invalidValue) {
+            // Keep the previous geometry. Retired instances can no longer be painted or hit.
+            const auto retired = [this](const auto& entry) {
+                return claim.state().retiredComponent(entry.component);
+            };
+            std::erase_if(frame.items, retired);
+            std::erase_if(frame.overlays, retired);
+            std::erase_if(frame.regions, retired);
+        }
         if (measureFrame) pendingLayoutMs += elapsedMs(start, PerfClock::now());
     }
     void stopIme() {
@@ -417,6 +430,7 @@ struct Desktop::Impl {
                 renderer->draw(canvas.list, width, height);
             }
             if (observeFrame) observeFrame(frame, layoutGeometry);
+            if (observePaint) observePaint(frame, canvas.list);
         } catch (const DeferredFrame&) {
             dirty = true;
             window->deferFrame();
@@ -738,8 +752,21 @@ void LinuxDesktopTest::setVisible(Desktop& desktop, bool visible) {
 void LinuxDesktopTest::queueCloseRequest(Desktop& desktop) {
     desktop.impl_->window->events.emplace_back(NativeEvent::Kind::close);
 }
+void LinuxDesktopTest::click(Desktop& desktop, int x, int y) {
+    auto& host = *desktop.impl_;
+    for (auto kind : {NativeEvent::Kind::press, NativeEvent::Kind::release}) {
+        NativeEvent event(kind);
+        event.x = x;
+        event.y = y;
+        host.pointer(event);
+        if (host.ui.stopReason()) return;
+    }
+}
 void LinuxDesktopTest::observeFrames(Desktop& desktop, std::function<void(const Frame&, const LinuxClientGeometry&)> observer) {
     desktop.impl_->observeFrame = std::move(observer);
+}
+void LinuxDesktopTest::observePaint(Desktop& desktop, std::function<void(const Frame&, const DrawList&)> observer) {
+    desktop.impl_->observePaint = std::move(observer);
 }
 void LinuxDesktopTest::measureFrames(Desktop& desktop, std::chrono::milliseconds delay,
                                     std::function<void(const LinuxFrameMeasurement&)> observer,
