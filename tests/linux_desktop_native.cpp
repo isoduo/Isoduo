@@ -38,18 +38,35 @@ void checkStartup(const CreateResult& result) {
     }
     check(result.status == Status::ok && !!result.desktop, "Native desktop opens");
 }
-// Failure reporting spec, case 2-1.
-int uiStop(DesktopConfig config) {
+enum class StopScenario { command, page, post, close, renderer, firstCause };
+
+// Failure reporting spec, cases 2-1, 2-2 and 2-5.
+int uiStop(DesktopConfig config, StopScenario scenario) {
     Ui ui;
     ScrollState scroll;
     const auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
-    constexpr auto message = "posted button command failed";
-    check(bool(button.bind([=]() -> Result { throw std::runtime_error(message); })), "Bind the throwing command");
+    const bool invokesCommand = scenario == StopScenario::command || scenario == StopScenario::firstCause;
+    constexpr auto commandMessage = "posted button command failed";
+    if (invokesCommand)
+        check(bool(button.bind([=]() -> Result { throw std::runtime_error(commandMessage); })), "Bind the throwing command");
+
+    std::string_view where;
+    std::string message;
+    switch (scenario) {
+    case StopScenario::command:
+    case StopScenario::firstCause: where = "invoke: action"; message = commandMessage; break;
+    case StopScenario::page: where = "page"; message = "page failed"; break;
+    case StopScenario::post: where = "post"; message = "posted work failed"; break;
+    case StopScenario::close: where = "onCloseRequested"; break;
+    case StopScenario::renderer: where = "onRendererFailed"; message = "renderer handler failed"; break;
+    }
 
     Desktop* desktop = nullptr;
     bool windowAliveAtDiagnostic = false;
     bool laterWork = false;
-    int otherCallbacks = 0;
+    int closeCalls = 0;
+    int rendererCalls = 0;
+    bool rendererFailedBeforeCallback = false;
     std::vector<RenderDiagnostic> stops;
     const auto diagnosticsBefore = ui.diagnostics().size();
     config.onDiagnostic = [&](const RenderDiagnostic& event) {
@@ -59,10 +76,33 @@ int uiStop(DesktopConfig config) {
             (window->backend == DesktopBackendKind::wayland ? window->surface != nullptr : window->windowId != 0);
         stops.push_back(event);
     };
-    config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::keepOpen; };
-    config.onRendererFailed = [&](Desktop&, const RendererFailure&) { ++otherCallbacks; };
+    config.onCloseRequested = [&](Desktop&) {
+        ++closeCalls;
+        if (scenario == StopScenario::close) throw 215;
+        return CloseDecision::keepOpen;
+    };
+    const auto fallbackClose = [&] { laterWork = true; desktop->close(); };
+    config.onRendererFailed = [&](Desktop& host, const RendererFailure& failure) {
+        ++rendererCalls;
+        if (scenario == StopScenario::renderer) {
+            rendererFailedBeforeCallback = host.rendererFailed() && failure.kind == RendererFailureKind::deviceReset;
+            check(bool(host.post(fallbackClose)), "Queue later work while the renderer is failed");
+            throw std::runtime_error(message);
+        }
+    };
 
-    auto created = Desktop::create(ui, webAppearance(), [button] { return layout::component(button); }, scroll, config);
+    bool pageCalled = false;
+    RendererTestHooks hooks;
+    if (config.renderBackend == RenderBackendKind::vulkan) hooks.submitResultAtFrame = {1, VK_ERROR_DEVICE_LOST};
+    else hooks.resetAtFrame = 1;
+    auto created = LinuxDesktopTest::create(ui, webAppearance(), [&] {
+        pageCalled = true;
+        if (scenario == StopScenario::page) {
+            check(desktop && bool(desktop->post(fallbackClose)), "Queue later work from the page");
+            throw std::runtime_error(message);
+        }
+        return layout::component(button);
+    }, scroll, config, scenario == StopScenario::renderer ? &hooks : nullptr);
     if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
         (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
          created.failure->kind == StartupFailureKind::contextVersion)) return 77;
@@ -77,26 +117,41 @@ int uiStop(DesktopConfig config) {
               << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
 
     Status command = Status::ok;
-    check(bool(desktop->post([&] { command = button.invoke().status; })), "Post the throwing command");
-    check(bool(desktop->post([&] { laterWork = true; desktop->close(); })), "Post fallback close");
+    if (invokesCommand) {
+        check(bool(desktop->post([&] {
+            command = button.invoke().status;
+            if (scenario == StopScenario::firstCause) throw std::runtime_error("second exception");
+        })), "Post the throwing command");
+    }
+    if (scenario == StopScenario::post)
+        check(bool(desktop->post([&] { throw std::runtime_error(message); })), "Post throwing work");
+    if (scenario == StopScenario::close) LinuxDesktopTest::queueCloseRequest(*desktop);
+    if (scenario != StopScenario::page && scenario != StopScenario::renderer)
+        check(bool(desktop->post(fallbackClose)), "Post fallback close");
     const auto result = desktop->run();
-    check(command == Status::failed, "The button command failed");
+    if (scenario == StopScenario::page) check(pageCalled, "The desktop called page to arrange a frame");
+    if (invokesCommand) check(command == Status::failed, "The button command failed");
     check(result.status == Status::failed, "The desktop reports the UI stop");
     check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
-    check(otherCallbacks == 0 && !laterWork, "Stopping bypasses other application handlers");
+    check(closeCalls == (scenario == StopScenario::close ? 1 : 0) &&
+          rendererCalls == (scenario == StopScenario::renderer ? 1 : 0) && !laterWork,
+          "Stopping bypasses remaining application handlers");
+    if (scenario == StopScenario::renderer)
+        check(rendererFailedBeforeCallback, "The renderer handler receives the environmental failure");
     check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::notFound,
           "The stop closes the window and detaches the host before returning");
     const auto& reason = ui.stopReason();
     check(reason && reason->kind == StopReasonKind::applicationException &&
-          !reason->where.empty() && reason->message == message, "The UI records the throwing command");
+          reason->where == where && reason->message == message, "The UI records the first throwing callback");
     check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
           result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
     const auto& event = stops.front();
     check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
           event.code == "applicationException" && event.operationId == reason->where &&
           event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
+    const auto diagnostic = "Isoduo uiStopped [applicationException] " + reason->where;
     check(ui.diagnostics().size() == diagnosticsBefore + 1 &&
-          ui.diagnostics().back() == "Isoduo uiStopped [applicationException] " + reason->where + ": " + message,
+          ui.diagnostics().back() == (message.empty() ? diagnostic : diagnostic + ": " + message),
           "The same stop is recorded in the core diagnostics");
     return 0;
 }
@@ -383,13 +438,12 @@ void interactive(DesktopConfig config, std::string_view mode) {
 }
 
 int main(int argc, char** argv) {
-    const bool rendererCase = argc == 5 && (std::string_view(argv[2]) == "fault-sweep" ||
-                           std::string_view(argv[2]) == "frames" || std::string_view(argv[2]) == "ui-stop") &&
-                           std::string_view(argv[3]) == "--render-backend";
+    const bool rendererCase = argc == 5 && std::string_view(argv[3]) == "--render-backend";
     if (argc != 3 && !rendererCase) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
                      "<faults|close|program|wrapper|low-version|locale|configured-locale"
-                     "|{fault-sweep|frames|ui-stop} --render-backend {opengl|vulkan}>\n";
+                     "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
+                     "|renderer-exception|first-cause-exception} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -407,7 +461,13 @@ int main(int argc, char** argv) {
             config.renderBackend = test::rendererFaultSweep::renderBackend(argv[4]);
             if (mode == "fault-sweep") return test::rendererFaultSweep::run(config);
             if (!config.backend && !std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return 77;
-            if (mode == "ui-stop") return uiStop(config);
+            if (mode == "ui-stop") return uiStop(config, StopScenario::command);
+            if (mode == "page-exception") return uiStop(config, StopScenario::page);
+            if (mode == "post-exception") return uiStop(config, StopScenario::post);
+            if (mode == "close-exception") return uiStop(config, StopScenario::close);
+            if (mode == "renderer-exception") return uiStop(config, StopScenario::renderer);
+            if (mode == "first-cause-exception") return uiStop(config, StopScenario::firstCause);
+            check(mode == "frames", "Unknown renderer verification mode");
             applicationFrames(config);
             return 0;
         }
@@ -422,6 +482,9 @@ int main(int argc, char** argv) {
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';
+        return 1;
+    } catch (...) {
+        std::cerr << "FAIL non-standard exception escaped the test body\n";
         return 1;
     }
 }

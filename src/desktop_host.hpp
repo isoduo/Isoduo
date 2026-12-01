@@ -9,6 +9,7 @@
 #include "perf.hpp"
 #include "pointer_routing.hpp"
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -104,6 +105,7 @@ public:
     std::vector<std::wstring>& imeLog() { return imeLog_; }
     std::vector<std::wstring>& trace() { return trace_; }  // verification mode: input messages as handled
     LRESULT message(UINT msg, WPARAM w, LPARAM l);
+    void stopFromWindowProcedure(std::exception_ptr exception) noexcept;
 
 private:
     DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
@@ -171,6 +173,7 @@ private:
     std::vector<PaintObservation> paintObservations_;
 
     Frame arrange(int width, int height, float scale);
+    Frame arrangePage(int width, int height, float scale, ScrollState&, std::string_view reveal);
     void configureFont(std::u16string_view family);
     void release();
     bool finishStop();

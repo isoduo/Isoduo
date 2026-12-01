@@ -45,6 +45,7 @@ bool validTextControl(const Component& control);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend class HostClaim;
+    friend class DesktopHost;
     std::atomic_flag hostClaimed_{};
     void resetHost();
     friend class isoduo::SemanticTree;
@@ -881,6 +882,7 @@ public:
     ~HostClaim() { release(); }
     Status status() const { return state_ ? Status::ok : Status::busy; }
     UiState& state() const { return *state_; }
+    void stop(std::string_view where, std::exception_ptr exception) noexcept { state_->stop(where, exception); }
     void release();
 private:
     UiState* state_;
