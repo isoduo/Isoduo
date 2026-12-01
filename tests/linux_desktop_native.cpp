@@ -97,7 +97,10 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     else hooks.resetAtFrame = 1;
     auto created = LinuxDesktopTest::create(ui, webAppearance(), [&] {
         pageCalled = true;
-        if (scenario == StopScenario::page) throw std::runtime_error(message);
+        if (scenario == StopScenario::page) {
+            check(desktop && bool(desktop->post(fallbackClose)), "Queue later work from the page");
+            throw std::runtime_error(message);
+        }
         return layout::component(button);
     }, scroll, config, scenario == StopScenario::renderer ? &hooks : nullptr);
     if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
@@ -123,7 +126,8 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     if (scenario == StopScenario::post)
         check(bool(desktop->post([&] { throw std::runtime_error(message); })), "Post throwing work");
     if (scenario == StopScenario::close) LinuxDesktopTest::queueCloseRequest(*desktop);
-    if (scenario != StopScenario::renderer) check(bool(desktop->post(fallbackClose)), "Post fallback close");
+    if (scenario != StopScenario::page && scenario != StopScenario::renderer)
+        check(bool(desktop->post(fallbackClose)), "Post fallback close");
     const auto result = desktop->run();
     if (scenario == StopScenario::page) check(pageCalled, "The desktop called page to arrange a frame");
     if (invokesCommand) check(command == Status::failed, "The button command failed");
