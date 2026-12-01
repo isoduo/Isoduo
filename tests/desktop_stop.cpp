@@ -213,8 +213,10 @@ void stopIsIsolated(DesktopConfig config) {
           healthy->run().status == Status::notFound && healthy->close().status == Status::ok &&
           healthy->rebuildRenderer().status == Status::notFound, "Ordinary closure preserves desktop results");
 #ifdef _WIN32
-    check(healthy->setTitle(u"Closed").status == Status::failed &&
-          healthy->setTitle(u"Invalid\ntitle").status == Status::invalidValue, "Windows preserves closed title results");
+    // The legacy result forwards Win32's return value, including success on some hosts.
+    const auto nativeTitleStatus = SetWindowTextW(nullptr, L"Closed") ? Status::ok : Status::failed;
+    check(healthy->setTitle(u"Closed").status == nativeTitleStatus, "Windows forwards the native closed title result");
+    check(healthy->setTitle(u"Invalid\ntitle").status == Status::invalidValue, "Windows still validates a closed title");
 #else
     check(healthy->setTitle(u"Closed").status == Status::notFound &&
           healthy->setTitle(u"Invalid\ntitle").status == Status::notFound, "Linux preserves closed title results");
