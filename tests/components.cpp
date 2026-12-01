@@ -185,13 +185,46 @@ void caretMovesByCodePointAndExtendsWithShift() {
 struct MemoryClipboard final : Clipboard {
     std::optional<std::u16string> content;
     bool failRead = false;
-    bool write(std::u16string_view text) override { content = std::u16string(text); return true; }
-    Query<std::u16string> read() override {
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); return true; }
+    Query<std::u16string> readText() override {
         if (failRead) return {Status::failed, u"Clipboard unavailable", std::nullopt};
         if (!content) return {Status::notSupported, u"Clipboard has no text", std::nullopt};
         return {Status::ok, {}, content};
     }
 };
+
+void clipboardCallbackExceptionStopsOnlyItsUi() {
+    struct ThrowingClipboard final : Clipboard {
+        bool writeText(std::u16string_view text) override {
+            check(text == u"keep", "The default rich write hands the application the selected plain text");
+            throw std::runtime_error("custom clipboard write");
+        }
+        Query<std::u16string> readText() override { return {Status::ok, {}, u"new text"}; }
+        Query<std::string> readRichText() override { throw 42; }
+    };
+    for (bool cut : {true, false}) {
+        ThrowingClipboard clipboard;
+        auto ui = test::createUi();
+        auto field = test::requireValue(ui->addTextField({.id = "source", .multiline = true, .rich = true}));
+        const RichText model{u"keep", {}};
+        int writes = 0;
+        check(field.connectRichSource({[&] { return model; }, test::ignoreNotifications}) &&
+              field.connectRichImmediate([&](const Change<TextFieldHandle, RichText>&) { ++writes; return Result{}; }),
+              "Connect text for an editable rich field");
+        detail::access(*ui).setClipboard(&clipboard);
+        check(field.focus() && field.select(0, 4), "Prepare a rich text field and selection");
+        const auto result = cut ? field.cut() : detail::access(*ui).keyDown(ctrl(u'V'));
+        check(result.status == Status::failed, "The operation reports the clipboard exception");
+        const auto& stop = ui->stopReason();
+        check(stop && stop->kind == StopReasonKind::applicationException &&
+              stop->where == (cut ? "Clipboard::writeRich" : "Clipboard::readRich") &&
+              stop->message == (cut ? "custom clipboard write" : ""),
+              "The UI attributes the stop to the application callback");
+        check(field.draft().status == Status::failed, "The stopped UI rejects later public queries");
+        check(writes == 0, "A thrown clipboard operation never writes a change to the model");
+        check(bool(test::createUi()->addButton({.id = "independent"})), "The exception leaves other UI environments usable");
+    }
+}
 
 void clipboardReportsUnavailableSeparatelyFromEmpty() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, nameForm());
@@ -1795,6 +1828,7 @@ void throwingReadWhileConnecting() {
 }
 int main() {
     const test::Case cases[] = {
+        {"clipboard callback exception", clipboardCallbackExceptionStopsOnlyItsUi},
         {"#103 throwing read while connecting", throwingReadWhileConnecting},
         {"#103 throwing subscribe keeps the connection", throwingSubscribeKeepsThePreviousConnection},
         {"#103 synchronous notification during subscribe", synchronousNotificationDuringSubscribeIsSafe},

@@ -481,14 +481,14 @@ void retainedFrameDuringDraw() {
     ScrollState scroll;
     auto place = [&] { return arrange(root, ui, webAppearance(), measure, 100, 40, 1, scroll); };
     auto frame = place();
-    bool scrolled = false;
+    Status scrollStatus = Status::ok;
     area.onDraw([&](const DrawingEnvironment&) {
-        scrolled = frame.scrollTo(ui, scroll, 10);
+        scrollStatus = frame.scrollTo(ui, scroll, 10).status;
         return Result{};
     });
     place();
-    test::check(!scrolled && scroll.offset == 0, "retained frame cannot scroll during drawing");
-    test::check(frame.scrollTo(ui, scroll, 10), "retained frame can scroll after drawing");
+    test::check(scrollStatus == Status::busy && scroll.offset == 0, "retained frame cannot scroll during drawing");
+    test::check(test::requireValue(frame.scrollTo(ui, scroll, 10)), "retained frame can scroll after drawing");
 }
 
 void drawingConfig() {

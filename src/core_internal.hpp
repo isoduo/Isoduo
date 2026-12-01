@@ -525,6 +525,11 @@ public:
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
+    void bindFrameOwner(Frame& frame) noexcept {
+        frame.ownerState_ = this;
+        frame.ownerLifetime_ = lifetime_;
+        frame.ownerThread_ = owner_;
+    }
     void rendererFailed(bool failed);
     // ---- Context menu (src/context_menu.cpp). One menu is open per window; it never changes focus_.
     struct MenuEntry { std::string id; std::u16string label, hint; bool enabled = true, separator = false; char16_t accessKey = 0; };
@@ -560,6 +565,17 @@ public:
     std::optional<Query<NodeSnapshot>> menuNode(const NodeRef& ref);
     std::optional<std::vector<NodeRef>> menuChildren(const NodeRef& parent) const;
 private:
+    template<class Body, class R = std::invoke_result_t<Body&>>
+    R clipboardCallback(std::string_view where, Body&& body) {
+        if (clipboard_->framework_) return body();
+        try {
+            return body();
+        } catch (...) {
+            stop(where, std::current_exception());
+            if constexpr (std::is_same_v<R, bool>) return false;
+            else return {Status::failed, {}, {}};
+        }
+    }
     friend class ::isoduo::ContextMenuHandle;
     friend class ::isoduo::TabsHandle;
     friend class ::isoduo::NavigationListHandle;
@@ -941,7 +957,9 @@ public:
 private:
     UiState* state_;
 };
-const Placement* findPlacement(const Frame& frame, std::string_view id);
+const Placement* findPlacement(const Frame& frame, std::string_view id) noexcept;
+const Placement* hitPlacement(const Frame& frame, int x, int y);
+void outputStandaloneUsage(const char* message) noexcept;
 unsigned placementTextOffset(const Frame& frame, std::string_view id, int x);
 // The caret position a pointer at (x, y) means; y only matters for multi-line fields.
 TextHit placementTextHit(const Frame& frame, std::string_view id, int x, int y);

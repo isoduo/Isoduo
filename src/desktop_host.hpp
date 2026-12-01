@@ -21,12 +21,12 @@ namespace isoduo::detail {
 class UiaBridge;
 class WindowsClipboard final : public Clipboard {
 public:
-    explicit WindowsClipboard(HWND window) : window_(window) {}
-    bool write(std::u16string_view text) override;
-    bool writeRich(std::u16string_view text, std::string_view payload) override;
-    Query<std::string> readRich() override;
-    Query<std::u16string> read() override;
+    explicit WindowsClipboard(HWND window) : Clipboard(true), window_(window) {}
 private:
+    bool writeText(std::u16string_view text) override;
+    bool writeRichText(std::u16string_view text, std::string_view payload) override;
+    Query<std::string> readRichText() override;
+    Query<std::u16string> readText() override;
     HWND window_;
 };
 
@@ -102,7 +102,7 @@ public:
     void onCloseRequest(std::function<CloseDecision()> callback) { closeCallback_ = std::move(callback); }
     // Any thread: queues work for the window's thread (Desktop::post).
     Result post(std::function<void()> work);
-    RendererCapabilities capabilities() const { return renderer_ ? renderer_->capabilities() : capabilities_; }
+    const RendererCapabilities& capabilities() const noexcept { return capabilities_; }
     std::vector<std::wstring>& imeLog() { return imeLog_; }
     std::vector<std::wstring>& trace() { return trace_; }  // verification mode: input messages as handled
     LRESULT message(UINT msg, WPARAM w, LPARAM l);

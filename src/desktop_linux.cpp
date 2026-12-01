@@ -566,7 +566,8 @@ struct Desktop::Impl {
         const bool scrollBelow = y >= view.text.y + view.text.h && view.first + view.visible < view.lines.size();
         if (field->multiline && (scrollAbove || scrollBelow)) textScrollDeadline = nowMs() + 60;
         else textScrollDeadline.reset();
-        if (frame.selectTo(ui, *textDrag, x, y)) invalidateFrame();
+        const auto selected = frame.selectTo(ui, *textDrag, x, y);
+        if (selected && *selected.get()) invalidateFrame();
     }
     void pointer(const NativeEvent& event) {
         using Kind = NativeEvent::Kind;
@@ -579,10 +580,11 @@ struct Desktop::Impl {
         arrangeIfNeeded();
         if (ui.stopReason()) return;
         if (event.kind == Kind::wheel || event.kind == Kind::horizontalWheel) {
-            const bool scrolled = event.kind == Kind::wheel
+            if (event.kind == Kind::horizontalWheel && state.menuOpen()) return;
+            const auto scrolled = event.kind == Kind::wheel
                 ? frame.wheel(ui, event.x, event.y, event.amount, event.shift)
-                : !state.menuOpen() && frame.hwheel(ui, event.x, event.y, event.amount);
-            if (scrolled) invalidateFrame();
+                : frame.hwheel(ui, event.x, event.y, event.amount);
+            if (scrolled && *scrolled.get()) invalidateFrame();
             return;
         }
         if (event.kind == Kind::rightPress) {
@@ -604,7 +606,7 @@ struct Desktop::Impl {
             if (routeMenuPointer(state, frame, action, event.x, event.y)) leftPressed = false;
             return;
         }
-        const auto* hit = frame.hit(event.x, event.y);
+        const auto* hit = hitPlacement(frame, event.x, event.y);
         const auto option = hit ? frame.optionAt(*hit, event.x, event.y) : std::nullopt;
         const Id id = hit ? hit->id : Id{};
         const bool selectsText = hit && componentType(hit->kind).selectsText();
@@ -1008,7 +1010,7 @@ Result Desktop::close() {
     });
 }
 const NativeWindow* Desktop::nativeWindow() const { return impl_->window ? &impl_->window->reference() : nullptr; }
-RendererCapabilities Desktop::capabilities() const { return impl_->caps; }
+const RendererCapabilities& Desktop::capabilities() const noexcept { return impl_->caps; }
 bool Desktop::rendererFailed() const { return impl_->failure.has_value(); }
 Result Desktop::rebuildRenderer() {
     auto& host = *impl_;

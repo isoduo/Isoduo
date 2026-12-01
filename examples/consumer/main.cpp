@@ -633,8 +633,9 @@ int main() try {
     expect(frame.result.status == Status::ok && field && field->labelLines.size() == 1 && field->labelLines[0].text == u"Alias",
            "framework layout succeeds and carries the consumer's label");
     const auto* placement = frame.find(save);
-    const auto* hit = placement ? frame.hit(placement->bounds.x + 1, placement->bounds.y + 1) : nullptr;
-    expect(hit && hit->id == "profile.save", "consumer IDs are hit-testable");
+    const auto hit = placement ? frame.hit(placement->bounds.x + 1, placement->bounds.y + 1)
+                               : Query<const Placement*>{Status::notFound, {}, {}};
+    expect(hit && (*hit.get())->id == "profile.save", "consumer IDs are hit-testable");
     // add_x gives the component its type (#96): no configuration names it, and each component is what its add_x makes.
     auto typedOwner = example::createUi(); auto& typed = *typedOwner;
     const std::vector<OptionItem> items = {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};

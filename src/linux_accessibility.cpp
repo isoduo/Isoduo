@@ -718,7 +718,7 @@ GVariant* LinuxAccessibility::Impl::component(unsigned id, const NodeSnapshot* n
                 if (auto item = frame.menuItemAt(clientX, clientY)) match = fromRef({menu->id, OptionValue{item->id}});
                 if (!match) match = fromRef({menu->id});
             }
-            if (const auto* nativeHit = frame.hit(clientX, clientY); !match && nativeHit && nativeHit->dropdownPanel) {
+            if (const auto* nativeHit = hitPlacement(frame, clientX, clientY); !match && nativeHit && nativeHit->dropdownPanel) {
                 if (auto owner = ui.semantics().get({nativeHit->id})) {
                     for (auto child : children(idOf(*owner.get()))) {
                         auto option = snapshot(child);

@@ -20,7 +20,7 @@ inline PopupCheck popupInClient(const isoduo::Frame& frame, isoduo::Rect client,
     });
     if (it == frame.overlays.end()) return {};
     auto r = it->bounds;
-    auto target = frame.hit(r.x + r.w / 2, r.y + r.h / 2);
+    auto target = test::hitAt(frame, r.x + r.w / 2, r.y + r.h / 2);
     return {&*it, r.w > 0 && r.h > 0 && inside(r, client), target && target->popup && target->id == id};
 }
 }

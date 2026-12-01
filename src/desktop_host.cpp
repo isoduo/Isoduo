@@ -772,7 +772,7 @@ void DesktopHost::dragText(int x, int y) {
     const auto& id = detail::access(ui_).focused();
     auto handle = detail::access(ui_).layoutHandle(id);
     if (auto* field = std::get_if<TextFieldHandle>(&handle)) {
-        frame_.selectTo(ui_, *field, x, y);
+        if (!frame_.selectTo(ui_, *field, x, y)) return;
         const auto* placed = detail::findPlacement(frame_, id);
         const bool outside = placed && placed->multiline && (y < placed->view.text.y || y >= placed->view.text.y + placed->view.text.h);
         if (outside) SetTimer(window_, dragScrollTimer, 60, nullptr);
@@ -971,7 +971,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(window_, &point);
         int delta = GET_WHEEL_DELTA_WPARAM(w) * static_cast<int>(48 * scale()) / WHEEL_DELTA;
-        frame_.wheel(ui_, point.x, point.y, delta, (GET_KEYSTATE_WPARAM(w) & MK_SHIFT) != 0);
+        (void)frame_.wheel(ui_, point.x, point.y, delta, (GET_KEYSTATE_WPARAM(w) & MK_SHIFT) != 0);
         followComposition();
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
@@ -980,7 +980,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(window_, &point);
         int delta = GET_WHEEL_DELTA_WPARAM(w) * static_cast<int>(48 * scale()) / WHEEL_DELTA;
-        frame_.hwheel(ui_, point.x, point.y, delta);
+        (void)frame_.hwheel(ui_, point.x, point.y, delta);
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
     }
@@ -1041,7 +1041,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         auto before = detail::access(ui_).focused();
         pendingHigh_ = 0;
-        const auto* hit = frame_.hit(x, y);
+        const auto* hit = detail::hitPlacement(frame_, x, y);
         if (!hit || !hit->dropdownPanel) detail::access(ui_).closePopup();
         if ((thumbGrab_ = detail::pressThumb(ui_, frame_, hit, x, y))) {
             drag_ = Drag::thumb;
@@ -1118,7 +1118,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             detail::access(ui_).sliderPointer(id, x);
             detail::access(ui_).pointerUp(id);
         } else if (drag_ == Drag::none) {
-            const auto* hit = frame_.hit(x, y);
+            const auto* hit = detail::hitPlacement(frame_, x, y);
             // Settle the press before releasing capture; capture loss would cancel it.
             detail::access(ui_).pointerUp(hit ? std::string_view(hit->id) : std::string_view{}, hit ? frame_.optionAt(*hit, x, y) : std::nullopt);
         }
@@ -1347,7 +1347,7 @@ Result Desktop::rebuildRenderer() {
     return detail::UiState::publicOperation(&detail::access(host.ui_), [&] { return host.rebuildRenderer(); });
 }
 bool Desktop::rendererFailed() const { return impl_->host->rendererFailed(); }
-RendererCapabilities Desktop::capabilities() const { return impl_->host->capabilities(); }
+const RendererCapabilities& Desktop::capabilities() const noexcept { return impl_->host->capabilities(); }
 RunResult runDesktop(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig config) {
     auto creation=Desktop::create(ui,appearance,std::move(page),scroll,std::move(config));
     if (!creation.desktop) {

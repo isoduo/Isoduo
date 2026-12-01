@@ -320,7 +320,7 @@ void retainedFramesRejectRemovedScrollRegions() {
                   "The component has an overflowing viewport");
             const Rect clip = menu ? frame.menuPanel()->bounds : inner->clip;
             const int x = clip.x + 1, y = clip.y + 1;
-            check(frame.wheel(ui, x, y, -24), "The live region handles wheel input");
+            check(test::requireValue(frame.wheel(ui, x, y, -24)), "The live region handles wheel input");
             auto rejectInput = [&] {
                 std::optional<Frame> replacementFrame;
                 ComponentHandle replacement;
@@ -332,20 +332,20 @@ void retainedFramesRejectRemovedScrollRegions() {
                 const int beforeComponent = componentScroll.offset;
                 std::vector<int> replacementOffsets;
                 if (replacementFrame) for (const auto& r : replacementFrame->regions) replacementOffsets.push_back(r.state->offset);
-                check(!frame.wheel(ui, x, y, -24), "A retired viewport does not handle wheel input, even after id reuse");
-                check(!frame.hwheel(ui, x, y, -24), "A retired viewport does not handle horizontal wheel input");
-                check(!frame.wheel(ui, x, y, -24, true), "A retired viewport does not handle Shift-wheel input");
+                check(!test::requireValue(frame.wheel(ui, x, y, -24)), "A retired viewport does not handle wheel input, even after id reuse");
+                check(!test::requireValue(frame.hwheel(ui, x, y, -24)), "A retired viewport does not handle horizontal wheel input");
+                check(!test::requireValue(frame.wheel(ui, x, y, -24, true)), "A retired viewport does not handle Shift-wheel input");
                 if (!menu) {
-                    check(!frame.scrollTo(ui, *inner, inner->offsetForThumb(inner->horizontal ? inner->track.x : inner->track.y)),
+                    check(!test::requireValue(frame.scrollTo(ui, *inner, inner->offsetForThumb(inner->horizontal ? inner->track.x : inner->track.y))),
                           "A retained thumb drag never accesses retired scroll state");
-                    check(!frame.scrollTo(ui, *inner, inner->maximum), "A retained track click never accesses retired scroll state");
+                    check(!test::requireValue(frame.scrollTo(ui, *inner, inner->maximum)), "A retained track click never accesses retired scroll state");
                 }
                 if (view == View::textField) {
                     const int selectX = clip.x + 12, selectY = clip.y + clip.h + 1;
-                    check(!frame.selectTo(ui, std::get<TextFieldHandle>(handle), selectX, selectY), "Retired selection and autoscroll are ignored");
+                    check(!test::requireValue(frame.selectTo(ui, std::get<TextFieldHandle>(handle), selectX, selectY)), "Retired selection and autoscroll are ignored");
                     if (replacementFrame) {
                         check(!frame.find(std::get<TextFieldHandle>(replacement)), "An old frame cannot find a replacement's placement");
-                        check(!frame.selectTo(ui, std::get<TextFieldHandle>(replacement), selectX, selectY), "Old geometry cannot select in a replacement");
+                        check(!test::requireValue(frame.selectTo(ui, std::get<TextFieldHandle>(replacement), selectX, selectY)), "Old geometry cannot select in a replacement");
                     }
                 }
                 check(pageScroll.offset == 0 && componentScroll.offset == beforeComponent, "Retired viewport input leaves other scrolling unchanged");

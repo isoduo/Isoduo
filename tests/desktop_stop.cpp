@@ -15,6 +15,9 @@ using namespace isoduo;
 using test::check;
 
 namespace {
+static_assert(std::is_same_v<decltype(std::declval<const Desktop&>().capabilities()), const RendererCapabilities&>);
+static_assert(noexcept(std::declval<const Desktop&>().capabilities()));
+
 constexpr auto commandError = "button command stopped the UI";
 
 ButtonHandle throwingButton(Ui& ui) {

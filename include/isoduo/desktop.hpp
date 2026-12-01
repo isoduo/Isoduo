@@ -93,7 +93,9 @@ public:
     // a diagnostic. Closing or destroying the host can discard pending delivery.
     Result post(std::function<void()> work);
     bool rendererFailed() const;
-    RendererCapabilities capabilities() const;
+    // Borrows this Desktop's last recorded renderer capabilities. A renderer rebuild can update
+    // the same object. Copy it in application code when a snapshot is needed across a rebuild.
+    const RendererCapabilities& capabilities() const noexcept;
 private:
     friend class detail::DesktopHost;
     friend class detail::LinuxDesktopTest;

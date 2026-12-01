@@ -3,6 +3,7 @@
 // B01-B03 arrangement through the public layout seam with a deterministic fake text backend.
 #include "check.hpp"
 #include "fake_measure.hpp"
+#include <limits>
 using namespace isoduo;
 using test::check;
 using test::FakeMeasure;
@@ -50,9 +51,9 @@ void registeredComponentReachesLayoutHitAndInput() {
         host.bind("probe", [&] { ++activations; return Result{}; });
         FakeMeasure measure; ScrollState scroll;
         auto frame = arrange(hostControl(ui, "probe"), ui, *appearance, measure, 200, 100, 1.f, scroll);
-        const auto* hit = frame.hit(4, 4);
+        const auto* hit = test::hitAt(frame, 4, 4);
         check(hit && hit->id == "probe" && hit->lines[0].text == u"Test component", "Registered component is arranged and hit");
-        check(hit->bounds.w == 80 && hit->bounds.h == 30 && !frame.hit(60, 4), "Registered geometry and hit policy are honored");
+        check(hit->bounds.w == 80 && hit->bounds.h == 30 && !test::hitAt(frame, 60, 4), "Registered geometry and hit policy are honored");
         check(static_cast<bool>(host.pointerDown(hit->id)) && static_cast<bool>(host.pointerUp(hit->id)), "Pointer reaches registered behavior");
         check(static_cast<bool>(host.keyDown({.key = Key::enter})), "Keyboard reaches registered behavior");
         check(activations == 2, "Pointer and keyboard each activate once");
@@ -60,13 +61,52 @@ void registeredComponentReachesLayoutHitAndInput() {
 }
 void checkRejectedLayout(const Ui& ui, const Frame& frame, std::size_t before, std::u16string_view message) {
     check(frame.items.empty() && frame.regions.empty() && frame.overlays.empty() && frame.viewport == Rect{} &&
-          !frame.hit(0, 0), "Invalid layout returns an empty frame");
+          frame.hit(0, 0).status == Status::invalidValue, "Invalid layout returns an empty frame");
     check(frame.result.status == Status::invalidValue && frame.result.message == message,
           "The result identifies the first layout error");
     const auto& diagnostics = ui.diagnostics();
     check(diagnostics.size() == before + 1 && diagnostics.back().starts_with("Isoduo usageError arrange:"),
           "Invalid layout produces one usage diagnostic");
     check(!ui.stopReason(), "Invalid layout leaves the UI running");
+}
+
+void frameInputDistinguishesMissUsageAndInternalFailure() {
+    auto ui = test::createUi();
+    auto area = test::requireValue(ui->addDrawingArea({.id = "chart"}));
+    FakeMeasure measure;
+    ScrollState scroll;
+    auto frame = arrange(layout::scroll(layout::drawingArea(area, 200)), *ui, webAppearance(),
+                         measure, 100, 80, 1.f, scroll);
+    check(frame.hit(-10, -10).status == Status::notFound, "An ordinary hit miss returns notFound");
+    const auto idle = frame.wheel(*ui, -10, -10, -10);
+    check(idle && !*idle.get(), "An ordinary input no-op carries a successful false value");
+    auto invalid = frame;
+    invalid.items.front().kind = static_cast<ComponentKind>(999);
+    const auto before = ui->diagnostics().size();
+    const auto hit = invalid.hit(5, 5);
+    check(hit.status == Status::invalidValue && !hit.get(), "A fabricated component kind reports invalidValue");
+    check(ui->diagnostics().size() == before + 1 && !ui->stopReason(), "Bad placement is diagnosed without stopping the UI");
+    detail::access(*ui).tooltipClock([]() -> std::uint64_t { throw std::bad_alloc{}; });
+    const auto failed = frame.wheel(*ui, 5, 5, -10);
+    check(failed.status == Status::failed && !failed.get(), "Framework failure is distinguishable from no movement");
+    check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+          "Failed frame input stops the owning environment");
+    check(frame.hit(5, 5).status == Status::failed &&
+          frame.scrollTo(*ui, scroll, 0).status == Status::failed &&
+          frame.hwheel(*ui, 5, 5, 1).status == Status::failed &&
+          frame.selectTo(*ui, {}, 5, 5).status == Status::failed, "Frame operations report an existing UI stop");
+}
+
+void thumbPositionRoundsAndClamps() {
+    ScrollRegion region;
+    region.track = {5, 5, 20, 20};
+    region.thumb = {5, 5, 10, 10};
+    region.maximum = 45;
+    check(region.offsetForThumb(12) == 32, "A vertical thumb rounds half of a unit up");
+    check(region.offsetForThumb(std::numeric_limits<int>::min()) == 0, "Vertical thumb clamps a distant position");
+    region.horizontal = true;
+    check(region.offsetForThumb(12) == 13, "A horizontal thumb uses the same rounding in the opposite direction");
+    check(region.offsetForThumb(std::numeric_limits<int>::max()) == 0, "Horizontal thumb clamps a distant position");
 }
 
 void layoutRejectsInvalidScrollHeight() {
@@ -278,11 +318,11 @@ void scrollingRevealsFocusAndClipsHits() {
     check(frame.maximum > 0 && frame.thumb.h > 0, "Overflowing content gets a scroll range and a thumb");
     auto hidden = detail::findPlacement(frame, "reset")->bounds;
     check(hidden.y >= frame.viewport.y + frame.viewport.h, "Reset starts outside the viewport");
-    check(frame.hit(hidden.x + 2, hidden.y + 2) == nullptr, "Nothing outside the viewport can be hit");
+    check(test::hitAt(frame, hidden.x + 2, hidden.y + 2) == nullptr, "Nothing outside the viewport can be hit");
     frame = arrange(pageLayout(ui), ui, webAppearance(), measure, 640, 480, 1.f, scroll, "reset");
     auto shown = detail::findPlacement(frame, "reset")->bounds;
     check(shown.y >= 0 && shown.y + shown.h == 480 && frame.offset > 0, "Revealing reset scrolls just enough to show all of it");
-    auto hit = frame.hit(shown.x + 2, shown.y + 2);
+    auto hit = test::hitAt(frame, shown.x + 2, shown.y + 2);
     check(hit && hit->id == "reset", "Hit testing uses the scrolled positions");
     scroll.offset = 1 << 20;
     frame = arrange(pageLayout(ui), ui, webAppearance(), measure, 640, 480, 1.f, scroll);
@@ -305,7 +345,7 @@ void resizeAfterDeepScrollSettlesInTheFirstFrame() {
     for (std::size_t i = 0; i < first.items.size(); ++i)
         check(first.items[i].bounds == second.items[i].bounds, "Every control sits where the next frame puts it");
     auto name = detail::findPlacement(first, "name")->bounds;
-    auto hit = second.hit(name.x + 4, name.y + name.h - 4);
+    auto hit = test::hitAt(second, name.x + 4, name.y + name.h - 4);
     check(name.y >= 0 && name.y + name.h <= 900 && hit && hit->id == "name", "Name is visible and hit where the first frame painted it");
 }
 
@@ -384,7 +424,7 @@ void sliderTrackAndDragShareGeometry() {
         test::FakeMeasure measure; ScrollState scroll;
         auto frame = arrange(layout::component(slider), ui, *appearance, measure, 400, 200, 1.f, scroll);
         const auto* item = frame.find(slider);
-        check(item && item->sliderTrack.w > 0 && frame.hit(item->sliderTrack.x, item->sliderTrack.y)->id == "volume", "The drawn track is a pointer target");
+        check(item && item->sliderTrack.w > 0 && test::hitAt(frame, item->sliderTrack.x, item->sliderTrack.y)->id == "volume", "The drawn track is a pointer target");
         detail::access(ui).pointerDown(item->id);
         detail::access(ui).sliderPointerDown(item->id, item->sliderTrack.x, item->sliderTrack);
         check(test::requireValue(slider.draft()) == 0, "Track start reaches minimum");
@@ -407,7 +447,7 @@ void dropdownPopupOverlapsAndUsesTopmostHit() {
         auto frame = arrange(page, ui, *look, measure, 240, 160, 1.f, scroll);
         check(frame.overlays.size() == 1 && frame.overlays[0].options.size() == 2, "Popup has two shared overlay targets");
         auto row = frame.overlays[0].options[0];
-        auto hit = frame.hit(row.x + 2, row.y + 2);
+        auto hit = test::hitAt(frame, row.x + 2, row.y + 2);
         check(hit && hit->popup && hit->id == "region" && frame.optionAt(*hit, row.x + 2, row.y + 2) == 0,
               "Popup is hit above the underlying control");
         check(row.x >= 0 && row.y >= 0 && row.x + row.w <= 240 && row.y + row.h <= 160, "Popup fits the window");
@@ -438,7 +478,7 @@ void stackAndPopupEdgesFollowPaintOrder() {
             FakeMeasure measure; ScrollState scroll;
             auto stacked = arrange(layout::stack({layout::component(lower), layout::component(upper)}), ui, *look, measure, 200, 180, scale, scroll);
             auto p = stacked.find(upper);
-            check(p && stacked.hit(p->bounds.x + 2, p->bounds.y + 2)->id == "upper", "Later stack child wins overlapping hits");
+            check(p && test::hitAt(stacked, p->bounds.x + 2, p->bounds.y + 2)->id == "upper", "Later stack child wins overlapping hits");
             auto otherOwner = test::createUi(); auto& other = *otherOwner;
             auto filler = other.addLabel({.id = "filler", .value = u"One\nTwo\nThree\nFour"}).value.value();
             auto dropdown = other.addDropdown({.id = "region", .label = u"Region"},
@@ -585,7 +625,7 @@ void modalLongDropdown() {
     auto frame=arrange(root,ui,webAppearance(),measure,640,480,1,scroll);
     auto popup=std::find_if(frame.overlays.begin(),frame.overlays.end(),[](const auto& p) { return p.dropdownPanel; });
     test::check(popup!=frame.overlays.end(), "dialog dropdown has panel");
-    test::check(frame.wheel(ui,popup->bounds.x+2,popup->bounds.y+2,-80), "dialog panel scrolls");
+    test::check(test::requireValue(frame.wheel(ui,popup->bounds.x+2,popup->bounds.y+2,-80)), "dialog panel scrolls");
     detail::access(ui).keyDown({.key=Key::escape});
     test::check(test::requireValue(dialog.isOpen()) && !test::requireValue(dropdown.describe()).expanded, "Escape closes panel before dialog");
 }
@@ -636,11 +676,11 @@ void longDropdownViewport() {
             auto semantic=logical ? ui.semantics().get({"long",OptionValue{std::to_string(*logical)}}) : Query<NodeSnapshot>{};
             test::check(semantic && test::requireValue(semantic).name==popup.lines[i].text, "each visible row hit matches its painted label");
         }
-        test::check(frame.wheel(ui,popup.bounds.x+2,popup.bounds.y+2,-100), "wheel scrolls popup");
+        test::check(test::requireValue(frame.wheel(ui,popup.bounds.x+2,popup.bounds.y+2,-100)), "wheel scrolls popup");
         frame=arrange(layout::component(dropdown),ui,*look,measure,640,480,1,scroll);
         test::check(test::requireValue(dropdown.describe()).expanded && test::requireValue(dropdown.draft()).value().id=="149", "wheel preserves popup and value");
         auto region=frame.regions.back();
-        test::check(frame.scrollTo(ui,*region.state,region.offsetForThumb(region.track.y+region.track.h-region.thumb.h)), "drag scrollbar to end");
+        test::check(test::requireValue(frame.scrollTo(ui,*region.state,region.offsetForThumb(region.track.y+region.track.h-region.thumb.h))), "drag scrollbar to end");
         frame=arrange(layout::component(dropdown),ui,*look,measure,640,480,1,scroll);
         test::check(test::requireValue(ui.semantics().get({"long",OptionValue{"149"}})).visible && test::requireValue(dropdown.describe()).expanded, "drag reveals last without closing");
         auto row=frame.overlays[0].options[2];
@@ -656,7 +696,9 @@ void longDropdownViewport() {
     }
 }
 int main() {
-    const test::Case cases[] = {{"modal long dropdown", modalLongDropdown}, {"long dropdown viewport", longDropdownViewport},
+    const test::Case cases[] = {{"frame input failure contracts", frameInputDistinguishesMissUsageAndInternalFailure},
+        {"thumb position rounding", thumbPositionRoundsAndClamps},
+        {"modal long dropdown", modalLongDropdown}, {"long dropdown viewport", longDropdownViewport},
         {"multiple dialog layout", multipleDialogLayout},
         {"Appearance controls component words and geometry", appearanceControlsComponentWordsAndGeometry},
         {"G11 reveal cross-page error", crossPageErrorIsRevealedInFirstFrame},

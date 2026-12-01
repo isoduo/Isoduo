@@ -1078,7 +1078,7 @@ void focusVisibilityNative(const Appearance& appearance, Report& report) {
     POINT blank{-1, -1};
     f.host.paint();
     for (int y = 690; y > 0 && blank.x < 0; y -= 7) for (int x = 3; x < 900; x += 11)
-        if (!f.host.frame().hit(x, y)) { blank = {x, y}; break; }
+        if (!test::hitAt(f.host.frame(), x, y)) { blank = {x, y}; break; }
     bool foundBlank = blank.x >= 0;
     if (foundBlank) { f.mouse(WM_LBUTTONDOWN, blank, MK_LBUTTON); f.mouse(WM_LBUTTONUP, blank); }
     bool blankPressHides = foundBlank && !shown();
@@ -1115,9 +1115,9 @@ void dialogNative(const Appearance& appearance, Report& report, const std::files
                 if (!p) { geometry = false; continue; }
                 auto b = p->bounds;
                 geometry = geometry && intersect(b, p->clip) == b && b.x >= 0 && b.y >= 0 && b.x + b.w <= width && b.y + b.h <= height &&
-                    sample.hit(b.x + b.w / 2, b.y + b.h / 2) == p;
+                    test::hitAt(sample, b.x + b.w / 2, b.y + b.h / 2) == p;
             }
-            geometry = geometry && !sample.hit(1, 1);
+            geometry = geometry && !test::hitAt(sample, 1, 1);
         }
     }
     POINT mask{1, 1};
@@ -1566,7 +1566,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
             button = item.id; buttonAt = {visible.x + visible.w / 2, visible.y + visible.h / 2}; break;
         }
     }
-    const bool targetClear = open() && !button.empty() && f.host.frame().hit(buttonAt.x, buttonAt.y) && f.host.frame().hit(buttonAt.x, buttonAt.y)->id == button;
+    const bool targetClear = open() && !button.empty() && test::hitAt(f.host.frame(), buttonAt.x, buttonAt.y) && test::hitAt(f.host.frame(), buttonAt.x, buttonAt.y)->id == button;
     leftClick(buttonAt);
     const bool swallowed = !open() && core.focused() == field;
     leftClick(buttonAt);
@@ -2382,8 +2382,8 @@ void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, f
         same = first.items[i].id == second.items[i].id && first.items[i].bounds == second.items[i].bounds &&
                first.items[i].clip == second.items[i].clip;
     auto target = detail::findPlacement(first, f.ids.apply)->bounds;
-    const auto* hit = second.hit(target.x + target.w / 2, target.y + target.h / 2);
-    const auto* firstHit = first.hit(target.x + target.w / 2, target.y + target.h / 2);
+    const auto* hit = test::hitAt(second, target.x + target.w / 2, target.y + target.h / 2);
+    const auto* firstHit = test::hitAt(first, target.x + target.w / 2, target.y + target.h / 2);
     bool visible = target.x >= 0 && target.y >= 0 && target.x + target.w <= width && target.y + target.h <= height;
     bool scrollOk = clamped ? first.offset == std::min(deep, first.maximum) : first.offset == first.maximum && first.offset < deep;
     report.check(forceClamp ? "R06-native-150-clamped" : scale > 1 ? "R06-native-150" : "R06-native-100", deep > 0 && deep == deepMax && painted == 1 && width > 0 && height > 0 && (width != initialClient.right || height != initialClient.bottom) && first.viewport.w == width && first.maximum > 0 && scrollOk && (!forceClamp || clamped) && same && visible && firstHit && firstHit->id == f.ids.apply && hit && hit->id == f.ids.apply,
@@ -2427,7 +2427,7 @@ void layoutMatrix(const Appearance& appearance, Report& report, const std::files
                     auto revealed = f.host.layout(w, h, scale, probe, id);
                     auto b = detail::findPlacement(revealed, id)->bounds;
                     ++entries;
-                    if (b.y >= 0 && b.y + b.h <= h && revealed.hit(b.x + b.w / 2, b.y + b.h / 2)->id == id) ++reachable;
+                    if (b.y >= 0 && b.y + b.h <= h && test::hitAt(revealed, b.x + b.w / 2, b.y + b.h / 2)->id == id) ++reachable;
                 }
                 report.check("AC13-layout", clean && inside && arrangement && reachable == entries,
                              name + ": " + std::to_string(frame.items.size()) + " placements, no overlap=" + (clean ? "yes" : "NO") +
@@ -2466,7 +2466,7 @@ void pageSizeScaleMatrix(const Appearance& appearance, Report& report) {
                 ++entries;
                 if (!item) continue;
                 auto area = intersect(item->bounds, item->clip);
-                auto* hit = area.w && area.h ? revealed.hit(area.x + area.w / 2, area.y + area.h / 2) : nullptr;
+                auto* hit = area.w && area.h ? test::hitAt(revealed, area.x + area.w / 2, area.y + area.h / 2) : nullptr;
                 if ((area == item->bounds || item->kind == ComponentKind::list) && hit && hit->id == id) ++reached;
                 else missing += id + " ";
             }
@@ -2522,10 +2522,10 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             bool outside = false;
             if (tabs && !tabs->options.empty()) {
                 auto rect = tabs->options.front(); POINT p{rect.x + rect.w / 2, rect.y + rect.h / 2};
-                auto* hit = f.host.frame().hit(p.x, p.y);
+                auto* hit = test::hitAt(f.host.frame(), p.x, p.y);
                 bool targetsTabs = hit && hit->id == test::requireValue(h.tabs.describe()).id && !hit->popup;
                 f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p); f.settle();
-                hit = f.host.frame().hit(p.x, p.y);
+                hit = test::hitAt(f.host.frame(), p.x, p.y);
                 outside = targetsTabs && hit && hit->id == test::requireValue(h.tabs.describe()).id && !hit->popup &&
                     !test::requireValue(region.describe()).expanded && test::requireValue(h.tabs.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"} &&
                     test::requireValue(h.tabs.active()) == OptionValue{"v01"};
@@ -2640,7 +2640,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 if (target < 0) { report.na(caseId, detail + ": no visible starting offset and reachable endpoint; anchor top=" +
                     std::to_string(originalTop) + ", height=" + std::to_string(anchor->bounds.h) + ", clip=" + str(anchor->clip) +
                     ", maximum=" + std::to_string(bar.maximum) + ", track=" + str(bar.track) + ", thumb height=" + std::to_string(bar.thumb.h)); continue; }
-                geometry.scrollTo(f.form.ui, f.form.scroll, before); f.host.paint();
+                test::requireValue(geometry.scrollTo(f.form.ui, f.form.scroll, before)); f.host.paint();
                 region.focus(); region.open(); f.tap(VK_DOWN); f.tap(VK_DOWN); f.settle();
                 bool candidate = test::requireValue(region.describe()).expanded && test::requireValue(region.describe()).candidate == OptionValue{"south"};
                 if (input == 0) {
@@ -2676,7 +2676,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             if (list) {
                 auto visible = intersect(list->bounds, list->clip);
                 POINT p{visible.x + visible.w / 2, visible.y + visible.h / 2};
-                auto* target = f.host.frame().hit(p.x, p.y);
+                auto* target = test::hitAt(f.host.frame(), p.x, p.y);
                 hit = target && target->id == test::requireValue(listPage.handles.list.describe()).id;
                 int oldOffset = listPage.listScroll.offset;
                 ClientToScreen(f.host.window(), &p);
@@ -2718,7 +2718,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 auto r = intersect(item->bounds, item->clip);
                 if (r.w <= 0 || r.h <= 0) return false;
                 POINT p{r.x + r.w / 2, r.y + r.h / 2};
-                auto* hit = f.host.frame().hit(p.x, p.y);
+                auto* hit = test::hitAt(f.host.frame(), p.x, p.y);
                 bool correct = hit && hit->id == test::requireValue(button.describe()).id;
                 f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p); f.settle();
                 return correct;
@@ -2820,7 +2820,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                         ", maximum=" + std::to_string(bar.maximum) + ", track=" + str(bar.track) + ", thumb height=" + std::to_string(bar.thumb.h));
                     continue;
                 }
-                geometry.scrollTo(f.form.ui, f.form.scroll, startingOffset); f.host.paint();
+                test::requireValue(geometry.scrollTo(f.form.ui, f.form.scroll, startingOffset)); f.host.paint();
                 now += 600; state.tooltipTime(now); f.host.paint();
                 bool tipOpened = test::requireValue(h.progressTip.visible());
                 if (input == 0) {
@@ -2881,7 +2881,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             bool transparent = false;
             auto tip = std::find_if(f.host.frame().overlays.begin(), f.host.frame().overlays.end(), [](const auto& item) { return item.tooltip; });
             if (tip != f.host.frame().overlays.end()) {
-                auto* target = f.host.frame().hit(tip->bounds.x + 1, tip->bounds.y + 1);
+                auto* target = test::hitAt(f.host.frame(), tip->bounds.x + 1, tip->bounds.y + 1);
                 transparent = !target || !target->tooltip;
             }
             f.tap(VK_ESCAPE); f.settle();
@@ -3174,7 +3174,7 @@ void x04ClippedMatrix(const Appearance& appearance, Report& report) {
                             [&](const Line& line) { return line.text == draw.text; });
                     });
                     if (area.w == 0 || area.h == 0) {
-                        auto* hit = f.host.frame().hit(geometry->x + std::max(0, geometry->w / 2), geometry->y + std::max(0, geometry->h / 2));
+                        auto* hit = test::hitAt(f.host.frame(), geometry->x + std::max(0, geometry->w / 2), geometry->y + std::max(0, geometry->h / 2));
                         correct = correct && !semantic->visible && !visiblePaint && (!hit || hit->id != owner->id); fully = true;
                     } else if (area != *geometry) {
                         correct = correct && semantic->visible;
@@ -3330,7 +3330,7 @@ void x04TooltipMatrix(const Appearance& appearance, Report& report) {
             for (const auto& draw : f.host.paintObservations())
                 if (draw.owner == test::requireValue(semantic).id && draw.tooltip && draw.visible && draw.type == detail::PaintObservation::Type::text) ink += draw.text;
             bool transparent = false;
-            if (visible) { auto* hit = f.host.frame().hit(tip->bounds.x + 1, tip->bounds.y + 1); transparent = !hit || !hit->tooltip; }
+            if (visible) { auto* hit = test::hitAt(f.host.frame(), tip->bounds.x + 1, tip->bounds.y + 1); transparent = !hit || !hit->tooltip; }
             bool text = visible && !test::requireValue(semantic).description.empty() && ink.find(test::requireValue(semantic).description) != std::u16string::npos;
             SendMessageW(f.host.window(), WM_KEYDOWN, VK_ESCAPE, keyLparam(VK_ESCAPE, false, false));
             SendMessageW(f.host.window(), WM_KEYUP, VK_ESCAPE, keyLparam(VK_ESCAPE, false, true));
@@ -3436,7 +3436,7 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                     bool pointer = false;
                     if (placed && placed->options.size() > 1) {
                         auto r = intersect(placed->options[1], placed->clip); POINT pt{r.x + r.w / 2, r.y + r.h / 2};
-                        auto* hit = f.host.frame().hit(pt.x, pt.y);
+                        auto* hit = test::hitAt(f.host.frame(), pt.x, pt.y);
                         bool hitsTab = hit && hit->id == test::requireValue(sem).id;
                         SendMessageW(f.host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
                         SendMessageW(f.host.window(), WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
@@ -3469,7 +3469,7 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                 bool pointer = false;
                 if (placed) {
                     auto r = intersect(placed->bounds, placed->clip); POINT pt{r.x + r.w / 2, r.y + r.h / 2};
-                    auto* hit = f.host.frame().hit(pt.x, pt.y);
+                    auto* hit = test::hitAt(f.host.frame(), pt.x, pt.y);
                     bool hitsTarget = hit && hit->id == sem->id;
                     SendMessageW(f.host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
                     SendMessageW(f.host.window(), WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
@@ -3494,7 +3494,7 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                     bool pointerOption = false;
                     if (optionItem && optionItem->options.size() > 2) {
                         auto r = intersect(optionItem->options[2], optionItem->clip); POINT pt{r.x + r.w / 2, r.y + r.h / 2};
-                        auto* hit = f.host.frame().hit(pt.x, pt.y);
+                        auto* hit = test::hitAt(f.host.frame(), pt.x, pt.y);
                         bool target = hit && hit->id == sem->id && f.host.frame().optionAt(*optionItem, pt.x, pt.y) == 2;
                         SendMessageW(f.host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
                         SendMessageW(f.host.window(), WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
@@ -4243,7 +4243,7 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         // Field-part rectangles are relative to the containing placement.
         int hitX = field ? field->bounds.x + field->textField.editor.x + field->textField.editor.w / 2 : 0;
         int hitY = field ? field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2 : 0;
-        auto* hitItem = field ? live.host.frame().hit(hitX, hitY) : nullptr;
+        auto* hitItem = field ? test::hitAt(live.host.frame(), hitX, hitY) : nullptr;
         bool hit = hitItem && hitItem->id == ids.name;
         unsigned expectedCaret = hit ? live.host.frame().textOffset(live.form.handles.name, hitX) : 0;
         if (hit) live.clickPoint({hitX, hitY});
@@ -4265,7 +4265,7 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
                               detail::access(ui).focused() == ids.name && GetFocus() == live.host.window();
         hitX = field ? field->bounds.x + field->textField.editor.x + field->textField.editor.w / 2 : 0;
         hitY = field ? field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2 : 0;
-        hitItem = field ? live.host.frame().hit(hitX, hitY) : nullptr;
+        hitItem = field ? test::hitAt(live.host.frame(), hitX, hitY) : nullptr;
         hit = hitItem && hitItem->id == ids.name;
         expectedCaret = hit ? live.host.frame().textOffset(live.form.handles.name, hitX) : 0;
         if (hit) live.clickPoint({hitX, hitY});

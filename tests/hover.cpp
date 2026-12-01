@@ -541,7 +541,7 @@ void hoverNeverPaintsForAZeroAlphaPalette() {
 // ---- re-evaluation after scrolling and reflow -----------------------------------------------
 
 std::optional<std::string> idUnder(const Frame& frame, std::pair<int, int> at) {
-    const auto* hit = frame.hit(at.first, at.second);
+    const auto* hit = test::hitAt(frame, at.first, at.second);
     return hit ? std::optional<std::string>(hit->id) : std::nullopt;
 }
 
@@ -551,7 +551,7 @@ void scrollingUnderARestingPointerMovesTheHoverAtOnce() {
     auto at = middleOf(frame, "save");
     move(page, frame, at);
     check(targetOf(page) == on("save"), "the pointer rests on the first button");
-    check(frame.wheel(page.ui, at.first, at.second, -120), "the wheel scrolls the page");
+    check(test::requireValue(frame.wheel(page.ui, at.first, at.second, -120)), "the wheel scrolls the page");
     auto after = page.arrange();  // what the host does for the repaint the wheel requests
     auto expected = idUnder(after, at);
     check(expected && *expected != "save", "after the scroll another component lies under the pointer");
@@ -564,7 +564,7 @@ void scrollingUnderARestingPointerMovesTheHoverAtOnce() {
     move(tall, listFrame, row);
     auto before = targetOf(tall);
     check(before && before->id == "list" && before->item, "a list row is hovered");
-    check(listFrame.wheel(tall.ui, row.first, row.second, -96), "the page scrolls");
+    check(test::requireValue(listFrame.wheel(tall.ui, row.first, row.second, -96)), "the page scrolls");
     auto scrolled = tall.arrange();
     auto now = targetOf(tall);
     check(now && now->id == "list" && now->item && !(now->item == before->item), "another row is now under the pointer and hovered");
@@ -599,7 +599,7 @@ void aFrameDoesNotMoveASimulatedHover() {
     auto saveAt = middleOf(frame, "save");
     move(page, frame, saveAt);
     check(bool(page.ui.simulateHover(page.box)), "simulated hover");
-    frame.wheel(page.ui, 40, 20, -120);
+    test::requireValue(frame.wheel(page.ui, 40, 20, -120));
     page.arrange();
     check(targetOf(page) == on("box"), "a re-layout leaves a simulated hover alone");
     check(bool(page.ui.clearSimulatedHover()), "clear");

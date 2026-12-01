@@ -15,8 +15,8 @@ using test::FakeMeasure;
 namespace {
 struct MemoryClipboard final : Clipboard {
     std::optional<std::u16string> content;
-    bool write(std::u16string_view text) override { content = std::u16string(text); return true; }
-    Query<std::u16string> read() override {
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); return true; }
+    Query<std::u16string> readText() override {
         if (!content) return {Status::notSupported, u"Clipboard has no text", std::nullopt};
         return {Status::ok, {}, content};
     }
@@ -564,13 +564,13 @@ void theWheelScrollsTheFieldThenThePage() {
     const auto* placed = frame.find(field);
     check(placed != nullptr && frame.regions.size() == 2 && frame.regions.back().textField == "note", "The field is an inner scroll region of the page");
     const int x = placed->view.text.x + 10, y = placed->view.text.y + 10;
-    check(frame.wheel(ui, x, y, -48) && scrollLineOf(field) == 2 && outer.offset == 0, "One notch scrolls two lines of the field, not the page");
-    while (frame.wheel(ui, x, y, -48) && scrollLineOf(field) < 7) {}
+    check(test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(field) == 2 && outer.offset == 0, "One notch scrolls two lines of the field, not the page");
+    while (test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(field) < 7) {}
     check(scrollLineOf(field) == 7 && outer.offset == 0, "The field reaches its last page");
-    check(frame.wheel(ui, x, y, -48) && scrollLineOf(field) == 7 && outer.offset > 0, "At the bottom the wheel passes to the page");
+    check(test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(field) == 7 && outer.offset > 0, "At the bottom the wheel passes to the page");
     const int pageOffset = outer.offset;
-    check(frame.wheel(ui, x, y, 48) && scrollLineOf(field) == 5 && outer.offset == pageOffset, "Scrolling back up moves the field first again");
-    check(!frame.wheel(ui, 5000, 5000, -48), "A pointer outside every region scrolls nothing");
+    check(test::requireValue(frame.wheel(ui, x, y, 48)) && scrollLineOf(field) == 5 && outer.offset == pageOffset, "Scrolling back up moves the field first again");
+    check(!test::requireValue(frame.wheel(ui, 5000, 5000, -48)), "A pointer outside every region scrolls nothing");
     check(scrollLineOf(field) == 5, "The field kept its position");
 }
 
@@ -589,14 +589,14 @@ void aDialogScrollsItsOwnContentAndBlocksThePage() {
     const auto* placed = frame.find(note);
     check(frame.modal && placed != nullptr, "The dialog's field is placed in the open dialog");
     const int x = placed->view.text.x + 10, y = placed->view.text.y + 10;
-    check(frame.wheel(ui, x, y, -48) && scrollLineOf(note) == 2, "The wheel scrolls the field inside the dialog");
-    check(!frame.wheel(ui, 5, 5, -48) && outer.offset == 0, "The page behind the dialog still does not scroll");
+    check(test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(note) == 2, "The wheel scrolls the field inside the dialog");
+    check(!test::requireValue(frame.wheel(ui, 5, 5, -48)) && outer.offset == 0, "The page behind the dialog still does not scroll");
     const auto& region = *std::find_if(frame.regions.begin(), frame.regions.end(), [](const ScrollRegion& r) { return r.textField == "note"; });
     check(region.modalContent && region.thumb.h > 0, "The field's scrollbar belongs to the dialog");
     const int travel = region.track.h - region.thumb.h;
-    check(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel)) && scrollLineOf(note) == 7,
+    check(test::requireValue(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel))) && scrollLineOf(note) == 7,
           "Dragging the thumb to the bottom scrolls the field to its last page");
-    check(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel / 2)) && scrollLineOf(note) == 4,
+    check(test::requireValue(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel / 2))) && scrollLineOf(note) == 4,
           "Dragging the thumb halfway lands on the middle line");
 }
 
@@ -681,17 +681,17 @@ void draggingSelectsAcrossLinesAndScrollsAtTheEdges() {
     const auto view = e.placed().view; // a copy: layout() replaces the frame
     const int x = view.text.x, top = view.text.y, bottom = top + 3 * 24;
     check(bool(e.host().select("note", 0, 0)), "Press on the first character");
-    check(e.frame.selectTo(e.ui, e.field, x, top + 24 * 2 + 3) && e.anchor() == 0 && e.caret() == 4, "Dragging to the third line selects through it");
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, top + 24 * 2 + 3)) && e.anchor() == 0 && e.caret() == 4, "Dragging to the third line selects through it");
     check(e.first() == 0, "Inside the field nothing scrolls");
-    check(e.frame.selectTo(e.ui, e.field, x, bottom + 5) && scrollLineOf(e.field) == 1 && e.anchor() == 0 && e.caret() == 6,
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 5)) && scrollLineOf(e.field) == 1 && e.anchor() == 0 && e.caret() == 6,
           "Below the field it scrolls one line and the caret takes the last visible line (the fourth)");
-    check(e.frame.selectTo(e.ui, e.field, x, bottom + 50) && scrollLineOf(e.field) == 2 && e.caret() == 8,
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 50)) && scrollLineOf(e.field) == 2 && e.caret() == 8,
           "Each call scrolls one more, from the current position rather than the frame's");
     e.layout();
     check(e.first() == 2 && e.caret() == 8, "The next frame keeps the scrolled view");
-    check(e.frame.selectTo(e.ui, e.field, x, top - 5) && scrollLineOf(e.field) == 1 && e.caret() == 2, "Above the field it scrolls back up");
-    while (e.frame.selectTo(e.ui, e.field, x, bottom + 5)) {}
-    check(scrollLineOf(e.field) == 7 && e.caret() == 18 && !e.frame.selectTo(e.ui, e.field, x, bottom + 5),
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, top - 5)) && scrollLineOf(e.field) == 1 && e.caret() == 2, "Above the field it scrolls back up");
+    while (test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 5))) {}
+    check(scrollLineOf(e.field) == 7 && e.caret() == 18 && !test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 5)),
           "At the last page the drag stops scrolling and the caret stays on the last line");
     check(e.anchor() == 0, "The anchor never moved during the drag");
 }
