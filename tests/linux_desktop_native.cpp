@@ -38,6 +38,68 @@ void checkStartup(const CreateResult& result) {
     }
     check(result.status == Status::ok && !!result.desktop, "Native desktop opens");
 }
+// Failure reporting spec, case 2-1.
+int uiStop(DesktopConfig config) {
+    Ui ui;
+    ScrollState scroll;
+    const auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
+    constexpr auto message = "posted button command failed";
+    check(bool(button.bind([=]() -> Result { throw std::runtime_error(message); })), "Bind the throwing command");
+
+    Desktop* desktop = nullptr;
+    bool windowAliveAtDiagnostic = false;
+    bool laterWork = false;
+    int otherCallbacks = 0;
+    std::vector<RenderDiagnostic> stops;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        const auto* window = desktop ? desktop->nativeWindow() : nullptr;
+        windowAliveAtDiagnostic = window && window->display &&
+            (window->backend == DesktopBackendKind::wayland ? window->surface != nullptr : window->windowId != 0);
+        stops.push_back(event);
+    };
+    config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::keepOpen; };
+    config.onRendererFailed = [&](Desktop&, const RendererFailure&) { ++otherCallbacks; };
+
+    auto created = Desktop::create(ui, webAppearance(), [button] { return layout::component(button); }, scroll, config);
+    if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(created);
+    desktop = created.desktop.get();
+    const auto* window = desktop->nativeWindow();
+    check(window && (!config.backend || window->backend == *config.backend), "Window uses the selected desktop backend");
+    const auto caps = desktop->capabilities();
+    check(caps.renderBackend == config.renderBackend && !caps.renderer.empty(), "Window uses the selected renderer");
+    std::cout << "Backend " << (window->backend == DesktopBackendKind::wayland ? "wayland" : "x11") << '\n';
+    std::cout << "Renderer " << utf8FromUtf16(caps.renderer)
+              << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
+
+    Status command = Status::ok;
+    check(bool(desktop->post([&] { command = button.invoke().status; })), "Post the throwing command");
+    check(bool(desktop->post([&] { laterWork = true; desktop->close(); })), "Post fallback close");
+    const auto result = desktop->run();
+    check(command == Status::failed, "The button command failed");
+    check(result.status == Status::failed, "The desktop reports the UI stop");
+    check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
+    check(otherCallbacks == 0 && !laterWork, "Stopping bypasses other application handlers");
+    check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::notFound,
+          "The stop closes the window and detaches the host before returning");
+    const auto& reason = ui.stopReason();
+    check(reason && reason->kind == StopReasonKind::applicationException &&
+          !reason->where.empty() && reason->message == message, "The UI records the throwing command");
+    check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
+          result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
+    const auto& event = stops.front();
+    check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
+          event.code == "applicationException" && event.operationId == reason->where &&
+          event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
+    check(ui.diagnostics().size() == diagnosticsBefore + 1 &&
+          ui.diagnostics().back() == "Isoduo uiStopped [applicationException] " + reason->where + ": " + message,
+          "The same stop is recorded in the core diagnostics");
+    return 0;
+}
 void applicationFrames(DesktopConfig config) {
     Ui ui;
     ScrollState scroll;
@@ -322,11 +384,12 @@ void interactive(DesktopConfig config, std::string_view mode) {
 
 int main(int argc, char** argv) {
     const bool rendererCase = argc == 5 && (std::string_view(argv[2]) == "fault-sweep" ||
-                           std::string_view(argv[2]) == "frames") &&
+                           std::string_view(argv[2]) == "frames" || std::string_view(argv[2]) == "ui-stop") &&
                            std::string_view(argv[3]) == "--render-backend";
     if (argc != 3 && !rendererCase) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
-                     "<faults|close|program|wrapper|low-version|locale|configured-locale|fault-sweep --render-backend opengl|vulkan>\n";
+                     "<faults|close|program|wrapper|low-version|locale|configured-locale"
+                     "|{fault-sweep|frames|ui-stop} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -344,6 +407,7 @@ int main(int argc, char** argv) {
             config.renderBackend = test::rendererFaultSweep::renderBackend(argv[4]);
             if (mode == "fault-sweep") return test::rendererFaultSweep::run(config);
             if (!config.backend && !std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return 77;
+            if (mode == "ui-stop") return uiStop(config);
             applicationFrames(config);
             return 0;
         }

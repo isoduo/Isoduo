@@ -12,6 +12,7 @@
 #include <exception>
 #include <map>
 #include <set>
+#include <source_location>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -49,15 +50,17 @@ class UiState {
     friend class isoduo::SemanticTree;
 public:
     using Action = std::function<Result()>;
+    void injectButtonBindFailure(void (*failure)()) noexcept { buttonBindFailure_ = failure; }
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
         explicit OperationScope(UiState* state);
-        ~OperationScope();
+        ~OperationScope() noexcept(false);
         OperationScope(const OperationScope&) = delete;
         OperationScope& operator=(const OperationScope&) = delete;
     private:
         UiState* state_;
+        int uncaught_;
     };
     // The notFound texts of a handle whose lifetime has ended. Each operation keeps the text it has always given (#94
     // decision 7): component handles, context menus and most others say componentGone, dialogs and tooltips uiGone,
@@ -69,23 +72,64 @@ public:
     // handle whose lifetime has ended (its Ui is gone, its component removed, a tooltip's source removed) runs nothing and
     // answers notFound with `gone`. R is the operation's own return type (Result or a Query). A typed handle operation
     // is written as `return detail::UiState::operate(*this, [&]() -> Result { ... });`.
+    // Return a default failure without allocating in the exception path.
+    template <class Body, class R = std::invoke_result_t<Body&>>
+    static R publicOperation(UiState* state, Body&& body,
+                             std::source_location site = std::source_location::current()) {
+        const bool owner = state && std::this_thread::get_id() == state->owner_;
+        auto hasStopped = [&] { return owner && state->stopped(); };
+        auto failed = []() -> R {
+            if constexpr (requires(R result) { result.status = Status::failed; }) {
+                R result{};
+                result.status = Status::failed;
+                return result;
+            } else if constexpr (!std::is_void_v<R>) {
+                return R{};
+            }
+        };
+        // Semantic dispatch may drain notifications already queued before the stop.
+        if constexpr (!std::is_void_v<R>)
+            if (hasStopped()) return failed();
+        try {
+            if constexpr (std::is_void_v<R>) {
+                body();
+            } else {
+                auto result = body();
+                if constexpr (requires { result.status; })
+                    if (hasStopped() && result.status != Status::failed) return failed();
+                return result;
+            }
+        } catch (...) {
+            if (owner) state->stop(StopReasonKind::internalError, site.function_name(), std::current_exception());
+            return failed();
+        }
+    }
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
-    static R operate(const Handle& handle, Body&& body, std::u16string_view gone = componentGone) {
+    static R operate(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
+                     std::source_location site = std::source_location::current()) {
         const bool alive = !handle.lifetime_.expired();
-        OperationScope operation(alive ? handle.ui_ : nullptr);
-        bool pending = false;
-        if constexpr (std::is_constructible_v<ComponentHandle, Handle>)
-            pending = alive && std::this_thread::get_id() == handle.ui_->owner_ && handle.ui_->removalPending(handle.id_);
-        if (!alive || pending) {
-            R answer;
-            answer.status = Status::notFound;
-            answer.message = std::u16string(gone);
-            return answer;
-        }
-        if constexpr (std::is_same_v<R, Result>) {
-            if (auto access = handle.ui_->mutationAccess(); !access) return access;
-        }
-        return body();
+        auto* state = alive ? handle.ui_ : nullptr;
+        return publicOperation(state, [&]() -> R {
+            OperationScope operation(state);
+            if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
+                R answer{};
+                answer.status = Status::failed;
+                return answer;
+            }
+            bool pending = false;
+            if constexpr (std::is_constructible_v<ComponentHandle, Handle>)
+                pending = alive && std::this_thread::get_id() == state->owner_ && state->removalPending(handle.id_);
+            if (!alive || pending) {
+                R answer;
+                answer.status = Status::notFound;
+                answer.message = std::u16string(gone);
+                return answer;
+            }
+            if constexpr (std::is_same_v<R, Result>) {
+                if (auto access = state->mutationAccess(); !access) return access;
+            }
+            return body();
+        }, site);
     }
     explicit UiState(std::vector<Component> controls);
     ~UiState();
@@ -279,6 +323,7 @@ public:
     // The single color entry for painting: built-in palette of this appearance for the current
     // theme variant (or an explicit one), with the override list applied.
     Palette effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const;
+    Query<Palette> queryPalette(const Appearance& appearance, const ThemeVariant& variant);
     Palette effectivePalette(const Appearance& appearance) const { return effectivePalette(appearance, presentation_.variant); }
     void bindAppearance(const Appearance* appearance) { boundAppearance_ = appearance; }
     const Appearance* boundAppearance() const { return boundAppearance_; }
@@ -420,6 +465,17 @@ public:
     bool modal() const { return modal_; }
     bool stopped() const noexcept { return stopReason_.has_value(); }
     const std::optional<StopReason>& stopReason() const noexcept { return stopReason_; }
+    template <class T>
+    std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
+        if (stopped()) return std::nullopt;
+        try {
+            return read();
+        } catch (...) {
+            // Read-only queries may detect a failure on the same, live UI-thread-owned state.
+            const_cast<UiState&>(*this).stop(where, std::current_exception());
+            return std::nullopt;
+        }
+    }
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
@@ -675,8 +731,6 @@ private:
     // cancelled and the new source installed. A notification the subscribe fires before returning sees the old source.
     template <class Installed, class Subscribe>
     Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe);
-    // The first read of a source replaceSource installed. The old connection is gone by then, so a throwing read stops the Ui.
-    template <class Read> Result readInstalledSource(Read&& read);
     struct ProgressField { Source<int> source; std::function<void()> disconnect; };
     struct DrawingPrimitive {
         Rect rect, clip;
@@ -813,6 +867,7 @@ private:
     void stop(std::string_view where, std::exception_ptr exception) noexcept;
     void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
     std::optional<StopReason> stopReason_;
+    void (*buttonBindFailure_)() = nullptr;
     bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };
 // Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.
