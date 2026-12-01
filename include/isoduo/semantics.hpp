@@ -33,6 +33,8 @@ struct SemanticEvent {
     // instead ask listeners to refresh the current tree.
     std::optional<std::uint64_t> instance = {};
 };
+// The disconnection function must not throw. Throwing is a usage error and calls std::terminate
+// if the function is invoked during destruction or move assignment.
 class Subscription {
 public:
     explicit Subscription(std::function<void()> disconnect = {}) : disconnect_(std::move(disconnect)) {}
