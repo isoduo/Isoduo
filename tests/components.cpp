@@ -1572,8 +1572,7 @@ template <class T, class Handle, class Connect> SourceProbe probeOf(Handle handl
 template <class T, class Handle> SourceProbe probeOf(Handle handle, std::array<T, 3> values) {
     return probeOf(handle, values, [](const Handle& h, Source<T> source) { return h.connectSource(std::move(source)); });
 }
-// When connectSource first reads the new source: never (the value is read when shown), before the old connection is
-// replaced (a throwing read keeps it), or after (the old connection is gone, so a throwing read stops the Ui).
+// A source may first be read when shown, before replacing the previous source, or after replacing it.
 enum class FirstRead { whenShown, beforeReplacing, afterReplacing };
 struct SourceKind {
     const char* name; FirstRead firstRead; SourceProbe (*build)(Ui&);
@@ -1656,8 +1655,8 @@ void synchronousNotificationDuringSubscribeIsSafe() {
         expect(probe.shown() == expected.shown(), "The replacing source's value is shown");
     }
 }
-// A source whose read throws while connectSource reads it: before the old connection is replaced the call fails and
-// keeps it; after, the call fails and stops the Ui (the established outcome of a callback that threw after state changed).
+// A throwing read during connection stops the Ui. When the initial read precedes replacement, the previous
+// subscription is still live until the Ui releases it.
 void throwingReadWhileConnecting() {
     for (const auto& kind : sourceKinds) {
         if (kind.firstRead == FirstRead::whenShown) continue;  // connectSource reads nothing; drawing failures are out of scope
@@ -1672,18 +1671,21 @@ void throwingReadWhileConnecting() {
             Ui fresh;
             auto first = kind.make(fresh).connect(throwingRead, noUpdates);
             expect(first.status == Status::failed && !first.message.empty(), "A throwing first read fails the connection");
+            const auto& reason = fresh.stopReason();
+            expect(reason && reason->kind == StopReasonKind::applicationException && reason->message == "read failed",
+                   "A throwing first read stops the Ui with the source exception");
         }
         probe.connect([] { return 0; }, subscribedInto(notifyA));
-        const auto showsA = probe.shown();
         Result result; bool escaped = false;
         try {
             result = probe.connect(throwingRead, noUpdates);
         } catch (...) { escaped = true; }
         expect(!escaped && result.status == Status::failed && !result.message.empty(), "A throwing read fails the call and does not escape");
+        const auto& reason = ui.stopReason();
+        expect(reason && reason->kind == StopReasonKind::applicationException && reason->message == "read failed",
+               "A throwing read during replacement stops the Ui with the source exception");
         if (kind.firstRead == FirstRead::beforeReplacing)
-            expect(!detail::access(ui).stopped() && notifyA && probe.shown() == showsA, "A read before replacing keeps the old connection and the Ui");
-        else
-            expect(detail::access(ui).stopped(), "A read after replacing stops the Ui");
+            expect(bool(notifyA), "The old subscription remains live when the initial read fails before replacement");
     }
 }
 int main() {
