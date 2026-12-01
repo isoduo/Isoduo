@@ -1283,9 +1283,9 @@ Result SliderHandle::connectSource(Source<int> source) const {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         if (!source.read || !source.subscribe) return {Status::invalidValue, u"A numeric source requires read and subscribe"};
         auto& f = ui_->numerics_.at(id_);
-        int value = 0;
-        try { value = source.read(); } catch (...) { return {Status::failed, u"Source read failed"}; }
-        if (snapSlider(f.range, value) != value) return {Status::invalidValue, u"Source value is outside the slider's valid values"};
+        const auto value = ui_->readSource(source.read, "connectSource: slider read");
+        if (!value) return {Status::failed, u"Source read failed"};
+        if (snapSlider(f.range, *value) != *value) return {Status::invalidValue, u"Source value is outside the slider's valid values"};
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->numericSourceChanged(id); };
         if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
