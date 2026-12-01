@@ -4,6 +4,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <utility>
 
 namespace isoduo::detail {
 class DiagnosticQueue {
@@ -14,7 +15,8 @@ public:
     void drain(const std::function<bool()>& stopped = {});
     // The core has already recorded and written this to debug output. The host
     // delivers it synchronously, even when the pending renderer queue is full.
-    void notifyStop(RenderDiagnostic event);
+    void notifyCore(RenderDiagnostic event);
+    void notifyStop(RenderDiagnostic event) { notifyCore(std::move(event)); }
     using Output = std::function<void(const std::wstring&)>;
     void setOutput(Output output) { output_ = std::move(output); }
 private:
