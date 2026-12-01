@@ -17,6 +17,7 @@
 #include <exception>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <thread>
 #include <vector>
@@ -816,16 +817,25 @@ RunResult Desktop::run() {
         }
     }
     if (const auto& stop = host.ui.stopReason()) {
-        // Report while the window is live. RunScope releases the host before returning.
         host.closing = true;
-        RenderDiagnostic event;
-        event.severity = DiagnosticSeverity::error;
-        event.kind = DiagnosticKind::uiStopped;
-        event.code = stopReasonCode(stop->kind);
-        event.operationId = stop->where;
-        event.nativeMessage = stop->message;
-        host.diagnostics.notifyStop(std::move(event));
-        return {Status::failed, {}, {}, stop};
+        try {
+            // Report while the window is live. RunScope releases the host before returning.
+            RenderDiagnostic event;
+            event.severity = DiagnosticSeverity::error;
+            event.kind = DiagnosticKind::uiStopped;
+            event.code = stopReasonCode(stop->kind);
+            event.operationId = stop->where;
+            event.nativeMessage = stop->message;
+            host.diagnostics.notifyStop(std::move(event));
+            if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+                host.hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected stop cleanup failure");
+            }
+            return {Status::failed, {}, {}, stop};
+        } catch (...) {
+            // Terminate before RunScope can start further cleanup.
+            std::terminate();
+        }
     }
     host.window->handoffClipboard();
     if (host.failure) return {Status::rendererFailed, host.failure, {}};

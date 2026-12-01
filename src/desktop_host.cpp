@@ -282,14 +282,22 @@ bool DesktopHost::finishStop() {
     reportingStop_ = true;
     quit_ = true;
     failed_ = true;
-    RenderDiagnostic event;
-    event.severity = DiagnosticSeverity::error;
-    event.kind = DiagnosticKind::uiStopped;
-    event.code = stopReasonCode(reason->kind);
-    event.operationId = reason->where;
-    event.nativeMessage = reason->message;
-    diagnostics_.notifyStop(std::move(event));
-    release();
+    try {
+        RenderDiagnostic event;
+        event.severity = DiagnosticSeverity::error;
+        event.kind = DiagnosticKind::uiStopped;
+        event.code = stopReasonCode(reason->kind);
+        event.operationId = reason->where;
+        event.nativeMessage = reason->message;
+        diagnostics_.notifyStop(std::move(event));
+        if (hooks_ && hooks_->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+            hooks_->internalErrorOnce.reset();
+            throw std::runtime_error("Injected stop cleanup failure");
+        }
+        release();
+    } catch (...) {
+        std::terminate();
+    }
     // GetMessage may have delivered a sent message while waiting for a queued message.
     if (waitingForMessage_) PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
     return true;
