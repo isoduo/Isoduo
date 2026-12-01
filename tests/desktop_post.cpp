@@ -3,6 +3,7 @@
 // in a native session (it opens a window); on Windows it is a CTest.
 #include "isoduo/desktop.hpp"
 #include "check.hpp"
+#include "fake_measure.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -170,17 +171,88 @@ void emptyOwnerPostRejection() {
     auto& ui = *uiOwner;
     ScrollState scroll;
     std::vector<RenderDiagnostic> received;
+    Desktop* desktop = nullptr;
+    Status nestedPost = Status::failed;
     DesktopConfig config;
     config.onDiagnostic = [&](const auto& event) {
-        if (event.kind == DiagnosticKind::usageError) received.push_back(event);
+        if (event.kind != DiagnosticKind::usageError) return;
+        received.push_back(event);
+        nestedPost = desktop->post([] {}).status;
     };
     auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
     check(bool(created.desktop), "Open a native window");
+    desktop = created.desktop.get();
     const auto before = ui.diagnostics().size();
     check(created.desktop->post({}).status == Status::invalidValue, "Reject empty work on the owner thread");
     check(received.size() == 1 && received[0].uiEnvironment == &ui &&
           received[0].operationId == "Desktop::post" && ui.diagnostics().size() == before + 1,
           "Record and deliver one usage diagnostic for the empty post");
+    check(nestedPost == Status::ok, "A diagnostic receiver can post work without the post lock");
+}
+
+void drawingUsageDiagnosticDeliveryFollowsTheDraw() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "plot", .label = u"Plot"}));
+    auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field"}));
+    auto node = layout::drawingArea(area, 20);
+    ScrollState scroll;
+    bool drawing = false;
+    bool receiverEnteredDuringDraw = false;
+    std::vector<RenderDiagnostic> received;
+    DesktopConfig config;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::usageError) return;
+        receiverEnteredDuringDraw |= drawing;
+        received.push_back(event);
+    };
+    auto created = Desktop::create(ui, webAppearance(), [&] { return node; }, scroll, config);
+    check(bool(created.desktop), "Open a native window with a drawing area");
+    const auto before = ui.diagnostics().size();
+    const std::u16string malformed{static_cast<char16_t>(0xd800)};
+    const DipRect valid{0, 0, 10, 10}, invalid{0, 0, -1, 10};
+    bool statusesMatch = false;
+    int clipCalls = 0;
+    check(bool(area.onDraw([&](const DrawingEnvironment& env) {
+        drawing = true;
+        const auto callback = [&](const DrawingEnvironment&) {
+            ++clipCalls;
+            return Result{Status::invalidValue, u"Application rejected the clip"};
+        };
+        const auto measured = env.measureText(u"text", {}, -1);
+        const auto text = env.drawText(malformed, valid, {}, {});
+        const auto clipped = env.clip(invalid, callback);
+        const auto noDraw = env.clip(valid, {});
+        const auto rounded = env.roundedRect(valid, -1, {});
+        const auto filled = env.fillRect(invalid, {});
+        const auto word = field.wordAt(1);
+        const auto declined = env.clip(valid, callback);
+        statusesMatch = measured.status == Status::invalidValue && text.status == Status::invalidValue &&
+                        clipped.status == Status::invalidValue && noDraw.status == Status::invalidValue &&
+                        rounded.status == Status::invalidValue && filled.status == Status::invalidValue &&
+                        word.status == Status::invalidValue && declined.status == Status::invalidValue &&
+                        declined.message == u"Application rejected the clip";
+        drawing = false;
+        return env.fillRect(valid, {});
+    })), "Register a draw with invalid requests followed by a valid rectangle");
+
+    test::FakeMeasure metrics;
+    auto frame = arrange(node, ui, webAppearance(), metrics, 100, 40, 1, scroll);
+    const auto content = test::requireValue(area.content());
+    check(bool(frame.result) && statusesMatch && clipCalls == 1 &&
+          content.commands == std::vector<DrawingCommand>{
+              {DrawingCommandKind::clip, valid, {}}, {DrawingCommandKind::fillRect, valid, {}}},
+          "Keep valid commands and preserve the application result");
+    const std::string_view expected[] = {"DrawingEnvironment::measureText", "DrawingEnvironment::drawText",
+        "DrawingEnvironment::clip", "DrawingEnvironment::clip", "DrawingEnvironment::roundedRect",
+        "DrawingEnvironment::fillRect", "TextFieldHandle::wordAt"};
+    check(!receiverEnteredDuringDraw && received.size() == std::size(expected) &&
+          ui.diagnostics().size() == before + std::size(expected), "Deliver only explicit usage errors after drawing");
+    for (std::size_t i = 0; i < std::size(expected); ++i) {
+        check(received[i].uiEnvironment == &ui && received[i].operationId == expected[i] &&
+              received[i].componentId == (i + 1 == std::size(expected) ? "field" : "plot"),
+              "Identify the operation and component for each deferred diagnostic");
+    }
 }
 
 void emptyWorkerPostRejection() {
@@ -193,17 +265,25 @@ void emptyWorkerPostRejection() {
     std::promise<void> secondDelivered;
     auto delivery = secondDelivered.get_future();
     bool deliveredOnOwner = true;
+    Desktop* reportingDesktop = nullptr;
+    Status followUp = Status::failed;
     DesktopConfig config;
     config.onDiagnostic = [&](const auto& event) {
         if (event.kind != DiagnosticKind::usageError) return;
         std::lock_guard lock(receivedMutex);
         received.push_back(event);
         deliveredOnOwner &= std::this_thread::get_id() == owner;
-        if (received.size() == 2) secondDelivered.set_value();
+        if (received.size() == 2) {
+            followUp = reportingDesktop->post([&] {
+                secondDelivered.set_value();
+                reportingDesktop->close();
+            }).status;
+        }
     };
     auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
     check(bool(created.desktop), "Open a native window");
     auto& desktop = *created.desktop;
+    reportingDesktop = &desktop;
     const auto before = ui.diagnostics().size();
     auto rejectFromWorker = [&] {
         Status status = Status::ok;
@@ -224,13 +304,17 @@ void emptyWorkerPostRejection() {
             liveRejection = desktop.post({}).status;
             deliveredBeforeClose = delivery.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
         }
-        desktop.post([&] { desktop.close(); });
+        if (!deliveredBeforeClose) {
+            std::cerr << "FAIL worker diagnostic or its follow-up work did not wake the owner\n";
+            std::_Exit(1);
+        }
     });
     const auto run = desktop.run();
     activeWorker.join();
     check(run.status == Status::ok && liveRejection == Status::invalidValue, "Reject empty work while the desktop runs");
-    check(deliveredBeforeClose && deliveredOnOwner && received.size() == 2 && ui.diagnostics().size() == before + 2,
-          "Record and deliver each worker diagnostic once on the owner before posting any close work");
+    check(deliveredBeforeClose && deliveredOnOwner && followUp == Status::ok &&
+          received.size() == 2 && ui.diagnostics().size() == before + 2,
+          "Deliver worker diagnostics once on the owner and run the receiver's follow-up work");
     for (const auto& event : received)
         check(event.uiEnvironment == &ui && event.operationId == "Desktop::post", "Identify the originating UI and operation");
     check(rejectFromWorker() == Status::invalidValue && received.size() == 2 && ui.diagnostics().size() == before + 2,
@@ -312,6 +396,7 @@ int main() {
         {"invalid title rejection", invalidTitleRejection},
         {"empty owner post rejection", emptyOwnerPostRejection},
         {"empty worker post rejection", emptyWorkerPostRejection},
+        {"drawing usage diagnostic delivery follows the draw", drawingUsageDiagnosticDeliveryFollowsTheDraw},
         {"a throwing diagnostic receiver is disabled", throwingDiagnosticReceiverIsDisabled},
         {"a receiver does not receive its own diagnostics", diagnosticReceiverDoesNotReceiveItsOwnDiagnostics},
     };

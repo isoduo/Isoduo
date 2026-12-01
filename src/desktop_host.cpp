@@ -299,7 +299,6 @@ void DesktopHost::checkPostFailure(bool closeAdmission) {
     if (failure) access(ui_).stop(StopReasonKind::internalError, "Desktop::post", std::move(failure));
 }
 void DesktopHost::runPosted() {
-    checkPostFailure();
     std::vector<std::function<void()>> work;
     std::size_t rejected;
     {
@@ -307,7 +306,9 @@ void DesktopHost::runPosted() {
         work.swap(posted_);
         rejected = std::exchange(rejectedPosts_, 0);
     }
-    for (; rejected != 0 && !quit_ && window_ && !stopReason(); --rejected) {
+    for (; rejected != 0; --rejected) {
+        checkPostFailure();
+        if (quit_ || !window_ || stopReason()) break;
         // The worker already wrote the debug message.
         access(ui_).rejectUsage("Desktop::post", emptyPostMessage, {}, false);
     }

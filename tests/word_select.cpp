@@ -436,6 +436,23 @@ void typedTextUnitSelectionDiagnosesInvalidOffsets() {
     check(f.ui.diagnostics().size() == diagnostics + 4, "Only the four typed requests add diagnostics");
 }
 
+void typedTextUnitQueriesDiagnoseInvalidOffsets() {
+    Field f(mixed, false, WordSegmentation::dictionary);
+    const auto selection = f.selection();
+    const auto before = f.ui.diagnostics().size();
+    check(f.handle.wordAt(26).status == Status::invalidValue &&
+          f.handle.paragraphAt(26).status == Status::invalidValue &&
+          f.handle.nextWordStop(26).status == Status::invalidValue &&
+          f.handle.previousWordStop(26).status == Status::invalidValue, "Reject four invalid typed query offsets");
+    auto& tree = f.ui.semantics();
+    check(tree.textUnit("t", TextUnitKind::word, 26).status == Status::invalidValue &&
+          tree.textUnit("t", TextUnitKind::paragraph, 26).status == Status::invalidValue &&
+          tree.wordStop("t", 26, true).status == Status::invalidValue &&
+          tree.wordStop("t", 26, false).status == Status::invalidValue, "Keep the semantic offset results");
+    check(f.selection() == selection && f.ui.diagnostics().size() == before + 4,
+          "Only typed queries report usage errors and the selection is preserved");
+}
+
 void theSemanticLayerReportsADictionaryFallbackAndTheSameAdmission() {
     struct FieldFailure final : detail::WordBreaker {
         bool boundaries(std::u16string_view text, std::vector<unsigned>&) const override {
@@ -696,6 +713,7 @@ int main(int argc, char** argv) {
         {"read_only_fields_select_but_disabled_ones_do_nothing", readOnlyFieldsSelectButDisabledOnesDoNothing},
         {"composing_refuses_word_selection_like_a_single_click_does", composingRefusesWordSelectionLikeASingleClickDoes},
         {"typed text unit selection diagnoses invalid offsets", typedTextUnitSelectionDiagnosesInvalidOffsets},
+        {"typed text unit queries diagnose invalid offsets", typedTextUnitQueriesDiagnoseInvalidOffsets},
         {"keyboard_moves_by_the_same_word_stops", keyboardMovesByTheSameWordStops},
         {"a_line_feed_is_a_stop_in_a_multi_line_field", aLineFeedIsAStopInAMultiLineField},
         {"ctrl_backspace_and_delete_remove_exactly_up_to_the_stop", ctrlBackspaceAndDeleteRemoveExactlyUpToTheStop},

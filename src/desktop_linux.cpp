@@ -287,6 +287,10 @@ struct Desktop::Impl {
         }
         if (error) access(ui).stop(StopReasonKind::internalError, "Desktop::post", std::move(error));
     }
+    bool hasPendingPosts() {
+        std::lock_guard lock(postMutex);
+        return postFailure || !posted.empty() || rejectedPosts != 0;
+    }
     void reportStop() noexcept try {
         if (!window || reportingStop) return;
         const auto& stop = ui.stopReason();
@@ -308,7 +312,6 @@ struct Desktop::Impl {
         std::terminate();
     }
     void runPosted() {
-        checkPostFailure();
         std::vector<std::function<void()>> work;
         std::size_t rejected;
         {
@@ -316,7 +319,9 @@ struct Desktop::Impl {
             work.swap(posted);
             rejected = std::exchange(rejectedPosts, 0);
         }
-        for (; rejected != 0 && !closing && !ui.stopReason(); --rejected) {
+        for (; rejected != 0; --rejected) {
+            checkPostFailure();
+            if (closing || ui.stopReason()) break;
             // The worker already wrote the debug message.
             claim.state().rejectUsage("Desktop::post", emptyPostMessage, {}, false);
         }
@@ -906,7 +911,9 @@ RunResult Desktop::run() {
             if (host.accessibility) host.accessibility->flushLayout();
             if (host.closing) break;
             host.syncIme();
-            const bool polled = host.window->poll(host.frameReady() ? 0 : host.delay());
+            // Dispatching the shared GLib context can consume a wake from work
+            // queued after the last batch. Check the queues before blocking.
+            const bool polled = host.window->poll(host.frameReady() || host.hasPendingPosts() ? 0 : host.delay());
             host.checkPostFailure();
             if (host.ui.stopReason()) break;
             if (!polled) { pollFailed = true; break; }

@@ -405,6 +405,43 @@ void invalidTextInputPreservesTheSelectionAndRedo() {
     check(input.redo("code") && input.text("code") == u"AxB", "The same replacement can still be redone");
 }
 
+void invalidTypedTextEditsPreserveSelectionAndRedo() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto field = test::requireValue(ui.addTextField({.id = "code", .value = u"A\U0001f600B", .maxLength = 4}));
+    check(bool(field.connectSource({[] { return std::u16string(u"A\U0001f600B"); }, test::ignoreNotifications})),
+          "Connect the initial value");
+    int writes = 0;
+    check(bool(field.connectConfirmed([&](const auto&) { ++writes; return Result{}; })), "Observe write callbacks");
+    check(field.select(3, 1) && field.paste(u"x") && field.undo(), "Undo a replacement of a reverse selection");
+    int changes = 0;
+    check(bool(ui.onChange([&] { ++changes; })), "Observe UI changes");
+
+    const auto before = ui.diagnostics().size();
+    auto& tree = ui.semantics();
+    auto unchanged = [&] {
+        const auto node = test::requireValue(tree.get({"code"}));
+        return node.value == u"A\U0001f600B" && node.textSelection == Selection{3, 1} && writes == 0 && changes == 0;
+    };
+    const std::u16string malformed{static_cast<char16_t>(0xd800)};
+    check(field.setValue(malformed).status == Status::invalidValue && unchanged(), "Malformed replacement keeps edit state");
+    check(field.setValue(u"12345").status == Status::invalidValue && unchanged(), "Over-limit replacement keeps edit state");
+    check(field.paste(malformed).status == Status::invalidValue && unchanged(), "Malformed paste keeps edit state");
+    check(field.paste(u"\r\nxyz").status == Status::invalidValue && unchanged(), "Over-limit normalized paste keeps edit state");
+    check(tree.perform({"code"}, Verb::setValue, std::u16string(u"12345")).status == Status::invalidValue && unchanged(),
+          "Invalid semantic input keeps edit state");
+    check(ui.diagnostics().size() == before + 4 &&
+          ui.diagnostics()[before].find("TextFieldHandle::setValue") != std::string::npos &&
+          ui.diagnostics()[before + 1].find("TextFieldHandle::setValue") != std::string::npos &&
+          ui.diagnostics()[before + 2].find("TextFieldHandle::paste") != std::string::npos &&
+          ui.diagnostics()[before + 3].find("TextFieldHandle::paste") != std::string::npos,
+          "Only typed invalid text edits add usage diagnostics");
+    check(field.redo() && test::requireValue(field.draft()) == u"AxB", "The same replacement can still be redone");
+    check(field.setValue(u"new") && field.undo(), "A valid full replacement can still be undone");
+    const auto undone = test::requireValue(tree.get({"code"}));
+    check(undone.value == u"AxB" && undone.textSelection == Selection{0, 3}, "Undo selects the replaced text");
+}
+
 void standaloneEditSessionPreeditReplacesAReverseSelection() {
     EditSession session;
     session.text = u"A\U0001f600BC";
@@ -762,9 +799,11 @@ void explicitImmediateWriteKeepsARejectedDraft() {
         return Result{};
     });
     check(bool(field.setValue(u"accepted")) && model == u"accepted", "Immediate writes reach the app modification entry");
+    const auto before = ui.diagnostics().size();
     check(field.setValue(u"bad").status == Status::invalidValue && test::requireValue(field.describe()).value == u"bad" &&
-          test::requireValue(field.describe()).error == u"Rejected" && model == u"accepted",
-          "A rejected immediate write keeps the draft and its reason");
+          test::requireValue(field.describe()).error == u"Rejected" && model == u"accepted" &&
+          ui.diagnostics().size() == before,
+          "A rejected immediate write keeps the draft and its reason without a usage diagnostic");
 }
 
 void cancellingARejectedDraftClearsItsErrorWithoutWriting() {
@@ -1028,6 +1067,48 @@ void sliderRejectsInvalidRanges() {
     bool missingRange = false;
     missingRange = ui.addSlider({.id = "missing"}, {0, 0, 1}).status == Status::invalidValue;
     check(missingRange, "A slider without a range cannot be created through the untyped constructor");
+}
+
+void sliderSourceConnectionPreconditionsPreserveTheExistingConnection() {
+    int model = 4;
+    int disconnects = 0;
+    std::function<void()> refresh;
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto slider = test::requireValue(ui.addSlider({.id = "level"}, {0, 10, 2}));
+    check(bool(slider.connectSource({[&] { return model; }, [&](std::function<void()> callback) {
+        refresh = std::move(callback);
+        return [&] { ++disconnects; refresh = {}; };
+    }})), "Connect a working source");
+
+    int writes = 0;
+    int changes = 0;
+    check(bool(slider.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Observe writes");
+    check(bool(ui.onChange([&] { ++changes; })), "Observe UI changes");
+    int reads = 0;
+    int subscriptions = 0;
+    auto read = [&] { ++reads; return 3; };
+    auto subscribe = [&](std::function<void()>) { ++subscriptions; return [] {}; };
+    bool reported = true;
+    auto reject = [&](Source<int> source, int expectedReads, std::string_view detail) {
+        const auto before = ui.diagnostics().size();
+        check(slider.connectSource(std::move(source)).status == Status::invalidValue, "Reject a malformed slider source");
+        check(reads == expectedReads && subscriptions == 0 && disconnects == 0 && writes == 0 && changes == 0 &&
+              test::requireValue(slider.draft()) == 4 && !ui.stopReason(),
+              "Keep the accepted value and connection without operation notifications");
+        reported &= ui.diagnostics().size() == before + 1 &&
+                    ui.diagnostics().back().find("SliderHandle::connectSource") != std::string::npos &&
+                    ui.diagnostics().back().find(detail) != std::string::npos;
+    };
+    reject({{}, subscribe}, 0, "read and subscribe");
+    reject({read, {}}, 0, "read and subscribe");
+    reject({read, subscribe}, 1, "valid values");
+
+    model = 6;
+    check(bool(refresh), "The old source still has its subscriber");
+    refresh();
+    check(test::requireValue(slider.draft()) == 6, "A notification still reads the old source");
+    check(reported, "Report each malformed callback shape or invalid initial value once");
 }
 
 void sliderRequestAndApplicationRejectionHaveDistinctDiagnostics() {
@@ -1751,6 +1832,7 @@ int main() {
         {"G10 numeric source and conflict lifecycle", sliderSourceConflictAndInvalidUpdates},
         {"N04 non-divisible steps and keys", sliderNonDivisibleRangeAndKeyboard},
         {"N04 invalid slider ranges", sliderRejectsInvalidRanges},
+        {"slider source connection preconditions", sliderSourceConnectionPreconditionsPreserveTheExistingConnection},
         {"slider request and application rejection have distinct diagnostics", sliderRequestAndApplicationRejectionHaveDistinctDiagnostics},
         {"C07 numeric draft and confirmation", sliderConnectedDraftIsConfirmedAsANumber},
         {"Semantic field writes request a frame", semanticFieldWritesRequestAFrameWithoutSourceNotifications},
@@ -1798,6 +1880,7 @@ int main() {
         {"AC10 keyboard editing obeys the same admission", keyboardEditingObeysTheSameAdmission},
         {"AC08 over-limit edit is rejected whole", overLimitEditIsRejectedWhole},
         {"invalid text input preserves the selection and redo", invalidTextInputPreservesTheSelectionAndRedo},
+        {"invalid typed text edits preserve selection and redo", invalidTypedTextEditsPreserveSelectionAndRedo},
         {"standalone preedit replaces a reverse selection", standaloneEditSessionPreeditReplacesAReverseSelection},
         {"public validation and paste normalization agree", publicValidationAndPasteNormalizationAgree},
         {"AC11 owner hears focus moves and semantics list actions", ownerHearsFocusMovesAndSemanticsListActions},

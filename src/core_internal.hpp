@@ -186,6 +186,7 @@ public:
     DrawingAreaHandle addDrawingArea(Component control);
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
+    void deliverDrawingUsageDiagnostics();
     ProgressHandle addProgress(Component control);
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
@@ -340,7 +341,7 @@ public:
     // Current display text: field content, or label text (bound provider wins over static value).
     std::u16string text(std::string_view id) const;
     EditSession* edit(std::string_view id);
-    Result setValue(std::string_view id, std::u16string value);
+    Result setValue(std::string_view id, std::u16string value, std::string_view usageOperation = {});
     Result invoke(std::string_view id);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value) const;
@@ -417,7 +418,7 @@ public:
     Result select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage = false);
     Result undo(std::string_view id);
     Result redo(std::string_view id);
-    Result paste(std::string_view id, std::u16string_view text);
+    Result paste(std::string_view id, std::u16string_view text, std::string_view usageOperation = {});
     Result pasteClipboard(std::string_view id);  // Ctrl+V: styles come along when the clipboard holds a matching payload
     Result copy(std::string_view id);  // writes the selection to the clipboard
     Result cut(std::string_view id);
@@ -458,9 +459,9 @@ public:
     Result setWordSegmentation(std::string_view id, WordSegmentation mode);
     Query<WordSegmentation> wordSegmentation(std::string_view id) const;
     Query<WordSegmentation> wordSegmentationInUse(std::string_view id) const;
-    Query<TextSpan> wordAt(std::string_view id, unsigned offset) const;
-    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset) const;
-    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward) const;
+    Query<TextSpan> wordAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
+    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
+    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward, std::string_view usageOperation = {});
     // The UIA word and paragraph unit boundaries of a field's committed text (empty for anything that is not a text field).
     std::vector<unsigned> wordUnitBoundaries(std::string_view id) const;
     std::vector<unsigned> paragraphBoundaries(std::string_view id) const;
@@ -577,6 +578,8 @@ private:
     friend class ::isoduo::DialogHandle;
     friend class ::isoduo::TooltipHandle;
     std::function<void(RenderDiagnostic)> usageDiagnostic_;
+    std::vector<RenderDiagnostic> drawingUsageDiagnostics_;
+    Result invalidTextOffset(std::string_view id, std::string_view usageOperation);
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
     // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
@@ -883,10 +886,12 @@ private:
     bool notifyingFocus_ = false;
     Result writable(std::string_view id, Field*& field);
     Result richWritable(std::string_view id, Field*& field);
-    Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion);
+    Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion,
+                            std::string_view usageOperation = {});
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
-                         const std::vector<StyleSpan>* insertedSpans);
+                         const std::vector<StyleSpan>* insertedSpans, std::string_view usageOperation = {},
+                         std::optional<Selection> undoSelection = {});
     Result commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans);
     TextStyle insertionStyle(const Field& field, unsigned first, unsigned last) const;
     bool sourceMatches(const Field& field) const { return field.session.text == field.sourceValue && field.spans == field.sourceSpans; }

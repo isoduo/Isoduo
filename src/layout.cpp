@@ -1161,6 +1161,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
             return state.rejectUsage("arrange", std::u16string(error));
         detail::LayoutMeasure metrics(measure, true);
         frame = arrangeFrame(root, ui, appearance, metrics, width, height, scale, scroll, reveal);
+        state.deliverDrawingUsageDiagnostics();
         return {};
     });
     if (!result) frame = {};
