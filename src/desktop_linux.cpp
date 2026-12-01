@@ -226,7 +226,7 @@ struct Desktop::Impl {
             discarded.swap(posted);
             preferences.reset();
         }
-        diagnostics.drain();
+        if (!ui.stopReason()) diagnostics.drain();
     }
     Result post(std::function<void()> work) {
         if (!work) return {Status::invalidValue, u"No work to post"};
@@ -243,7 +243,7 @@ struct Desktop::Impl {
             work.swap(posted);
         }
         for (auto& item : work) {
-            if (closing) break;
+            if (closing || ui.stopReason()) break;
             item();
         }
     }
@@ -273,6 +273,7 @@ struct Desktop::Impl {
         if (layoutDirty || layoutGeometry != window->geometry()) arrange();
     }
     void arrange() {
+        if (ui.stopReason()) return;
         const auto start = measureFrame ? PerfClock::now() : PerfClock::time_point{};
         WorkScope work(arranging);
         layoutDirty = false;
@@ -289,6 +290,7 @@ struct Desktop::Impl {
         window->updateIme(std::nullopt, false);
     }
     void finishIme() {
+        if (ui.stopReason()) return;
         auto& state = access(ui);
         const auto* session = state.edit(state.focused());
         if (!session || !session->composing) return;
@@ -360,8 +362,9 @@ struct Desktop::Impl {
         WorkScope work(painting);
         try {
             arrangeIfNeeded();
+            if (ui.stopReason()) return;
             state.dispatchFrames();
-            if (closing || hidden || failure) return;
+            if (closing || hidden || failure || ui.stopReason()) return;
             const bool transitionFrame = animationScheduled || state.animationRunning();
             animationScheduled = state.animationRunning();
             nextAnimationAt = nowMs() + 16;
@@ -375,12 +378,13 @@ struct Desktop::Impl {
             dirty = false;
             if (transitionFrame) layoutDirty = true;
             arrangeIfNeeded();
+            if (ui.stopReason()) return;
             const auto listStart = measureFrame ? PerfClock::now() : PerfClock::time_point{};
             const auto [width, height, scale] = layoutGeometry;
             prepareAtlas(scale);
             RecordingCanvas canvas(width, height, access(ui).effectivePalette(appearance).background);
             paintDesktop(canvas, frame, scale, focused, ui, appearance, text, measure);
-            if (closing) return;
+            if (closing || ui.stopReason()) return;
             window->requestFrame();
             if (measureFrame) {
                 const auto beforeDelay = PerfClock::now();
@@ -537,6 +541,7 @@ struct Desktop::Impl {
         case Kind::destroyed: closing = true; return;
         case Kind::close:
             finishIme();
+            if (ui.stopReason()) return;
             if (!config.onCloseRequested || config.onCloseRequested(desktop) == CloseDecision::close) closing = true;
             return;
         case Kind::focus:
@@ -600,6 +605,7 @@ struct Desktop::Impl {
             }
         }
         if (event.kind == Kind::keyDown) arrangeIfNeeded();
+        if (ui.stopReason()) return;
         const auto previous = state.focused();
         if (event.kind == Kind::keyDown) {
             const bool menu = state.menuOpen();
@@ -733,44 +739,65 @@ RunResult Desktop::run() {
         Impl& host;
         ~RunScope() { host.release(); host.running = false; }
     } run{host};
-    if (!host.closing && host.config.platformAccessibilityEnabled)
+    if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
         host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title, host.closing);
-    while (!host.closing) {
+    while (!host.closing && !host.ui.stopReason()) {
         if (host.frameReady()) {
             host.paint();
+            if (host.ui.stopReason()) break;
             if (host.failure && host.config.onRendererFailed) {
                 const auto error = *host.failure;
                 host.config.onRendererFailed(*this, error);
             }
         }
-        host.diagnostics.drain();
+        if (host.ui.stopReason()) break;
+        host.diagnostics.drain([&host] { return host.ui.stopReason().has_value(); });
+        if (host.ui.stopReason()) break;
         host.ui.semantics().dispatchEvents();
+        if (host.ui.stopReason()) break;
         if (host.accessibility) host.accessibility->flushLayout();
         if (host.closing) break;
         host.syncIme();
-        if (host.frameReady()) {
-            if (!host.window->poll(0)) return {Status::failed, {}, {}};
-        } else if (!host.window->poll(host.delay())) return {Status::failed, {}, {}};
+        const bool polled = host.window->poll(host.frameReady() ? 0 : host.delay());
+        if (host.ui.stopReason()) break;
+        if (!polled) return {Status::failed, {}, {}};
         if (host.layoutGeometry != host.window->geometry()) {
             if (host.renderer) host.renderer->resized();
             host.invalidateFrame();
         }
         auto events = std::exchange(host.window->events, {});
         for (auto& event : events) {
+            if (host.ui.stopReason()) break;
             host.dispatch(event, *this);
-            if (host.closing) break;
+            if (host.closing || host.ui.stopReason()) break;
             if (host.dirty && !host.failure) host.arrangeIfNeeded();
+            if (host.ui.stopReason()) break;
             host.syncIme(event.kind != NativeEvent::Kind::imeEdit);
         }
+        if (host.ui.stopReason()) break;
         if (!host.closing) host.runPosted();
+        if (host.ui.stopReason()) break;
         if (!host.closing && host.preferences->changed()) host.refreshPreferences();
+        if (host.ui.stopReason()) break;
         if (!host.failure && !host.closing) {
             auto& state = access(host.ui);
             const auto deadline = state.tooltipDeadline();
             if (deadline && *deadline <= nowMs()) state.refreshTooltips();
-            if (host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
+            if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
                 host.dragText(host.textDragPoint.first, host.textDragPoint.second);
         }
+    }
+    if (const auto& stop = host.ui.stopReason()) {
+        // Report while the window is live. RunScope releases the host before returning.
+        host.closing = true;
+        RenderDiagnostic event;
+        event.severity = DiagnosticSeverity::error;
+        event.kind = DiagnosticKind::uiStopped;
+        event.code = stopReasonCode(stop->kind);
+        event.operationId = stop->where;
+        event.nativeMessage = stop->message;
+        host.diagnostics.notifyStop(std::move(event));
+        return {Status::failed, {}, {}, stop};
     }
     host.window->handoffClipboard();
     if (host.failure) return {Status::rendererFailed, host.failure, {}};

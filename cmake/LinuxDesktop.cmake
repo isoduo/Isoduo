@@ -82,8 +82,12 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME renderer_fault_sweep_${backend}
       COMMAND isoduo_linux_desktop_native auto fault-sweep --render-backend ${backend})
     set_tests_properties(renderer_fault_sweep_${backend} PROPERTIES LABELS ${backend} TIMEOUT 240)
+    add_test(NAME desktop_ui_stop_${backend}
+      COMMAND isoduo_linux_desktop_native auto ui-stop --render-backend ${backend})
+    set_tests_properties(desktop_ui_stop_${backend} PROPERTIES LABELS ${backend} TIMEOUT 45)
     if(NOT ISODUO_REQUIRE_VULKAN_TESTS)
-      set_tests_properties(renderer_fault_sweep_${backend} drawing_frames_${backend} PROPERTIES SKIP_RETURN_CODE 77)
+      set_tests_properties(renderer_fault_sweep_${backend} drawing_frames_${backend} desktop_ui_stop_${backend}
+        PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   endforeach()
   add_executable(isoduo_linux_desktop_input tests/linux_desktop_input.cpp)
