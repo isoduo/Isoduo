@@ -188,6 +188,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         capabilities_ = renderer_->capabilities();
         clientSize(options.width, options.height);
         PostMessageW(window_,WM_APP+43,0,0);
+        claim_.state().onUsageDiagnostic([this](RenderDiagnostic event) { diagnostics_.notifyCore(std::move(event)); });
         std::lock_guard lock(postMutex_);
         postWindow_ = window_;
     } catch (...) {

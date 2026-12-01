@@ -17,7 +17,7 @@ void DiagnosticQueue::push(RenderDiagnostic event) {
     event.uiEnvironment = environment_;
     pending_.push_back(std::move(event));
 }
-void DiagnosticQueue::notifyStop(RenderDiagnostic event) {
+void DiagnosticQueue::notifyCore(RenderDiagnostic event) {
     if (!callback_ || dispatching_) return;
     event.uiEnvironment = environment_;
     dispatching_ = true;

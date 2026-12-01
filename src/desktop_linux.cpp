@@ -204,6 +204,7 @@ struct Desktop::Impl {
             reveal = access(ui).focused();
             invalidateFrame();
         });
+        state.onUsageDiagnostic([this](RenderDiagnostic event) { diagnostics.notifyCore(std::move(event)); });
     }
     void refreshPreferences() {
         applyLinuxDesktopPreferences(claim.state(), readLinuxDesktopPreferences());

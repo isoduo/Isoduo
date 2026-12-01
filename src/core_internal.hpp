@@ -17,6 +17,7 @@
 #include <utility>
 
 namespace isoduo {
+struct RenderDiagnostic;
 using Id = std::string;
 namespace detail {
 inline const char* stopReasonCode(StopReasonKind kind) noexcept {
@@ -231,7 +232,9 @@ public:
                 confirmationMembers_.size(), pendingRemovals_.size()};
     }
     const Component* find(std::string_view id) const;
-    bool registerable(std::string_view id);
+    Result validateCreationId(std::string_view id) const;
+    Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {});
+    void onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback);
     void seedTestControls(std::vector<Component> controls);
     std::map<Id, std::string, std::less<>> overlayIds;
     std::map<Id, Id, std::less<>> tooltipIds;
@@ -472,6 +475,7 @@ private:
     friend class ::isoduo::ListHandle;
     friend class ::isoduo::DialogHandle;
     friend class ::isoduo::TooltipHandle;
+    std::function<void(RenderDiagnostic)> usageDiagnostic_;
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
     // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
