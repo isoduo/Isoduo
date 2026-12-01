@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <climits>
+#include <exception>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -243,7 +244,11 @@ struct Desktop::Impl {
         }
         for (auto& item : work) {
             if (closing || ui.stopReason()) break;
-            item();
+            try {
+                item();
+            } catch (...) {
+                claim.stop("post", std::current_exception());
+            }
         }
     }
     void configureFont() {
@@ -271,6 +276,18 @@ struct Desktop::Impl {
         // Input and IME may already have arranged the state we are about to paint.
         if (layoutDirty || layoutGeometry != window->geometry()) arrange();
     }
+    Frame arrangePage(int width, int height, float scale, std::string_view target) {
+        if (ui.stopReason()) return {};
+        std::optional<layout::Node> root;
+        try {
+            root.emplace(page());
+        } catch (...) {
+            claim.stop("page", std::current_exception());
+            return {};
+        }
+        if (ui.stopReason()) return {};
+        return isoduo::arrange(*root, ui, appearance, measure, width, height, scale, scroll, target);
+    }
     void arrange() {
         if (ui.stopReason()) return;
         const auto start = measureFrame ? PerfClock::now() : PerfClock::time_point{};
@@ -278,8 +295,7 @@ struct Desktop::Impl {
         layoutDirty = false;
         layoutGeometry = window->geometry();
         const auto target = std::exchange(reveal, {});
-        frame = isoduo::arrange(page(), ui, appearance, measure, layoutGeometry.width, layoutGeometry.height,
-            layoutGeometry.scale, scroll, target);
+        frame = arrangePage(layoutGeometry.width, layoutGeometry.height, layoutGeometry.scale, target);
         if (measureFrame) pendingLayoutMs += elapsedMs(start, PerfClock::now());
     }
     void stopIme() {
@@ -443,6 +459,7 @@ struct Desktop::Impl {
     void dragText(int x, int y) {
         textDragPoint = {x, y};
         arrangeIfNeeded();
+        if (ui.stopReason()) return;
         const auto* field = textDrag ? frame.find(*textDrag) : nullptr;
         if (!field || access(ui).focused() != field->id) { textScrollDeadline.reset(); return; }
         const auto& view = field->view;
@@ -461,6 +478,7 @@ struct Desktop::Impl {
         }
         if (event.kind == Kind::press || event.kind == Kind::rightPress) finishIme();
         arrangeIfNeeded();
+        if (ui.stopReason()) return;
         if (event.kind == Kind::wheel || event.kind == Kind::horizontalWheel) {
             const bool scrolled = event.kind == Kind::wheel
                 ? frame.wheel(ui, event.x, event.y, event.amount, event.shift)
@@ -541,7 +559,11 @@ struct Desktop::Impl {
         case Kind::close:
             finishIme();
             if (ui.stopReason()) return;
-            if (!config.onCloseRequested || config.onCloseRequested(desktop) == CloseDecision::close) closing = true;
+            try {
+                if (!config.onCloseRequested || config.onCloseRequested(desktop) == CloseDecision::close) closing = true;
+            } catch (...) {
+                claim.stop("onCloseRequested", std::current_exception());
+            }
             return;
         case Kind::focus:
             if (!event.focused) {
@@ -689,13 +711,13 @@ GpuComparison LinuxDesktopTest::compareDrawList(Desktop& desktop, const DrawList
 Frame LinuxDesktopTest::layoutFrame(Desktop& desktop, int width, int height, float scale, std::string_view reveal) {
     auto& host = *desktop.impl_;
     Desktop::Impl::WorkScope work(host.arranging);
-    return isoduo::arrange(host.page(), host.ui, host.appearance, host.measure, width, height, scale,
-                           host.scroll, reveal.empty() ? std::string_view(host.reveal) : reveal);
+    return host.arrangePage(width, height, scale, reveal.empty() ? std::string_view(host.reveal) : reveal);
 }
 GpuComparison LinuxDesktopTest::compareFrame(Desktop& desktop, int width, int height, float scale, Frame& frame,
                                              int fault, std::string_view reveal) {
     auto& host = *desktop.impl_;
     frame = layoutFrame(desktop, width, height, scale, reveal);
+    if (host.ui.stopReason()) return {};
     host.prepareAtlas(scale);
     RecordingCanvas canvas(width, height, access(host.ui).effectivePalette(host.appearance).background);
     paintDesktop(canvas, frame, scale, true, host.ui, host.appearance, host.text, host.measure);
@@ -708,6 +730,9 @@ void LinuxDesktopTest::setVisible(Desktop& desktop, bool visible) {
     NativeEvent event(NativeEvent::Kind::visibility);
     event.visible = visible;
     desktop.impl_->dispatch(event, desktop);
+}
+void LinuxDesktopTest::queueCloseRequest(Desktop& desktop) {
+    desktop.impl_->window->events.emplace_back(NativeEvent::Kind::close);
 }
 void LinuxDesktopTest::observeFrames(Desktop& desktop, std::function<void(const Frame&, const LinuxClientGeometry&)> observer) {
     desktop.impl_->observeFrame = std::move(observer);
@@ -746,7 +771,11 @@ RunResult Desktop::run() {
             if (host.ui.stopReason()) break;
             if (host.failure && host.config.onRendererFailed) {
                 const auto error = *host.failure;
-                host.config.onRendererFailed(*this, error);
+                try {
+                    host.config.onRendererFailed(*this, error);
+                } catch (...) {
+                    host.claim.stop("onRendererFailed", std::current_exception());
+                }
             }
         }
         if (host.ui.stopReason()) break;
