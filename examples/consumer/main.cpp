@@ -503,7 +503,7 @@ void drawingExceptionStaysLocal() {
 }
 
 // #206 1-10, first-reason retention from the #145 follow-up specification.
-void laterExceptionKeepsFirstStopReason() {
+void semanticDispatchRespectsTerminalStop() {
     using namespace isoduo;
     Ui ui;
     auto button = ui.addButton({.id = "throwing"}).value.value();
@@ -512,17 +512,37 @@ void laterExceptionKeepsFirstStopReason() {
     auto& tree = ui.semantics();
     auto subscription = tree.subscribe([&](const SemanticEvent&) {
         subscriberRan = true;
-        throw std::runtime_error("second");
     });
-    expect(bool(button.focus()), "queue a semantic notification before the stop");
+    expect(bool(button.focus()), "queue a semantic notification while running");
+    expect(!subscriberRan, "the notification waits for dispatch");
+    tree.dispatchEvents();
+    expect(subscriberRan, "the running UI delivers queued notifications");
+    subscriberRan = false;
+    expect(bool(ui.addLabel({.id = "queued"})), "queue another semantic notification");
     expect(tree.perform({"throwing"}, Verb::invoke).status == Status::failed, "the first failure stops the UI");
     auto first = ui.stopReason();
     tree.dispatchEvents();
-    expect(subscriberRan, "the queued notification throws after the first stop");
+    expect(!subscriberRan, "the stopped UI skips queued subscribers");
     const auto& reason = ui.stopReason();
     expect(first && first->message == "first" && reason &&
                reason->kind == first->kind && reason->where == first->where && reason->message == first->message,
-           "the later exception leaves the original stop reason intact");
+           "dispatch leaves the original stop reason intact");
+}
+
+void failingSemanticSubscriberEndsDispatch() {
+    using namespace isoduo;
+    Ui ui;
+    auto button = ui.addButton({.id = "focus-target"}).value.value();
+    unsigned calls = 0;
+    auto& tree = ui.semantics();
+    auto subscription = tree.subscribe([&](const SemanticEvent&) {
+        ++calls;
+        throw std::runtime_error("subscriber failed");
+    });
+    expect(bool(button.focus()) && bool(ui.addLabel({.id = "second-event"})), "queue multiple semantic notifications");
+    tree.dispatchEvents();
+    expect(calls == 1 && ui.stopReason() && ui.stopReason()->message == "subscriber failed",
+           "the subscriber failure stops the current dispatch batch");
 }
 
 int main() {
@@ -532,7 +552,8 @@ int main() {
     sourceReadStopsUi();
     valueChangeNotificationStopsUi();
     drawingExceptionStaysLocal();
-    laterExceptionKeepsFirstStopReason();
+    semanticDispatchRespectsTerminalStop();
+    failingSemanticSubscriberEndsDispatch();
     using namespace isoduo;
     Profile profile;
     std::function<void()> changed;

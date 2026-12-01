@@ -1,8 +1,15 @@
 #include "check.hpp"
 #include "isoduo/desktop.hpp"
 #include "isoduo/semantics.hpp"
+#include "renderer.hpp"
+#ifdef _WIN32
+#include "desktop_host.hpp"
+#else
+#include "desktop_linux_test.hpp"
+#endif
 #include <cstdlib>
 #include <string_view>
+#include <thread>
 
 using namespace isoduo;
 using test::check;
@@ -16,17 +23,24 @@ ButtonHandle throwingButton(Ui& ui) {
     return button;
 }
 
-void checkStop(const RunResult& result, const Ui& ui) {
+void checkStop(const RunResult& result, const Ui& ui, StopReasonKind kind = StopReasonKind::applicationException,
+               std::string_view where = {}, std::string_view message = commandError) {
     const auto& reason = ui.stopReason();
-    check(reason && reason->kind == StopReasonKind::applicationException && !reason->where.empty() &&
-          reason->message == commandError, "Record the first stop reason on the affected UI");
+    check(reason && reason->kind == kind && !reason->where.empty() && (where.empty() || reason->where == where) &&
+          (message.empty() || reason->message == message), "Record the first stop reason on the affected UI");
     check(result.status == Status::failed && !result.failure && !result.startup && result.stop &&
           result.stop->kind == reason->kind && result.stop->where == reason->where &&
           result.stop->message == reason->message, "Return the first stop reason from run");
 }
 
-std::unique_ptr<Desktop> open(Ui& ui, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig config) {
-    auto result = Desktop::create(ui, webAppearance(), std::move(page), scroll, config);
+std::unique_ptr<Desktop> open(Ui& ui, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig config,
+                              detail::RendererTestHooks* hooks = nullptr) {
+#ifdef _WIN32
+    auto result = hooks ? detail::DesktopHost::createForTest(ui, webAppearance(), std::move(page), scroll, config, hooks)
+#else
+    auto result = hooks ? detail::LinuxDesktopTest::create(ui, webAppearance(), std::move(page), scroll, config, hooks)
+#endif
+                        : Desktop::create(ui, webAppearance(), std::move(page), scroll, config);
     if (config.renderBackend == RenderBackendKind::vulkan && result.failure &&
         (result.failure->kind == StartupFailureKind::renderBackendUnavailable ||
          result.failure->kind == StartupFailureKind::contextVersion)) std::exit(77);
@@ -43,27 +57,100 @@ std::unique_ptr<Desktop> open(Ui& ui, std::function<layout::Node()> page, Scroll
     return std::move(result.desktop);
 }
 
+void internalHostFailure(DesktopConfig config, bool workerPost) {
+    Ui ui;
+    ScrollState scroll;
+    detail::RendererTestHooks hooks;
+    const auto label = ui.addLabel({.id = "internal-error"}).value.value();
+    unsigned stopEvents = 0;
+    bool diagnosticOnOwnerWithWindow = false;
+    bool queuedWorkRan = false;
+    const auto owner = std::this_thread::get_id();
+    std::unique_ptr<Desktop> desktop;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        ++stopEvents;
+        diagnosticOnOwnerWithWindow = std::this_thread::get_id() == owner && desktop->nativeWindow();
+    };
+    desktop = open(ui, [label] { return layout::component(label); }, scroll, config, &hooks);
+    if (workerPost) {
+        check(bool(desktop->post([&] { queuedWorkRan = true; desktop->close(); })), "Queue work before the allocation failure");
+        hooks.failPostAllocationOnce = true;
+        Status posted = Status::ok;
+        std::exception_ptr escaped;
+        {
+            std::jthread worker([&] {
+                try {
+                    posted = desktop->post([&] { queuedWorkRan = true; }).status;
+                } catch (...) {
+                    escaped = std::current_exception();
+                }
+            });
+        }
+        check(!escaped && posted == Status::failed, "A failed worker post returns failure to its caller");
+        check(!ui.stopReason() && stopEvents == 0, "The worker leaves stop reporting to the owner event queue");
+        check(desktop->post([] {}).status == Status::failed, "Reject further posts while the stop is pending");
+    }
+#ifdef _WIN32
+    else {
+        hooks.internalErrorOnce = detail::RendererTestHooks::InternalErrorSite::followFocus;
+        check(bool(desktop->post([&] { desktop->close(); })), "Queue a native wake with a fallback close");
+    }
+#endif
+    const auto run = desktop->run();
+    checkStop(run, ui, StopReasonKind::internalError,
+              workerPost ? "Desktop::post" : "DesktopHost::followFocus",
+              workerPost ? "" : "Injected focus synchronization failure");
+    check(stopEvents == 1 && diagnosticOnOwnerWithWindow && !desktop->nativeWindow() && !queuedWorkRan,
+          "The owner reports the stop before teardown and skips queued work");
+}
+
 void stoppedDesktopAdmission(DesktopConfig config) {
     Ui ui;
     ScrollState scroll;
     const auto button = throwingButton(ui);
     const auto page = [button] { return layout::component(button); };
-    auto desktop = open(ui, page, scroll, config);
     bool ranWork = false;
+    bool diagnosticHadWindow = false;
+    Status reentrantPost = Status::ok;
+    RunResult reentrantRun;
+    std::unique_ptr<Desktop> desktop;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        diagnosticHadWindow = desktop->nativeWindow() != nullptr;
+        reentrantPost = desktop->post([&] { ranWork = true; }).status;
+        reentrantRun = desktop->run();
+    };
+    desktop = open(ui, page, scroll, config);
     check(bool(desktop->post([&] { ranWork = true; desktop->close(); })), "Queue a fallback close");
     check(button.invoke().status == Status::failed, "Stop the UI before run");
 
+    auto checkAdmission = [&] {
+        Status workerPost = Status::ok;
+        {
+            std::jthread worker([&] { workerPost = desktop->post([&] { ranWork = true; }).status; });
+        }
+        check(workerPost == Status::failed && desktop->post([&] { ranWork = true; }).status == Status::failed,
+              "A stopped desktop refuses to queue work from either thread");
+        check(desktop->setTitle(u"Stopped").status == Status::failed &&
+              desktop->close().status == Status::failed && desktop->rebuildRenderer().status == Status::failed,
+              "A stopped desktop refuses title changes, close requests and renderer rebuilds");
+    };
     auto refusedWhileAttached = Desktop::create(ui, webAppearance(), page, scroll, config);
     check(refusedWhileAttached.status == Status::failed && !refusedWhileAttached.desktop && !refusedWhileAttached.failure,
           "A stopped UI refuses desktop creation while the old window still exists");
-    check(desktop->rebuildRenderer().status == Status::failed, "The renderer cannot rebuild a stopped UI");
+    checkAdmission();
     const auto first = desktop->run();
+    checkAdmission();
     const auto again = desktop->run();
     auto refused = Desktop::create(ui, webAppearance(), page, scroll, config);
     std::cout << "Stopped desktop: first run failed=" << (first.status == Status::failed)
               << ", repeated run failed=" << (again.status == Status::failed)
               << ", create failed=" << (refused.status == Status::failed) << '\n';
     checkStop(first, ui);
+    check(diagnosticHadWindow && reentrantPost == Status::failed,
+          "The stop diagnostic runs with a live window and cannot post more work");
+    checkStop(reentrantRun, ui);
     check(!ranWork && !desktop->nativeWindow(), "A pre-stopped run closes the window without running posted work");
     check(refused.status == Status::failed && !refused.desktop && !refused.failure,
           "A stopped UI refuses a new desktop");
@@ -120,6 +207,10 @@ void stopIsIsolated(DesktopConfig config) {
     check(result.status == Status::ok && !result.stop && !healthyUi.stopReason(), "The healthy desktop runs and closes normally");
     check(input == Status::ok && actions == 1 && drewResponse && queuedClose,
           "The healthy desktop processes input and draws its response after the peer stops");
+    check(healthy->post([] {}).status == Status::notFound && healthy->run().status == Status::notFound &&
+          healthy->setTitle(u"Closed").status == Status::notFound && healthy->close().status == Status::notFound &&
+          healthy->rebuildRenderer().status == Status::notFound,
+          "An ordinarily closed desktop reports a missing window");
 }
 }
 
@@ -136,6 +227,12 @@ int main(int argc, char** argv) {
         std::cout << "PASS stopped desktop admission\n";
         stopIsIsolated(config);
         std::cout << "PASS UI stop isolation\n";
+        internalHostFailure(config, true);
+        std::cout << "PASS allocation failure on a posting thread\n";
+#ifdef _WIN32
+        internalHostFailure(config, false);
+        std::cout << "PASS internal error after native dispatch\n";
+#endif
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << '\n';
         return 1;

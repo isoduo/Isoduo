@@ -321,11 +321,31 @@ ui.semantics().perform({"about.note"}, isoduo::Verb::setWritingMode, isoduo::Wri
 
 ## Desktop support
 
-A `Ui` can have one host at a time. While a `Desktop` owns it, another
-`Desktop::create` or `runDesktop` returns `Status::busy`. A failed creation
-releases the `Ui` immediately, so the application can retry with different settings.
-After `run()` returns or an unrun desktop is destroyed, a new desktop can host the
-same controls with their values, focus and page selection preserved.
+A running `Ui` can have one host at a time. While a `Desktop` owns it, another
+`Desktop::create` or `runDesktop` returns `Status::busy`. An environmental
+startup failure releases the `Ui` immediately so the application can retry with
+different settings. After ordinary closure or destruction of an unrun desktop,
+a new desktop can host the same controls with their values, focus and page
+selection preserved.
+
+A stopped `Ui` retains its first `stopReason()` and discards queued semantic
+notifications and posted work. The desktop delivers the stop diagnostic while
+the window is live, then closes it and returns `Status::failed` with the reason
+in `RunResult::stop`. The stopped `Ui` rejects new desktop hosts and subsequent
+operations with `Status::failed`. Create a new `Ui` to start again.
+
+Run the desktop stop and retained-layout CTests in Release on Windows, in a
+GNOME Wayland session, and in an Xfce/X11 session, with OpenGL and Vulkan.
+After building, run these cases from each session.
+
+```sh
+ctest --test-dir <build-dir> --output-on-failure -R "^(public_core_contract|desktop_(stop_admission|ui_stop|layout_))"
+```
+
+The settings demo has no way to trigger a terminal framework failure or supply
+an invalid page. The stop tests check owner-thread diagnostics, teardown and
+post admission. The layout tests check the initially blank page and retained
+hit testing and painting until the page supplies a valid layout.
 
 The settings demo includes navigation, persistence, history, diagnostics and accessibility support; see its [README](examples/settings_demo/README.md).
 

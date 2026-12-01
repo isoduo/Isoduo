@@ -109,6 +109,7 @@ std::unique_ptr<LinuxWindow> openWindow(const DesktopConfig& config) {
 struct Desktop::Impl {
     HostClaim claim;
     Ui& ui;
+    const std::shared_ptr<const std::atomic<bool>> stopAdmission = access(ui).stopAdmission();
     const Appearance& appearance;
     std::function<layout::Node()> page;
     ScrollState& scroll;
@@ -139,9 +140,11 @@ struct Desktop::Impl {
     // Work posted from any thread; it runs on the owner thread inside run(). Guarded by postMutex.
     std::mutex postMutex;
     std::vector<std::function<void()>> posted;
+    std::exception_ptr postFailure;
     bool accepting = true;
     Id spaceTextTarget;
     bool focused = false, attached = false, dirty = true, closing = false, running = false;
+    bool reportingStop = false;
     bool layoutDirty = true;
     bool leftPressed = false, rightPressed = false, hidden = false;
     std::uint64_t retryAt = 0;
@@ -216,6 +219,8 @@ struct Desktop::Impl {
         applyLinuxDesktopPreferences(claim.state(), readLinuxDesktopPreferences());
     }
     void release() {
+        checkPostFailure(true);
+        reportStop();
         accessibility.reset();
         if (attached) {
             stopIme();
@@ -228,19 +233,59 @@ struct Desktop::Impl {
         std::vector<std::function<void()>> discarded;
         {
             std::lock_guard lock(postMutex);
-            accepting = false;
             discarded.swap(posted);
+            postFailure = {};
             preferences.reset();
         }
         if (!ui.stopReason()) diagnostics.drain();
     }
-    Result post(std::function<void()> work) {
-        if (!work) return {Status::invalidValue, u"No work to post"};
+    Result post(std::function<void()> work) try {
         std::lock_guard lock(postMutex);
+        if (stopAdmission->load(std::memory_order_acquire) || postFailure) return {Status::failed, {}};
         if (!accepting || !preferences) return {Status::notFound, u"Desktop window is closed"};
-        posted.push_back(std::move(work));
-        preferences->wake();
-        return {};
+        try {
+            if (!work) return {Status::invalidValue, u"No work to post"};
+            if (hooks && std::exchange(hooks->failPostAllocationOnce, false)) throw std::bad_alloc();
+            posted.push_back(std::move(work));
+            preferences->wake();
+            return {};
+        } catch (...) {
+            postFailure = std::current_exception();
+            preferences->wake();
+            return {Status::failed, {}};
+        }
+    } catch (...) {
+        // Failure to acquire the queue lock leaves no safe path to publish work.
+        return {Status::failed, {}};
+    }
+    void checkPostFailure(bool closeAdmission = false) {
+        std::exception_ptr error;
+        {
+            std::lock_guard lock(postMutex);
+            if (closeAdmission) accepting = false;
+            error = postFailure;
+        }
+        if (error) access(ui).stop(StopReasonKind::internalError, "Desktop::post", std::move(error));
+    }
+    void reportStop() noexcept try {
+        if (!window || reportingStop) return;
+        const auto& stop = ui.stopReason();
+        if (!stop) return;
+        reportingStop = true;
+        closing = true;
+        RenderDiagnostic event;
+        event.severity = DiagnosticSeverity::error;
+        event.kind = DiagnosticKind::uiStopped;
+        event.code = stopReasonCode(stop->kind);
+        event.operationId = stop->where;
+        event.nativeMessage = stop->message;
+        diagnostics.notifyStop(std::move(event));
+        if (hooks && hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+            hooks->internalErrorOnce.reset();
+            throw std::runtime_error("Injected stop cleanup failure");
+        }
+    } catch (...) {
+        std::terminate();
     }
     void runPosted() {
         std::vector<std::function<void()>> work;
@@ -249,6 +294,7 @@ struct Desktop::Impl {
             work.swap(posted);
         }
         for (auto& item : work) {
+            checkPostFailure();
             if (closing || ui.stopReason()) break;
             try {
                 item();
@@ -794,21 +840,26 @@ LinuxAtlasStats LinuxDesktopTest::atlasStats(const Desktop& desktop) {
 RunResult Desktop::run() {
     auto& host = *impl_;
     if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, {}, {}};
-    if (host.running) return {Status::busy, {}, {}};
-    if (!host.window) {
-        if (const auto& stop = host.ui.stopReason()) return {Status::failed, {}, {}, stop};
-        return {Status::notFound, {}, {}};
+    auto stoppedResult = [&]() noexcept -> RunResult { return {Status::failed, {}, {}, host.ui.stopReason()}; };
+    if (host.running || !host.window) {
+        if (host.ui.stopReason()) return stoppedResult();
+        return {host.running ? Status::busy : Status::notFound, {}, {}};
     }
     host.running = true;
     struct RunScope {
-        Impl& host;
-        ~RunScope() { host.release(); host.running = false; }
-    } run{host};
+        bool& running;
+        ~RunScope() { running = false; }
+    } run{host.running};
+    RunResult result;
+    bool pollFailed = false;
     try {
+        host.checkPostFailure();
         if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
             host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title,
                                        host.closing, host.hooks);
         while (!host.closing && !host.ui.stopReason()) {
+            host.checkPostFailure();
+            if (host.ui.stopReason()) break;
             if (host.frameReady()) {
                 host.paint();
                 if (host.ui.stopReason()) break;
@@ -830,14 +881,16 @@ RunResult Desktop::run() {
             if (host.closing) break;
             host.syncIme();
             const bool polled = host.window->poll(host.frameReady() ? 0 : host.delay());
+            host.checkPostFailure();
             if (host.ui.stopReason()) break;
-            if (!polled) return {Status::failed, {}, {}};
+            if (!polled) { pollFailed = true; break; }
             if (host.layoutGeometry != host.window->geometry()) {
                 if (host.renderer) host.renderer->resized();
                 host.invalidateFrame();
             }
             auto events = std::exchange(host.window->events, {});
             for (auto& event : events) {
+                host.checkPostFailure();
                 if (host.ui.stopReason()) break;
                 if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::linuxEventDispatch) {
                     host.hooks->internalErrorOnce.reset();
@@ -869,78 +922,79 @@ RunResult Desktop::run() {
                     host.dragText(host.textDragPoint.first, host.textDragPoint.second);
             }
         }
-        if (!host.ui.stopReason()) host.window->handoffClipboard();
-    } catch (...) {
-        host.claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
-    }
-    if (const auto& stop = host.ui.stopReason()) {
-        host.closing = true;
-        try {
-            // Report while the window is live. RunScope releases the host before returning.
-            RenderDiagnostic event;
-            event.severity = DiagnosticSeverity::error;
-            event.kind = DiagnosticKind::uiStopped;
-            event.code = stopReasonCode(stop->kind);
-            event.operationId = stop->where;
-            event.nativeMessage = stop->message;
-            host.diagnostics.notifyStop(std::move(event));
-            if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
-                host.hooks->internalErrorOnce.reset();
-                throw std::runtime_error("Injected stop cleanup failure");
+        host.checkPostFailure(true);
+        if (!host.ui.stopReason()) {
+            if (pollFailed) result.status = Status::failed;
+            else {
+                host.window->handoffClipboard();
+                if (host.failure) result = {Status::rendererFailed, host.failure, {}};
             }
-            return {Status::failed, {}, {}, stop};
+            host.release();
+        }
+    } catch (...) {
+        if (host.ui.stopReason()) std::terminate();
+        access(host.ui).stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
+    }
+    if (host.ui.stopReason()) {
+        try {
+            host.release();
         } catch (...) {
-            // Terminate before RunScope can start further cleanup.
             std::terminate();
         }
+        return stoppedResult();
     }
-    if (host.failure) return {Status::rendererFailed, host.failure, {}};
-    return {};
+    return result;
 }
 Result Desktop::setTitle(std::u16string title) {
-    if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
-    if (!impl_->window) return {Status::notFound, u"Desktop window is closed"};
-    if (!validSingleLine(title, title.size())) return {Status::invalidValue, u"Invalid title"};
-    impl_->window->title(utf8FromUtf16(title));
-    if (impl_->accessibility) impl_->accessibility->title(title);
-    impl_->config.title = std::move(title);
-    return {};
+    return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
+        if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
+        if (!impl_->window) return {Status::notFound, u"Desktop window is closed"};
+        if (!validSingleLine(title, title.size())) return {Status::invalidValue, u"Invalid title"};
+        impl_->window->title(utf8FromUtf16(title));
+        if (impl_->accessibility) impl_->accessibility->title(title);
+        impl_->config.title = std::move(title);
+        return {};
+    });
 }
 Result Desktop::post(std::function<void()> work) { return impl_->post(std::move(work)); }
 Result Desktop::close() {
-    if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
-    if (impl_->attached && !impl_->failure) impl_->finishIme();
-    impl_->closing = true;
-    return {};
+    return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
+        if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
+        if (!impl_->window) return {Status::notFound, u"Desktop window is closed"};
+        if (impl_->attached && !impl_->failure) impl_->finishIme();
+        impl_->closing = true;
+        return {};
+    });
 }
 const NativeWindow* Desktop::nativeWindow() const { return impl_->window ? &impl_->window->reference() : nullptr; }
 RendererCapabilities Desktop::capabilities() const { return impl_->caps; }
 bool Desktop::rendererFailed() const { return impl_->failure.has_value(); }
 Result Desktop::rebuildRenderer() {
     auto& host = *impl_;
-    if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
-    if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
-    if (!host.window) return {Status::notFound, u"Desktop window is closed"};
-    if (host.painting) return {Status::busy, u"Painting in progress"};
-    if (!host.failure) return {Status::invalidValue, u"Renderer is not failed"};
-    if (host.hooks) ++host.hooks->rebuildAttempts;
-    host.renderer.reset();
-    try {
-        host.createRenderer();
-        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
-        host.renderer->restoreAtlas(host.text.atlasPages());
-        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
-    } catch (const StartupError& error) {
+    return UiState::publicOperation(&access(host.ui), [&]() -> Result {
+        if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
+        if (!host.window) return {Status::notFound, u"Desktop window is closed"};
+        if (host.painting) return {Status::busy, u"Painting in progress"};
+        if (!host.failure) return {Status::invalidValue, u"Renderer is not failed"};
+        if (host.hooks) ++host.hooks->rebuildAttempts;
         host.renderer.reset();
-        return {Status::failed, error.failure.message};
-    } catch (const std::exception& error) {
-        host.renderer.reset();
-        return {Status::failed, utf16FromUtf8(error.what())};
-    }
-    host.failure.reset();
-    host.claim.state().rendererFailed(false);
-    host.invalidateFrame();
-    return {};
+        try {
+            host.createRenderer();
+            if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
+            host.renderer->restoreAtlas(host.text.atlasPages());
+            if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
+        } catch (const StartupError& error) {
+            host.renderer.reset();
+            return {Status::failed, error.failure.message};
+        } catch (const std::exception& error) {
+            host.renderer.reset();
+            return {Status::failed, utf16FromUtf8(error.what())};
+        }
+        host.failure.reset();
+        host.claim.state().rendererFailed(false);
+        host.invalidateFrame();
+        return {};
+    });
 }
 RunResult runDesktop(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                      ScrollState& scroll, DesktopConfig config) {

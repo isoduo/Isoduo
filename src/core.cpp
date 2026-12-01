@@ -130,7 +130,9 @@ void detail::UiState::stop(std::string_view where, std::exception_ptr exception)
 
 void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept try {
     if (stopped()) return;
+    stopAdmission_->store(true, std::memory_order_release);
     stopReason_.emplace(StopReason{kind, std::string(where), {}});
+    semanticPending_.clear();
     if (exception) {
         try {
             std::rethrow_exception(exception);
@@ -4545,7 +4547,7 @@ Subscription SemanticTree::subscribe(std::function<void(const SemanticEvent&)> c
 void SemanticTree::dispatchEvents() {
     return detail::UiState::publicOperation(state_, [&] {
         auto& u = *state_;
-        if (std::this_thread::get_id() != u.owner_ || u.drawing_ || u.semanticDispatching_) return;
+        if (std::this_thread::get_id() != u.owner_ || u.stopped() || u.drawing_ || u.semanticDispatching_) return;
         u.semanticDispatching_ = true;
         struct Reset { bool& dispatching; ~Reset() { dispatching = false; } } reset{u.semanticDispatching_};
         for (unsigned round = 0; round < 64 && !u.semanticPending_.empty(); ++round) {
@@ -4555,9 +4557,11 @@ void SemanticTree::dispatchEvents() {
                 auto subscribers = u.semanticSubscribers_;
                 for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
                     try { (*callback)(event); } catch (...) { u.stop("SemanticTree::dispatchEvents: subscriber", std::current_exception()); }
+                    if (u.stopped()) return;
                 }
             }
             u.commitRemovals();
+            if (u.stopped()) return;
         }
         u.semanticDispatching_ = false;
         if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();

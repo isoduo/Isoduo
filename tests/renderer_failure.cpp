@@ -317,7 +317,7 @@ static int externalCallbackError(RenderBackendKind backend, RendererTestHooks::I
                        uiaWorker ? "Injected UIA worker failure" : "Injected OpenGL debug callback failure",
                        uiaWorker ? "UIA worker" : "OpenGL debug callback", StopReasonKind::internalError);
     check(onOwner && otherCallbacks == 0, "The UI thread delivers the stop and bypasses other application handlers");
-    check(desktop.post([] {}).status == Status::notFound, "The stop detaches the host before returning");
+    check(desktop.post([] {}).status == Status::failed, "The stopped desktop rejects work after teardown");
     return 0;
 }
 

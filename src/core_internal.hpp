@@ -18,6 +18,7 @@
 #include <utility>
 
 namespace isoduo {
+class Desktop;
 struct RenderDiagnostic;
 using Id = std::string;
 namespace detail {
@@ -46,6 +47,7 @@ bool validTextControl(const Component& control);
 class UiState {
     friend class HostClaim;
     friend class DesktopHost;
+    friend class isoduo::Desktop;
     std::atomic_flag hostClaimed_{};
     void resetHost();
     friend class isoduo::SemanticTree;
@@ -88,7 +90,6 @@ public:
                 return R{};
             }
         };
-        // Semantic dispatch may drain notifications already queued before the stop.
         if constexpr (!std::is_void_v<R>)
             if (hasStopped()) return failed();
         try {
@@ -467,6 +468,7 @@ public:
     std::optional<Color> namedColor(std::string_view id, std::string_view name) const;
     bool modal() const { return modal_; }
     bool stopped() const noexcept { return stopReason_.has_value(); }
+    std::shared_ptr<const std::atomic<bool>> stopAdmission() const noexcept { return stopAdmission_; }
     const std::optional<StopReason>& stopReason() const noexcept { return stopReason_; }
     template <class T>
     std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
@@ -870,6 +872,8 @@ private:
     std::map<Id, TextProvider, std::less<>> providers_;
     void stop(std::string_view where, std::exception_ptr exception) noexcept;
     void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
+    // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.
+    std::shared_ptr<std::atomic<bool>> stopAdmission_ = std::make_shared<std::atomic<bool>>(false);
     std::optional<StopReason> stopReason_;
     void (*buttonBindFailure_)() = nullptr;
     bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;

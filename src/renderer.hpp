@@ -23,8 +23,10 @@ struct RendererTestHooks {
         uiaWorker,
         openGLDebugCallback,
         stopCleanup,
+        followFocus,
     };
     std::optional<InternalErrorSite> internalErrorOnce;
+    bool failPostAllocationOnce = false;
     bool failContext33 = false, failRebuildOnce = false, hideRobustness = false, hideKhrDebug = false, misuseOnce = false;
     std::optional<std::uint32_t> apiVersionOverride;
     bool hideVulkanLoader = false, hideInstanceProcAddr = false, hidePhysicalDevices = false, hideInstanceExtension = false;
