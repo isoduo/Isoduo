@@ -10,7 +10,8 @@ using namespace isoduo;
 static void check(bool ok) { if (!ok) throw std::runtime_error("SEM01 failed"); }
 namespace {
 struct CreationProbe {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     ButtonHandle source = ui.addButton({.id = "source", .label = u"Source"}).value.value();
     ButtonHandle fallback = ui.addButton({.id = "fallback", .label = u"Fallback"}).value.value();
     int changes = 0;
@@ -85,35 +86,35 @@ int main() {
     };
     if (test::run("usage diagnostics", usageCases)) return 1;
     {
-        Ui probe;
+        auto probeOwner = test::createUi(); auto& probe = *probeOwner;
         auto unnamed = probe.addButton({.id = "probe.unnamed"}).value.value();
         test::FakeMeasure measure; ScrollState scroll;
         arrange(layout::component(unnamed), probe, webAppearance(), measure, 300, 200, 1.f, scroll);
         arrange(layout::component(unnamed), probe, webAppearance(), measure, 300, 200, 1.f, scroll);
-        check(probe.semantics().get({"probe.unnamed"})->name.empty());
+        check(test::requireValue(probe.semantics().get({"probe.unnamed"})).name.empty());
         auto node = probe.semantics().get({"probe.unnamed"});
-        check(std::find(node->verbs.begin(), node->verbs.end(), Verb::invoke) == node->verbs.end());
+        check(std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), Verb::invoke) == test::requireValue(node).verbs.end());
         check(probe.semantics().perform({"probe.unnamed"}, Verb::invoke).status == Status::notSupported);
         auto field = probe.addTextField({.id = "unconnected"}).value.value();
         check(bool(field.readOnly(true)));
         check(field.setValue(u"x").status == Status::readOnly);
         auto error = probe.addLabel({.id = "unconnected.error", .target = "unconnected", .labelKind = LabelKind::error}).value.value();
         auto described = probe.semantics().get({"unconnected"});
-        check(described->describedBy.size() == 1 && described->describedBy[0].id == "unconnected.error");
+        check(test::requireValue(described).describedBy.size() == 1 && test::requireValue(described).describedBy[0].id == "unconnected.error");
 #ifndef NDEBUG
         check(probe.diagnostics().size() == 1);
 #endif
     }
     {
-        Ui order;
+        auto orderOwner = test::createUi(); auto& order = *orderOwner;
         auto second = order.addButton({.id = "second", .label = u"Second"}).value.value();
         auto first = order.addButton({.id = "first", .label = u"First"}).value.value();
         test::FakeMeasure measure; ScrollState scroll;
         arrange(layout::column({layout::component(first), layout::component(second)}), order, webAppearance(), measure, 300, 0, 1.f, scroll);
         auto children = order.semantics().children({});
-        check(children && children->size() == 2 && (*children)[0].id == "first" && (*children)[1].id == "second");
+        check(children && test::requireValue(children).size() == 2 && (test::requireValue(children))[0].id == "first" && (test::requireValue(children))[1].id == "second");
     }
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addTextField({.id = "form.name"});
     check(bool(first));
     auto duplicate = ui.addButton({.id = "form.name"});

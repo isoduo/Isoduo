@@ -72,7 +72,7 @@ std::vector<std::pair<unsigned, unsigned>> wrapRanges(std::u16string_view text, 
     return lines;
 }
 // text[begin, end) in runs of one style, each measured with its own face; the stops continue across runs.
-TextRun styledRun(TextMeasure& measure, std::u16string_view text, int pixels, const std::vector<StyleSpan>& spans,
+TextRun styledRun(detail::LayoutMeasure& measure, std::u16string_view text, int pixels, const std::vector<StyleSpan>& spans,
                    unsigned begin, unsigned end, std::vector<TextFieldLine::Piece>* pieces) {
     TextRun out;
     out.stops.push_back({0, 0.f});
@@ -97,20 +97,58 @@ TextRun styledRun(TextMeasure& measure, std::u16string_view text, int pixels, co
     out.width = x;
     return out;
 }
+template<class Body, class R = std::invoke_result_t<Body&>>
+R standaloneOperation(Body&& body) noexcept try {
+    return body();
+} catch (...) {
+    R failure{};
+    failure.status = Status::failed;
+    return failure;
 }
-std::vector<std::u16string> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width) {
-    return detail::wrapStyled(measure, text, pixels, width, {});
 }
-std::vector<std::u16string> detail::wrapStyled(TextMeasure& measure, std::u16string_view text, int pixels, int width, FontStyle style) {
+
+Query<TextRun> TextMeasure::measure(std::u16string_view text, int pixels) noexcept {
+    return standaloneOperation([&]() -> Query<TextRun> { return {Status::ok, {}, measureText(text, pixels)}; });
+}
+Query<TextRun> TextMeasure::measure(std::u16string_view text, int pixels, FontStyle style) noexcept {
+    return standaloneOperation([&]() -> Query<TextRun> { return {Status::ok, {}, measureStyledText(text, pixels, style)}; });
+}
+Query<TextRun> TextMeasure::measureApart(std::u16string_view text, int pixels, FontStyle style) noexcept {
+    return standaloneOperation([&]() -> Query<TextRun> { return {Status::ok, {}, measureTextApart(text, pixels, style)}; });
+}
+Query<int> TextMeasure::lineHeight(int pixels) noexcept {
+    return standaloneOperation([&]() -> Query<int> { return {Status::ok, {}, measureLineHeight(pixels)}; });
+}
+Query<std::vector<std::u16string>> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept {
+    return standaloneOperation([&]() -> Query<std::vector<std::u16string>> {
+        detail::LayoutMeasure metrics(measure);
+        return {Status::ok, {}, detail::wrapStyled(metrics, text, pixels, width, {})};
+    });
+}
+Query<std::vector<WrappedLine>> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept {
+    return standaloneOperation([&]() -> Query<std::vector<WrappedLine>> {
+        detail::LayoutMeasure metrics(measure);
+        return {Status::ok, {}, detail::wrapMarked(metrics, text, pixels, width)};
+    });
+}
+Query<std::vector<TextFieldLine>> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width,
+                                         const std::vector<StyleSpan>* spans) noexcept {
+    return standaloneOperation([&]() -> Query<std::vector<TextFieldLine>> {
+        detail::LayoutMeasure metrics(measure);
+        return {Status::ok, {}, detail::wrapLines(metrics, text, pixels, width, spans)};
+    });
+}
+
+std::vector<std::u16string> detail::wrapStyled(LayoutMeasure& measure, std::u16string_view text, int pixels, int width, FontStyle style) {
     std::vector<std::u16string> lines;
     for (auto [begin, end] : wrapRanges(text, width, [&](unsigned a, unsigned b) { return measure.measure(text.substr(a, b - a), pixels, style); }))
         lines.emplace_back(text.substr(begin, end - begin));
     return lines;
 }
-std::vector<WrappedLine> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width) {
+std::vector<WrappedLine> detail::wrapMarked(LayoutMeasure& measure, std::u16string_view text, int pixels, int width) {
     std::vector<WrappedLine> out;
     std::size_t pos = 0;
-    for (auto& piece : wrap(measure, text, pixels, width)) {
+    for (auto& piece : wrapStyled(measure, text, pixels, width, {})) {
         WrappedLine line;
         pos += piece.size();
         line.text = std::move(piece);
@@ -121,7 +159,7 @@ std::vector<WrappedLine> wrapMarked(TextMeasure& measure, std::u16string_view te
     }
     return out;
 }
-std::vector<TextFieldLine> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width, const std::vector<StyleSpan>* spans) {
+std::vector<TextFieldLine> detail::wrapLines(LayoutMeasure& measure, std::u16string_view text, int pixels, int width, const std::vector<StyleSpan>* spans) {
     RangeMeasure runOf = [&](unsigned a, unsigned b) {
         return spans ? styledRun(measure, text, pixels, *spans, a, b, nullptr) : measure.measure(text.substr(a, b - a), pixels);
     };
@@ -176,45 +214,154 @@ unsigned TextFieldView::lineAt(int y, unsigned firstLine) const {
 }
 
 namespace layout {
-Node component(ComponentHandle component, int textSize) { Node n; n.kind = Node::Kind::component; n.component = std::move(component); n.textSize = textSize; return n; }
-Node column(std::vector<Node> children, int gap, int padding) {
-    Node n; n.kind = Node::Kind::column; n.children = std::move(children); n.gap = gap; n.padding = padding; return n;
+namespace {
+Node failedNode() noexcept {
+    Node node;
+    node.status = Status::failed;
+    return node;
 }
-Node row(std::vector<Node> children, int gap) { Node n; n.kind = Node::Kind::row; n.children = std::move(children); n.gap = gap; return n; }
-Node grid(std::vector<Node> children, int minColumn, int gap) {
-    Node n; n.kind = Node::Kind::grid; n.children = std::move(children); n.minColumn = minColumn; n.gap = gap; return n;
+bool failed(const Node& node) noexcept { return node.status == Status::failed; }
+
+Node container(Node::Kind kind, std::vector<Node>&& children, int gap = 0, int padding = 0, int minColumn = 0) noexcept {
+    if (std::ranges::any_of(children, failed)) return failedNode();
+    Node node;
+    node.kind = kind;
+    node.children = std::move(children);
+    node.gap = gap;
+    node.padding = padding;
+    node.minColumn = minColumn;
+    return node;
 }
-Node scroll(Node child) { Node n; n.kind = Node::Kind::scroll; n.children.push_back(std::move(child)); return n; }
-Node scroll(Node child, ScrollState& state, int height) {
+Node container(Node::Kind kind, std::span<const Node> children, int gap = 0, int padding = 0, int minColumn = 0) noexcept {
+    return standaloneOperation([&] {
+        if (std::ranges::any_of(children, failed)) return failedNode();
+        std::vector<Node> copy;
+        if (!children.empty()) copy.assign(children.begin(), children.end());
+        return container(kind, std::move(copy), gap, padding, minColumn);
+    });
+}
+}
+Node component(const ComponentHandle& component, int textSize) noexcept {
+    return standaloneOperation([&] { return layout::component(ComponentHandle(component), textSize); });
+}
+Node component(ComponentHandle&& component, int textSize) noexcept {
+    Node node;
+    node.kind = Node::Kind::component;
+    node.component = std::move(component);
+    node.textSize = textSize;
+    return node;
+}
+Node column(std::vector<Node>&& children, int gap, int padding) noexcept {
+    return container(Node::Kind::column, std::move(children), gap, padding);
+}
+Node column(std::span<const Node> children, int gap, int padding) noexcept {
+    return container(Node::Kind::column, children, gap, padding);
+}
+Node row(std::vector<Node>&& children, int gap) noexcept {
+    return container(Node::Kind::row, std::move(children), gap);
+}
+Node row(std::span<const Node> children, int gap) noexcept {
+    return container(Node::Kind::row, children, gap);
+}
+Node grid(std::vector<Node>&& children, int minColumn, int gap) noexcept {
+    return container(Node::Kind::grid, std::move(children), gap, 0, minColumn);
+}
+Node grid(std::span<const Node> children, int minColumn, int gap) noexcept {
+    return container(Node::Kind::grid, children, gap, 0, minColumn);
+}
+Node scroll(Node&& child) noexcept {
+    return standaloneOperation([&] {
+        if (failed(child)) return failedNode();
+        Node node;
+        node.kind = Node::Kind::scroll;
+        node.children.push_back(std::move(child));
+        return node;
+    });
+}
+Node scroll(const Node& child) noexcept {
+    return standaloneOperation([&] { return scroll(Node(child)); });
+}
+Node scroll(Node&& child, ScrollState& state, int height) noexcept {
     Node n = scroll(std::move(child));
+    if (failed(n)) return n;
     n.scrollState = &state;
     n.scrollHeight = height;
     if (height <= 0) n.validationError = u"Nested scroll height must be positive";
     return n;
 }
-Node scrollText(LabelHandle label, ScrollState& state, int height) {
+Node scroll(const Node& child, ScrollState& state, int height) noexcept {
+    return standaloneOperation([&] { return scroll(Node(child), state, height); });
+}
+Node scrollText(const LabelHandle& label, ScrollState& state, int height) noexcept {
     Node n = scroll(component(label), state, height); n.scrollableText = true; return n;
 }
-Node drawingArea(DrawingAreaHandle area, int height) {
+Node drawingArea(const DrawingAreaHandle& area, int height) noexcept {
     Node node = component(area);
     node.drawingHeight = std::max(0, height);
     return node;
 }
-Node verticalText(LabelHandle label, int height) {
+Node verticalText(const LabelHandle& label, int height) noexcept {
     Node n = component(label);
     n.verticalHeight = height;
     if (height < 0) n.validationError = u"Vertical text height must not be negative";
     return n;
 }
-Node pinned(Node header, Node content) { Node n; n.kind = Node::Kind::pinned; n.children.push_back(std::move(header)); n.children.push_back(std::move(content)); return n; }
-Node stack(std::vector<Node> children) { Node n; n.kind = Node::Kind::stack; n.children = std::move(children); return n; }
-Node modal(Node background, std::vector<DialogLayout> dialogs) {
-    Node n; n.kind = Node::Kind::modal; n.children.push_back(std::move(background));
-    for (auto& entry : dialogs) { n.dialogs.push_back(std::move(entry.dialog)); n.children.push_back(std::move(entry.content)); }
-    return n;
+Node pinned(Node&& header, Node&& content) noexcept {
+    return standaloneOperation([&] {
+        if (failed(header) || failed(content)) return failedNode();
+        Node node;
+        node.kind = Node::Kind::pinned;
+        node.children.reserve(2);
+        node.children.push_back(std::move(header));
+        node.children.push_back(std::move(content));
+        return node;
+    });
 }
-Node modal(Node background, Node content, DialogHandle dialog) {
-    return modal(std::move(background), {{std::move(dialog), std::move(content)}});
+Node pinned(const Node& header, const Node& content) noexcept {
+    return standaloneOperation([&] { return pinned(Node(header), Node(content)); });
+}
+Node stack(std::vector<Node>&& children) noexcept {
+    return container(Node::Kind::stack, std::move(children));
+}
+Node stack(std::span<const Node> children) noexcept {
+    return container(Node::Kind::stack, children);
+}
+Node modal(Node&& background, std::vector<DialogLayout>&& dialogs) noexcept {
+    return standaloneOperation([&] {
+        if (failed(background) || std::ranges::any_of(dialogs, [](const auto& entry) { return failed(entry.content); }))
+            return failedNode();
+        Node node;
+        node.kind = Node::Kind::modal;
+        node.children.reserve(dialogs.size() + 1);
+        node.dialogs.reserve(dialogs.size());
+        node.children.push_back(std::move(background));
+        for (auto& entry : dialogs) {
+            node.dialogs.push_back(std::move(entry.dialog));
+            node.children.push_back(std::move(entry.content));
+        }
+        return node;
+    });
+}
+Node modal(Node&& background, std::span<const DialogLayout> dialogs) noexcept {
+    return standaloneOperation([&] {
+        std::vector<DialogLayout> copy;
+        if (!dialogs.empty()) copy.assign(dialogs.begin(), dialogs.end());
+        return modal(std::move(background), std::move(copy));
+    });
+}
+Node modal(const Node& background, std::span<const DialogLayout> dialogs) noexcept {
+    return standaloneOperation([&] { return modal(Node(background), dialogs); });
+}
+Node modal(Node&& background, Node&& content, const DialogHandle& dialog) noexcept {
+    return standaloneOperation([&] {
+        if (failed(background) || failed(content)) return failedNode();
+        std::vector<DialogLayout> dialogs;
+        dialogs.push_back({dialog, std::move(content)});
+        return modal(std::move(background), std::move(dialogs));
+    });
+}
+Node modal(const Node& background, const Node& content, const DialogHandle& dialog) noexcept {
+    return standaloneOperation([&] { return modal(Node(background), Node(content), dialog); });
 }
 }
 
@@ -474,6 +621,10 @@ std::u16string_view firstLayoutError(const Node& node, const detail::UiState& st
     return {};
 }
 
+bool layoutBuildFailed(const Node& node) {
+    return node.status == Status::failed || std::ranges::any_of(node.children, layoutBuildFailed);
+}
+
 void translate(Placement& p, int dx, int dy) {
     auto move = [&](Rect& r) { r.x += dx; r.y += dy; };
     move(p.bounds);
@@ -490,7 +641,7 @@ void translate(Placement& p, int dx, int dy) {
 struct Arranger {
     detail::UiState& ui;
     const Appearance& appearance;
-    TextMeasure& measure;
+    detail::LayoutMeasure& measure;
     float scale;
     ScrollState& scroll;
     std::string_view reveal;
@@ -645,7 +796,7 @@ struct Arranger {
             std::size_t selected = node.dialogs.size();
             for (std::size_t i = 0; i < node.dialogs.size(); ++i) {
                 auto open = node.dialogs[i].isOpen();
-                if (open && *open) { selected = i; break; }
+                if (open && *open.get()) { selected = i; break; }
             }
             if (selected == node.dialogs.size()) return r.h;
             const auto& content = node.children[selected + 1];
@@ -793,7 +944,7 @@ Rect keyboardAnchor(detail::UiState& state, const Placement& target, const std::
 }
 // The open context menu is one overlay above everything: placed beside its anchor, flipped left and
 // up when the window edge is in the way, scrollable when even then it does not fit.
-void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearance, TextMeasure& measure,
+void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearance, detail::LayoutMeasure& measure,
                 int width, int height, float scale) {
     auto view = state.menuView();
     if (!view) return;
@@ -870,7 +1021,7 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
 }
 }
 
-static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& appearance, TextMeasure& measure,
+static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& appearance, detail::LayoutMeasure& measure,
                           int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
     detail::UiState::OperationScope operation(&detail::access(ui));
     Arranger a{detail::access(ui), appearance, measure, scale, scroll, reveal, {}};
@@ -957,7 +1108,7 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         int pad = margin;
         int w = std::max(0, std::min(width - 2 * margin, static_cast<int>(std::lround(320 * scale))));
         int lineHeight = measure.lineHeight(source.textSize);
-        auto lines = wrap(measure, *text, source.textSize, std::max(1, w - 2 * pad));
+        auto lines = detail::wrapStyled(measure, *text, source.textSize, std::max(1, w - 2 * pad), {});
         int h = std::min(height, static_cast<int>(lines.size()) * lineHeight + 2 * pad);
         int x = std::clamp(visible.x, 0, std::max(0, width - w));
         int y = visible.y + visible.h + h <= height ? visible.y + visible.h : visible.y - h;
@@ -1002,9 +1153,14 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
     Frame frame;
     auto result = detail::UiState::publicOperation(&state, [&]() -> Result {
         if (state.drawing()) return {};
+        if (layoutBuildFailed(root)) {
+            state.stop(StopReasonKind::internalError, "layout builder", {});
+            return {Status::failed, {}};
+        }
         if (auto error = firstLayoutError(root, state); !error.empty())
             return state.rejectUsage("arrange", std::u16string(error));
-        frame = arrangeFrame(root, ui, appearance, measure, width, height, scale, scroll, reveal);
+        detail::LayoutMeasure metrics(measure, true);
+        frame = arrangeFrame(root, ui, appearance, metrics, width, height, scale, scroll, reveal);
         return {};
     });
     if (!result) frame = {};

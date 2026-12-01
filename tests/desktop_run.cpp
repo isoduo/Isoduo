@@ -8,7 +8,7 @@ using test::check;
 
 namespace {
 void runChecks() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, {});
     check(created.desktop != nullptr, "Create the desktop");
@@ -35,7 +35,7 @@ void runChecks() {
 }
 
 void usageDiagnostics() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(bool(ui.addButton({.id = "save", .label = u"Save"})), "Create a named button");
     ScrollState scroll;
     std::vector<RenderDiagnostic> received;

@@ -18,7 +18,7 @@ using test::check;
 
 namespace {
 void postedWorkRunsOnTheDesktopThread() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto label = ui.addLabel({.id = "status", .value = u"Waiting for posted work"}).value.value();
     DesktopConfig config{.title = u"Isoduo post verification", .width = 320, .height = 200};
@@ -73,7 +73,7 @@ void postedWorkRunsOnTheDesktopThread() {
     check(result.status == Status::ok, "Posted close ends run");
     check(order == std::vector<int>{0, 1, 2, 3}, "Posted work runs once each, in the order posted");
     auto replacement = Desktop::create(ui, webAppearance(), page, scroll, config);
-    check(replacement.desktop && field.draft().value == u"keep" && field.describe()->focused &&
+    check(replacement.desktop && field.draft().value == u"keep" && test::requireValue(field.describe()).focused &&
           tabs.active().value == OptionValue{"second"}, "Replacement preserves the value, focus and active page");
     check(ranOnOwner, "Posted work runs on the desktop thread");
     auto token = std::make_shared<int>(0);
@@ -85,7 +85,7 @@ void postedWorkRunsOnTheDesktopThread() {
 }
 
 void unrunWorkIsDiscardedWithTheHost() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     DesktopConfig config{.title = u"Isoduo post discard", .width = 320, .height = 200};
     auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
@@ -102,7 +102,7 @@ void unrunWorkIsDiscardedWithTheHost() {
 
 // Failure reporting spec #206, case 2-6.
 void throwingDiagnosticReceiverIsDisabled() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto presentation = ui.presentation();
     presentation.fontFamily = u"Isoduo missing font for case 2-6";
     check(bool(ui.setPresentation(presentation)), "Request a missing font for the first diagnostic");
@@ -133,7 +133,7 @@ void throwingDiagnosticReceiverIsDisabled() {
 
 // Failure reporting spec #206, case 2-7.
 void diagnosticReceiverDoesNotReceiveItsOwnDiagnostics() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(bool(ui.addLabel({.id = "status"})), "Create the component used to trigger usage diagnostics");
     ScrollState scroll;
     int usageCalls = 0;

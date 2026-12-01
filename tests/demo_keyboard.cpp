@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "settings_demo.hpp"
 #include "settings_store.hpp"
 #include "desktop_host.hpp"
@@ -79,7 +80,7 @@ struct Walk {
 static void run(const Appearance& appearance, const std::filesystem::path& path) {
     {
         Walk w(appearance,path); auto& d=w.demo;
-        check(w.focused("app.nav") && d.nav.selected()->id=="general","step 1: navigation");
+        check(w.focused("app.nav") && test::requireValue(d.nav.selected()).id=="general","step 1: navigation");
         w.tap(VK_TAB); w.tap('A',true); w.text(u"工作站 A"); w.tap(VK_TAB);
         wchar_t title[32]{}; GetWindowTextW(w.window,title,32);
         check(d.document().name==u"工作站 A" && d.isDirty() && title[0]==L'*',"step 2: name and dirty title");
@@ -94,7 +95,7 @@ static void run(const Appearance& appearance, const std::filesystem::path& path)
         check(d.document().items.size()==20 && d.document().items[4].name==u"共用範本 A","step 7: undo deletion");
         w.tabs(2,true); w.tap(VK_DOWN); w.tap(VK_TAB); w.tap(VK_RETURN); w.tap(VK_END); w.tap(VK_RETURN); w.tap(VK_TAB); w.tap(VK_END); w.tap(VK_TAB); w.tap(VK_SPACE);
         check(!d.ui.presentation().fontFamily.empty() && d.ui.presentation().textSize==28 && d.ui.presentation().variant==ThemeVariant::dark(),"step 8: appearance");
-        w.tabs(3,true); w.tap(VK_DOWN); w.tap(VK_TAB); w.tap(VK_DOWN); check(d.nav.selected()->id=="about" && d.licenses.describe()->items[1].selected,"step 9: about");
+        w.tabs(3,true); w.tap(VK_DOWN); w.tap(VK_TAB); w.tap(VK_DOWN); check(test::requireValue(d.nav.selected()).id=="about" && test::requireValue(d.licenses.describe()).items[1].selected,"step 9: about");
         w.tap('S',true); check(!d.isDirty(),"step 10: save"); w.altF4(); check(w.closed,"step 10: close");
     }
     {

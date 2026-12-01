@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "drawing_frame_checks.hpp"
 #include "real_input_profiles.hpp"
 #include "presentation_matrix.hpp"
@@ -260,8 +261,8 @@ void emitFailureIfNeeded(const std::filesystem::path& folder, const std::string&
 
 // The same recorded frame must be executed by the graphics backend offscreen.
 int drawingTextPixels() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "text", .label = u"Text"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "text", .label = u"Text"}));
     ScrollState scroll;
     DesktopHost host(ui, webAppearance(), [&] { return layout::drawingArea(area, 64); },
                      scroll, Fixture::options(), false, true);
@@ -313,7 +314,7 @@ int drawingTextPixels() {
 }
 
 int drawingAreaPixels() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto area = ui.addDrawingArea({.id = "swatch", .label = u"Swatch"}).value.value();
     area.onDraw([](const DrawingEnvironment& env) {
         auto result = env.fillRect({0.5f, 0.5f, 16.f, 10.f}, {200, 0, 0});
@@ -407,7 +408,7 @@ void terminalSliderFrame() {
     f.key(VK_RIGHT);
     f.keyUp(VK_RIGHT);
     f.host.paint();
-    if (!*ui.animating()) throw std::runtime_error("Expected an active slider transition");
+    if (!test::requireValue(ui.animating())) throw std::runtime_error("Expected an active slider transition");
     const auto before = f.host.frames();
     now += 200ms;
     f.host.deliverFrameTimerForTest();
@@ -419,7 +420,7 @@ void terminalSliderFrame() {
         return mark.owner == f.ids.volume && focusMarks::isThumb(mark.bounds) &&
                mark.bounds.x + mark.bounds.w / 2 == endpoint;
     })) throw std::runtime_error("Terminal paint must place the thumb at the 45 tick");
-    if (f.host.frames() != before + 1 || *ui.animating() || f.host.scheduledFrameInterval())
+    if (f.host.frames() != before + 1 || test::requireValue(ui.animating()) || f.host.scheduledFrameInterval())
         throw std::runtime_error("Delayed timer must present the terminal slider frame once");
 }
 struct ProcessCpu {
@@ -480,9 +481,9 @@ IdleSample measurePerfIdle(DesktopHost& host, int durationMs) {
 int drawingFrames() {
     terminalSliderFrame();
     using namespace std::chrono_literals;
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "indicator", .label = u"Indicator"});
-    auto spacer = *ui.addDrawingArea({.id = "space", .label = u"Spacer"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
+    auto spacer = test::requireValue(ui.addDrawingArea({.id = "space", .label = u"Spacer"}));
     ScrollState scroll;
     auto page = [&] { return layout::scroll(layout::column({
         layout::drawingArea(area, 20), layout::drawingArea(spacer, 1600)}, 0, 0)); };
@@ -520,7 +521,7 @@ int drawingFrames() {
     hidden = true;
     host.deliverFrameTimerForTest();
     now += 2s;
-    if (*ui.animating() || host.scheduledFrameInterval()) throw std::runtime_error("Hidden pacing");
+    if (test::requireValue(ui.animating()) || host.scheduledFrameInterval()) throw std::runtime_error("Hidden pacing");
     hidden = false;
     host.hiddenSource([&] { return hidden || IsIconic(host.window()); });
     host.deliverFrameTimerForTest();
@@ -533,7 +534,7 @@ int drawingFrames() {
     if (calls.size() != 6) throw std::runtime_error("Scroll resume");
     ShowWindow(host.window(), SW_SHOWMINNOACTIVE);
     host.pump();
-    if (*ui.animating()) throw std::runtime_error("Minimized frame request");
+    if (test::requireValue(ui.animating())) throw std::runtime_error("Minimized frame request");
     now += 1s;
     // Restoring with activation lets a subsequent focus change repaint during the idle sample.
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
@@ -548,10 +549,10 @@ int drawingFrames() {
 }
 
 int drawingRecovery() {
-    Ui ui;
-    auto pending = *ui.addDrawingArea({.id = "pending", .label = u"Pending"});
-    auto retained = *ui.addDrawingArea({.id = "retained", .label = u"Retained"});
-    auto broken = *ui.addDrawingArea({.id = "broken", .label = u"Broken"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto pending = test::requireValue(ui.addDrawingArea({.id = "pending", .label = u"Pending"}));
+    auto retained = test::requireValue(ui.addDrawingArea({.id = "retained", .label = u"Retained"}));
+    auto broken = test::requireValue(ui.addDrawingArea({.id = "broken", .label = u"Broken"}));
     Color ink{200, 10, 30}, replay{5, 90, 140};
     int pendingCalls = 0, retainedCalls = 0;
     pending.onDraw([&](const DrawingEnvironment& env) {
@@ -659,7 +660,7 @@ void paletteOverrideNative(const Appearance& appearance, Report& report) {
     auto after = f.host.compareGpu(960, 720, 1.f);
     report.check("PO-override", bool(result) && bool(after) && firstPixel(after) == changed, "the next host frame paints the overridden background and the GPU agrees");
     auto semantic = f.form.ui.semantics().effectivePalette();
-    report.check("PO-semantic", semantic && semantic->background == changed, "the host binds its appearance so the semantic layer reads the overridden palette");
+    report.check("PO-semantic", semantic && test::requireValue(semantic).background == changed, "the host binds its appearance so the semantic layer reads the overridden palette");
     report.check("PO-clear", bool(f.form.ui.setPaletteOverrides({})) && firstPixel(f.host.compareGpu(960, 720, 1.f)) == original, "clearing the list restores the built-in background");
 }
 
@@ -682,18 +683,18 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
             setup=bool(h.name.focus());
             if(scenario==1) setup=setup && bool(state.select(f.ids.name,0,2));
             if(scenario==2) setup=setup && bool(state.compositionUpdate(u"\u3118\u311c\u02cb",3));
-            if(scenario==3) { setup=setup && bool(h.name.setValue(u"")); h.apply.invoke(); setup=setup && h.name.describe()->invalid; }
-            if(scenario==4) { setup=bool(h.region.focus()) && bool(h.region.open()); f.tap(VK_DOWN); f.tap(VK_DOWN); setup=setup && h.region.describe()->candidate==OptionValue{"south"}; }
+            if(scenario==3) { setup=setup && bool(h.name.setValue(u"")); h.apply.invoke(); setup=setup && test::requireValue(h.name.describe()).invalid; }
+            if(scenario==4) { setup=bool(h.region.focus()) && bool(h.region.open()); f.tap(VK_DOWN); f.tap(VK_DOWN); setup=setup && test::requireValue(h.region.describe()).candidate==OptionValue{"south"}; }
         } else if(scenario<8) {
             setup=bool(h.tabs.activate({"v02"})); auto& list=*f.form.list;
             state.setSystemKeyboardCues(true);  // indicator shown, as after a key press; programmatic focus alone does not show it
             if(scenario==5) setup=setup && bool(list.handles.twenty.invoke()) && bool(list.handles.list.select({"T003"})) && bool(list.handles.list.focus());
-            if(scenario==6) { setup=setup && bool(list.handles.hundred.invoke()) && bool(list.handles.list.focus()); f.tap(VK_END); setup=setup && list.selection()==OptionValue{"T100"} && list.handles.list.describe()->candidate==OptionValue{"T100"}; }
+            if(scenario==6) { setup=setup && bool(list.handles.hundred.invoke()) && bool(list.handles.list.focus()); f.tap(VK_END); setup=setup && list.selection()==OptionValue{"T100"} && test::requireValue(list.handles.list.describe()).candidate==OptionValue{"T100"}; }
             if(scenario==7) setup=setup && bool(list.handles.zero.invoke());
         } else {
             setup=bool(h.tabs.activate({"v03"}));
-            if(scenario==8) { std::uint64_t now=GetTickCount64(); state.tooltipClock([&]{return now;}); SendMessageW(f.host.window(),WM_SETFOCUS,0,0); setup=setup && bool(h.progressHalf.focus()); f.tap(VK_RIGHT); f.settle(); now+=600; state.tooltipTime(now); setup=setup && *h.progressTip.visible(); state.tooltipClock({}); }
-            if(scenario==9) { state.setSystemKeyboardCues(true); setup=setup && bool(h.dialogOpen.invoke()) && *h.dialog.isOpen(); }
+            if(scenario==8) { std::uint64_t now=GetTickCount64(); state.tooltipClock([&]{return now;}); SendMessageW(f.host.window(),WM_SETFOCUS,0,0); setup=setup && bool(h.progressHalf.focus()); f.tap(VK_RIGHT); f.settle(); now+=600; state.tooltipTime(now); setup=setup && test::requireValue(h.progressTip.visible()); state.tooltipClock({}); }
+            if(scenario==9) { state.setSystemKeyboardCues(true); setup=setup && bool(h.dialogOpen.invoke()) && test::requireValue(h.dialog.isOpen()); }
         }
         int width=960,height=720;
         // Reveal the invalid field, including its error line, in the comparison viewport.
@@ -716,8 +717,8 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
         if(scenario==2)rolePresence &= hasRole(f.ids.name,8) && hasRole(f.ids.name,2);
         if(scenario==3)rolePresence &= hasRole(f.ids.name,32) && (hasRole(f.ids.name,16) || hasRole(f.ids.nameError,16));
         if(scenario==4)rolePresence &= hasRole(f.ids.region,1) && hasRole(f.ids.region,4,true);
-        if(scenario==5 || scenario==6){auto id=f.form.list->handles.list.describe()->id;rolePresence &= hasRole(id,1) && hasRole(id,4);}
-        if(scenario==9)rolePresence &= hasRole(h.dialogCancel.describe()->id,1);
+        if(scenario==5 || scenario==6){auto id=test::requireValue(f.form.list->handles.list.describe()).id;rolePresence &= hasRole(id,1) && hasRole(id,4);}
+        if(scenario==9)rolePresence &= hasRole(test::requireValue(h.dialogCancel.describe()).id,1);
         bool pass=setup && bool(comparison) && rolePresence;
         report.check("GC01", pass, std::string(names[scenario])+" scale="+std::to_string(scale)+" roles="+std::to_string(comparison.roles));
         if(gpuTsv){
@@ -771,12 +772,12 @@ int demoCompare(const std::filesystem::path& evidence) {
         auto tap=[&](WPARAM key){ PostMessageW(host.window(),WM_KEYDOWN,key,keyLparam(key,false,false)); PostMessageW(host.window(),WM_KEYUP,key,keyLparam(key,false,true)); host.pump(); };
         if(scenario==2 || scenario==7) detail::access(demo.ui).setSystemKeyboardCues(true);  // indicator shown, as after a key press; programmatic focus alone does not show it
         if(scenario==0) setup &= bool(demo.name.focus());
-        if(scenario==1) { setup &= bool(demo.name.focus()) && bool(demo.name.setValue(u"")); tap(VK_TAB); setup &= demo.name.describe()->invalid; }
+        if(scenario==1) { setup &= bool(demo.name.focus()) && bool(demo.name.setValue(u"")); tap(VK_TAB); setup &= test::requireValue(demo.name.describe()).invalid; }
         if(scenario==2 || scenario==3) {
             setup &= bool(demo.nav.select({"items"})) && bool(demo.itemsList.select({"T003"})) && bool(demo.itemsList.focus());
             if(scenario==3) setup &= bool(demo.itemsEdit.invoke()) && demo.itemDialog.isOpen().value.value_or(false);
         }
-        if(scenario==4) { setup &= bool(demo.nav.select({"appearance"})) && bool(demo.font.focus()) && bool(demo.font.open()); for(int i=0;i<30;++i) tap(VK_DOWN); auto font=demo.font.describe(); setup &= font && font->expanded && font->candidate && font->candidate->id!="default"; }
+        if(scenario==4) { setup &= bool(demo.nav.select({"appearance"})) && bool(demo.font.focus()) && bool(demo.font.open()); for(int i=0;i<30;++i) tap(VK_DOWN); auto font=demo.font.describe(); setup &= font && test::requireValue(font).expanded && test::requireValue(font).candidate && test::requireValue(font).candidate->id!="default"; }
         if(scenario==5) setup &= bool(demo.nav.select({"about"})) && bool(demo.licenses.select({"isoduo"}));
         if(scenario==6) { setup &= bool(demo.notices.toggle()); setup &= !demo.requestClose() && demo.closeDialog.isOpen().value.value_or(false); }
         if(scenario==7) {
@@ -834,7 +835,7 @@ int demoCompare(const std::filesystem::path& evidence) {
                 for (auto area : {h.chart, h.indicator}) {
                     auto placement = frame.find(area);
                     pass = pass && placement && intersect(placement->bounds, placement->clip) == placement->bounds &&
-                        area.content()->status == DrawingStatus::drawn &&
+                        test::requireValue(area.content()).status == DrawingStatus::drawn &&
                         containsColor(result.reference, placement->bounds, appearance->palette(variant).accent) &&
                         compareImages(result.reference, result.actual, {placement->bounds}).regionsOk;
                 }
@@ -854,16 +855,16 @@ void tabsNative(const Appearance& appearance, Report& report, const std::filesys
     h.name.setValue(u"draft");
     h.tabs.focus(); f.settle();
     f.tap(VK_RIGHT);
-    bool candidate = *h.tabs.active() == OptionValue{"v01"} && h.tabs.describe()->candidate == OptionValue{"v02"};
+    bool candidate = test::requireValue(h.tabs.active()) == OptionValue{"v01"} && test::requireValue(h.tabs.describe()).candidate == OptionValue{"v02"};
     f.tap(VK_RETURN); f.settle();
-    bool activated = *h.tabs.active() == OptionValue{"v02"} && !f.host.frame().find(h.name) && f.host.frame().find(f.form.list->handles.search);
+    bool activated = test::requireValue(h.tabs.active()) == OptionValue{"v02"} && !f.host.frame().find(h.name) && f.host.frame().find(f.form.list->handles.search);
     f.form.list->handles.search.setValue(u"Shared Template"); f.form.list->handles.list.select({"T006"});
     f.host.paint(); auto tab = f.host.frame().find(h.tabs);
     auto first = tab->options[0]; POINT point{first.x + first.w / 2, first.y + first.h / 2};
     f.mouse(WM_LBUTTONDOWN, point, MK_LBUTTON); f.mouse(WM_LBUTTONUP, point); f.settle();
-    bool pointer = *h.tabs.active() == OptionValue{"v01"} && *h.name.draft() == u"draft" && f.form.list->handles.search.setValue(u"blocked").status == Status::hidden;
+    bool pointer = test::requireValue(h.tabs.active()) == OptionValue{"v01"} && test::requireValue(h.name.draft()) == u"draft" && f.form.list->handles.search.setValue(u"blocked").status == Status::hidden;
     h.tabs.activate({"v02"});
-    bool retained = *f.form.list->handles.search.draft() == u"Shared Template" && f.form.list->selection() == OptionValue{"T006"};
+    bool retained = test::requireValue(f.form.list->handles.search.draft()) == u"Shared Template" && f.form.list->selection() == OptionValue{"T006"};
     f.form.list->handles.reset.invoke();
     f.host.render(960, 720, 1.f, folder / (report.appearance + "-v02.bmp"));
     report.check("C09-native", candidate && activated && pointer && retained,
@@ -898,13 +899,13 @@ void progressNative(const Appearance& appearance, Report& report, const std::fil
         auto expectedLeft = c.displayed >= 50 ? palette.accent : palette.border;
         auto expectedRight = c.displayed == 100 ? palette.accent : palette.border;
         auto number = std::to_string(c.source);
-        passed = passed && f.form.progress() == c.source && h.progress.describe()->numericValue == c.displayed &&
-            h.progressSource.describe()->value.find(std::u16string(number.begin(), number.end())) != std::u16string::npos &&
+        passed = passed && f.form.progress() == c.source && test::requireValue(h.progress.describe()).numericValue == c.displayed &&
+            test::requireValue(h.progressSource.describe()).value.find(std::u16string(number.begin(), number.end())) != std::u16string::npos &&
             matches(quarter, expectedLeft) && matches(threeQuarters, expectedRight);
     }
     int frames = f.host.frames();
     f.form.updateProgress(50); f.host.pump();
-    passed = passed && f.host.frames() > frames && h.progress.describe()->value == u"50%";
+    passed = passed && f.host.frames() > frames && test::requireValue(h.progress.describe()).value == u"50%";
     report.check("P07-progress", passed, "Keyboard fixtures drive 0/50/100/-10/110; source and clamped semantics agree with track pixels; external update repaints");
 }
 
@@ -914,17 +915,17 @@ void tooltipNative(const Appearance& appearance, Report& report, const std::file
     h.tabs.activate({"v03"});
     SendMessageW(f.host.window(), WM_SETFOCUS, 0, 0);
     h.progressHalf.focus(); f.tap(VK_RIGHT); f.settle();  // the focus tooltip needs keyboard use first
-    bool initiallyHidden = h.progressTip.visible() && !*h.progressTip.visible();
+    bool initiallyHidden = h.progressTip.visible() && !test::requireValue(h.progressTip.visible());
     Sleep(550); f.host.pump(); f.host.paint();
-    bool shown = *h.progressTip.visible() && h.progressHalf.describe()->focused &&
+    bool shown = test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused &&
         std::any_of(f.host.frame().overlays.begin(), f.host.frame().overlays.end(), [](const auto& p) { return p.tooltip; });
     f.tap(VK_ESCAPE); Sleep(550); f.host.pump();
-    bool escaped = !*h.progressTip.visible() && h.progressHalf.describe()->focused;
+    bool escaped = !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused;
     SendMessageW(f.host.window(), WM_KILLFOCUS, 0, 0);
     SendMessageW(f.host.window(), WM_SETFOCUS, 0, 0);
-    bool refocusWaits = !*h.progressTip.visible();
+    bool refocusWaits = !test::requireValue(h.progressTip.visible());
     Sleep(550); f.host.pump(); f.host.paint();
-    bool returned = *h.progressTip.visible() && h.progressHalf.describe()->focused;
+    bool returned = test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused;
     bool geometry = true;
     for (auto size : {std::pair{960, 720}, std::pair{640, 480}}) for (float scale : {1.f, 1.5f}) {
         int width = static_cast<int>(size.first * scale), height = static_cast<int>(size.second * scale);
@@ -953,15 +954,15 @@ void hoverNative(const Appearance& appearance, Report& report) {
     h.tabs.activate({"v03"});
     SendMessageW(f.host.window(), WM_SETFOCUS, 0, 0);
     f.settle();
-    auto hovered = [&](const std::string& id) { auto t = f.form.ui.hover(); return t && *t && (**t).id == id && !(**t).item; };
-    auto none = [&] { auto t = f.form.ui.hover(); return t && !*t; };
+    auto hovered = [&](const std::string& id) { auto t = f.form.ui.hover(); return t && test::requireValue(t) && (*test::requireValue(t)).id == id && !(*test::requireValue(t)).item; };
+    auto none = [&] { auto t = f.form.ui.hover(); return t && !test::requireValue(t); };
     // Drain what the system already queued (a real WM_KILLFOCUS from another program taking the foreground),
     // then activate, so contention on a shared desktop cannot undo the activation before the posted move.
     // Mouse messages are sent, not posted: a real cursor resting over the window cannot slip its own
     // WM_MOUSEMOVE between the message and the check.
     auto send = [&](UINT msg, POINT p, WPARAM w = 0) { SendMessageW(f.host.window(), msg, w, MAKELPARAM(p.x, p.y)); };
     auto activate = [&] { f.host.pump(); SendMessageW(f.host.window(), WM_SETFOCUS, 0, 0); };
-    const std::string half = h.progressHalf.describe()->id, dialogOpener = h.dialogOpen.describe()->id;
+    const std::string half = test::requireValue(h.progressHalf.describe()).id, dialogOpener = test::requireValue(h.dialogOpen.describe()).id;
     // Another program taking the foreground queues a real WM_KILLFOCUS ahead of a posted move; retry so
     // contention on a shared desktop cannot fail what is being checked.
     auto restOn = [&](const std::string& id, POINT at) {
@@ -1049,7 +1050,7 @@ void hoverNative(const Appearance& appearance, Report& report) {
         "moved=" + std::to_string(moved) + ", gpu-overlay=" + std::to_string(drawn) + ", touch-ignored=" + std::to_string(touchIgnored) +
         ", followed=" + std::to_string(followed) + ", leave=" + std::to_string(left) + ", back=" + std::to_string(back) +
         ", deactivate=" + std::to_string(deactivated) + ", inactive=" + std::to_string(inactiveQuiet) + ", modal=" + std::to_string(modalClears) +
-        ", switch-off=" + std::to_string(offHidden) + ", now=" + (f.form.ui.hover() && *f.form.ui.hover() ? (**f.form.ui.hover()).id : std::string("none")));
+        ", switch-off=" + std::to_string(offHidden) + ", now=" + (f.form.ui.hover() && test::requireValue(f.form.ui.hover()) ? (*test::requireValue(f.form.ui.hover())).id : std::string("none")));
 }
 // Native twin of the core focus-visibility cases (#72): real window messages drive the display state.
 void focusVisibilityNative(const Appearance& appearance, Report& report) {
@@ -1103,7 +1104,7 @@ void dialogNative(const Appearance& appearance, Report& report, const std::files
     h.tabs.activate({"v03"}); h.dialogOpen.focus(); f.settle();
     f.tap(VK_RETURN); f.settle();
     auto frame = f.host.render(960, 720, 1.f, folder / (report.appearance + "-dialog.bmp"));
-    bool initial = frame.modal && frame.find(h.dialogCancel) && frame.find(h.dialogConfirm) && h.dialogCancel.describe()->focused;
+    bool initial = frame.modal && frame.find(h.dialogCancel) && frame.find(h.dialogConfirm) && test::requireValue(h.dialogCancel.describe()).focused;
     bool geometry = true;
     for (auto size : {std::pair{960, 720}, std::pair{640, 480}}) {
         for (float scale : {1.f, 1.5f}) {
@@ -1121,21 +1122,21 @@ void dialogNative(const Appearance& appearance, Report& report, const std::files
     }
     POINT mask{1, 1};
     f.mouse(WM_LBUTTONDOWN, mask, MK_LBUTTON); f.mouse(WM_LBUTTONUP, mask); f.settle();
-    bool shield = *h.dialog.isOpen() && h.dialogCancel.describe()->focused && f.form.progress() == 50;
+    bool shield = test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogCancel.describe()).focused && f.form.progress() == 50;
     f.tap(VK_TAB);
-    bool tab = h.dialogConfirm.describe()->focused;
+    bool tab = test::requireValue(h.dialogConfirm.describe()).focused;
     f.key(VK_RETURN); f.key(VK_RETURN, true); f.keyUp(VK_RETURN); f.settle();
-    bool once = f.form.progress() == 0 && f.form.dialogConfirmations() == 1 && h.dialogOpen.describe()->focused && !*h.dialog.isOpen();
+    bool once = f.form.progress() == 0 && f.form.dialogConfirmations() == 1 && test::requireValue(h.dialogOpen.describe()).focused && !test::requireValue(h.dialog.isOpen());
     report.check("P02-P03-dialog", initial && shield && tab && once,
         "Dialog overlays the window, mask blocks pointer, Tab reaches confirm, held Enter settles once and restores focus");
     report.check("P03-dialog-layout", geometry, "Dialog buttons are visible and hit at 960x720 and 640x480 DIP, at forced 100% and 150%");
     h.resetV03.invoke(); h.dialogOpen.invoke(); f.tap(VK_ESCAPE); f.settle();
-    report.check("P01-dialog-escape", f.form.progress() == 50 && f.form.dialogConfirmations() == 0 && h.dialogOpen.describe()->focused && !*h.dialog.isOpen(),
+    report.check("P01-dialog-escape", f.form.progress() == 50 && f.form.dialogConfirmations() == 0 && test::requireValue(h.dialogOpen.describe()).focused && !test::requireValue(h.dialog.isOpen()),
         "Escape cancels and returns focus without changing progress");
 }
 
 void fontDiagnosticReachesApplication(const Appearance& appearance, Report& report) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label=ui.addLabel({.id="missing-font-glyph",.value=u"\U0010ffff"});
     std::vector<RenderDiagnostic> events;
     DesktopHost* active=nullptr; int depth=0, maximumDepth=0;
@@ -1148,7 +1149,7 @@ void fontDiagnosticReachesApplication(const Appearance& appearance, Report& repo
         --depth;
     };
     ScrollState scroll;
-    DesktopHost host(ui,appearance,[&] { return layout::component(*label); },scroll,options,false,true);
+    DesktopHost host(ui,appearance,[&] { return layout::component(test::requireValue(label)); },scroll,options,false,true);
     active=&host;
     host.clientSize(200,100); host.paint(); host.paint();
     auto dark=ui.presentation(); dark.variant=ThemeVariant::dark();
@@ -1174,7 +1175,7 @@ void registeredComponentUsesNativeHost(const Appearance& appearance, Report& rep
     constexpr auto testKind = static_cast<ComponentKind>(100);
     TestComponent component;
     detail::ScopedComponentType registration(testKind, component);
-    Ui ui; detail::access(ui).seedTestControls({{testKind, {.id = "probe", .value = u"Test component"}}});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls({{testKind, {.id = "probe", .value = u"Test component"}}});
     auto& state = detail::access(ui);
     int activations = 0;
     state.bind("probe", [&] { ++activations; return Result{}; });
@@ -1205,7 +1206,7 @@ void registeredComponentUsesNativeHost(const Appearance& appearance, Report& rep
 
 void longDropdownNative(const Appearance& appearance, Report& report) {
     std::optional<OptionValue> value=OptionValue{"0"}; std::function<void()> changed; bool invoked=false;
-    Ui ui; ScrollState scroll; std::vector<OptionItem> options;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll; std::vector<OptionItem> options;
     for (int i=0; i<150; ++i) { auto id=std::to_string(i); options.push_back({{id},std::u16string(id.begin(),id.end())}); }
     auto dropdown=ui.addDropdown({.id="native.dropdown",.label=u"Font"},std::move(options)).value.value();
     auto other=ui.addButton({.id="native.other",.label=u"Other"}).value.value();
@@ -1220,14 +1221,14 @@ void longDropdownNative(const Appearance& appearance, Report& report) {
     auto region=host.frame().regions.back();
     POINT point{region.viewport.x+4,region.viewport.y+4}; ClientToScreen(host.window(),&point);
     post(WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-120)),MAKELPARAM(point.x,point.y)); host.paint();
-    bool wheel=host.frame().regions.back().offset>0 && dropdown.describe()->expanded && value->id=="0";
+    bool wheel=host.frame().regions.back().offset>0 && test::requireValue(dropdown.describe()).expanded && value->id=="0";
     region=host.frame().regions.back();
     POINT start{region.thumb.x+region.thumb.w/2,region.thumb.y+region.thumb.h/2};
     POINT end{start.x,region.track.y+region.track.h-region.thumb.h/2};
     post(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(start.x,start.y));
     post(WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(end.x,end.y));
     post(WM_LBUTTONUP,0,MAKELPARAM(end.x,end.y)); host.paint();
-    auto frame=host.frame(); bool drag=frame.regions.back().offset==frame.regions.back().maximum && dropdown.describe()->expanded;
+    auto frame=host.frame(); bool drag=frame.regions.back().offset==frame.regions.back().maximum && test::requireValue(dropdown.describe()).expanded;
     bool selected=false;
     if (drag) { auto row=frame.overlays.back().options.back();
         post(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(row.x+4,row.y+row.h/2));
@@ -1436,13 +1437,13 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) 
     auto pasted = detail::access(ui).text(f.ids.name);
     f.chord('Z');
     auto undone = detail::access(ui).text(f.ids.name);
-    bool restored = saved.status == Status::notSupported || (saved && clipboard.write(*saved));
+    bool restored = saved.status == Status::notSupported || (saved && clipboard.write(test::requireValue(saved)));
     report.check("AC08-pointer-clipboard",
                  placed.anchor == 5 && placed.caret == 5 && extended.anchor == 5 && extended.caret == 8 && dragged.anchor == 0 &&
-                     dragged.caret == 5 && (copied && *copied == u"Alpha") && supplied && pasted == u"X Y" && undone == u"Alpha \u4e2d\u6587" && restored,
+                     dragged.caret == 5 && (copied && test::requireValue(copied) == u"Alpha") && supplied && pasted == u"X Y" && undone == u"Alpha \u4e2d\u6587" && restored,
                  "click caret=" + std::to_string(placed.caret) + ", shift-click=" + std::to_string(extended.anchor) + ".." +
                      std::to_string(extended.caret) + ", drag=" + std::to_string(dragged.anchor) + ".." + std::to_string(dragged.caret) +
-                     ", Ctrl+C=" + ((copied && *copied == u"Alpha") ? "ok" : copied ? "unexpected" : "unavailable") +
+                     ", Ctrl+C=" + ((copied && test::requireValue(copied) == u"Alpha") ? "ok" : copied ? "unexpected" : "unavailable") +
                      ", fixture write=" + (supplied ? "ok" : "failed") + ", Ctrl+V=" + (pasted == u"X Y" ? "ok" : "unexpected") +
                      ", Ctrl+Z=" + (undone == u"Alpha \u4e2d\u6587" ? "ok" : "unexpected") +
                      "; user clipboard text restored=" + (saved.status == Status::notSupported ? "no text saved" : restored ? "yes" : "FAILED"));
@@ -1465,7 +1466,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     auto selection = [&] { return core.edit(field)->selection; };
     auto highlighted = [&]() -> std::string {
         auto menu = ui.contextMenu();
-        if (menu) for (const auto& item : menu->items) if (item.highlighted) return item.id;
+        if (menu) for (const auto& item : test::requireValue(menu).items) if (item.highlighted) return item.id;
         return {};
     };
     auto rowCenter = [&](std::string_view id) -> POINT {
@@ -1500,7 +1501,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     f.settle();
     const bool hovered = highlighted() == menuCut;
     leftClick(rowCenter(menuCut));
-    const bool stays = open() && !ui.contextMenu()->items[3].enabled;
+    const bool stays = open() && !test::requireValue(ui.contextMenu()).items[3].enabled;
     f.mouse(WM_LBUTTONDOWN, rowCenter("separator:2"), MK_LBUTTON); f.mouse(WM_LBUTTONUP, rowCenter("separator:2")); f.settle();
     report.check("CM-hover-disabled-line", hovered && stays && open(), std::string("hover highlights cut=") + (hovered ? "yes" : "NO") + ", disabled click keeps it open=" + (stays ? "yes" : "NO") + ", a line does nothing=" + (open() ? "yes" : "NO"));
     // 4. Release on an enabled item runs it and closes the menu; focus is on the field.
@@ -1607,7 +1608,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
 // wheel and the thumb go both ways, Left and Right read on and back. The 300 characters make 25 columns of 24 px
 // (12 cells each in 200 DIP), more than the window's minimum width shows, so the label must scroll.
 void verticalLabelNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder = {}) {
-    Ui ui; ScrollState scroll;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll;
     auto note = ui.addLabel({.id = "note", .value = std::u16string(300, u'字'),
                               .writingMode = WritingMode::vertical}).value.value();
     DesktopConfig options; options.title = u"Isoduo vertical label verification";
@@ -1679,7 +1680,7 @@ void verticalLabelNative(const Appearance& appearance, Report& report, const std
 // method position is asked through WM_IME_REQUEST, as a real IME does; typing through an IME needs the
 // author's machine (see the author-run list).
 void multilineNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder = {}) {
-    Ui ui; ScrollState scroll;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll;
     auto model = std::make_shared<std::u16string>();
     auto note = ui.addTextField({.id = "note", .label = u"Note", .multiline = true, .visibleLines = 3}).value.value();
     note.connectSource({[model] { return *model; }, [](std::function<void()>) { return [] {}; }});
@@ -1771,7 +1772,7 @@ void multilineNative(const Appearance& appearance, Report& report, const std::fi
 // actually draws (faces, colors per theme, underline) read from the paint observations, and the real clipboard's
 // private format. Typing through an IME and the look of the faces on screen are the author's to confirm.
 void richtextNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder = {}) {
-    Ui ui; ScrollState scroll;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll;
     auto make = [&](const char* id, std::u16string value) {
         auto model = std::make_shared<RichText>(RichText{value, {}});
         auto field = ui.addTextField({.id = id, .label = u"Note", .value = std::move(value), .multiline = true, .visibleLines = 3, .rich = true}).value.value();
@@ -1799,7 +1800,7 @@ void richtextNative(const Appearance& appearance, Report& report, const std::fil
         state[VK_CONTROL] = 0; state[VK_SHIFT] = 0;
         SetKeyboardState(state);
     };
-    auto spans = [&](const TextFieldHandle& field) { return field.richValue()->spans; };
+    auto spans = [&](const TextFieldHandle& field) { return test::requireValue(field.richValue()).spans; };
 
     note.focus(); host.pump(); host.paint();
     note.select(0, 5);
@@ -1843,13 +1844,13 @@ void richtextNative(const Appearance& appearance, Report& report, const std::fil
         key('C', true);
         other.focus(); host.pump(); host.paint();
         key('V', true);
-        kept = other.richValue()->text == u"Alpha" && !spans(other).empty() && spans(other).front().bold && spans(other).front().italic && spans(other).front().underline;
+        kept = test::requireValue(other.richValue()).text == u"Alpha" && !spans(other).empty() && spans(other).front().bold && spans(other).front().italic && spans(other).front().underline;
         copied = true;
         other.select(5, 5);
         clipboard.write(u"plain");
         key('V', true);
-        plainOk = other.richValue()->text == u"Alphaplain" && !spans(other).empty() && spans(other).front().length == 10;  // plain text from elsewhere follows the previous character
-        if (saved.status == Status::ok) clipboard.write(*saved);
+        plainOk = test::requireValue(other.richValue()).text == u"Alphaplain" && !spans(other).empty() && spans(other).front().length == 10;  // plain text from elsewhere follows the previous character
+        if (saved.status == Status::ok) clipboard.write(test::requireValue(saved));
     }
     report.check("RT03-typing-and-real-clipboard", typedBold && (!copied || (kept && plainOk)),
                  std::string("A typed character after a bold one is bold=") + (typedBold ? "yes" : "no") + "; Ctrl+C then Ctrl+V into the other field kept the styles (real private clipboard format)=" +
@@ -1861,7 +1862,7 @@ void richtextNative(const Appearance& appearance, Report& report, const std::fil
 // per-character mode keep the expectations independent of the system dictionary. The real mouse and the user's own
 // double-click settings are not involved (the messages are posted), so the author-run trial still covers feel.
 void wordSelectNative(const Appearance& appearance, Report& report) {
-    Ui ui; ScrollState scroll;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll;
     auto model = std::make_shared<std::u16string>(u"alpha beta,gamma");
     auto fieldHandle = ui.addTextField({.id = "line", .label = u"Line", .value = u"alpha beta,gamma"}).value.value();
     fieldHandle.connectSource({[model] { return *model; }, [](std::function<void()>) { return [] {}; }});
@@ -1950,7 +1951,7 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
     const std::u16string text =
         u"Isoduo 是面向一般桌面應用的 UI 框架，並以讓 AI 操作應用程式作為未來整合方向。這一段中英數混排的文字，用來比較靠左、置中、靠右、"
         u"左右對齊與分散對齊：Windows 11 的 2026 年版本、Direct2D 與 OpenGL 渲染，以及 12345 這類數字。";
-    Ui ui; ScrollState scroll;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll;
     auto model = std::make_shared<std::u16string>(text);
     auto sample = ui.addLabel({.id = "sample", .value = text, .textAlign = TextAlign::justify}).value.value();
     auto note = ui.addTextField({.id = "note", .label = u"Note", .value = text, .multiline = true, .visibleLines = 6, .textAlign = TextAlign::justify}).value.value();
@@ -1980,7 +1981,7 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
         const auto contentEnd = static_cast<unsigned>(line.text.find_last_not_of(u' ') + 1);
         float right = 0;
         for (const auto& piece : line.segments)
-            if (piece.begin < contentEnd) right = static_cast<float>(line.bounds.x - label.bounds.x) + piece.x + measure.measure(line.text.substr(piece.begin, std::min(piece.end, contentEnd) - piece.begin), label.textSize).width;
+            if (piece.begin < contentEnd) right = static_cast<float>(line.bounds.x - label.bounds.x) + piece.x + test::requireValue(measure.measure(line.text.substr(piece.begin, std::min(piece.end, contentEnd) - piece.begin), label.textSize)).width;
         labelFlush &= std::abs(right - static_cast<float>(label.bounds.w)) <= 2.f;
         labelDetail += " line " + std::to_string(i) + " right=" + std::to_string(right) + ";";
     }
@@ -2039,7 +2040,7 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
     label = placed("sample"); field = placed("note");
     bool left = std::all_of(label.lines.begin(), label.lines.end(), [](const Line& l) { return l.segments.empty(); }) &&
                 std::all_of(field.view.lines.begin(), field.view.lines.end(), [](const TextFieldLine& l) { return l.segments.empty() && l.shift == 0; });
-    report.check("JU05-user-setting", left && *sample.textAlign() == TextAlign::justify && *note.textAlign() == TextAlign::justify,
+    report.check("JU05-user-setting", left && test::requireValue(sample.textAlign()) == TextAlign::justify && test::requireValue(note.textAlign()) == TextAlign::justify,
                  "With 'justified text as left' on both draw left-aligned and keep their property");
 }
 
@@ -2081,9 +2082,9 @@ void clipboardContention(const Appearance& appearance, Report& report) {
     f.chord('A');
     bool heldPaste = heldDuring([&] { f.chord('V'); });
     auto pasted = ui.text(f.ids.name);
-    bool restored = saved.status == Status::notSupported || (saved && clipboard.write(*saved));
-    report.check("AC08-clipboard-contention", heldCopy && (copied && *copied == u"Alpha") && supplied && heldPaste && pasted == u"X Y" && restored,
-                 std::string("60ms clipboard hold: copy=") + ((copied && *copied == u"Alpha") ? "ok" : "failed") + ", paste=" + (pasted == u"X Y" ? "ok" : "failed") +
+    bool restored = saved.status == Status::notSupported || (saved && clipboard.write(test::requireValue(saved)));
+    report.check("AC08-clipboard-contention", heldCopy && (copied && test::requireValue(copied) == u"Alpha") && supplied && heldPaste && pasted == u"X Y" && restored,
+                 std::string("60ms clipboard hold: copy=") + ((copied && test::requireValue(copied) == u"Alpha") ? "ok" : "failed") + ", paste=" + (pasted == u"X Y" ? "ok" : "failed") +
                      ", fixture write=" + (supplied ? "ok" : "failed") + ", clipboard text restore=" + (saved.status == Status::notSupported ? "no text saved" : restored ? "ok" : "failed"));
 }
 
@@ -2091,20 +2092,20 @@ void checkboxAndRadioNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
     f.form.handles.notices.focus(); f.host.pump();
     f.tap(VK_SPACE);
-    bool toggled = !*f.form.handles.notices.draft();
+    bool toggled = !test::requireValue(f.form.handles.notices.draft());
     f.host.paint();
     auto box = f.host.frame().find(f.form.handles.notices);
     bool clickedBox = false;
     if (box) {
         auto r = box->bounds; POINT p{r.x + r.w / 2, r.y + r.h / 2};
         f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p);
-        clickedBox = *f.form.handles.notices.draft();
+        clickedBox = test::requireValue(f.form.handles.notices.draft());
         f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p);
-        clickedBox = clickedBox && !*f.form.handles.notices.draft();
+        clickedBox = clickedBox && !test::requireValue(f.form.handles.notices.draft());
     }
     f.form.handles.mode.focus(); f.host.pump();
     f.tap(VK_RIGHT);
-    bool arrow = *f.form.handles.mode.draft() == OptionValue{"focus"};
+    bool arrow = test::requireValue(f.form.handles.mode.draft()) == OptionValue{"focus"};
     f.form.handles.offlineDisabled.invoke();
     f.host.paint();
     auto item = f.host.frame().find(f.form.handles.mode);
@@ -2113,14 +2114,14 @@ void checkboxAndRadioNative(const Appearance& appearance, Report& report) {
         auto r = item->options[2]; POINT p{r.x + r.w / 2, r.y + r.h / 2};
         f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p);
     }
-    bool disabled = *f.form.handles.mode.draft() == OptionValue{"focus"};
+    bool disabled = test::requireValue(f.form.handles.mode.draft()) == OptionValue{"focus"};
     f.form.handles.mode.enableOption({"offline"}, true);
     f.host.paint(); item = f.host.frame().find(f.form.handles.mode);
     if (item && item->options.size() == 3) {
         auto r = item->options[2]; POINT p{r.x + r.w / 2, r.y + r.h / 2};
         f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p);
     }
-    bool clicked = *f.form.handles.mode.draft() == OptionValue{"offline"};
+    bool clicked = test::requireValue(f.form.handles.mode.draft()) == OptionValue{"offline"};
     bool applied = bool(f.form.handles.apply.invoke()) && !f.form.noticesApplied() && f.form.modeApplied() == OptionValue{"offline"};
     report.check("F09-checkbox-radio", toggled && clickedBox && arrow && hadOption && disabled && clicked && applied,
         "Space toggled=" + std::to_string(toggled) + ", checkbox clicks=" + std::to_string(clickedBox) + ", arrow=" + std::to_string(arrow) + ", disabled click ignored=" + std::to_string(disabled) +
@@ -2131,9 +2132,9 @@ void sliderNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
     f.form.handles.volume.focus(); f.settle();
     f.tap(VK_RIGHT);
-    bool step = *f.form.handles.volume.draft() == 45 && f.form.volumeApplied() == 40;
-    f.tap(VK_HOME); bool home = *f.form.handles.volume.draft() == 0;
-    f.tap(VK_END); bool end = *f.form.handles.volume.draft() == 100;
+    bool step = test::requireValue(f.form.handles.volume.draft()) == 45 && f.form.volumeApplied() == 40;
+    f.tap(VK_HOME); bool home = test::requireValue(f.form.handles.volume.draft()) == 0;
+    f.tap(VK_END); bool end = test::requireValue(f.form.handles.volume.draft()) == 100;
     f.host.paint();
     const auto* item = f.host.frame().find(f.form.handles.volume);
     bool dragged = false, held = false, released = false, canceled = false;
@@ -2141,10 +2142,10 @@ void sliderNative(const Appearance& appearance, Report& report) {
         auto r = item->sliderTrack; const std::string id = item->id;
         POINT start{r.x, r.y + r.h / 2}, middle{r.x + r.w / 2, r.y + r.h / 2};
         f.mouse(WM_LBUTTONDOWN, start, MK_LBUTTON);
-        bool atStart = *f.form.handles.volume.draft() == 0;
+        bool atStart = test::requireValue(f.form.handles.volume.draft()) == 0;
         f.mouse(WM_MOUSEMOVE, middle, MK_LBUTTON);
         f.mouse(WM_LBUTTONUP, middle);
-        dragged = atStart && *f.form.handles.volume.draft() == 50;
+        dragged = atStart && test::requireValue(f.form.handles.volume.draft()) == 50;
         // #73: native messages hold the thumb under the pointer until release or interruption.
         auto& state = detail::access(f.form.ui);
         POINT offTick{r.x + static_cast<LONG>(r.w * 0.47), r.y + r.h / 2};
@@ -2161,7 +2162,7 @@ void sliderNative(const Appearance& appearance, Report& report) {
     dragged = dragged && held && released && canceled;
     bool applied = f.form.volumeApplied() == 40 && bool(f.form.handles.apply.invoke()) && f.form.volumeApplied() == 50;
     f.form.handles.disabled.invoke();
-    bool disabled = f.form.handles.volume.setValue(75).status == Status::disabled && *f.form.handles.volume.draft() == 50;
+    bool disabled = f.form.handles.volume.setValue(75).status == Status::disabled && test::requireValue(f.form.handles.volume.draft()) == 50;
     report.check("F09-slider", step && home && end && dragged && applied && disabled,
         "arrow=" + std::to_string(step) + ", Home=" + std::to_string(home) + ", End=" + std::to_string(end) +
         ", native drag=" + std::to_string(dragged) + " (held=" + std::to_string(held) + ", released=" + std::to_string(released) + ", canceled=" + std::to_string(canceled) + "), apply=" + std::to_string(applied) + ", disabled=" + std::to_string(disabled));
@@ -2193,7 +2194,7 @@ void sliderAnimationNative(const Appearance& appearance, Report& report) {
     // A key starts a transition; frames follow while it runs and stop once it has ended.
     const int framesBefore = f.host.frames();
     tapNow(VK_RIGHT);
-    const bool started = animating() && *f.form.handles.volume.draft() == 45;
+    const bool started = animating() && test::requireValue(f.form.handles.volume.draft()) == 45;
     pumpFor(100);
     const int framesDuring = f.host.frames() - framesBefore;
     pumpFor(400);
@@ -2208,7 +2209,7 @@ void sliderAnimationNative(const Appearance& appearance, Report& report) {
     ui.onMotionPreferenceChange([&](MotionPreference preference) { preferences.push_back(preference); });
     systemOn = false; SendMessageW(f.host.window(), WM_SETTINGCHANGE, SPI_SETCLIENTAREAANIMATION, 0); f.host.pump();
     const bool landed = !animating() && ui.motionPreference() == MotionPreference::off;
-    tapNow(VK_RIGHT); const bool instant = !animating() && *f.form.handles.volume.draft() == 55;
+    tapNow(VK_RIGHT); const bool instant = !animating() && test::requireValue(f.form.handles.volume.draft()) == 55;
     systemOn = true; SendMessageW(f.host.window(), WM_SETTINGCHANGE, SPI_SETCLIENTAREAANIMATION, 0); f.host.pump();
     tapNow(VK_LEFT); const bool again = animating();
     ui.onMotionPreferenceChange({});
@@ -2272,24 +2273,24 @@ void dropdownNative(const Appearance& appearance, Report& report) {
     f.host.clientSize(900, 1000); f.settle();
     auto& region = f.form.handles.region;
     region.focus(); f.tap(VK_RETURN); f.tap(VK_DOWN); f.tap(VK_DOWN);
-    bool candidate = region.describe()->expanded && region.describe()->candidate == OptionValue{"south"} && *region.draft() == OptionValue{"north"};
+    bool candidate = test::requireValue(region.describe()).expanded && test::requireValue(region.describe()).candidate == OptionValue{"south"} && test::requireValue(region.draft()) == OptionValue{"north"};
     f.tap(VK_ESCAPE);
-    bool escape = !region.describe()->expanded && region.describe()->focused && *region.draft() == OptionValue{"north"};
+    bool escape = !test::requireValue(region.describe()).expanded && test::requireValue(region.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"};
     f.tap(VK_RETURN); f.tap(VK_DOWN); f.tap(VK_DOWN); f.tap(VK_TAB);
-    bool tab = !region.describe()->expanded && f.form.handles.volume.describe()->focused && *region.draft() == OptionValue{"north"};
+    bool tab = !test::requireValue(region.describe()).expanded && test::requireValue(f.form.handles.volume.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"};
     region.focus(); f.tap(VK_RETURN); f.tap(VK_DOWN); f.tap(VK_DOWN);
-    auto oldIntro = f.form.handles.intro.describe()->value;
+    auto oldIntro = test::requireValue(f.form.handles.intro.describe()).value;
     auto target = f.center(f.ids.longText);
     f.mouse(WM_LBUTTONDOWN, target, MK_LBUTTON); f.mouse(WM_LBUTTONUP, target);
-    bool outside = !region.describe()->expanded && *region.draft() == OptionValue{"north"} &&
-        f.form.handles.longText.describe()->focused && f.form.handles.intro.describe()->value != oldIntro;
+    bool outside = !test::requireValue(region.describe()).expanded && test::requireValue(region.draft()) == OptionValue{"north"} &&
+        test::requireValue(f.form.handles.longText.describe()).focused && test::requireValue(f.form.handles.intro.describe()).value != oldIntro;
     region.focus(); f.tap(VK_RETURN); f.host.paint();
     bool pointer = false;
     if (!f.host.frame().overlays.empty() && f.host.frame().overlays[0].options.size() == 3) {
         auto rect = f.host.frame().overlays[0].options[2];
         POINT pt{rect.x + rect.w / 2, rect.y + rect.h / 2};
         f.mouse(WM_LBUTTONDOWN, pt, MK_LBUTTON); f.mouse(WM_LBUTTONUP, pt);
-        pointer = *region.draft() == OptionValue{"south"} && !region.describe()->expanded && f.form.regionApplied() == OptionValue{"north"};
+        pointer = test::requireValue(region.draft()) == OptionValue{"south"} && !test::requireValue(region.describe()).expanded && f.form.regionApplied() == OptionValue{"north"};
     }
     report.check("F07-dropdown-native", candidate && escape && tab && outside && pointer,
         "candidate=" + std::to_string(candidate) + ", Escape=" + std::to_string(escape) + ", Tab=" + std::to_string(tab) +
@@ -2499,22 +2500,22 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             auto prepareDropdown = [&] {
                 // A previous scroll may have clipped the focused dropdown. Moving focus first
                 // makes focusing it again reveal it before we try to reopen the popup.
-                if (region.describe()->focused && anchorVisibility(region) != "visible") {
+                if (test::requireValue(region.describe()).focused && anchorVisibility(region) != "visible") {
                     if (!h.tabs.focus()) return false;
                     f.settle();
                 }
                 if (!region.focus()) return false;
                 f.settle(); f.tap(VK_RETURN); f.tap(VK_DOWN); f.tap(VK_DOWN); f.settle();
-                return region.describe()->expanded && region.describe()->candidate == OptionValue{"south"} &&
-                    *region.draft() == OptionValue{"north"};
+                return test::requireValue(region.describe()).expanded && test::requireValue(region.describe()).candidate == OptionValue{"south"} &&
+                    test::requireValue(region.draft()) == OptionValue{"north"};
             };
             bool prepared = prepareDropdown();
             f.tap(VK_ESCAPE); f.settle();
-            bool escaped = !region.describe()->expanded && region.describe()->focused && *region.draft() == OptionValue{"north"} &&
+            bool escaped = !test::requireValue(region.describe()).expanded && test::requireValue(region.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"} &&
                 f.host.frame().overlays.empty();
             prepared = prepareDropdown() && prepared;
             f.tap(VK_TAB); f.settle();
-            bool tab = !region.describe()->expanded && h.volume.describe()->focused && *region.draft() == OptionValue{"north"} &&
+            bool tab = !test::requireValue(region.describe()).expanded && test::requireValue(h.volume.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"} &&
                 f.host.frame().overlays.empty();
             prepared = prepareDropdown() && prepared;
             auto* tabs = f.host.frame().find(h.tabs);
@@ -2522,12 +2523,12 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             if (tabs && !tabs->options.empty()) {
                 auto rect = tabs->options.front(); POINT p{rect.x + rect.w / 2, rect.y + rect.h / 2};
                 auto* hit = f.host.frame().hit(p.x, p.y);
-                bool targetsTabs = hit && hit->id == h.tabs.describe()->id && !hit->popup;
+                bool targetsTabs = hit && hit->id == test::requireValue(h.tabs.describe()).id && !hit->popup;
                 f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p); f.settle();
                 hit = f.host.frame().hit(p.x, p.y);
-                outside = targetsTabs && hit && hit->id == h.tabs.describe()->id && !hit->popup &&
-                    !region.describe()->expanded && h.tabs.describe()->focused && *region.draft() == OptionValue{"north"} &&
-                    *h.tabs.active() == OptionValue{"v01"};
+                outside = targetsTabs && hit && hit->id == test::requireValue(h.tabs.describe()).id && !hit->popup &&
+                    !test::requireValue(region.describe()).expanded && test::requireValue(h.tabs.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"} &&
+                    test::requireValue(h.tabs.active()) == OptionValue{"v01"};
             }
             report.check("X02-v01-dismiss", prepared && escaped && tab && outside,
                 sample + ": candidate=" + std::to_string(prepared) + ", Esc=" + std::to_string(escaped) +
@@ -2542,8 +2543,8 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             int wheelDelta = beforeScroll < scrollRegion.maximum ? -120 : 120;
             f.post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(wheelDelta)), MAKELPARAM(wheelPoint.x, wheelPoint.y));
             f.settle();
-            bool wheelCancel = f.form.scroll.offset != beforeScroll && !region.describe()->expanded &&
-                !region.describe()->candidate && region.describe()->focused && *region.draft() == OptionValue{"north"};
+            bool wheelCancel = f.form.scroll.offset != beforeScroll && !test::requireValue(region.describe()).expanded &&
+                !test::requireValue(region.describe()).candidate && test::requireValue(region.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"};
             report.check("X02-v01-wheel-cancel", prepared && wheelCancel,
                 sample + ": moved and canceled=" + std::to_string(wheelCancel) + ", anchor=" + anchorVisibility(region));
 
@@ -2556,8 +2557,8 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 ClientToScreen(f.host.window(), &p);
                 int old = f.form.scroll.offset;
                 f.post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120)), MAKELPARAM(p.x, p.y)); f.settle();
-                popupWheel = f.form.scroll.offset == old && region.describe()->expanded &&
-                    region.describe()->candidate == OptionValue{"south"};
+                popupWheel = f.form.scroll.offset == old && test::requireValue(region.describe()).expanded &&
+                    test::requireValue(region.describe()).candidate == OptionValue{"south"};
             }
             report.check("X02-v01-popup-wheel", prepared && popupWheel,
                 sample + ": wheel over panel does not scroll background or cancel=" + std::to_string(popupWheel));
@@ -2584,8 +2585,8 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             POINT trackPoint{scrollRegion.track.x + scrollRegion.track.w / 2,
                 beforeScroll < scrollRegion.maximum ? scrollRegion.track.y + scrollRegion.track.h - 1 : scrollRegion.track.y};
             f.mouse(WM_LBUTTONDOWN, trackPoint, MK_LBUTTON); f.mouse(WM_LBUTTONUP, trackPoint); f.settle();
-            bool trackCancel = f.form.scroll.offset != beforeScroll && !region.describe()->expanded &&
-                !region.describe()->candidate && region.describe()->focused && *region.draft() == OptionValue{"north"};
+            bool trackCancel = f.form.scroll.offset != beforeScroll && !test::requireValue(region.describe()).expanded &&
+                !test::requireValue(region.describe()).candidate && test::requireValue(region.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"};
             report.check("X02-v01-track-cancel", prepared && trackCancel,
                 sample + ": track moved and canceled=" + std::to_string(trackCancel) + ", anchor=" + anchorVisibility(region));
 
@@ -2596,8 +2597,8 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             POINT dragPoint{thumbPoint.x, beforeScroll < scrollRegion.maximum ? scrollRegion.track.y + scrollRegion.track.h - 1 : scrollRegion.track.y};
             f.mouse(WM_LBUTTONDOWN, thumbPoint, MK_LBUTTON); f.mouse(WM_MOUSEMOVE, dragPoint, MK_LBUTTON);
             f.mouse(WM_LBUTTONUP, dragPoint); f.settle();
-            bool thumbCancel = f.form.scroll.offset != beforeScroll && !region.describe()->expanded &&
-                !region.describe()->candidate && region.describe()->focused && *region.draft() == OptionValue{"north"};
+            bool thumbCancel = f.form.scroll.offset != beforeScroll && !test::requireValue(region.describe()).expanded &&
+                !test::requireValue(region.describe()).candidate && test::requireValue(region.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"};
             report.check("X02-v01-thumb-cancel", prepared && thumbCancel,
                 sample + ": thumb moved and canceled=" + std::to_string(thumbCancel) + ", anchor=" + anchorVisibility(region));
 
@@ -2641,7 +2642,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                     ", maximum=" + std::to_string(bar.maximum) + ", track=" + str(bar.track) + ", thumb height=" + std::to_string(bar.thumb.h)); continue; }
                 geometry.scrollTo(f.form.ui, f.form.scroll, before); f.host.paint();
                 region.focus(); region.open(); f.tap(VK_DOWN); f.tap(VK_DOWN); f.settle();
-                bool candidate = region.describe()->expanded && region.describe()->candidate == OptionValue{"south"};
+                bool candidate = test::requireValue(region.describe()).expanded && test::requireValue(region.describe()).candidate == OptionValue{"south"};
                 if (input == 0) {
                     POINT p{bar.clip.x + 2, bar.clip.y + 2}; ClientToScreen(f.host.window(), &p);
                     int unit = int(std::ceil(120.0 / (48 * scale)));
@@ -2659,7 +2660,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 f.settle();
                 auto actual = anchorVisibility(region);
                 bool pass = candidate && f.form.scroll.offset != before && actual == (partial ? "partial" : "clipped") &&
-                    !region.describe()->expanded && !region.describe()->candidate && region.describe()->focused && *region.draft() == OptionValue{"north"};
+                    !test::requireValue(region.describe()).expanded && !test::requireValue(region.describe()).candidate && test::requireValue(region.describe()).focused && test::requireValue(region.draft()) == OptionValue{"north"};
                 report.check(caseId, pass, detail + ": anchor=" + actual + ", canceled=" + std::to_string(pass));
             }
             h.longText.invoke(); f.host.paint();
@@ -2676,7 +2677,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 auto visible = intersect(list->bounds, list->clip);
                 POINT p{visible.x + visible.w / 2, visible.y + visible.h / 2};
                 auto* target = f.host.frame().hit(p.x, p.y);
-                hit = target && target->id == listPage.handles.list.describe()->id;
+                hit = target && target->id == test::requireValue(listPage.handles.list.describe()).id;
                 int oldOffset = listPage.listScroll.offset;
                 ClientToScreen(f.host.window(), &p);
                 f.post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(120)), MAKELPARAM(p.x, p.y)); f.settle();
@@ -2691,7 +2692,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 ", wheel=" + std::to_string(wheel) + ", End again=" + std::to_string(restored));
 
             h.tabs.activate({"v03"}); f.settle();
-            auto openDialog = [&] { h.dialogOpen.focus(); h.dialogOpen.invoke(); f.settle(); return *h.dialog.isOpen(); };
+            auto openDialog = [&] { h.dialogOpen.focus(); h.dialogOpen.invoke(); f.settle(); return test::requireValue(h.dialog.isOpen()); };
             bool opened = openDialog();
             auto frame = f.host.frame();
             int before = f.form.scroll.offset;
@@ -2706,9 +2707,9 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 f.post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120)), MAKELPARAM(p.x, p.y));
                 f.settle();
             }
-            bool blocked = hasViewport && firstWheelUnchanged && f.form.scroll.offset == before && *h.dialog.isOpen() && h.dialogCancel.describe()->focused;
+            bool blocked = hasViewport && firstWheelUnchanged && f.form.scroll.offset == before && test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogCancel.describe()).focused;
             f.tap(VK_ESCAPE); f.settle();
-            bool dialogEscape = !*h.dialog.isOpen() && h.dialogOpen.describe()->focused && f.form.progress() == 50 &&
+            bool dialogEscape = !test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogOpen.describe()).focused && f.form.progress() == 50 &&
                 f.form.dialogConfirmations() == 0 && !f.host.frame().modal;
             opened = openDialog() && opened;
             auto clickButton = [&](const ButtonHandle& button) {
@@ -2718,16 +2719,16 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 if (r.w <= 0 || r.h <= 0) return false;
                 POINT p{r.x + r.w / 2, r.y + r.h / 2};
                 auto* hit = f.host.frame().hit(p.x, p.y);
-                bool correct = hit && hit->id == button.describe()->id;
+                bool correct = hit && hit->id == test::requireValue(button.describe()).id;
                 f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p); f.settle();
                 return correct;
             };
             bool cancelHit = clickButton(h.dialogCancel);
-            bool cancel = cancelHit && !*h.dialog.isOpen() && h.dialogOpen.describe()->focused && f.form.progress() == 50 &&
+            bool cancel = cancelHit && !test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogOpen.describe()).focused && f.form.progress() == 50 &&
                 f.form.dialogConfirmations() == 0 && !f.host.frame().modal;
             opened = openDialog() && opened;
             bool confirmHit = clickButton(h.dialogConfirm);
-            bool confirm = confirmHit && !*h.dialog.isOpen() && h.dialogOpen.describe()->focused && f.form.progress() == 0 &&
+            bool confirm = confirmHit && !test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogOpen.describe()).focused && f.form.progress() == 0 &&
                 f.form.dialogConfirmations() == 1 && !f.host.frame().modal;
             report.check("X02-v03-dialog", opened && blocked && dialogEscape && cancel && confirm,
                 sample + ": modal wheel=" + (maximum == 0 ? std::string("N/A (no overflow)") : std::to_string(blocked)) + ", scroll maximum=" + std::to_string(maximum) + ", Esc=" + std::to_string(dialogEscape) +
@@ -2739,7 +2740,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
             SendMessageW(f.host.window(), WM_SETFOCUS, 0, 0);
             f.post(WM_MOUSELEAVE, 0, 0); f.host.pump();
             h.progressHalf.focus(); f.tap(VK_RIGHT); f.settle(); now += 600; state.tooltipTime(now); f.settle();
-            bool shown = *h.progressTip.visible() && h.progressHalf.describe()->focused;
+            bool shown = test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused;
             auto tipScroll = f.host.frame().regions.front();
             bool tipWheel = tipScroll.maximum == 0;
             bool dwell = tipWheel;
@@ -2748,9 +2749,9 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 POINT point{tipScroll.clip.x + 2, tipScroll.clip.y + 2}; ClientToScreen(f.host.window(), &point);
                 int delta = old < tipScroll.maximum ? -120 : 120;
                 f.post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), MAKELPARAM(point.x, point.y)); f.settle();
-                tipWheel = f.form.scroll.offset != old && !*h.progressTip.visible() && h.progressHalf.describe()->focused;
-                now += 499; state.tooltipTime(now); bool waiting = !*h.progressTip.visible();
-                ++now; state.tooltipTime(now); dwell = waiting && *h.progressTip.visible();
+                tipWheel = f.form.scroll.offset != old && !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused;
+                now += 499; state.tooltipTime(now); bool waiting = !test::requireValue(h.progressTip.visible());
+                ++now; state.tooltipTime(now); dwell = waiting && test::requireValue(h.progressTip.visible());
                 f.host.paint();
             }
             if (tipScroll.maximum == 0) report.na("X02-v03-tooltip-wheel", sample + ": no background overflow");
@@ -2770,10 +2771,10 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                     f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p);
                 }
                 f.host.paint();
-                bool hid = f.form.scroll.offset != old && !*h.progressTip.visible() && h.progressHalf.describe()->focused;
+                bool hid = f.form.scroll.offset != old && !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused;
                 f.tap(VK_RIGHT);  // the scrollbar press hid the indicator; a key shows it and starts the fresh dwell
-                now += 499; state.tooltipTime(now); bool waiting = !*h.progressTip.visible();
-                ++now; state.tooltipTime(now); bool resumed = *h.progressTip.visible();
+                now += 499; state.tooltipTime(now); bool waiting = !test::requireValue(h.progressTip.visible());
+                ++now; state.tooltipTime(now); bool resumed = test::requireValue(h.progressTip.visible());
                 f.host.paint();
                 report.check(caseId, hid && waiting && resumed,
                     sample + ": moved and hid=" + std::to_string(hid) + ", fresh dwell=" + std::to_string(waiting && resumed) + ", anchor=" + anchorVisibility(h.progressHalf));
@@ -2821,7 +2822,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 }
                 geometry.scrollTo(f.form.ui, f.form.scroll, startingOffset); f.host.paint();
                 now += 600; state.tooltipTime(now); f.host.paint();
-                bool tipOpened = *h.progressTip.visible();
+                bool tipOpened = test::requireValue(h.progressTip.visible());
                 if (input == 0) {
                     POINT p{bar.clip.x + 2, bar.clip.y + 2}; ClientToScreen(f.host.window(), &p);
                     int unit = int(std::ceil(120.0 / (48 * scale)));
@@ -2837,7 +2838,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 f.settle();
                 auto actual = anchorVisibility(h.progressHalf);
                 bool pass = tipOpened && f.form.scroll.offset != startingOffset && actual == (partial ? "partial" : "clipped") &&
-                    !*h.progressTip.visible() && h.progressHalf.describe()->focused;
+                    !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused;
                 report.check(caseId, pass, detail + ": before=" + std::to_string(startingOffset) + ", target=" + std::to_string(target) +
                     ", actual offset=" + std::to_string(f.form.scroll.offset) + ", anchor=" + actual + ", opened=" + std::to_string(tipOpened));
             }
@@ -2854,7 +2855,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 SendMessageW(f.host.window(), WM_MOUSELEAVE, 0, 0);
                 SendMessageW(f.host.window(), WM_MOUSEMOVE, 0, MAKELPARAM(p.x, p.y));
                 now += 400; state.tooltipTime(now); f.host.paint();
-                bool pending = !*h.progressTip.visible();
+                bool pending = !test::requireValue(h.progressTip.visible());
                 int old = f.form.scroll.offset;
                 POINT hoverWheel{hoverBar.clip.x + 2, hoverBar.clip.y + 2}; ClientToScreen(f.host.window(), &hoverWheel);
                 int unit = int(std::ceil(120.0 / (48 * scale)));
@@ -2862,14 +2863,14 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 // desktop cursor: this scenario explicitly owns a synthetic pointer visit.
                 SendMessageW(f.host.window(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(old < hoverBar.maximum ? -unit : unit)), MAKELPARAM(hoverWheel.x, hoverWheel.y));
                 f.host.paint();
-                now += 100; state.tooltipTime(now); f.host.paint(); bool stale = !*h.progressTip.visible();
-                now += 399; state.tooltipTime(now); f.host.paint(); bool waits = !*h.progressTip.visible();
-                ++now; state.tooltipTime(now); f.host.paint(); bool fresh = *h.progressTip.visible();
+                now += 100; state.tooltipTime(now); f.host.paint(); bool stale = !test::requireValue(h.progressTip.visible());
+                now += 399; state.tooltipTime(now); f.host.paint(); bool waits = !test::requireValue(h.progressTip.visible());
+                ++now; state.tooltipTime(now); f.host.paint(); bool fresh = test::requireValue(h.progressTip.visible());
                 int firstOffset = f.form.scroll.offset;
                 SendMessageW(f.host.window(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(firstOffset < hoverBar.maximum ? -unit : unit)), MAKELPARAM(hoverWheel.x, hoverWheel.y));
-                f.host.paint(); bool closed = !*h.progressTip.visible() && firstOffset != f.form.scroll.offset;
-                now += 499; state.tooltipTime(now); f.host.paint(); bool secondWait = !*h.progressTip.visible();
-                ++now; state.tooltipTime(now); f.host.paint(); bool reopened = *h.progressTip.visible();
+                f.host.paint(); bool closed = !test::requireValue(h.progressTip.visible()) && firstOffset != f.form.scroll.offset;
+                now += 499; state.tooltipTime(now); f.host.paint(); bool secondWait = !test::requireValue(h.progressTip.visible());
+                ++now; state.tooltipTime(now); f.host.paint(); bool reopened = test::requireValue(h.progressTip.visible());
                 report.check("X02-v03-pointer-scroll-dwell", pending && old != firstOffset && stale && waits && fresh && closed && secondWait && reopened,
                     sample + ": pending=" + std::to_string(pending) + ", stale=" + std::to_string(stale) +
                     ", waits=" + std::to_string(waits) + ", fresh=" + std::to_string(fresh) + ", closed=" + std::to_string(closed) +
@@ -2884,21 +2885,21 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 transparent = !target || !target->tooltip;
             }
             f.tap(VK_ESCAPE); f.settle();
-            bool tipEscape = !*h.progressTip.visible() && h.progressHalf.describe()->focused && f.form.progress() == 0;
+            bool tipEscape = !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused && f.form.progress() == 0;
             f.tap(VK_TAB); h.progressHalf.focus(); f.settle(); now += 600; state.tooltipTime(now); f.settle();
-            bool reshown = *h.progressTip.visible();
+            bool reshown = test::requireValue(h.progressTip.visible());
             f.tap(VK_TAB); f.settle();
-            bool focusLeave = !*h.progressTip.visible() && !h.progressHalf.describe()->focused && f.form.progress() == 0;
+            bool focusLeave = !test::requireValue(h.progressTip.visible()) && !test::requireValue(h.progressHalf.describe()).focused && f.form.progress() == 0;
             h.progressHalf.focus(); f.settle();
-            auto p = f.center(h.progressHalf.describe()->id);
+            auto p = f.center(test::requireValue(h.progressHalf.describe()).id);
             f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p); f.settle();
             // Deliver the synthetic pointer visit synchronously: TrackMouseEvent may also queue
             // a leave for the actual desktop pointer, which is unrelated to this posted click.
             SendMessageW(f.host.window(), WM_MOUSEMOVE, 0, MAKELPARAM(p.x, p.y));
             now += 600; state.tooltipTime(now); f.host.paint();
-            bool pointerShown = *h.progressTip.visible() && f.form.progress() == 50;
+            bool pointerShown = test::requireValue(h.progressTip.visible()) && f.form.progress() == 50;
             SendMessageW(f.host.window(), WM_MOUSELEAVE, 0, 0); f.host.paint();
-            bool pointerLeave = !*h.progressTip.visible() && h.progressHalf.describe()->focused && f.form.progress() == 50;
+            bool pointerLeave = !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused && f.form.progress() == 50;
             report.check("X02-v03-tooltip", shown && transparent && tipEscape && reshown && focusLeave && pointerShown && pointerLeave,
                 sample + ": shown=" + std::to_string(shown) + ", transparent=" + std::to_string(transparent) +
                 ", Esc=" + std::to_string(tipEscape) + ", focus leave=" + std::to_string(focusLeave && reshown) +
@@ -2972,7 +2973,7 @@ void semanticObservationSweep(const Appearance& appearance, const std::filesyste
                         << applicable(restricted) << '\t' << applicable(type.supportsState(S::readOnly)) << '\t' << applicable(selected) << '\t'
                         << applicable(candidate) << '\t' << applicable(error) << '\t' << applicable(conflict) << '\t'
                         << applicable(type.supportsState(S::executing)) << '\t' << applicable(std::string_view(entry.page) == "modal") << '\t'
-                        << applicable(s->id == h.progressHalf.describe()->id) << '\n';
+                        << applicable(s->id == test::requireValue(h.progressHalf.describe()).id) << '\n';
                 }
             }
         }
@@ -3101,28 +3102,28 @@ void x04ExecutingMatrix(const Appearance& appearance, Report& report) {
             f.host.observePaint(true);
             for (const auto& entry : x04::inventory(f.form)) {
                 auto* button = std::get_if<ButtonHandle>(&entry.handle);
-                if (!button || !detail::componentType(button->describe()->kind).supportsState(detail::ComponentState::executing) ||
+                if (!button || !detail::componentType(test::requireValue(button->describe()).kind).supportsState(detail::ComponentState::executing) ||
                     !x04::executionSupported(f.form, *button)) continue;
                 bool baselineOk = x04::baselineContext(f.form); auto baseline = x04::snapshot(f.form);
                 auto before = button->describe(); bool prepared = x04::prepareExecution(f.form, entry), observed = false;
                 bool bound = x04::observeExecution(f.form, *button, [&] {
-                    f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, before->id);
+                    f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, test::requireValue(before).id);
                     f.host.paint(); auto semantic = button->describe(); auto* item = f.host.frame().find(*button);
                     std::u16string ink;
                     for (const auto& draw : f.host.paintObservations()) {
-                        if (!item || draw.owner != semantic->id || !draw.visible || draw.type != detail::PaintObservation::Type::text) continue;
+                        if (!item || draw.owner != test::requireValue(semantic).id || !draw.visible || draw.type != detail::PaintObservation::Type::text) continue;
                         if (intersect(draw.bounds, intersect(draw.clip, item->bounds)).w == draw.bounds.w) ink += draw.text;
                     }
-                    observed = item && semantic->visible && semantic->executing && button->invoke().status == Status::busy &&
-                        std::find(semantic->verbs.begin(), semantic->verbs.end(), Verb::invoke) == semantic->verbs.end() &&
-                        ink.find(semantic->name) != std::u16string::npos &&
+                    observed = item && test::requireValue(semantic).visible && test::requireValue(semantic).executing && button->invoke().status == Status::busy &&
+                        std::find(test::requireValue(semantic).verbs.begin(), test::requireValue(semantic).verbs.end(), Verb::invoke) == test::requireValue(semantic).verbs.end() &&
+                        ink.find(test::requireValue(semantic).name) != std::u16string::npos &&
                         ink.find(appearance.componentPresentation().executingSuffix) != std::u16string::npos;
                     return Result{};
                 });
-                bool invoked = bound && bool(button->invoke()) && observed && !*button->executing();
-                bool restored = x04::restoreExecution(f.form, entry, before->enabled) && x04::sameModel(baseline, x04::snapshot(f.form));
+                bool invoked = bound && bool(button->invoke()) && observed && !test::requireValue(button->executing());
+                bool restored = x04::restoreExecution(f.form, entry, test::requireValue(before).enabled) && x04::sameModel(baseline, x04::snapshot(f.form));
                 std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
-                    std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + before->id;
+                    std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + test::requireValue(before).id;
                 report.check("X04-executing-member", baselineOk && prepared && bound && invoked && restored,
                     sample + ": prepared=" + std::to_string(prepared) + ", callback semantics, busy retry and paint=" +
                     std::to_string(invoked) + ", original action restored=" + std::to_string(restored));
@@ -3269,19 +3270,19 @@ void x04SearchReadOnlyMatrix(const Appearance& appearance, Report& report) {
             Fixture f(appearance, true, alternate); auto& search = f.form.list->handles.search;
             f.x04Size(size.first, size.second, scale); f.host.observePaint(true);
             bool driven = x04::driveSearchReadOnly(f.form) && bool(search.focus());
-            f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, search.describe()->id);
+            f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, test::requireValue(search.describe()).id);
             f.host.paint(); auto semantic = search.describe(); std::u16string ink;
             for (const auto& draw : f.host.paintObservations())
-                if (draw.owner == semantic->id && draw.visible && draw.type == detail::PaintObservation::Type::text) ink += draw.text;
+                if (draw.owner == test::requireValue(semantic).id && draw.visible && draw.type == detail::PaintObservation::Type::text) ink += draw.text;
             bool restricted = search.setValue(u"blocked").status == Status::readOnly;
             SendMessageW(f.host.window(), WM_CHAR, L'x', 0);
-            restricted = restricted && search.describe()->value == semantic->value;
-            bool compared = semantic->visible && semantic->enabled && semantic->readOnly &&
-                ink.find(semantic->name) != std::u16string::npos && ink.find(semantic->value) != std::u16string::npos &&
+            restricted = restricted && test::requireValue(search.describe()).value == test::requireValue(semantic).value;
+            bool compared = test::requireValue(semantic).visible && test::requireValue(semantic).enabled && test::requireValue(semantic).readOnly &&
+                ink.find(test::requireValue(semantic).name) != std::u16string::npos && ink.find(test::requireValue(semantic).value) != std::u16string::npos &&
                 ink.find(appearance.componentPresentation().readOnlySuffix) != std::u16string::npos;
-            bool restored = x04::restoreSearchReadOnly(f.form) && !search.describe()->readOnly;
+            bool restored = x04::restoreSearchReadOnly(f.form) && !test::requireValue(search.describe()).readOnly;
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
-                std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + semantic->id;
+                std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + test::requireValue(semantic).id;
             report.check("X04-search-read-only", driven && restricted && compared && restored,
                 sample + ": restricted=" + std::to_string(restricted) + ", paint=" + std::to_string(compared) + ", restored=" + std::to_string(restored));
         }
@@ -3304,7 +3305,7 @@ void x04ModalMatrix(const Appearance& appearance, Report& report) {
                 for (const auto& expected : x04::normalText(*semantic)) compared = compared && ink.find(expected) != std::u16string::npos;
                 rows.push_back({semantic->id, compared});
             }
-            bool restored = x04::closeModal(f.form) && !*f.form.handles.dialog.isOpen();
+            bool restored = x04::closeModal(f.form) && !test::requireValue(f.form.handles.dialog.isOpen());
             for (const auto& row : rows) {
                 std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
                     std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + row.id;
@@ -3321,22 +3322,22 @@ void x04TooltipMatrix(const Appearance& appearance, Report& report) {
             f.x04Size(size.first, size.second, scale); f.host.observePaint(true);
             state.tooltipClock([&] { return now; }); SendMessageW(f.host.window(), WM_SETFOCUS, 0, 0);
             bool driven = x04::prepareTip(f.form); f.tap(VK_RIGHT); auto semantic = f.form.handles.progressHalf.describe();
-            f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, semantic->id);
+            f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, test::requireValue(semantic).id);
             f.host.paint(); now += 600; state.tooltipTime(now); f.host.paint();
             auto tip = std::find_if(f.host.frame().overlays.begin(), f.host.frame().overlays.end(), [](const auto& p) { return p.tooltip; });
-            bool visible = *f.form.handles.progressTip.visible() && tip != f.host.frame().overlays.end();
+            bool visible = test::requireValue(f.form.handles.progressTip.visible()) && tip != f.host.frame().overlays.end();
             std::u16string ink;
             for (const auto& draw : f.host.paintObservations())
-                if (draw.owner == semantic->id && draw.tooltip && draw.visible && draw.type == detail::PaintObservation::Type::text) ink += draw.text;
+                if (draw.owner == test::requireValue(semantic).id && draw.tooltip && draw.visible && draw.type == detail::PaintObservation::Type::text) ink += draw.text;
             bool transparent = false;
             if (visible) { auto* hit = f.host.frame().hit(tip->bounds.x + 1, tip->bounds.y + 1); transparent = !hit || !hit->tooltip; }
-            bool text = visible && !semantic->description.empty() && ink.find(semantic->description) != std::u16string::npos;
+            bool text = visible && !test::requireValue(semantic).description.empty() && ink.find(test::requireValue(semantic).description) != std::u16string::npos;
             SendMessageW(f.host.window(), WM_KEYDOWN, VK_ESCAPE, keyLparam(VK_ESCAPE, false, false));
             SendMessageW(f.host.window(), WM_KEYUP, VK_ESCAPE, keyLparam(VK_ESCAPE, false, true));
-            bool restored = !*f.form.handles.progressTip.visible() && f.form.handles.progressHalf.describe()->focused;
+            bool restored = !test::requireValue(f.form.handles.progressTip.visible()) && test::requireValue(f.form.handles.progressHalf.describe()).focused;
             state.tooltipClock([] { return static_cast<std::uint64_t>(GetTickCount64()); });
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
-                std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + semantic->id;
+                std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + test::requireValue(semantic).id;
             report.check("X04-tip-member", driven && text && transparent && restored,
                 sample + ": text=" + std::to_string(text) + ", transparent=" + std::to_string(transparent) + ", restored=" + std::to_string(restored));
         }
@@ -3428,22 +3429,22 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                     bool driven = baseline && bool(tabs.activate({"v01"})) && bool(tabs.enablePage({"v02"}, false)) && bool(tabs.focus());
                     f.host.paint(); auto sem = tabs.describe(); auto* placed = f.host.frame().find(tabs);
                     bool cue = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& draw) {
-                        return draw.owner == sem->id && draw.visible && draw.type == detail::PaintObservation::Type::text &&
+                        return draw.owner == test::requireValue(sem).id && draw.visible && draw.type == detail::PaintObservation::Type::text &&
                                draw.text.find(appearance.componentPresentation().disabledTabMarker) != std::u16string::npos;
                     });
-                    bool rejected = tabs.activate({"v02"}).status == Status::disabled && !sem->items[1].enabled;
+                    bool rejected = tabs.activate({"v02"}).status == Status::disabled && !test::requireValue(sem).items[1].enabled;
                     bool pointer = false;
                     if (placed && placed->options.size() > 1) {
                         auto r = intersect(placed->options[1], placed->clip); POINT pt{r.x + r.w / 2, r.y + r.h / 2};
                         auto* hit = f.host.frame().hit(pt.x, pt.y);
-                        bool hitsTab = hit && hit->id == sem->id;
+                        bool hitsTab = hit && hit->id == test::requireValue(sem).id;
                         SendMessageW(f.host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
                         SendMessageW(f.host.window(), WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
-                        pointer = r.w > 0 && r.h > 0 && hitsTab && *tabs.active() == OptionValue{"v01"};
+                        pointer = r.w > 0 && r.h > 0 && hitsTab && test::requireValue(tabs.active()) == OptionValue{"v01"};
                     }
                     SendMessageW(f.host.window(), WM_KEYDOWN, VK_RIGHT, keyLparam(VK_RIGHT, false, false));
                     SendMessageW(f.host.window(), WM_KEYUP, VK_RIGHT, keyLparam(VK_RIGHT, false, true));
-                    bool keyboard = tabs.describe()->candidate == OptionValue{"v03"} && *tabs.active() == OptionValue{"v01"};
+                    bool keyboard = test::requireValue(tabs.describe()).candidate == OptionValue{"v03"} && test::requireValue(tabs.active()) == OptionValue{"v01"};
                     bool recovered = bool(tabs.enablePage({"v02"}, true)) && bool(tabs.activate({"v02"})) && bool(tabs.activate({"v01"})) &&
                         x04::baselineContext(f.form) && x04::sameModel(baselineModel, x04::snapshot(f.form));
                     report.check("X04-disabled-member", driven && cue && rejected && pointer && keyboard && recovered,
@@ -3482,13 +3483,13 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                     x04::setEnabled(entry.handle, initial->enabled);
                 bool optionChecks = true;
                 if (sem->kind == ComponentKind::radioGroup && initial->enabled) {
-                    auto radio = std::get<RadioGroupHandle>(entry.handle); auto previous = *radio.draft();
+                    auto radio = std::get<RadioGroupHandle>(entry.handle); auto previous = test::requireValue(radio.draft());
                     bool option = previous && bool(radio.select({"focus"})) && bool(radio.enableOption({"offline"}, false)) && bool(radio.focus());
                     reveal(sem->id); auto optionSemantic = radio.describe(); auto* optionItem = f.host.frame().find(radio);
-                    bool publicReject = !optionSemantic->items[2].enabled && radio.select({"offline"}).status == Status::disabled;
+                    bool publicReject = !test::requireValue(optionSemantic).items[2].enabled && radio.select({"offline"}).status == Status::disabled;
                     bool cueOption = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& draw) {
                         return draw.owner == sem->id && draw.visible && draw.type == detail::PaintObservation::Type::text &&
-                            draw.text.find(optionSemantic->items[2].label + appearance.componentPresentation().disabledSuffix) != std::u16string::npos;
+                            draw.text.find(test::requireValue(optionSemantic).items[2].label + appearance.componentPresentation().disabledSuffix) != std::u16string::npos;
                     });
                     bool pointerOption = false;
                     if (optionItem && optionItem->options.size() > 2) {
@@ -3497,11 +3498,11 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
                         bool target = hit && hit->id == sem->id && f.host.frame().optionAt(*optionItem, pt.x, pt.y) == 2;
                         SendMessageW(f.host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
                         SendMessageW(f.host.window(), WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
-                        pointerOption = r.w > 0 && r.h > 0 && target && *radio.draft() == OptionValue{"focus"};
+                        pointerOption = r.w > 0 && r.h > 0 && target && test::requireValue(radio.draft()) == OptionValue{"focus"};
                     }
                     SendMessageW(f.host.window(), WM_KEYDOWN, VK_RIGHT, keyLparam(VK_RIGHT, false, false));
                     SendMessageW(f.host.window(), WM_KEYUP, VK_RIGHT, keyLparam(VK_RIGHT, false, true));
-                    bool keyboardOption = *radio.draft() == OptionValue{"focus"};
+                    bool keyboardOption = test::requireValue(radio.draft()) == OptionValue{"focus"};
                     bool optionRestored = bool(radio.enableOption({"offline"}, true)) && previous &&
                         bool(radio.select({"offline"})) && bool(radio.select(*previous));
                     optionChecks = option && publicReject && cueOption && pointerOption && keyboardOption && optionRestored;
@@ -3549,10 +3550,10 @@ void x04GroupConflictMatrix(const Appearance& appearance, Report& report) {
                     (semantic->kind == ComponentKind::checkbox ? semantic->checked == true && checkedCue :
                         semantic->value.empty() || ink.find(semantic->value) != std::u16string::npos);
                 auto latest = x04::latestFor(f.form, entry); auto action = latest.describe();
-                bool enabled = action->enabled; reveal(action->id); action = latest.describe();
-                bool actionPainted = action->visible && std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(),
-                    [&](const auto& draw) { return draw.owner == action->id && draw.visible &&
-                        draw.type == detail::PaintObservation::Type::text && draw.text.find(action->name) != std::u16string::npos; });
+                bool enabled = test::requireValue(action).enabled; reveal(test::requireValue(action).id); action = latest.describe();
+                bool actionPainted = test::requireValue(action).visible && std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(),
+                    [&](const auto& draw) { return draw.owner == test::requireValue(action).id && draw.visible &&
+                        draw.type == detail::PaintObservation::Type::text && draw.text.find(test::requireValue(action).name) != std::u16string::npos; });
                 bool restored = bool(latest.invoke()) && !x04::describe(entry.handle)->sourceConflict && bool(f.form.handles.reset.invoke()) && x04::baselineContext(f.form);
                 std::string sample = std::string(alternate ? "alternate" : "shipped") + " " +
                     std::to_string(size.first) + "x" + std::to_string(size.second) + " " +
@@ -3575,22 +3576,22 @@ void x04NameReadOnlyMatrix(const Appearance& appearance, Report& report) {
             auto semantic = name.describe(); auto suffix = appearance.componentPresentation().readOnlySuffix;
             std::u16string ink;
             for (const auto& event : f.host.paintObservations())
-                if (event.owner == semantic->id && event.visible && event.type == detail::PaintObservation::Type::text) ink += event.text;
+                if (event.owner == test::requireValue(semantic).id && event.visible && event.type == detail::PaintObservation::Type::text) ink += event.text;
             bool restricted = name.setValue(u"rejected").status == Status::readOnly &&
-                std::find(semantic->verbs.begin(), semantic->verbs.end(), Verb::setValue) == semantic->verbs.end();
+                std::find(test::requireValue(semantic).verbs.begin(), test::requireValue(semantic).verbs.end(), Verb::setValue) == test::requireValue(semantic).verbs.end();
             auto& h = f.form.handles;
-            bool associations = h.nameLabel.describe()->target == semantic->id && h.nameLabel.describe()->labelKind == LabelKind::name &&
-                h.nameHelp.describe()->target == semantic->id && h.nameHelp.describe()->labelKind == LabelKind::description &&
-                h.nameError.describe()->target == semantic->id && h.nameError.describe()->labelKind == LabelKind::error &&
-                semantic->labels.size() == 3 && !semantic->invalid && !semantic->sourceConflict;
-            bool painted = associations && !suffix.empty() && ink.find(semantic->name) != std::u16string::npos &&
-                ink.find(semantic->value) != std::u16string::npos && ink.find(semantic->description) != std::u16string::npos &&
+            bool associations = test::requireValue(h.nameLabel.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameLabel.describe()).labelKind == LabelKind::name &&
+                test::requireValue(h.nameHelp.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameHelp.describe()).labelKind == LabelKind::description &&
+                test::requireValue(h.nameError.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameError.describe()).labelKind == LabelKind::error &&
+                test::requireValue(semantic).labels.size() == 3 && !test::requireValue(semantic).invalid && !test::requireValue(semantic).sourceConflict;
+            bool painted = associations && !suffix.empty() && ink.find(test::requireValue(semantic).name) != std::u16string::npos &&
+                ink.find(test::requireValue(semantic).value) != std::u16string::npos && ink.find(test::requireValue(semantic).description) != std::u16string::npos &&
                 ink.find(suffix) != std::u16string::npos;
-            bool restored = bool(x04::nameReadOnly.restore(f.form)) && !name.describe()->readOnly;
+            bool restored = bool(x04::nameReadOnly.restore(f.form)) && !test::requireValue(name.describe()).readOnly;
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
                 std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "%";
-            report.check("X04-name-read-only", driven && semantic->visible && semantic->enabled && semantic->readOnly && restricted && painted && restored,
-                sample + ": semantic=" + std::to_string(semantic->readOnly) + ", restricted=" + std::to_string(restricted) +
+            report.check("X04-name-read-only", driven && test::requireValue(semantic).visible && test::requireValue(semantic).enabled && test::requireValue(semantic).readOnly && restricted && painted && restored,
+                sample + ": semantic=" + std::to_string(test::requireValue(semantic).readOnly) + ", restricted=" + std::to_string(restricted) +
                 ", name and read-only cue painted=" + std::to_string(painted) + ", restored=" + std::to_string(restored));
         }
 }
@@ -3601,27 +3602,27 @@ void x04NameConflictMatrix(const Appearance& appearance, Report& report) {
             Fixture f(appearance, true, alternate); auto& h = f.form.handles;
             f.x04Size(size.first, size.second, scale); f.settle();
             bool driven = bool(x04::nameConflict.drive(f.form)) && bool(h.name.focus());
-            f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, h.name.describe()->id);
+            f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, test::requireValue(h.name.describe()).id);
             f.host.observePaint(true); f.host.paint();
             auto semantic = h.name.describe();
             std::u16string ink;
             for (const auto& event : f.host.paintObservations())
-                if (event.owner == semantic->id && event.visible && event.type == detail::PaintObservation::Type::text) ink += event.text;
+                if (event.owner == test::requireValue(semantic).id && event.visible && event.type == detail::PaintObservation::Type::text) ink += event.text;
             const auto& cue = appearance.componentPresentation().conflictSuffix;
-            bool associations = h.nameLabel.describe()->target == semantic->id && h.nameLabel.describe()->labelKind == LabelKind::name &&
-                h.nameHelp.describe()->target == semantic->id && h.nameHelp.describe()->labelKind == LabelKind::description &&
-                h.nameError.describe()->target == semantic->id && h.nameError.describe()->labelKind == LabelKind::error &&
-                semantic->labels.size() == 3 && !semantic->invalid;
-            bool fieldPainted = semantic->visible && semantic->enabled && !semantic->readOnly && semantic->sourceConflict && !cue.empty() && associations &&
-                ink.find(semantic->name) != std::u16string::npos && ink.find(semantic->value) != std::u16string::npos &&
-                ink.find(semantic->description) != std::u16string::npos && ink.find(cue) != std::u16string::npos;
-            bool latestEnabled = h.latest.describe()->enabled && bool(h.latest.focus()); f.settle();
+            bool associations = test::requireValue(h.nameLabel.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameLabel.describe()).labelKind == LabelKind::name &&
+                test::requireValue(h.nameHelp.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameHelp.describe()).labelKind == LabelKind::description &&
+                test::requireValue(h.nameError.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameError.describe()).labelKind == LabelKind::error &&
+                test::requireValue(semantic).labels.size() == 3 && !test::requireValue(semantic).invalid;
+            bool fieldPainted = test::requireValue(semantic).visible && test::requireValue(semantic).enabled && !test::requireValue(semantic).readOnly && test::requireValue(semantic).sourceConflict && !cue.empty() && associations &&
+                ink.find(test::requireValue(semantic).name) != std::u16string::npos && ink.find(test::requireValue(semantic).value) != std::u16string::npos &&
+                ink.find(test::requireValue(semantic).description) != std::u16string::npos && ink.find(cue) != std::u16string::npos;
+            bool latestEnabled = test::requireValue(h.latest.describe()).enabled && bool(h.latest.focus()); f.settle();
             auto latest = h.latest.describe();
             bool actionPainted = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& event) {
-                return event.owner == latest->id && event.visible && event.type == detail::PaintObservation::Type::text &&
-                       event.text.find(latest->name) != std::u16string::npos;
+                return event.owner == test::requireValue(latest).id && event.visible && event.type == detail::PaintObservation::Type::text &&
+                       event.text.find(test::requireValue(latest).name) != std::u16string::npos;
             });
-            bool restored = bool(x04::nameConflict.restore(f.form)) && !h.name.describe()->sourceConflict && *h.name.draft() == u"Latest";
+            bool restored = bool(x04::nameConflict.restore(f.form)) && !test::requireValue(h.name.describe()).sourceConflict && test::requireValue(h.name.draft()) == u"Latest";
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
                 std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "%";
             report.check("X04-name-conflict", driven && fieldPainted && latestEnabled && actionPainted && restored,
@@ -3639,12 +3640,12 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
         auto settings = dark.form.ui.presentation(); settings.variant = ThemeVariant::dark();
         bool applied = bool(dark.form.ui.setPresentation(settings));
         d.error.invoke();
-        dark.host.layout(960, 720, 1.f, dark.form.scroll, d.name.describe()->id);
+        dark.host.layout(960, 720, 1.f, dark.form.scroll, test::requireValue(d.name.describe()).id);
         Image image{1, 1, {}};
         auto darkFrame = dark.host.render(960, 720, 1.f, folder / (report.appearance + "-pv03-dark.bmp"), &image);
         auto* field = darkFrame.find(d.name); auto colors = appearance.palette(ThemeVariant::dark());
         bool errorInk = field && !field->errorLines.empty() && containsColor(image, intersect(field->errorLines.front().bounds, field->clip), colors.error);
-        bool invalid = d.name.describe()->invalid;
+        bool invalid = test::requireValue(d.name.describe()).invalid;
         auto errorCompare = dark.host.compareGpu(960, 720, 1.f);
         writeComparisonBmp(folder / (report.appearance + "-pv03-error-cpu.bmp"), errorCompare.reference);
         emitFailureIfNeeded(folder, report.appearance + "-pv03-error", errorCompare, bool(errorCompare));
@@ -3658,7 +3659,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
         emitFailureIfNeeded(folder, report.appearance + "-pv03-selection", selectionCompare, bool(selectionCompare));
         d.disabled.invoke();
         dark.host.observePaint(true); dark.host.paint();
-        bool disabled = !d.name.describe()->enabled && std::any_of(dark.host.paintObservations().begin(), dark.host.paintObservations().end(), [&](const auto& event) {
+        bool disabled = !test::requireValue(d.name.describe()).enabled && std::any_of(dark.host.paintObservations().begin(), dark.host.paintObservations().end(), [&](const auto& event) {
             return event.visible && event.text.find(appearance.componentPresentation().disabledSuffix) != std::u16string::npos;
         });
         dark.host.render(960, 720, 1.f, folder / (report.appearance + "-pv03-disabled.bmp"));
@@ -3674,20 +3675,20 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
         return f.host.render(960, 720, 1.f, folder / (report.appearance + "-x04-" + std::string(name) + ".bmp"), &pixels);
     };
     h.error.invoke();
-    f.host.layout(960, 720, 1.f, f.form.scroll, h.name.describe()->id);
+    f.host.layout(960, 720, 1.f, f.form.scroll, test::requireValue(h.name.describe()).id);
     f.host.observePaint(true);
     f.host.paint();
     const auto* actualField = f.host.frame().find(h.name);
     bool observedError = actualField && !actualField->errorLines.empty() &&
         std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& event) {
-            return event.owner == h.name.describe()->id && event.text == actualField->errorLines.front().text && event.visible;
+            return event.owner == test::requireValue(h.name.describe()).id && event.text == actualField->errorLines.front().text && event.visible;
         });
     report.check("X04-native-paint-observation", observedError,
                  "The actual host paint path records visible error text under its owning field");
     Image pixels{1, 1, {}};
     auto frame = sample("v01-error", pixels);
     auto* field = frame.find(h.name);
-    bool error = field && h.name.describe()->invalid && !h.name.describe()->error.empty() && !field->errorLines.empty() &&
+    bool error = field && test::requireValue(h.name.describe()).invalid && !test::requireValue(h.name.describe()).error.empty() && !field->errorLines.empty() &&
         containsColor(pixels, intersect(field->errorLines.front().bounds, field->clip), appearance.palette().error);
     report.check("X04-v01-raster", error, "Name semantics report an error and the real host raster contains error-colored pixels in the error line");
 
@@ -3695,19 +3696,19 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
     f.form.rejectNextApplyWithNoticesSourceChange();
     auto rejected = h.apply.invoke();
     h.notices.focus(); f.settle();
-    auto boxId = h.notices.describe()->id;
+    auto boxId = test::requireValue(h.notices.describe()).id;
     bool conflictInk = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& event) {
         return event.owner == boxId && event.visible && event.type == detail::PaintObservation::Type::text &&
                event.text.find(appearance.componentPresentation().conflictSuffix) != std::u16string::npos;
     });
-    bool checkboxConflict = rejected.status == Status::invalidValue && h.notices.describe()->sourceConflict &&
-        h.noticesLatest.describe()->enabled && conflictInk;
+    bool checkboxConflict = rejected.status == Status::invalidValue && test::requireValue(h.notices.describe()).sourceConflict &&
+        test::requireValue(h.noticesLatest.describe()).enabled && conflictInk;
     h.noticesLatest.focus(); f.settle();
     auto latest = h.noticesLatest.describe();
     bool latestInk = std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(), [&](const auto& event) {
-        return event.owner == latest->id && event.visible && event.text.find(latest->name) != std::u16string::npos;
+        return event.owner == test::requireValue(latest).id && event.visible && event.text.find(test::requireValue(latest).name) != std::u16string::npos;
     });
-    bool recovered = bool(h.noticesLatest.invoke()) && !h.notices.describe()->sourceConflict && !*h.notices.draft();
+    bool recovered = bool(h.noticesLatest.invoke()) && !test::requireValue(h.notices.describe()).sourceConflict && !test::requireValue(h.notices.draft());
     report.check("X04-checkbox-conflict", checkboxConflict && latestInk && recovered,
         "Assembled checkbox conflict and latest action are painted, then latest adopts the source");
 
@@ -3718,26 +3719,26 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
         f.host.paint();
         std::u16string executingInk;
         for (const auto& event : f.host.paintObservations())
-            if (event.owner == semantic->id && event.visible && event.type == detail::PaintObservation::Type::text)
+            if (event.owner == test::requireValue(semantic).id && event.visible && event.type == detail::PaintObservation::Type::text)
                 executingInk += event.text;
-        executingPainted = semantic->executing &&
-            std::none_of(semantic->verbs.begin(), semantic->verbs.end(), [](Verb op) { return op == Verb::invoke; }) &&
-            executingInk.find(semantic->name) != std::u16string::npos &&
+        executingPainted = test::requireValue(semantic).executing &&
+            std::none_of(test::requireValue(semantic).verbs.begin(), test::requireValue(semantic).verbs.end(), [](Verb op) { return op == Verb::invoke; }) &&
+            executingInk.find(test::requireValue(semantic).name) != std::u16string::npos &&
             executingInk.find(appearance.componentPresentation().executingSuffix) != std::u16string::npos;
         return Result{};
     });
     bool invoked = bool(h.normal.invoke());
-    report.check("X04-button-executing", invoked && executingPainted && !*h.normal.executing(),
+    report.check("X04-button-executing", invoked && executingPainted && !test::requireValue(h.normal.executing()),
         "Real paint during the callback identifies executing and semantics refuse reactivation");
 
     h.tabs.activate({"v02"});
     auto& list = f.form.list->handles.list;
     list.select({"T003"}); list.focus();
-    f.host.layout(960, 720, 1.f, f.form.scroll, list.describe()->id);
+    f.host.layout(960, 720, 1.f, f.form.scroll, test::requireValue(list.describe()).id);
     frame = sample("v02-selection", pixels);
     auto* item = frame.find(list);
     auto semantic = list.describe();
-    bool selected = item && semantic->items.size() > 2 && semantic->items[2].selected && item->options.size() > 2 &&
+    bool selected = item && test::requireValue(semantic).items.size() > 2 && test::requireValue(semantic).items[2].selected && item->options.size() > 2 &&
         containsColor(pixels, intersect(item->options[2], item->clip), appearance.palette().selection);
     report.check("X04-v02-raster", selected, "T003 is semantically selected and its visible real-host row contains the selection color");
     f.host.paint();
@@ -3746,7 +3747,7 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
             return event.owner == s.id && event.visible && event.text.find(s.name) != std::u16string::npos;
         });
     };
-    report.check("X04-list-and-tabs-names", paintedName(*list.describe()) && paintedName(*h.tabs.describe()),
+    report.check("X04-list-and-tabs-names", paintedName(test::requireValue(list.describe())) && paintedName(test::requireValue(h.tabs.describe())),
                  "Visible list and tab group names agree with the typed semantic descriptions");
 
     h.tabs.activate({"v03"}); h.dialogOpen.invoke();
@@ -3756,8 +3757,8 @@ void semanticRasterSamples(const Appearance& appearance, Report& report, const s
     auto ink = [&](const Placement* p) {
         return p && !p->lines.empty() && containsColor(pixels, intersect(p->lines.front().bounds, p->clip), appearance.palette().text);
     };
-    bool modal = frame.modal && !h.dialogTitle.describe()->value.empty() && !h.dialogBody.describe()->value.empty() &&
-        !h.dialogCancel.describe()->name.empty() && !h.dialogConfirm.describe()->name.empty() &&
+    bool modal = frame.modal && !test::requireValue(h.dialogTitle.describe()).value.empty() && !test::requireValue(h.dialogBody.describe()).value.empty() &&
+        !test::requireValue(h.dialogCancel.describe()).name.empty() && !test::requireValue(h.dialogConfirm.describe()).name.empty() &&
         ink(title) && ink(body) && ink(cancel) && ink(confirm);
     report.check("X04-v03-raster", modal, "Open dialog semantic title, body and button names have real-host text pixels in their line regions");
 }
@@ -4016,13 +4017,13 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.type("JI3");
         auto pageBefore = live.state();
         live.host.paint();
-        const auto* tabPlacement = detail::findPlacement(live.host.frame(), live.form.handles.tabs.describe()->id);
+        const auto* tabPlacement = detail::findPlacement(live.host.frame(), test::requireValue(live.form.handles.tabs.describe()).id);
         if (!tabPlacement || tabPlacement->options.size() < 2) throw std::runtime_error("Second tab has no placement");
         const auto targetTab = tabPlacement->options[1];
         live.clickPoint({targetTab.x + targetTab.w / 2, targetTab.y + targetTab.h / 2});
-        auto pageAfter = live.form.handles.tabs.active()->id;
-        bool switched = *live.form.handles.tabs.active() == OptionValue{"v02"} && !session->composing &&
-            session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && live.form.handles.tabs.describe()->focused && live.form.applies() == 0;
+        auto pageAfter = test::requireValue(live.form.handles.tabs.active()).id;
+        bool switched = test::requireValue(live.form.handles.tabs.active()) == OptionValue{"v02"} && !session->composing &&
+            session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && test::requireValue(live.form.handles.tabs.describe()).focused && live.form.applies() == 0;
         live.form.handles.tabs.activate({"v01"});
         live.wait(100);
         record("E01-page-switch", switched && live.history() == 1,
@@ -4034,11 +4035,11 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         auto dialogBefore = live.state();
         live.host.paint();
         live.form.handles.dialog.open(live.form.handles.name);
-        bool opened = *live.form.handles.dialog.isOpen() && live.form.handles.dialogCancel.describe()->focused &&
+        bool opened = test::requireValue(live.form.handles.dialog.isOpen()) && test::requireValue(live.form.handles.dialogCancel.describe()).focused &&
             !session->composing && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" &&
             live.form.progress() == 50 && live.form.dialogConfirmations() == 0;
-        if (*live.form.handles.dialog.isOpen()) live.form.handles.dialogCancel.invoke();
-        record("E01-dialog-open", opened && live.history() == 1 && live.form.handles.name.describe()->focused,
+        if (test::requireValue(live.form.handles.dialog.isOpen())) live.form.handles.dialogCancel.invoke();
+        record("E01-dialog-open", opened && live.history() == 1 && test::requireValue(live.form.handles.name.describe()).focused,
                "Host seam opens the dialog and completes composition once, focuses cancel, and cancellation restores the field; before: " + dialogBefore);
 
         live.startInName();
@@ -4098,27 +4099,27 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         profiles.us();
         live.form.handles.tabs.activate({"v03"});
         live.form.handles.progressZero.focus(); live.wait(150);
-        auto sourceId = live.form.handles.progressHalf.describe()->id;
+        auto sourceId = test::requireValue(live.form.handles.progressHalf.describe()).id;
         auto sourceBounds = detail::findPlacement(live.host.frame(), sourceId)->bounds;
         POINT hoverPoint{sourceBounds.x + sourceBounds.w / 2, sourceBounds.y + sourceBounds.h / 2};
         ClientToScreen(live.host.window(), &hoverPoint);
         SetCursorPos(hoverPoint.x, hoverPoint.y);
         live.wait(650);
-        bool pointerShown = *live.form.handles.progressTip.visible() && live.form.handles.progressZero.describe()->focused;
+        bool pointerShown = test::requireValue(live.form.handles.progressTip.visible()) && test::requireValue(live.form.handles.progressZero.describe()).focused;
         POINT awayPoint{10, 10}; ClientToScreen(live.host.window(), &awayPoint);
         SetCursorPos(awayPoint.x, awayPoint.y); live.wait(150);
-        bool pointerLeft = !*live.form.handles.progressTip.visible();
+        bool pointerLeft = !test::requireValue(live.form.handles.progressTip.visible());
         report.check("P05-real-pointer", pointerShown && pointerLeft,
                      "Physical pointer dwell displays the tooltip without taking focus; leaving closes it");
         live.form.handles.progressHalf.focus(); live.tap(VK_RIGHT);  // the focus tooltip needs keyboard use first
         live.wait(650);
-        bool visibleBefore = *live.form.handles.progressTip.visible();
+        bool visibleBefore = test::requireValue(live.form.handles.progressTip.visible());
         live.foreground(live.helper);
-        bool hiddenAway = !*live.form.handles.progressTip.visible();
+        bool hiddenAway = !test::requireValue(live.form.handles.progressTip.visible());
         live.foreground(live.host.window());
-        bool freshDelay = !*live.form.handles.progressTip.visible();
+        bool freshDelay = !test::requireValue(live.form.handles.progressTip.visible());
         live.wait(600);
-        bool visibleAfter = *live.form.handles.progressTip.visible() && live.form.handles.progressHalf.describe()->focused;
+        bool visibleAfter = test::requireValue(live.form.handles.progressTip.visible()) && test::requireValue(live.form.handles.progressHalf.describe()).focused;
         report.check("R08-real-window-focus", visibleBefore && hiddenAway && freshDelay && visibleAfter,
                      "Real foreground switch closes and restarts the delay; tooltip returns without taking source focus");
         live.wait(200);
@@ -4329,7 +4330,7 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         auto popupCheck = [&](const Frame& f, std::string& detail) {
             RECT client{}; GetClientRect(live.host.window(), &client);
             auto result = test::popupInClient(f, {client.left, client.top, client.right - client.left, client.bottom - client.top}, ids.region);
-            bool expanded = live.form.handles.region.describe() && live.form.handles.region.describe()->expanded;
+            bool expanded = live.form.handles.region.describe() && test::requireValue(live.form.handles.region.describe()).expanded;
             detail = "overlays=" + std::to_string(f.overlays.size()) + " expanded=" + std::to_string(expanded) +
                      " dropdown=" + std::to_string(result.popup != nullptr);
             if (result.popup) {
@@ -4928,7 +4929,7 @@ int runDemoPerf(const std::filesystem::path& evidence, const std::wstring& scena
             const auto* item=host.frame().find(form.textSize);
             if (!item) { host.paint(); item=host.frame().find(form.textSize); }
             if (!item || item->sliderTrack.w<=0) throw std::runtime_error("Perf slider track not arranged");
-            const auto& track=item->sliderTrack; int value=*form.textSize.draft();
+            const auto& track=item->sliderTrack; int value=test::requireValue(form.textSize.draft());
             return {track.x+static_cast<int>(std::lround(track.w*(value-12)/16.0)), track.y+track.h/2};
         };
         auto mouse=[&](POINT client, DWORD flags) {

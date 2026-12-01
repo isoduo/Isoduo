@@ -92,11 +92,11 @@ void themeSwitchPreservesShowcaseGeometry() {
 }
 
 void semanticTreeReadsRegisteredComponents() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ui.addButton({.id = "save", .label = u"Save"});
     auto children = ui.semantics().children({});
     auto node = ui.semantics().get({"save"});
-    check(children && children->size() == 1 && node && node->name == u"Save" && node->role == Role::button,
+    check(children && test::requireValue(children).size() == 1 && node && test::requireValue(node).name == u"Save" && test::requireValue(node).role == Role::button,
           "Semantic tree enumerates and reads a registered button");
 }
 
@@ -105,7 +105,7 @@ void semanticFormOperations() {
     auto& tree = form.ui.semantics();
     check(bool(tree.perform({ids.name}, Verb::setValue, std::u16string(u"工作站 A"))), "semantic name draft");
     auto nameNode = tree.get({ids.name});
-    check(nameNode && std::find(nameNode->verbs.begin(), nameNode->verbs.end(), Verb::undo) != nameNode->verbs.end(), "semantic verbs expose available undo");
+    check(nameNode && std::find(test::requireValue(nameNode).verbs.begin(), test::requireValue(nameNode).verbs.end(), Verb::undo) != test::requireValue(nameNode).verbs.end(), "semantic verbs expose available undo");
     check(bool(tree.perform({ids.notices}, Verb::toggle)), "semantic checkbox");
     check(bool(tree.perform({ids.mode, OptionValue{"focus"}}, Verb::select)), "semantic radio selection");
     check(tree.perform({ids.mode}, Verb::select, OptionValue{"normal"}).status == Status::invalidValue,
@@ -119,7 +119,7 @@ void semanticFormOperations() {
           form.volumeApplied() == 65, "semantic F01 results");
     check(bool(tree.perform({ids.name}, Verb::setValue, std::u16string(u"  "))) &&
           tree.perform({ids.apply}, Verb::invoke).status == Status::invalidValue &&
-          tree.get({ids.name})->error == u"Enter a display name" && tree.get({ids.name})->focused && form.applies() == 1,
+          test::requireValue(tree.get({ids.name})).error == u"Enter a display name" && test::requireValue(tree.get({ids.name})).focused && form.applies() == 1,
           "semantic apply rejects blank draft and focuses the error");
 }
 
@@ -130,19 +130,19 @@ void semanticModalOperations() {
     check(bool(tree.perform({prefix + "tabs", OptionValue{"v03"}}, Verb::select)), "semantic switch page");
     check(bool(tree.perform({prefix + "v03.open"}, Verb::invoke)), "semantic open dialog");
     auto dialog = tree.get({prefix + "dialog"});
-    check(dialog && dialog->name == u"Reset Demo Progress" &&
-          std::find(dialog->verbs.begin(), dialog->verbs.end(), Verb::cancel) != dialog->verbs.end(), "open dialog exposes its name and cancel action");
+    check(dialog && test::requireValue(dialog).name == u"Reset Demo Progress" &&
+          std::find(test::requireValue(dialog).verbs.begin(), test::requireValue(dialog).verbs.end(), Verb::cancel) != test::requireValue(dialog).verbs.end(), "open dialog exposes its name and cancel action");
     auto half = tree.get({prefix + "v03.half"});
-    check(half && half->blockedByModal && half->enabled, "modal background readable");
+    check(half && test::requireValue(half).blockedByModal && test::requireValue(half).enabled, "modal background readable");
     auto progress = tree.get({prefix + "v03.progress"});
-    check(progress && progress->numericValue == 50 && progress->blockedByModal, "modal background progress remains readable");
+    check(progress && test::requireValue(progress).numericValue == 50 && test::requireValue(progress).blockedByModal, "modal background progress remains readable");
     check(tree.perform({prefix + "v03.half"}, Verb::invoke).status == Status::blockedByModal, "modal rejects background");
     check(tree.perform({prefix + "tabs", OptionValue{"v01"}}, Verb::select).status == Status::blockedByModal, "modal rejects tab selection");
     check(bool(tree.perform({prefix + "dialog"}, Verb::cancel)) && form.progress() == 50 && form.dialogConfirmations() == 0,
           "semantic cancel dialog");
     check(tree.perform({prefix + "dialog"}, Verb::cancel).status == Status::hidden &&
           form.handles.dialog.settle(false).status == Status::hidden, "closed dialog reports hidden through either path");
-    check(tree.get({prefix + "v03.open"})->focused, "dialog cancel restores opener focus");
+    check(test::requireValue(tree.get({prefix + "v03.open"})).focused, "dialog cancel restores opener focus");
     check(bool(tree.perform({prefix + "v03.open"}, Verb::invoke)) &&
           bool(tree.perform({prefix + "dialog.confirm"}, Verb::invoke)) &&
           form.progress() == 0 && form.dialogConfirmations() == 1, "semantic P03 confirms exactly once");
@@ -155,16 +155,16 @@ void semanticListOperations() {
     check(bool(tree.perform({prefix + "v02.twenty"}, Verb::invoke)), "load list sample");
     auto first = tree.get({prefix + "v02.list", OptionValue{"T005"}});
     auto second = tree.get({prefix + "v02.list", OptionValue{"T006"}});
-    check(first && second && first->name == second->name && first->name == u"Shared Template", "duplicate names retain distinct identities");
+    check(first && second && test::requireValue(first).name == test::requireValue(second).name && test::requireValue(first).name == u"Shared Template", "duplicate names retain distinct identities");
     check(bool(tree.perform({prefix + "v02.list", OptionValue{"T006"}}, Verb::select)), "select duplicate-name item");
     std::string reveal;
     detail::access(form.ui).onReveal([&](const std::string& id) { reveal = id; });
     check(form.list->handles.list.focus({"T005"}).status ==
           tree.perform({prefix + "v02.list", OptionValue{"T005"}}, Verb::focus).status &&
-          tree.get({prefix + "v02.list", OptionValue{"T005"}})->focused &&
+          test::requireValue(tree.get({prefix + "v02.list", OptionValue{"T005"}})).focused &&
           form.list->selection() == OptionValue{"T006"} && reveal == prefix + "v02.list", "focus item without changing selection and request reveal");
     check(bool(tree.perform({prefix + "v02.list", OptionValue{"T003"}}, Verb::select)) &&
-          tree.get({prefix + "v02.list", OptionValue{"T005"}})->focused,
+          test::requireValue(tree.get({prefix + "v02.list", OptionValue{"T005"}})).focused,
           "selecting an item does not move the focus cursor");
     check(bool(tree.perform({prefix + "v02.list", OptionValue{"T006"}}, Verb::select)), "restore list selection");
     check(bool(tree.perform({prefix + "v02.sort"}, Verb::invoke)) &&
@@ -188,7 +188,7 @@ void semanticTextAndThread() {
     detail::access(form.ui).compositionCancel();
     check(bool(tree.perform({ids.name}, Verb::paste, std::u16string(u"x"))) && tree.text(ids.name).value == u"AxB", "semantic paste uses selected range");
     check(bool(tree.perform({ids.name}, Verb::select, Selection{1, 1})) && bool(tree.perform({ids.name}, Verb::copy)), "semantic copy of empty selection succeeds");
-    check(bool(tree.perform({ids.apply}, Verb::focus)) && tree.get({ids.apply})->focused, "semantic focus uses handle behavior");
+    check(bool(tree.perform({ids.apply}, Verb::focus)) && test::requireValue(tree.get({ids.apply})).focused, "semantic focus uses handle behavior");
     check(bool(tree.perform({ids.disabled}, Verb::invoke)) && tree.perform({ids.name}, Verb::focus).status == Status::disabled,
           "semantic focus reports disabled before rejecting operation");
     Status read = Status::ok, write = Status::ok;
@@ -223,7 +223,7 @@ void semanticRendererFailure() {
     editForm::Form form(ids, true); auto& tree = form.ui.semantics();
     check(bool(tree.perform({ids.name}, Verb::setValue, std::u16string(u"工作站 A"))), "draft before renderer failure");
     detail::access(form.ui).rendererFailed(true);
-    check(tree.text(ids.name).value == u"工作站 A" && tree.get({ids.name})->value == u"工作站 A", "renderer failure preserves semantic reads");
+    check(tree.text(ids.name).value == u"工作站 A" && test::requireValue(tree.get({ids.name})).value == u"工作站 A", "renderer failure preserves semantic reads");
     check(rendererFailureRejectsInvoke(tree, {ids.apply}, [&] { return form.applies(); }),
           "renderer failure rejects semantic invoke");
     check(tree.perform({ids.result}, Verb::invoke).status == Status::rendererFailed, "renderer failure precedes unsupported verb");
@@ -232,7 +232,7 @@ void semanticRendererFailure() {
     form.handles.tabs.activate({"v03"}); form.handles.dialogOpen.invoke();
     detail::access(form.ui).rendererFailed(true);
     auto dialog = tree.get({ids.title + ".pages.dialog"});
-    check(dialog && dialog->verbs.empty(), "failed renderer removes dialog actions");
+    check(dialog && test::requireValue(dialog).verbs.empty(), "failed renderer removes dialog actions");
     detail::access(form.ui).rendererFailed(false);
     form.handles.dialog.settle(false);
 }
@@ -330,7 +330,7 @@ void semanticFocusDriver() {
         check(typed == semantic, "semantic focus matches typed handle");
         if (auto list = std::get_if<ListHandle>(&entry.handle)) {
             auto children = form.ui.semantics().children({*id});
-            if (children) for (const auto& child : *children) if (child.item)
+            if (children) for (const auto& child : test::requireValue(children)) if (child.item)
                 check(list->focus(*child.item).status == form.ui.semantics().perform(child, Verb::focus).status,
                       "logical-item focus matches typed handle");
         }
@@ -339,16 +339,20 @@ void semanticFocusDriver() {
 }
 
 void semanticSubscriberExceptionBoundary() {
-    editForm::Form form(ids, true); auto& tree = form.ui.semantics(); int calls = 0;
+    editForm::Form form(ids, true); auto& tree = form.ui.semantics();
+    bool notifiedAfterStop = false;
     auto first = tree.subscribe([](const SemanticEvent&) { throw std::runtime_error("subscriber failure"); });
-    auto second = tree.subscribe([&](const SemanticEvent&) { ++calls; });
+    auto second = tree.subscribe([&](const SemanticEvent&) { notifiedAfterStop = form.ui.stopReason().has_value(); });
     check(bool(tree.perform({ids.apply}, Verb::focus)), "focus before subscriber failure");
     tree.dispatchEvents();
-    check(calls > 0, "a throwing subscriber does not prevent other listeners");
+    const auto& reason = form.ui.stopReason();
+    check(reason && reason->kind == StopReasonKind::applicationException && reason->message == "subscriber failure",
+          "the subscriber exception stops the UI");
+    check(!notifiedAfterStop, "the stopped UI skips remaining listeners");
 }
 
 void semanticRemovalNotification() {
-    Ui ui; auto button = ui.addButton({.id = "removable", .label = u"Removable"}).value.value();
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto button = ui.addButton({.id = "removable", .label = u"Removable"}).value.value();
     button.focus(); std::vector<SemanticEvent> events;
     auto subscription = ui.semantics().subscribe([&](const auto& event) { events.push_back(event); });
     check(bool(button.remove()), "remove focused component");
@@ -405,19 +409,19 @@ void semanticVerbDrivers() {
             auto ref = detail::access(b.ui).layoutId(semanticEntries[i].handle);
             if (!ref) { check(expected == Status::notFound, "removed handle is unavailable"); continue; }
             auto snapshot = b.ui.semantics().get({*ref});
-            if (snapshot && (state == 6 || snapshot->hidden || !snapshot->enabled || snapshot->blockedByModal))
-                check(snapshot->verbs.empty(), "restricted node omits verbs");
+            if (snapshot && (state == 6 || test::requireValue(snapshot).hidden || !test::requireValue(snapshot).enabled || test::requireValue(snapshot).blockedByModal))
+                check(test::requireValue(snapshot).verbs.empty(), "restricted node omits verbs");
             Argument arg;
             if (verb == Verb::setValue) {
                 auto n = b.ui.semantics().get({*ref});
-                arg = n && n->role == Role::slider ? Argument{50} : Argument{std::u16string(u"example")};
+                arg = n && test::requireValue(n).role == Role::slider ? Argument{50} : Argument{std::u16string(u"example")};
             } else if (verb == Verb::select) arg = Selection{0, 0};
             else if (verb == Verb::paste) arg = std::u16string(u"x");
             auto actual = b.ui.semantics().perform({*ref}, verb, arg).status;
             check(actual == expected, "semantic verb status matches typed handle or is inapplicable");
             {
                 auto children = b.ui.semantics().children({*ref});
-                if (children) for (const auto& child : *children) if (child.item) {
+                if (children) for (const auto& child : test::requireValue(children)) if (child.item) {
                     if (state == 6 && verb != Verb::select) continue;
                     if (verb != Verb::select) {
                         check(b.ui.semantics().perform(child, verb, arg).status == Status::notSupported,
@@ -447,7 +451,7 @@ void semanticWrongThreadDrivers() {
         auto id = detail::access(form.ui).layoutId(entry.handle); if (!id) continue;
         targets.emplace_back(NodeRef{*id}, entry.handle);
         auto children = form.ui.semantics().children({*id});
-        if (children) for (const auto& child : *children) if (child.item) targets.emplace_back(child, entry.handle);
+        if (children) for (const auto& child : test::requireValue(children)) if (child.item) targets.emplace_back(child, entry.handle);
     }
     std::vector<bool> results;
     std::thread worker([&] {
@@ -514,11 +518,11 @@ void writeSemanticTsv(editForm::Form& form, const char* state) {
     auto visit = [&](auto&& self, const NodeRef& parent) -> void {
         auto children = form.ui.semantics().children(parent);
         check(bool(children), "Tree traversal succeeds while writing TSV");
-        for (const auto& ref : *children) {
+        for (const auto& ref : test::requireValue(children)) {
             auto n = form.ui.semantics().get(ref); check(bool(n), "Enumerated node can be read");
-            out << ref.id << '\t' << (ref.item ? ref.item->id : "") << '\t' << roles.at(static_cast<std::size_t>(n->role)) << '\t'
-                << clean(n->name) << '\t' << clean(n->value) << '\t' << n->hidden << '\t' << n->visible << '\t' << n->blockedByModal << '\t';
-            if (n->bounds) out << n->bounds->x << ',' << n->bounds->y << ',' << n->bounds->w << ',' << n->bounds->h;
+            out << ref.id << '\t' << (ref.item ? ref.item->id : "") << '\t' << roles.at(static_cast<std::size_t>(test::requireValue(n).role)) << '\t'
+                << clean(test::requireValue(n).name) << '\t' << clean(test::requireValue(n).value) << '\t' << test::requireValue(n).hidden << '\t' << test::requireValue(n).visible << '\t' << test::requireValue(n).blockedByModal << '\t';
+            if (test::requireValue(n).bounds) out << test::requireValue(n).bounds->x << ',' << test::requireValue(n).bounds->y << ',' << test::requireValue(n).bounds->w << ',' << test::requireValue(n).bounds->h;
             else out << '-';
             out << '\n'; self(self, ref);
         }
@@ -538,10 +542,10 @@ void semanticShowcaseStatesAndIdentity() {
     std::set<std::string> treeComponents;
     auto visit = [&](auto&& self, const NodeRef& parent) -> void {
         auto children = tree.children(parent); check(bool(children), "Semantic children are readable");
-        for (const auto& ref : *children) {
+        for (const auto& ref : test::requireValue(children)) {
             auto node = tree.get(ref); check(bool(node), "Enumerated semantic node is readable");
-            if (!ref.item && node->role != Role::dialog && node->role != Role::tooltip) treeComponents.insert(ref.id);
-            if (node->role == Role::dialog) self(self, ref);
+            if (!ref.item && test::requireValue(node).role != Role::dialog && test::requireValue(node).role != Role::tooltip) treeComponents.insert(ref.id);
+            if (test::requireValue(node).role == Role::dialog) self(self, ref);
         }
     };
     visit(visit, {});
@@ -549,21 +553,21 @@ void semanticShowcaseStatesAndIdentity() {
           "X04 includes every tree component exactly once");
     for (const auto& handle : {ComponentHandle{form.handles.v04Title}, ComponentHandle{form.handles.font}, ComponentHandle{form.handles.fontStatus}, ComponentHandle{form.handles.resetV04}, ComponentHandle{form.handles.textSize}, ComponentHandle{form.handles.dark}, ComponentHandle{form.handles.compact}, ComponentHandle{form.handles.preview}})
         check(unique.contains(x04::describe(handle)->id), "X04 includes each V04 component");
-    auto mode = form.handles.mode.describe()->id;
+    auto mode = test::requireValue(form.handles.mode.describe()).id;
     auto options = tree.children({mode});
-    check(options && options->size() == 3 && (*options)[0].item == OptionValue{"normal"} &&
-          (*options)[1].item == OptionValue{"focus"} && (*options)[2].item == OptionValue{"offline"}, "SEM02 radio options are tree children");
+    check(options && test::requireValue(options).size() == 3 && (test::requireValue(options))[0].item == OptionValue{"normal"} &&
+          (test::requireValue(options))[1].item == OptionValue{"focus"} && (test::requireValue(options))[2].item == OptionValue{"offline"}, "SEM02 radio options are tree children");
     auto name = tree.get({ids.name});
-    check(name && !name->hidden && name->name == form.handles.name.describe()->name && name->bounds,
+    check(name && !test::requireValue(name).hidden && test::requireValue(name).name == test::requireValue(form.handles.name.describe()).name && test::requireValue(name).bounds,
           "SEM02 active field has its current name and clipped bounds");
-    auto listId = form.list->handles.list.describe()->id;
-    check(tree.get({listId})->hidden, "SEM02 inactive list remains readable and hidden");
+    auto listId = test::requireValue(form.list->handles.list.describe()).id;
+    check(test::requireValue(tree.get({listId})).hidden, "SEM02 inactive list remains readable and hidden");
     form.handles.tabs.activate({"v02"}); draw();
     if (ids.name == editForm::defaultIds().name) writeSemanticTsv(form, "v02");
     auto a = tree.get({listId, OptionValue{"T005"}}); auto b = tree.get({listId, OptionValue{"T006"}});
-    check(a && b && a->name == u"Shared Template" && b->name == a->name, "SEM03 duplicate names retain distinct identities");
+    check(a && b && test::requireValue(a).name == u"Shared Template" && test::requireValue(b).name == test::requireValue(a).name, "SEM03 duplicate names retain distinct identities");
     form.list->handles.list.select({"T006"}); form.list->handles.sort.invoke(); form.list->handles.sort.invoke();
-    check(tree.get({listId, OptionValue{"T006"}})->selected && tree.get({listId, OptionValue{"T999"}}).status == Status::notFound,
+    check(test::requireValue(tree.get({listId, OptionValue{"T006"}})).selected && tree.get({listId, OptionValue{"T999"}}).status == Status::notFound,
           "SEM03 selected identity survives sorting and unknown item is absent");
     form.list->handles.list.select({"T003"}); form.list->handles.erase.invoke();
     check(tree.get({listId, OptionValue{"T003"}}).status == Status::notFound, "SEM03 deleted item is absent");
@@ -572,37 +576,37 @@ void semanticShowcaseStatesAndIdentity() {
     form.handles.tabs.activate({"v03"}); draw();
     if (ids.name == editForm::defaultIds().name) writeSemanticTsv(form, "v03");
     auto hidden = tree.get({ids.name});
-    check(hidden && hidden->hidden && !hidden->visible && hidden->value == form.handles.name.describe()->value &&
+    check(hidden && test::requireValue(hidden).hidden && !test::requireValue(hidden).visible && test::requireValue(hidden).value == test::requireValue(form.handles.name.describe()).value &&
           form.handles.name.setValue(u"blocked").status == Status::hidden, "SEM08 hidden field remains readable and rejects edits");
     form.handles.dialogOpen.invoke(); draw();
-    auto background = tree.get({form.handles.progressHalf.describe()->id});
-    check(background && background->blockedByModal && background->enabled, "Modal blocking is distinct from enabled state");
+    auto background = tree.get({test::requireValue(form.handles.progressHalf.describe()).id});
+    check(background && test::requireValue(background).blockedByModal && test::requireValue(background).enabled, "Modal blocking is distinct from enabled state");
     std::optional<NodeSnapshot> dialog;
     auto roots = tree.children({}); check(bool(roots), "SEM02 root children are readable with a dialog open");
-    for (const auto& ref : *roots) { auto n = tree.get(ref); if (n && n->role == Role::dialog && !n->hidden) dialog = *n; }
+    for (const auto& ref : test::requireValue(roots)) { auto n = tree.get(ref); if (n && test::requireValue(n).role == Role::dialog && !test::requireValue(n).hidden) dialog = test::requireValue(n); }
     check(bool(dialog), "SEM02 open dialog is a visible root child");
     check(dialog->bounds.has_value(), "SEM02 open dialog has bounds");
-    auto members = tree.children(dialog->ref); check(members && !members->empty(), "SEM02 open dialog has members");
-    for (const auto& ref : *members) {
+    auto members = tree.children(dialog->ref); check(members && !test::requireValue(members).empty(), "SEM02 open dialog has members");
+    for (const auto& ref : test::requireValue(members)) {
         auto n = tree.get(ref);
-        check(n && n->visible && n->bounds && test::inside(*n->bounds, *dialog->bounds),
+        check(n && test::requireValue(n).visible && test::requireValue(n).bounds && test::inside(*test::requireValue(n).bounds, *dialog->bounds),
               "SEM02 every open dialog member is visible with bounds inside the dialog");
     }
 }
 
 void semanticUnnamedDiagnostic() {
-    Ui ui; auto button = ui.addButton({.id = "probe.unnamed"}).value.value();
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto button = ui.addButton({.id = "probe.unnamed"}).value.value();
     test::FakeMeasure measure; ScrollState scroll;
     arrange(layout::component(button), ui, *appearance, measure, 400, 200, 1.f, scroll);
     arrange(layout::component(button), ui, *appearance, measure, 400, 200, 1.f, scroll);
-    check(ui.semantics().get({"probe.unnamed"})->name.empty(), "SEM11 ID is never substituted for a missing name");
+    check(test::requireValue(ui.semantics().get({"probe.unnamed"})).name.empty(), "SEM11 ID is never substituted for a missing name");
 #ifndef NDEBUG
     check(ui.diagnostics().size() == 1, "SEM11 unnamed focusable component emits one diagnostic");
 #endif
 }
 
 void presentationSettingsAreAtomic() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     int redraws = 0;
     detail::access(ui).onInvalidate([&] { ++redraws; });
     auto initial = ui.presentation();
@@ -624,7 +628,7 @@ void presentationSettingsAreAtomic() {
 }
 
 void presentationSizeScalesExplicitAndDefaultText() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto body = ui.addLabel({.id = "body", .value = u"Body"}).value.value();
     auto title = ui.addLabel({.id = "title", .value = u"Title"}).value.value();
     auto root = layout::column({layout::component(body), layout::component(title, 24)});
@@ -636,7 +640,7 @@ void presentationSizeScalesExplicitAndDefaultText() {
 }
 
 void compactDensityReflowsFields() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "density.field", .label = u"Name"}).value.value();
     test::FakeMeasure measure; ScrollState scroll;
     auto root = layout::component(field);
@@ -688,7 +692,7 @@ void v04CompactCheckboxAppliesDensity() {
     form.handles.tabs.activate({"v04"});
     check(bool(form.handles.compact.toggle()), "Compact checkbox toggles");
     check(form.ui.presentation().density == Density::compact, "Checkbox applies compact density");
-    check(!form.handles.compact.describe()->sourceConflict, "The checkbox's own write does not show an external conflict");
+    check(!test::requireValue(form.handles.compact.describe()).sourceConflict, "The checkbox's own write does not show an external conflict");
     check(bool(form.handles.compact.toggle()), "Compact checkbox toggles back");
     check(form.ui.presentation().density == Density::standard, "Checkbox restores standard density");
 }
@@ -710,23 +714,23 @@ void v04JustifyComparisonFollowsItsDropdowns() {
         auto frame = lay();
         const auto* sample = frame.find(h.justifySample);
         check(sample && sample->lines.size() > 1 && frame.find(h.justifyAlign) && frame.find(h.justifyMethod) && frame.find(h.distributeName) && frame.find(h.distributePlain), "The comparison section is on the page");
-        check(*h.justifySample.textAlign() == TextAlign::justify && stretched(frame) == sample->lines.size() - 1, "The paragraph starts justified: every line but the last is stretched");
+        check(test::requireValue(h.justifySample.textAlign()) == TextAlign::justify && stretched(frame) == sample->lines.size() - 1, "The paragraph starts justified: every line but the last is stretched");
         check(h.justifyAlign.draft().value.value() == OptionValue{"justify"} && h.justifyMethod.draft().value.value() == OptionValue{"automatic"}, "The dropdowns show the paragraph's settings");
         const auto* name = frame.find(h.distributeName); const auto* plain = frame.find(h.distributePlain);
         check(name->lines.size() == 1 && !name->lines[0].segments.empty() && plain->lines.size() == 1 && plain->lines[0].segments.empty(), "姓　名 is distributed, the plain one is not");
     }
-    check(bool(h.justifyAlign.select({"left"})) && *h.justifySample.textAlign() == TextAlign::left && stretched(lay()) == 0, "Left-aligned: nothing stretches");
-    check(bool(h.justifyAlign.select({"distribute"})) && *h.justifySample.textAlign() == TextAlign::distribute, "Distributed");
+    check(bool(h.justifyAlign.select({"left"})) && test::requireValue(h.justifySample.textAlign()) == TextAlign::left && stretched(lay()) == 0, "Left-aligned: nothing stretches");
+    check(bool(h.justifyAlign.select({"distribute"})) && test::requireValue(h.justifySample.textAlign()) == TextAlign::distribute, "Distributed");
     {
         auto frame = lay();
         check(stretched(frame) == frame.find(h.justifySample)->lines.size(), "Even the last line is stretched");
     }
-    check(bool(h.justifyAlign.select({"justify"})) && bool(h.justifyMethod.select({"spaces"})) && *h.justifySample.justifyMethod() == JustifyMethod::spaces, "Pick the spaces-only method");
-    check(bool(h.justifyMethod.select({"per_character"})) && *h.justifySample.justifyMethod() == JustifyMethod::perCharacter && stretched(lay()) > 0, "And the per-character one");
-    check(h.justifyMethod.select({"nonsense"}).status != Status::ok && *h.justifySample.justifyMethod() == JustifyMethod::perCharacter, "An unknown method is refused");
+    check(bool(h.justifyAlign.select({"justify"})) && bool(h.justifyMethod.select({"spaces"})) && test::requireValue(h.justifySample.justifyMethod()) == JustifyMethod::spaces, "Pick the spaces-only method");
+    check(bool(h.justifyMethod.select({"per_character"})) && test::requireValue(h.justifySample.justifyMethod()) == JustifyMethod::perCharacter && stretched(lay()) > 0, "And the per-character one");
+    check(h.justifyMethod.select({"nonsense"}).status != Status::ok && test::requireValue(h.justifySample.justifyMethod()) == JustifyMethod::perCharacter, "An unknown method is refused");
     check(bool(h.resetV04.invoke()) && form.ui.presentation() == PresentationSettings{}, "Resetting the presentation does not touch the comparison");
     auto settings = form.ui.presentation(); settings.justifyAsLeft = true;
-    check(bool(form.ui.setPresentation(settings)) && stretched(lay()) == 0 && *h.justifySample.justifyMethod() == JustifyMethod::perCharacter, "The user setting turns the paragraph left-aligned without changing its properties");
+    check(bool(form.ui.setPresentation(settings)) && stretched(lay()) == 0 && test::requireValue(h.justifySample.justifyMethod()) == JustifyMethod::perCharacter, "The user setting turns the paragraph left-aligned without changing its properties");
 }
 
 void v04SliderUpdatesGlobalTextSize() {
@@ -743,7 +747,7 @@ void v04SliderUpdatesGlobalTextSize() {
         check(title && title->textSize == 42, "V04 slider reflows each page title");
     }
     form.handles.tabs.activate({"v04"});
-    check(form.handles.preview.describe()->value == u"\u7e41\u4e2d English \U0001f600 \U00020000 \u2764\ufe0f", "Preview contains sample text");
+    check(test::requireValue(form.handles.preview.describe()).value == u"\u7e41\u4e2d English \U0001f600 \U00020000 \u2764\ufe0f", "Preview contains sample text");
 }
 
 void v04FontChoiceAppliesAndReportsFallback() {
@@ -754,12 +758,12 @@ void v04FontChoiceAppliesAndReportsFallback() {
     auto& h = form.handles; h.tabs.activate({"v04"});
     check(bool(h.font.select({"missing"})), "Select missing test font");
     check(form.ui.presentation().fontFamily == u"Missing test font", "Requested font remains stored");
-    check(h.fontStatus.describe()->value.find(u"Segoe UI") != std::u16string::npos &&
-          h.fontStatus.describe()->value.find(u"(using default)") != std::u16string::npos, "Fallback is visible");
+    check(test::requireValue(h.fontStatus.describe()).value.find(u"Segoe UI") != std::u16string::npos &&
+          test::requireValue(h.fontStatus.describe()).value.find(u"(using default)") != std::u16string::npos, "Fallback is visible");
     check(bool(h.font.select({"mingliu"})), "Select MingLiU");
-    check(form.ui.presentation().fontFamily == u"MingLiU" && h.fontStatus.describe()->value.find(u"MingLiU") != std::u16string::npos, "Selected family is visible");
+    check(form.ui.presentation().fontFamily == u"MingLiU" && test::requireValue(h.fontStatus.describe()).value.find(u"MingLiU") != std::u16string::npos, "Selected family is visible");
     check(bool(h.textSize.setValue(28)) && bool(h.dark.toggle()) && bool(h.resetV04.invoke()), "Reset presentation");
-    check(form.ui.presentation() == PresentationSettings{} && h.font.draft().value.value() == OptionValue{"default"} && h.textSize.describe()->value == u"16" && h.dark.describe()->value != u"true", "Reset updates controls and settings");
+    check(form.ui.presentation() == PresentationSettings{} && h.font.draft().value.value() == OptionValue{"default"} && test::requireValue(h.textSize.describe()).value == u"16" && test::requireValue(h.dark.describe()).value != u"true", "Reset updates controls and settings");
 }
 
 void v04CatalogFontCanBeSelectedAndReset() {
@@ -773,17 +777,17 @@ void v04CatalogFontCanBeSelectedAndReset() {
     editForm::Form form(ids, true, resolve, std::vector<FontFamily>{{u"Trial Mono", u"Trial Mono Display"}});
     auto& h = form.handles;
     check(bool(h.tabs.activate({"v04"})), "Open the presentation page");
-    const auto items = h.font.describe()->items;
+    const auto items = test::requireValue(h.font.describe()).items;
     const auto installed = std::find_if(items.begin(), items.end(), [](const auto& item) {
         return item.label == u"Trial Mono Display";
     });
     check(installed != items.end() && installed->enabled, "The installed catalog font is available");
     check(bool(h.font.select(installed->value)), "Choose the installed catalog font");
     check(form.ui.presentation().fontFamily == u"Trial Mono" && h.font.draft().value.value() == installed->value &&
-          h.fontStatus.describe()->value.find(u"Trial Mono") != std::u16string::npos,
+          test::requireValue(h.fontStatus.describe()).value.find(u"Trial Mono") != std::u16string::npos,
           "Catalog choice, presentation and font status agree");
     check(bool(h.font.select({"missing"})) && form.ui.presentation().fontFamily == u"Missing test font" &&
-          h.fontStatus.describe()->value.find(u"Default Sans") != std::u16string::npos,
+          test::requireValue(h.fontStatus.describe()).value.find(u"Default Sans") != std::u16string::npos,
           "The missing font remains selectable and reports its fallback");
     check(bool(h.resetV04.invoke()) && form.ui.presentation().fontFamily.empty() &&
           h.font.draft().value.value() == OptionValue{"default"}, "Reset restores the default font");
@@ -792,8 +796,8 @@ void v04CatalogFontCanBeSelectedAndReset() {
 void fontSwitchReflowsActiveComposition() {
     struct ChangingMeasure : TextMeasure {
         test::FakeMeasure base; bool wider = false;
-        TextRun measure(std::u16string_view text, int pixels) override { return base.measure(text, wider ? pixels * 2 : pixels); }
-        int lineHeight(int pixels) override { return base.lineHeight(pixels); }
+        TextRun measureText(std::u16string_view text, int pixels) override { return test::requireValue(base.measure(text, wider ? pixels * 2 : pixels)); }
+        int measureLineHeight(int pixels) override { return test::requireValue(base.lineHeight(pixels)); }
     } measure;
     editForm::Form form(ids, true); auto& state = detail::access(form.ui);
     form.handles.name.setValue(u"ABCDE"); form.handles.name.focus(); form.handles.name.select(1, 3);
@@ -808,7 +812,7 @@ void fontSwitchReflowsActiveComposition() {
         if (change == 3) settings.density = Density::compact;
         check(bool(form.ui.setPresentation(settings)), "PS03 presentation change accepted");
         auto frame = draw(); auto* field = frame.find(form.handles.name); auto* edit = state.edit(ids.name);
-        check(field && edit && edit->composing && edit->preedit == u"\u6e2c" && edit->preeditCaret == 1 && form.handles.name.describe()->focused, "PS03 composition and focus survive presentation change");
+        check(field && edit && edit->composing && edit->preedit == u"\u6e2c" && edit->preeditCaret == 1 && test::requireValue(form.handles.name.describe()).focused, "PS03 composition and focus survive presentation change");
         check(field && edit && frame.textOffset(form.handles.name, field->caretX(edit->begin())) == 1 &&
               frame.textOffset(form.handles.name, field->caretX(edit->visibleCaret())) == 2,
               "PS03 composition start and candidate caret hit their characters");
@@ -824,7 +828,7 @@ void presentationReflowPreservesEditAndPopup() {
     for (int size : {28, 12}) {
         auto settings = form.ui.presentation(); settings.textSize = size; check(bool(form.ui.setPresentation(settings)), "PS02 size accepted");
         auto frame = draw(ids.name); auto* field = frame.find(h.name); auto* session = state.edit(ids.name);
-        check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 && session->selection.caret == 3 && h.name.describe()->focused, "PS02 selection and focus survive");
+        check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 && session->selection.caret == 3 && test::requireValue(h.name.describe()).focused, "PS02 selection and focus survive");
         check(frame.textOffset(h.name, field->caretX(2)) == 2, "PS02 new caret hit");
     }
     check(bool(state.compositionUpdate(u"xy", 1)), "PS03 composition starts");
@@ -833,7 +837,7 @@ void presentationReflowPreservesEditAndPopup() {
     check(field && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 && frame.textOffset(h.name, field->caretX(session->visibleCaret())) == 2, "PS03 composition preserved");
     state.compositionCancel(); h.region.focus(); draw(ids.region); h.region.open(); state.keyDown({Key::down}); state.keyDown({Key::down});
     settings.textSize = 12; form.ui.setPresentation(settings); draw(ids.region); settings.textSize = 28; form.ui.setPresentation(settings); frame = draw(ids.region);
-    check(h.region.describe()->expanded && h.region.describe()->candidate == OptionValue{"south"} && bool(test::popupInClient(frame, {0,0,640,480}, ids.region)), "PS04 popup follows reflow");
+    check(test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).candidate == OptionValue{"south"} && bool(test::popupInClient(frame, {0,0,640,480}, ids.region)), "PS04 popup follows reflow");
 }
 void unfocusedFieldPreservesVisibleCharacter() {
     editForm::Form form(ids, true); auto& h = form.handles;
@@ -858,19 +862,19 @@ void presentationReflowKeepsTooltipAndModal() {
     editForm::Form form(ids, true); auto& h = form.handles; auto& state = detail::access(form.ui);
     test::FakeMeasure measure; h.tabs.activate({"v03"}); state.windowActive(true); forceFocusIndicators(form.ui);
     h.progressHalf.focus(); state.tooltipTime(100000);
-    arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.progressHalf.describe()->id);
+    arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.progressHalf.describe()).id);
     auto settings = form.ui.presentation(); settings.textSize = 28; form.ui.setPresentation(settings);
-    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.progressHalf.describe()->id);
-    check(*h.progressTip.visible(), "PS05 tooltip remains visible");
+    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.progressHalf.describe()).id);
+    check(test::requireValue(h.progressTip.visible()), "PS05 tooltip remains visible");
     auto it = std::find_if(frame.overlays.begin(), frame.overlays.end(), [](const Placement& p) { return p.tooltip; });
     check(it != frame.overlays.end() && test::inside(it->bounds, {0,0,640,480}), "PS05 tooltip fits client");
     for (const auto& line : it->lines) check(test::inside(line.bounds, it->bounds), "PS05 tooltip line fits");
     check(frame.hit(it->bounds.x + 1, it->bounds.y + 1) != &*it, "PS05 tooltip is pointer transparent");
     h.dialogOpen.invoke(); settings.textSize = 12; settings.density = Density::compact; form.ui.setPresentation(settings);
     frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll);
-    check(*h.dialog.isOpen() && h.dialogCancel.describe()->focused && h.progressFull.invoke().status == Status::blockedByModal, "PS06 modal and focus survive");
-    state.keyDown({Key::tab, true}); check(h.dialogConfirm.describe()->focused, "PS06 reverse tab stays inside");
-    state.keyDown({Key::tab}); check(h.dialogCancel.describe()->focused, "PS06 tab stays inside");
+    check(test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogCancel.describe()).focused && h.progressFull.invoke().status == Status::blockedByModal, "PS06 modal and focus survive");
+    state.keyDown({Key::tab, true}); check(test::requireValue(h.dialogConfirm.describe()).focused, "PS06 reverse tab stays inside");
+    state.keyDown({Key::tab}); check(test::requireValue(h.dialogCancel.describe()).focused, "PS06 tab stays inside");
 }
 
 void ps07ListAnchorSurvivesSizeChange() {
@@ -879,7 +883,7 @@ void ps07ListAnchorSurvivesSizeChange() {
     auto settings = form.ui.presentation(); settings.textSize = 12; form.ui.setPresentation(settings);
     h.hundred.invoke(); h.list.focus(); h.list.select({"T050"});
     auto draw = [&] { return arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll); };
-    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.list.describe()->id); settings.textSize = 28; form.ui.setPresentation(settings); frame = draw();
+    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.list.describe()).id); settings.textSize = 28; form.ui.setPresentation(settings); frame = draw();
     auto* list = frame.find(h.list);
     check(list && test::inside(list->options[49], list->clip) && page.selection() == OptionValue{"T050"}, "PS07 focused item remains visible");
     settings.textSize = 12; form.ui.setPresentation(settings); frame = draw();
@@ -910,7 +914,7 @@ void ps08LargeTextWrapsWithoutOverlap() {
 }
 
 void longFieldLabelAndErrorKeepTheirAssociation() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     const std::u16string title = u"這是一個需要在狹窄視窗內換行的非常長的欄位名稱";
     auto label = ui.addLabel({.id = "label", .value = title, .target = "field", .labelKind = LabelKind::name}).value.value();
     auto field = ui.addTextField({.id = "field", .value = u"value"}).value.value();
@@ -928,13 +932,13 @@ void longFieldLabelAndErrorKeepTheirAssociation() {
     for (const auto& line : p->errorLines) inside = inside && intersect(line.bounds, p->bounds) == line.bounds;
     check(inside && b->bounds.y >= p->bounds.y + p->bounds.h && b->bounds.y > before.find(next)->bounds.y,
           "Remeasured field keeps all lines inside and pushes the next control down");
-    check(field.describe()->name == title && field.describe()->invalid && label.describe()->target == "field" &&
-          error.describe()->target == "field" && error.describe()->value == field.describe()->error,
+    check(test::requireValue(field.describe()).name == title && test::requireValue(field.describe()).invalid && test::requireValue(label.describe()).target == "field" &&
+          test::requireValue(error.describe()).target == "field" && test::requireValue(error.describe()).value == test::requireValue(field.describe()).error,
           "Public field and labels retain their semantic association");
 }
 
 void radioBoundariesUnderTheAppearance() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto radio = ui.addRadioGroup({.id = "radio", .label = u"Mode"},
         {{{"first"}, u"First", false}, {{"middle"}, u"Middle", true}, {{"last"}, u"Last", false}}).value.value();
     auto next = ui.addButton({.id = "next", .label = u"Next"}).value.value();
@@ -944,24 +948,24 @@ void radioBoundariesUnderTheAppearance() {
     test::FakeMeasure measure; ScrollState scroll;
     auto root = layout::column({layout::component(radio), layout::component(next)}, 8);
     auto frame = arrange(root, ui, *appearance, measure, 240, 300, 1.f, scroll);
-    check(frame.find(radio) && !radio.draft()->has_value() && radio.select({"first"}).status == Status::disabled &&
+    check(frame.find(radio) && !test::requireValue(radio.draft()).has_value() && radio.select({"first"}).status == Status::disabled &&
           radio.select({"last"}).status == Status::disabled, "Empty radio rejects disabled first and last options");
     radio.focus(); detail::access(ui).keyDown({Key::right}); detail::access(ui).keyDown({Key::right});
     check(selected == OptionValue{"middle"}, "Navigation chooses only the enabled option");
     detail::access(ui).keyDown({Key::tab});
-    check(next.describe()->focused, "Tab exits the group");
-    Ui allUi;
+    check(test::requireValue(next.describe()).focused, "Tab exits the group");
+    auto allUiOwner = test::createUi(); auto& allUi = *allUiOwner;
     auto all = allUi.addRadioGroup({.id = "all"}, {{{"a"}, u"A", false}, {{"b"}, u"B", false}}).value.value();
     auto after = allUi.addButton({.id = "after"}).value.value();
     all.connectSource({[] { return std::optional<OptionValue>{}; }, [](std::function<void()>) { return [] {}; }});
     all.connectImmediate([](const Change<RadioGroupHandle>&) { return Result{}; });
     auto allFrame = arrange(layout::column({layout::component(all), layout::component(after)}), allUi, *appearance, measure, 240, 300, 1.f, scroll);
     all.focus(); detail::access(allUi).keyDown({Key::right}); detail::access(allUi).keyDown({Key::tab});
-    check(allFrame.find(all) && !all.draft()->has_value() && after.describe()->focused, "All-disabled radio remains empty and can be exited");
+    check(allFrame.find(all) && !test::requireValue(all.draft()).has_value() && test::requireValue(after.describe()).focused, "All-disabled radio remains empty and can be exited");
 }
 
 void sliderNonDivisibleUnderTheAppearance() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto slider = ui.addSlider({.id = "slider"}, {-3, 8, 4}).value.value();
     slider.connectSource({[] { return -3; }, [](std::function<void()>) { return [] {}; }});
     slider.connectConfirmed([](const Change<SliderHandle>&) { return Result{}; });
@@ -969,13 +973,13 @@ void sliderNonDivisibleUnderTheAppearance() {
     auto root = layout::component(slider);
     auto frame = arrange(root, ui, *appearance, measure, 240, 120, 1.f, scroll);
     slider.setValue(3);
-    check(frame.find(slider) && *slider.draft() == 5, "Non-divisible slider renders and midpoint rounds upward");
+    check(frame.find(slider) && test::requireValue(slider.draft()) == 5, "Non-divisible slider renders and midpoint rounds upward");
     slider.focus(); detail::access(ui).keyDown({Key::home});
-    check(*slider.draft() == -3, "Home reaches minimum");
+    check(test::requireValue(slider.draft()) == -3, "Home reaches minimum");
     detail::access(ui).keyDown({Key::end}); detail::access(ui).keyDown({Key::left});
-    check(*slider.draft() == 5, "Left from maximum reaches last regular step");
+    check(test::requireValue(slider.draft()) == 5, "Left from maximum reaches last regular step");
     detail::access(ui).keyDown({Key::end});
-    check(*slider.draft() == 8, "End reaches non-divisible maximum");
+    check(test::requireValue(slider.draft()) == 8, "End reaches non-divisible maximum");
     int rejected = 0;
     for (auto range : {SliderRange{1, 1, 1}, SliderRange{2, 1, 1}, SliderRange{0, 1, 0}, SliderRange{0, 1, -1}})
         if (ui.addSlider({.id = "invalid"}, range).status == Status::invalidValue) ++rejected;
@@ -983,7 +987,7 @@ void sliderNonDivisibleUnderTheAppearance() {
 }
 
 void disabledTabsUnderTheAppearance() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addButton({.id = "first"}).value.value();
     auto hidden = ui.addButton({.id = "hidden"}).value.value();
     auto tabs = ui.addTabs({.id = "tabs"}, {
@@ -993,9 +997,9 @@ void disabledTabsUnderTheAppearance() {
     check(frame.find(tabs) && !frame.find(hidden) && hidden.invoke().status == Status::hidden &&
           tabs.activate({"blocked"}).status == Status::disabled, "Hidden page is not rendered or actionable and disabled tab rejects activation");
     tabs.focus(); detail::access(ui).keyDown({Key::right});
-    check(*tabs.active() == OptionValue{"one"} && tabs.describe()->candidate == OptionValue{"two"}, "Keyboard skips disabled tab without activating it");
+    check(test::requireValue(tabs.active()) == OptionValue{"one"} && test::requireValue(tabs.describe()).candidate == OptionValue{"two"}, "Keyboard skips disabled tab without activating it");
     detail::access(ui).keyDown({Key::enter});
-    check(*tabs.active() == OptionValue{"two"} && first.invoke().status == Status::hidden, "Keyboard activates the enabled page and hides the previous page");
+    check(test::requireValue(tabs.active()) == OptionValue{"two"} && first.invoke().status == Status::hidden, "Keyboard activates the enabled page and hides the previous page");
 }
 
 void keyboardCompletesTheThreePageJourney() {
@@ -1011,38 +1015,38 @@ void keyboardCompletesTheThreePageJourney() {
         for (int i = 0; i < 100 && host.focused() != target; ++i) tap(Key::tab);
         return host.focused() == target;
     };
-    check(walk(h.apply.describe()->id), "Keyboard reaches V01 Apply");
+    check(walk(test::requireValue(h.apply.describe()).id), "Keyboard reaches V01 Apply");
     tap(Key::enter);
     check(form.applies() == 1, "Keyboard applies the normal form once");
-    check(walk(h.disabled.describe()->id), "Keyboard reaches disabled fixture");
+    check(walk(test::requireValue(h.disabled.describe()).id), "Keyboard reaches disabled fixture");
     tap(Key::enter);
-    check(!h.name.describe()->enabled && walk(h.normal.describe()->id), "Data is disabled and keyboard reaches recovery");
+    check(!test::requireValue(h.name.describe()).enabled && walk(test::requireValue(h.normal.describe()).id), "Data is disabled and keyboard reaches recovery");
     tap(Key::enter);
-    check(walk(h.tabs.describe()->id), "Keyboard reaches page tabs");
+    check(walk(test::requireValue(h.tabs.describe()).id), "Keyboard reaches page tabs");
     tap(Key::right); tap(Key::enter);
-    check(*h.tabs.active() == OptionValue{"v02"}, "Keyboard opens V02");
+    check(test::requireValue(h.tabs.active()) == OptionValue{"v02"}, "Keyboard opens V02");
     auto& list = form.list->handles;
-    check(walk(list.zero.describe()->id), "Keyboard reaches empty-list fixture");
+    check(walk(test::requireValue(list.zero.describe()).id), "Keyboard reaches empty-list fixture");
     tap(Key::enter);
-    check(walk(list.list.describe()->id), "Keyboard reaches empty list");
+    check(walk(test::requireValue(list.list.describe()).id), "Keyboard reaches empty list");
     tap(Key::down); tap(Key::space);
-    check(!form.list->selection() && !list.list.describe()->candidate, "Empty list remains unselected");
+    check(!form.list->selection() && !test::requireValue(list.list.describe()).candidate, "Empty list remains unselected");
     tap(Key::tab);
-    check(!list.list.describe()->focused, "Keyboard leaves empty list");
-    check(walk(list.twenty.describe()->id), "Keyboard reaches 20-item fixture");
+    check(!test::requireValue(list.list.describe()).focused, "Keyboard leaves empty list");
+    check(walk(test::requireValue(list.twenty.describe()).id), "Keyboard reaches 20-item fixture");
     tap(Key::enter);
-    check(walk(list.list.describe()->id), "Keyboard reenters populated list");
+    check(walk(test::requireValue(list.list.describe()).id), "Keyboard reenters populated list");
     tap(Key::end);
     check(form.list->selection() == OptionValue{"T020"}, "Keyboard selects the last item");
-    check(walk(h.tabs.describe()->id), "Keyboard returns to tabs from V02");
+    check(walk(test::requireValue(h.tabs.describe()).id), "Keyboard returns to tabs from V02");
     tap(Key::right); tap(Key::enter);
-    check(*h.tabs.active() == OptionValue{"v03"} && walk(h.dialogOpen.describe()->id), "Keyboard opens V03 and reaches dialog opener");
+    check(test::requireValue(h.tabs.active()) == OptionValue{"v03"} && walk(test::requireValue(h.dialogOpen.describe()).id), "Keyboard opens V03 and reaches dialog opener");
     tap(Key::enter);
-    check(h.dialogCancel.describe()->focused && *h.dialog.isOpen(), "Dialog starts on Cancel");
+    check(test::requireValue(h.dialogCancel.describe()).focused && test::requireValue(h.dialog.isOpen()), "Dialog starts on Cancel");
     tap(Key::tab); tap(Key::enter);
-    check(!*h.dialog.isOpen() && form.progress() == 0 && form.dialogConfirmations() == 1 && h.dialogOpen.describe()->focused,
+    check(!test::requireValue(h.dialog.isOpen()) && form.progress() == 0 && form.dialogConfirmations() == 1 && test::requireValue(h.dialogOpen.describe()).focused,
           "Keyboard confirms once and leaves the modal at its opener");
-    check(walk(h.tabs.describe()->id), "Keyboard can leave V03");
+    check(walk(test::requireValue(h.tabs.describe()).id), "Keyboard can leave V03");
 }
 
 void resetsReproduceCasesAndPreserveOtherPages() {
@@ -1053,15 +1057,15 @@ void resetsReproduceCasesAndPreserveOtherPages() {
     list.search.setValue(u"Shared Template"); list.list.select({"T006"});
     h.tabs.activate({"v03"}); h.progressFull.invoke();
     h.tabs.activate({"v01"}); h.name.setValue(u"draft"); h.reset.invoke();
-    check(frame().find(h.name) && *h.name.draft() == u"測試使用者" && form.applies() == 0, "V01 reset restores initial form");
+    check(frame().find(h.name) && test::requireValue(h.name.draft()) == u"測試使用者" && form.applies() == 0, "V01 reset restores initial form");
     h.name.setValue(u"工作站 A"); h.apply.invoke();
     check(form.applies() == 1 && form.applied() == u"工作站 A", "Representative V01 apply works again after reset");
     h.tabs.activate({"v02"});
-    check(*list.search.draft() == u"Shared Template" && form.list->selection() == OptionValue{"T006"}, "V01 reset retained V02 state");
+    check(test::requireValue(list.search.draft()) == u"Shared Template" && form.list->selection() == OptionValue{"T006"}, "V01 reset retained V02 state");
     list.reset.invoke();
-    check(frame().find(list.list) && list.search.draft()->empty() && !form.list->selection() && list.list.describe()->items.size() == 20, "V02 reset restores initial list");
+    check(frame().find(list.list) && test::requireValue(list.search.draft()).empty() && !form.list->selection() && test::requireValue(list.list.describe()).items.size() == 20, "V02 reset restores initial list");
     list.list.select({"T003"}); list.erase.invoke();
-    check(!form.list->selection() && list.list.describe()->candidate == OptionValue{"T004"}, "Representative V02 deletion works again after reset");
+    check(!form.list->selection() && test::requireValue(list.list.describe()).candidate == OptionValue{"T004"}, "Representative V02 deletion works again after reset");
     h.tabs.activate({"v03"});
     check(form.progress() == 100, "V02 reset retained V03 progress");
     h.resetV03.invoke();
@@ -1071,7 +1075,7 @@ void resetsReproduceCasesAndPreserveOtherPages() {
     h.tabs.activate({"v01"});
     check(form.applied() == u"工作站 A" && form.applies() == 1, "Other-page resets retain V01 applied result");
     h.tabs.activate({"v02"});
-    check(list.list.describe()->items.size() == 19 && !form.list->selection(), "V03 reset retained V02 deletion");
+    check(test::requireValue(list.list.describe()).items.size() == 19 && !form.list->selection(), "V03 reset retained V02 deletion");
 }
 // Arrange the page with the current appearance and check the role carriers follow the state.
 void settle(editForm::Form& form) {
@@ -1079,7 +1083,7 @@ void settle(editForm::Form& form) {
     for (int width : {960, 640}) {
         auto frame = arrange(form.page(), form.ui, *appearance, measure, width, 480, 1.f, form.scroll, detail::access(form.ui).focused());
         auto field = frame.find(form.handles.name);
-        bool invalid = form.handles.name.describe()->invalid;
+        bool invalid = test::requireValue(form.handles.name.describe()).invalid;
         check(field && field->labelLines.size() == 1 && field->errorLines.empty() != invalid,
               "Under this appearance the name carries its label, and an error exactly when invalid");
     }
@@ -1087,18 +1091,18 @@ void settle(editForm::Form& form) {
 
 void regionIsInTheFormConfirmationGroup() {
     editForm::Form form(ids);
-    check(*form.handles.region.draft() == OptionValue{"north"} && form.regionApplied() == OptionValue{"north"}, "Region begins at North");
+    check(test::requireValue(form.handles.region.draft()) == OptionValue{"north"} && form.regionApplied() == OptionValue{"north"}, "Region begins at North");
     check(bool(form.handles.region.select({"south"})) && form.regionApplied() == OptionValue{"north"}, "Selecting South changes only the draft");
     check(bool(form.handles.apply.invoke()) && form.regionApplied() == OptionValue{"south"} && form.applies() == 1, "Apply commits region with the form");
     form.handles.regionEmpty.invoke();
-    check(!*form.handles.region.draft(), "Clearing options clears the draft");
-    check(form.handles.apply.invoke().status == Status::invalidValue && form.handles.region.describe()->focused &&
-          form.handles.region.describe()->invalid && !form.handles.name.describe()->invalid && form.applies() == 1, "Missing region is rejected and focuses its own error");
+    check(!test::requireValue(form.handles.region.draft()), "Clearing options clears the draft");
+    check(form.handles.apply.invoke().status == Status::invalidValue && test::requireValue(form.handles.region.describe()).focused &&
+          test::requireValue(form.handles.region.describe()).invalid && !test::requireValue(form.handles.name.describe()).invalid && form.applies() == 1, "Missing region is rejected and focuses its own error");
     form.handles.regionEmpty.invoke();
-    check(!*form.handles.region.draft(), "Restoring options does not resurrect the old selection");
+    check(!test::requireValue(form.handles.region.draft()), "Restoring options does not resurrect the old selection");
     form.handles.name.setValue(u"");
     form.handles.apply.invoke();
-    check(form.handles.name.describe()->focused && form.handles.region.describe()->invalid, "Name error takes focus before region");
+    check(test::requireValue(form.handles.name.describe()).focused && test::requireValue(form.handles.region.describe()).invalid, "Name error takes focus before region");
     form.handles.name.setValue(u"Valid"); form.handles.region.select({"central"});
     check(bool(form.handles.apply.invoke()) && form.regionApplied() == OptionValue{"central"} && form.applies() == 2, "Corrected region is explicitly selected and applied");
 }
@@ -1120,29 +1124,29 @@ void allFiveFieldsApplyOnce() {
 
 void volumeIsAConfirmedFormField() {
     editForm::Form form(ids);
-    check(*form.handles.volume.draft() == 40 && form.volumeApplied() == 40 && form.handles.volume.describe()->name == u"Volume", "Volume starts at 40 with its accessible name");
+    check(test::requireValue(form.handles.volume.draft()) == 40 && form.volumeApplied() == 40 && test::requireValue(form.handles.volume.describe()).name == u"Volume", "Volume starts at 40 with its accessible name");
     form.handles.volume.setValue(75);
-    check(*form.handles.volume.draft() == 75 && form.volumeApplied() == 40 &&
-          form.handles.draft.describe()->value.find(u"75") != std::u16string::npos, "Volume is shown as an unapplied draft");
+    check(test::requireValue(form.handles.volume.draft()) == 75 && form.volumeApplied() == 40 &&
+          test::requireValue(form.handles.draft.describe()).value.find(u"75") != std::u16string::npos, "Volume is shown as an unapplied draft");
     check(bool(form.handles.apply.invoke()) && form.volumeApplied() == 75 && form.applies() == 1 &&
-          form.handles.result.describe()->value.find(u"75") != std::u16string::npos, "Apply commits and displays volume");
+          test::requireValue(form.handles.result.describe()).value.find(u"75") != std::u16string::npos, "Apply commits and displays volume");
     form.handles.reset.invoke();
-    check(*form.handles.volume.draft() == 40 && form.volumeApplied() == 40 && form.applies() == 0, "Reset restores volume");
+    check(test::requireValue(form.handles.volume.draft()) == 40 && form.volumeApplied() == 40 && form.applies() == 0, "Reset restores volume");
 }
 
 void volumeConflictOffersLatest() {
     editForm::Form form(ids);
     form.handles.volume.setValue(55);
     form.updateVolumeSource(70);
-    check(*form.handles.volume.draft() == 55 && form.handles.volume.describe()->sourceConflict &&
-          form.handles.volumeLatest.describe()->enabled, "Volume conflict preserves the draft and enables use latest");
-    check(bool(form.handles.volumeLatest.invoke()) && *form.handles.volume.draft() == 70 &&
-          !form.handles.volume.describe()->sourceConflict, "Use latest discards the volume draft");
+    check(test::requireValue(form.handles.volume.draft()) == 55 && test::requireValue(form.handles.volume.describe()).sourceConflict &&
+          test::requireValue(form.handles.volumeLatest.describe()).enabled, "Volume conflict preserves the draft and enables use latest");
+    check(bool(form.handles.volumeLatest.invoke()) && test::requireValue(form.handles.volume.draft()) == 70 &&
+          !test::requireValue(form.handles.volume.describe()).sourceConflict, "Use latest discards the volume draft");
 }
 
 void checkboxConflictIsVisibleAndCanUseLatest() {
     bool source = true; std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "check", .label = u"Check"}).value.value();
     box.connectSource({[&] { return source; }, [&](std::function<void()> cb) { changed = std::move(cb); return [] {}; }});
     box.connectConfirmed([&](const Change<CheckboxHandle>&) {
@@ -1153,9 +1157,9 @@ void checkboxConflictIsVisibleAndCanUseLatest() {
     test::FakeMeasure measure; ScrollState scroll;
     auto frame = arrange(layout::component(box), ui, *appearance, measure, 400, 400, 1.f, scroll);
     const auto* placed = frame.find(box);
-    check(box.describe()->sourceConflict && *box.draft() && placed && !placed->descriptionLines.empty(),
+    check(test::requireValue(box.describe()).sourceConflict && test::requireValue(box.draft()) && placed && !placed->descriptionLines.empty(),
           "A source update during a rejected confirmation keeps the draft and displays a conflict");
-    check(box.useLatest() && !*box.draft() && !box.describe()->sourceConflict,
+    check(box.useLatest() && !test::requireValue(box.draft()) && !test::requireValue(box.describe()).sourceConflict,
           "Use latest adopts the checkbox source");
 }
 
@@ -1164,14 +1168,14 @@ void assembledCheckboxConflictOffersLatest() {
     auto& h = form.handles;
     form.rejectNextApplyWithNoticesSourceChange();
     check(bool(h.notices.toggle()), "X04 prepare checkbox draft");
-    check(h.apply.invoke().status == Status::invalidValue && h.notices.describe()->sourceConflict &&
-          *h.notices.draft() && !form.noticesApplied() && h.noticesLatest.describe()->enabled,
+    check(h.apply.invoke().status == Status::invalidValue && test::requireValue(h.notices.describe()).sourceConflict &&
+          test::requireValue(h.notices.draft()) && !form.noticesApplied() && test::requireValue(h.noticesLatest.describe()).enabled,
           "X04 assembled rejected apply exposes the checkbox conflict and latest action");
     test::FakeMeasure measure;
-    auto frame = arrange(form.page(), form.ui, *appearance, measure, 960, 720, 1.f, form.scroll, h.notices.describe()->id);
+    auto frame = arrange(form.page(), form.ui, *appearance, measure, 960, 720, 1.f, form.scroll, test::requireValue(h.notices.describe()).id);
     auto* box = frame.find(h.notices);
     check(box && !box->descriptionLines.empty(), "X04 assembled checkbox draws conflict wording");
-    check(bool(h.noticesLatest.invoke()) && !*h.notices.draft() && !h.notices.describe()->sourceConflict,
+    check(bool(h.noticesLatest.invoke()) && !test::requireValue(h.notices.draft()) && !test::requireValue(h.notices.describe()).sourceConflict,
           "X04 assembled latest action adopts the external checkbox value");
 }
 
@@ -1184,23 +1188,23 @@ void optionConflictsAreVisibleAndCanUseLatest() {
     auto modeFrame = arrange(layout::component(h.mode), form.ui, *appearance, measure, 400, 400, 1.f, scroll);
     auto regionFrame = arrange(layout::component(h.region), form.ui, *appearance, measure, 400, 400, 1.f, scroll);
     auto mode = modeFrame.find(h.mode); auto region = regionFrame.find(h.region);
-    check(h.mode.describe()->sourceConflict && h.region.describe()->sourceConflict && mode && region &&
+    check(test::requireValue(h.mode.describe()).sourceConflict && test::requireValue(h.region.describe()).sourceConflict && mode && region &&
           !mode->descriptionLines.empty() && !region->descriptionLines.empty() &&
-          h.modeLatest.describe()->enabled && h.regionLatest.describe()->enabled,
+          test::requireValue(h.modeLatest.describe()).enabled && test::requireValue(h.regionLatest.describe()).enabled,
           "Conflicts preserve drafts, show notices and enable both latest actions");
-    check(h.modeLatest.invoke() && h.regionLatest.invoke() && *h.mode.draft() == OptionValue{"offline"} &&
-          *h.region.draft() == OptionValue{"south"} && !h.mode.describe()->sourceConflict && !h.region.describe()->sourceConflict,
+    check(h.modeLatest.invoke() && h.regionLatest.invoke() && test::requireValue(h.mode.draft()) == OptionValue{"offline"} &&
+          test::requireValue(h.region.draft()) == OptionValue{"south"} && !test::requireValue(h.mode.describe()).sourceConflict && !test::requireValue(h.region.describe()).sourceConflict,
           "Each latest action adopts its own source value");
 }
 
 void initialValuesApplyAndReset() {
     editForm::Form form(ids);
     auto& ui = form.ui;
-    check(form.handles.name.describe()->value == u"測試使用者" && form.applied() == u"測試使用者" && form.applies() == 0, "Initial draft, result and count");
+    check(test::requireValue(form.handles.name.describe()).value == u"測試使用者" && form.applied() == u"測試使用者" && form.applies() == 0, "Initial draft, result and count");
     form.handles.name.setValue( u"工作站 A");
-    check(form.applied() == u"測試使用者" && form.handles.result.describe()->value.find(u"測試使用者") != std::u16string::npos,
+    check(form.applied() == u"測試使用者" && test::requireValue(form.handles.result.describe()).value.find(u"測試使用者") != std::u16string::npos,
           "Editing changes only the draft");
-    check(form.handles.draft.describe()->value.find(u"工作站 A") != std::u16string::npos, "Current draft is displayed");
+    check(test::requireValue(form.handles.draft.describe()).value.find(u"工作站 A") != std::u16string::npos, "Current draft is displayed");
     check(bool(form.handles.apply.invoke()) && form.applied() == u"工作站 A" && form.applies() == 1, "Valid apply updates result once");
     form.handles.name.focus();
     form.handles.name.select( 6, 6);
@@ -1210,9 +1214,9 @@ void initialValuesApplyAndReset() {
     check(detail::access(ui).textOffset(ids.name) > 0 && form.scroll.offset > 0, "Long draft and small window scroll the field and the page");
     form.handles.disabled.invoke();
     check(bool(form.handles.reset.invoke()), "Reset works while the data area is disabled");
-    check(form.handles.name.describe()->value == u"測試使用者" && form.applied() == u"測試使用者" && form.applies() == 0, "Reset restores initial values");
+    check(test::requireValue(form.handles.name.describe()).value == u"測試使用者" && form.applied() == u"測試使用者" && form.applies() == 0, "Reset restores initial values");
     check(!form.handles.name.undo() && detail::access(ui).textOffset(ids.name) == 0 && form.scroll.offset == 0, "Reset clears history and display offsets");
-    check(form.handles.reset.describe()->focused && form.handles.name.describe()->enabled, "Focus stays on reset; the data area is enabled again");
+    check(test::requireValue(form.handles.reset.describe()).focused && test::requireValue(form.handles.name.describe()).enabled, "Focus stays on reset; the data area is enabled again");
     settle(form);
 }
 
@@ -1220,17 +1224,17 @@ void blankNameErrorFollowsBlurAndApply() {
     editForm::Form form(ids);
     auto& ui = form.ui;
     form.handles.name.focus();
-    form.handles.name.select(0, static_cast<unsigned>(form.handles.name.describe()->value.size()));
+    form.handles.name.select(0, static_cast<unsigned>(test::requireValue(form.handles.name.describe()).value.size()));
     form.handles.name.paste(u"　 ");
     detail::access(ui).keyDown(key(Key::tab));
     auto name = form.handles.name.describe();
-    check(name->invalid && name->error == u"Enter a display name" && form.handles.nameError.describe()->value == name->error, "Blur on a blank name shows its error");
-    check(form.handles.nameError.describe()->target == ids.name, "The error is associated with the name field");
+    check(test::requireValue(name).invalid && test::requireValue(name).error == u"Enter a display name" && test::requireValue(form.handles.nameError.describe()).value == test::requireValue(name).error, "Blur on a blank name shows its error");
+    check(test::requireValue(form.handles.nameError.describe()).target == ids.name, "The error is associated with the name field");
     auto result = form.handles.apply.invoke();
-    check(result.status == Status::invalidValue && form.handles.name.describe()->focused, "Invalid apply is rejected and focuses the name");
+    check(result.status == Status::invalidValue && test::requireValue(form.handles.name.describe()).focused, "Invalid apply is rejected and focuses the name");
     check(form.applied() == u"測試使用者" && form.applies() == 0, "Invalid apply keeps the old result and count");
     form.handles.name.paste(u"有效名稱");
-    check(!form.handles.name.describe()->invalid, "Fixing the name clears the error");
+    check(!test::requireValue(form.handles.name.describe()).invalid, "Fixing the name clears the error");
     form.handles.apply.invoke();
     check(form.applies() == 1 && form.applied() == u"　 有效名稱", "Successful apply adds exactly one");
     form.handles.name.focus();
@@ -1259,13 +1263,13 @@ void applyButtonStartsOnce() {
 void pasteUndoRedoNeverTouchesApplied() {
     editForm::Form form(ids);
     form.handles.name.focus();
-    form.handles.name.select(0, static_cast<unsigned>(form.handles.name.describe()->value.size()));
+    form.handles.name.select(0, static_cast<unsigned>(test::requireValue(form.handles.name.describe()).value.size()));
     form.handles.name.paste( u"Alpha\nBeta");
-    check(form.handles.name.describe()->value == u"Alpha Beta", "Pasted line break becomes a space");
+    check(test::requireValue(form.handles.name.describe()).value == u"Alpha Beta", "Pasted line break becomes a space");
     form.handles.name.undo();
-    check(form.handles.name.describe()->value == u"測試使用者", "Undo restores the original name");
+    check(test::requireValue(form.handles.name.describe()).value == u"測試使用者", "Undo restores the original name");
     form.handles.name.redo();
-    check(form.handles.name.describe()->value == u"Alpha Beta" && form.applied() == u"測試使用者" && form.applies() == 0,
+    check(test::requireValue(form.handles.name.describe()).value == u"Alpha Beta" && form.applied() == u"測試使用者" && form.applies() == 0,
           "Redo restores the paste; the applied result never changes");
     settle(form);
 }
@@ -1276,13 +1280,13 @@ void readOnlyAndDisabledFixturesRestrictAndRecover() {
     form.handles.name.focus();
     form.handles.name.paste(u"!");
     form.handles.readOnly.invoke();
-    check(form.handles.name.describe()->readOnly && form.handles.state.describe()->value.find(u"Read-Only") != std::u16string::npos,
+    check(test::requireValue(form.handles.name.describe()).readOnly && test::requireValue(form.handles.state.describe()).value.find(u"Read-Only") != std::u16string::npos,
           "Read-only state has readable text, not just color");
     form.handles.name.focus();
     check(form.handles.name.paste(u"x").status == Status::readOnly && form.handles.name.undo().status == Status::readOnly,
           "Read-only name refuses input and undo");
     form.handles.disabled.invoke();
-    check(form.handles.state.describe()->value.find(u"Data area disabled") != std::u16string::npos, "Disabled state has readable text");
+    check(test::requireValue(form.handles.state.describe()).value.find(u"Data area disabled") != std::u16string::npos, "Disabled state has readable text");
     std::vector<Status> refused{form.handles.name.focus().status, detail::access(ui).pointerDown(ids.apply).status,
                                 form.handles.name.setValue( u"x").status, form.handles.apply.invoke().status};
     check(refused == std::vector<Status>(4, Status::disabled) && form.applies() == 0, "Pointer, keyboard and semantic retries are refused");
@@ -1290,7 +1294,7 @@ void readOnlyAndDisabledFixturesRestrictAndRecover() {
     check(std::find(order.begin(), order.end(), ids.normal) != order.end() && std::find(order.begin(), order.end(), ids.name) == order.end(),
           "Recovery entry stays reachable while the name leaves the Tab order");
     form.handles.normal.invoke();
-    check(form.handles.name.describe()->value == u"!測試使用者" && bool(form.handles.name.undo()), "Recovery keeps the draft and its history");
+    check(test::requireValue(form.handles.name.describe()).value == u"!測試使用者" && bool(form.handles.name.undo()), "Recovery keeps the draft and its history");
     settle(form);
 }
 
@@ -1302,15 +1306,15 @@ void keyboardReachesEveryEntryAndSemanticsAnswer() {
     std::vector<Id> expected{ids.normal, ids.readOnly, ids.disabled, ids.error, ids.longText, ids.reset, ids.name, ids.notices, ids.mode, ids.region, ids.volume, ids.offlineDisabled, ids.regionEmpty, ids.apply, ids.normal};
     check(seen == expected, "Tab reaches fixtures, name and apply, then wraps");
     detail::access(ui).keyDown(key(Key::tab, true));
-    check(form.handles.apply.describe()->focused, "Shift+Tab walks back");
+    check(test::requireValue(form.handles.apply.describe()).focused, "Shift+Tab walks back");
     auto name = form.handles.name.describe();
-    check(name->kind == ComponentKind::textField && name->name == u"Display Name" && name->value == u"測試使用者" && !name->focused,
+    check(test::requireValue(name).kind == ComponentKind::textField && test::requireValue(name).name == u"Display Name" && test::requireValue(name).value == u"測試使用者" && !test::requireValue(name).focused,
           "Name field answers identity, type, name and value");
     auto apply = form.handles.apply.describe();
-    check(apply->kind == ComponentKind::button && apply->name == u"Apply" && apply->focused, "Apply answers its name and focus");
-    check(!form.handles.title.describe()->focusable && !form.handles.result.describe()->focusable, "Display text stays out of the Tab order");
+    check(test::requireValue(apply).kind == ComponentKind::button && test::requireValue(apply).name == u"Apply" && test::requireValue(apply).focused, "Apply answers its name and focus");
+    check(!test::requireValue(form.handles.title.describe()).focusable && !test::requireValue(form.handles.result.describe()).focusable, "Display text stays out of the Tab order");
     form.handles.error.invoke();
-    check(form.handles.name.describe()->invalid && form.handles.name.describe()->focused, "Error fixture shows the name error and focuses it");
+    check(test::requireValue(form.handles.name.describe()).invalid && test::requireValue(form.handles.name.describe()).focused, "Error fixture shows the name error and focuses it");
     settle(form);
 }
 
@@ -1318,31 +1322,31 @@ void sourceUpdatesOfferTheLatestValue() {
     editForm::Form form(ids);
     form.handles.name.setValue( u"my draft");
     form.updateSource(u"remote value");
-    check(form.handles.name.describe()->value == u"my draft" && form.handles.state.describe()->value.find(u"Source updated") != std::u16string::npos,
+    check(test::requireValue(form.handles.name.describe()).value == u"my draft" && test::requireValue(form.handles.state.describe()).value.find(u"Source updated") != std::u16string::npos,
           "An external change retains the draft and displays a conflict");
-    check(bool(form.handles.latest.invoke()) && form.handles.name.describe()->value == u"remote value",
+    check(bool(form.handles.latest.invoke()) && test::requireValue(form.handles.name.describe()).value == u"remote value",
           "The user can discard the draft in favor of the latest source value");
 }
 
 void checkboxAndRadioAreAppliedTogether() {
     editForm::Form form(ids);
-    check(form.handles.notices.describe()->name == u"Enable Notices" &&
-          form.handles.mode.describe()->items[0].label == u"Normal", "New components expose their English labels");
-    check(*form.handles.notices.draft() && *form.handles.mode.draft() == OptionValue{"normal"},
+    check(test::requireValue(form.handles.notices.describe()).name == u"Enable Notices" &&
+          test::requireValue(form.handles.mode.describe()).items[0].label == u"Normal", "New components expose their English labels");
+    check(test::requireValue(form.handles.notices.draft()) && test::requireValue(form.handles.mode.draft()) == OptionValue{"normal"},
           "Notices and normal mode are initially selected");
     form.handles.notices.focus();
     detail::access(form.ui).keyDown({.key = Key::space});
     detail::access(form.ui).keyUp(Key::space);
     form.handles.mode.focus();
     detail::access(form.ui).keyDown({.key = Key::right});
-    check(!*form.handles.notices.draft() && *form.handles.mode.draft() == OptionValue{"focus"} && form.noticesApplied(),
+    check(!test::requireValue(form.handles.notices.draft()) && test::requireValue(form.handles.mode.draft()) == OptionValue{"focus"} && form.noticesApplied(),
           "Keyboard changes drafts while the applied result stays unchanged");
     check(bool(form.handles.apply.invoke()) && !form.noticesApplied() && form.modeApplied() == OptionValue{"focus"},
           "Apply commits the boolean and radio drafts together");
     form.handles.offlineDisabled.invoke();
     check(form.handles.mode.select({"offline"}).status == Status::disabled, "Offline can be disabled");
     form.handles.reset.invoke();
-    check(form.noticesApplied() && form.modeApplied() == OptionValue{"normal"} && *form.handles.notices.draft(),
+    check(form.noticesApplied() && form.modeApplied() == OptionValue{"normal"} && test::requireValue(form.handles.notices.draft()),
           "Reset restores the initial checkbox and radio values");
 }
 
@@ -1357,15 +1361,15 @@ void v02EmptySingleAndNavigation() {
     test::FakeMeasure measure;
     h.zero.invoke(); h.list.focus();
     host.keyDown({Key::down}); host.keyDown({Key::space});
-    auto empty = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.list.describe()->id);
-    check(empty.find(h.list) && h.list.describe()->focused && !h.list.describe()->candidate && !page.selection(),
+    auto empty = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.list.describe()).id);
+    check(empty.find(h.list) && test::requireValue(h.list.describe()).focused && !test::requireValue(h.list.describe()).candidate && !page.selection(),
           "V02 empty list is rendered, focusable and has no selection");
     host.keyDown({Key::tab});
-    check(!h.list.describe()->focused, "Tab leaves an empty V02 list");
+    check(!test::requireValue(h.list.describe()).focused, "Tab leaves an empty V02 list");
     h.one.invoke(); h.list.focus(); host.keyDown({Key::space}); host.keyDown({Key::end});
     check(page.selection() == OptionValue{"T001"}, "Single-item endpoints stay on T001");
     h.twenty.invoke(); h.list.focus();
-    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.list.describe()->id);
+    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.list.describe()).id);
     const auto* item = frame.find(h.list);
     check(item && item->options.size() == 20, "Twenty V02 rows are arranged");
     auto row = item->options[2];
@@ -1373,7 +1377,7 @@ void v02EmptySingleAndNavigation() {
     host.pointerDown(item->id, 2); host.pointerUp(item->id, 2);
     check(page.selection() == OptionValue{"T003"}, "Pointer selects T003");
     auto visible = [&](std::size_t index) {
-        auto next = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.list.describe()->id);
+        auto next = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.list.describe()).id);
         auto* list = next.find(h.list);
         return list && index < list->options.size() && test::inside(list->options[index], list->clip);
     };
@@ -1391,18 +1395,18 @@ void v02IdentityFilterAndDelete() {
     auto& page = *form.list; auto& h = page.handles;
     test::FakeMeasure measure;
     h.list.focus(); h.list.select({"T006"}); h.sort.invoke();
-    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.list.describe()->id);
-    check(frame.find(h.list) && page.selection() == OptionValue{"T006"} && h.detail.describe()->value.find(u"T006") != std::u16string::npos,
+    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.list.describe()).id);
+    check(frame.find(h.list) && page.selection() == OptionValue{"T006"} && test::requireValue(h.detail.describe()).value.find(u"T006") != std::u16string::npos,
           "Reverse sorting retains the selected duplicate identity in the detail");
     h.sort.invoke();
     check(page.selection() == OptionValue{"T006"}, "Restoring sort preserves T006");
     h.list.select({"T003"}); h.search.setValue(u"Template 20");
-    check(!page.selection() && h.list.describe()->items.size() == 1 && h.list.describe()->items[0].value == OptionValue{"T020"},
+    check(!page.selection() && test::requireValue(h.list.describe()).items.size() == 1 && test::requireValue(h.list.describe()).items[0].value == OptionValue{"T020"},
           "Filtering T003 out clears selection and leaves T020");
     h.search.setValue(u"");
-    check(!page.selection() && h.list.describe()->items.size() == 20, "Clearing the filter does not restore selection");
+    check(!page.selection() && test::requireValue(h.list.describe()).items.size() == 20, "Clearing the filter does not restore selection");
     h.list.focus(); h.list.select({"T003"}); h.erase.invoke();
-    const auto remaining = h.list.describe()->items;
+    const auto remaining = test::requireValue(h.list.describe()).items;
     bool identities = remaining.size() == 19;
     for (int n = 1; n <= 20 && identities; ++n) {
         if (n == 3) continue;
@@ -1410,10 +1414,10 @@ void v02IdentityFilterAndDelete() {
         auto index = static_cast<std::size_t>(n < 3 ? n - 1 : n - 2);
         identities = remaining[index].value == OptionValue{expected};
     }
-    check(!page.selection() && h.list.describe()->candidate == OptionValue{"T004"} && h.list.describe()->items.size() == 19 &&
+    check(!page.selection() && test::requireValue(h.list.describe()).candidate == OptionValue{"T004"} && test::requireValue(h.list.describe()).items.size() == 19 &&
           identities && h.erase.invoke().status == Status::disabled, "Deleting T003 keeps all other identities, clears selection and disables deletion");
     h.search.focus(); detail::access(form.ui).keyDown({Key::tab});
-    check(h.list.describe()->focused && !page.selection() && h.list.describe()->candidate == OptionValue{"T001"},
+    check(test::requireValue(h.list.describe()).focused && !page.selection() && test::requireValue(h.list.describe()).candidate == OptionValue{"T001"},
           "Tab reentry starts at T001 without selecting it");
 }
 
@@ -1423,18 +1427,18 @@ void v02DisabledAndFilteredNeighbors() {
     auto& page = *form.list; auto& h = page.handles;
     test::FakeMeasure measure;
     h.list.focus(); h.list.select({"T008"}); h.disableEight.invoke();
-    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, h.list.describe()->id);
-    auto options = h.list.describe()->items;
+    auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, test::requireValue(h.list.describe()).id);
+    auto options = test::requireValue(h.list.describe()).items;
     bool identities = options.size() == 20;
     for (int n = 1; n <= 20 && identities; ++n) {
         auto expected = "T" + std::string(n < 10 ? "00" : "0") + std::to_string(n);
         identities = options[static_cast<std::size_t>(n - 1)].value == OptionValue{expected};
     }
-    check(frame.find(h.list) && !page.selection() && h.list.describe()->candidate == OptionValue{"T009"} &&
+    check(frame.find(h.list) && !page.selection() && test::requireValue(h.list.describe()).candidate == OptionValue{"T009"} &&
           h.list.select({"T008"}).status == Status::disabled && identities,
           "Disabling selected T008 clears it, moves to T009 and keeps every identity");
     h.reset.invoke(); h.hundred.invoke(); h.list.focus(); h.list.select({"T009"}); h.search.setValue(u"Template 1");
-    check(!page.selection() && h.list.describe()->candidate == OptionValue{"T010"}, "Filtering recovers the next surviving identity T010");
+    check(!page.selection() && test::requireValue(h.list.describe()).candidate == OptionValue{"T010"}, "Filtering recovers the next surviving identity T010");
 }
 
 void pagesKeepIndependentDraftsHistoryAndScroll() {
@@ -1457,17 +1461,17 @@ void pagesKeepIndependentDraftsHistoryAndScroll() {
     auto& list = form.list->handles;
     list.search.setValue(u"Shared Template"); list.list.select({"T006"});
     check(bool(h.tabs.activate({"v01"})), "Return to V01");
-    check(*h.name.draft() == u"a very long draft that needs horizontal scrolling in a narrow field", "V01 draft survives switch");
+    check(test::requireValue(h.name.draft()) == u"a very long draft that needs horizontal scrolling in a narrow field", "V01 draft survives switch");
     check(form.applied() == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "V01 applied value survives switch");
     check(form.scroll.offset == savedScroll, "V01 vertical offset survives switch");
     frame = arrange(form.page(), form.ui, *appearance, measure, 360, 180, 1.f, form.scroll);
     check(frame.find(h.name)->offset == offset, "V01 horizontal offset survives switch");
     h.tabs.activate({"v02"});
-    check(*list.search.draft() == u"Shared Template" && form.list->selection() == OptionValue{"T006"}, "V02 search and T006 survive a switch");
+    check(test::requireValue(list.search.draft()) == u"Shared Template" && form.list->selection() == OptionValue{"T006"}, "V02 search and T006 survive a switch");
     list.reset.invoke();
-    check(list.reset.describe()->focused && list.search.draft()->empty() && !form.list->selection() && list.list.describe()->items.size() == 20, "V02 reset restores the real list and keeps focus");
+    check(test::requireValue(list.reset.describe()).focused && test::requireValue(list.search.draft()).empty() && !form.list->selection() && test::requireValue(list.list.describe()).items.size() == 20, "V02 reset restores the real list and keeps focus");
     list.hundred.invoke(); list.list.focus(); list.list.select({"T100"});
-    auto listFrame = arrange(form.page(), form.ui, *appearance, measure, 360, 180, 1.f, form.scroll, list.list.describe()->id);
+    auto listFrame = arrange(form.page(), form.ui, *appearance, measure, 360, 180, 1.f, form.scroll, test::requireValue(list.list.describe()).id);
     auto row = listFrame.find(list.list)->options.back();
     auto clip = listFrame.find(list.list)->clip;
     int listOuter = form.scroll.offset, listInner = form.list->listScroll.offset;
@@ -1482,11 +1486,11 @@ void pagesKeepIndependentDraftsHistoryAndScroll() {
     h.tabs.activate({"v01"});
     frame = arrange(form.page(), form.ui, *appearance, measure, 360, 180, 1.f, form.scroll);
     check(form.scroll.offset == savedScroll && frame.find(h.name)->offset == offset && bool(h.name.undo()) &&
-          *h.name.draft() == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "V02 reset preserves V01 offsets and undo history");
+          test::requireValue(h.name.draft()) == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "V02 reset preserves V01 offsets and undo history");
 }
 
 void tooltipDelayWaitsForFocusAfterRendererRecovery() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "pending", .label = u"Pending"}).value.value();
     auto tip = ui.addTooltip("pending.tip", button, u"Help", 1000).value.value();
     auto& state = detail::access(ui);
@@ -1501,58 +1505,58 @@ void tooltipDelayWaitsForFocusAfterRendererRecovery() {
     now = 6000;
     state.rendererFailed(false);
     state.frameVisibility({{"pending", true}});
-    check(!state.tooltipDeadline() && !*tip.visible(), "An inactive rebuilt frame does not restart the delay");
+    check(!state.tooltipDeadline() && !test::requireValue(tip.visible()), "An inactive rebuilt frame does not restart the delay");
     now = 6200;
     state.windowActive(true);
     check(state.tooltipDeadline() == 6800, "Focus return resumes the remaining 600 ms");
     state.tooltipTime(now = 6799);
-    check(!*tip.visible(), "Tooltip remains pending until its restored deadline");
+    check(!test::requireValue(tip.visible()), "Tooltip remains pending until its restored deadline");
     state.tooltipTime(now = 6800);
-    check(*tip.visible(), "Tooltip appears after the remaining delay");
+    check(test::requireValue(tip.visible()), "Tooltip appears after the remaining delay");
 }
 
 void tooltipKeyboardDelayAndEscape() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = ui.addButton({.id = "source", .label = u"50%"}).value.value();
     auto other = ui.addButton({.id = "other", .label = u"Other"}).value.value();
     auto tip = ui.addTooltip("form.title.pages.v03.half.tip", source, u"Set progress to 50%", 100).value.value();
-    check(source.describe()->description == u"Set progress to 50%", "The source exposes the tooltip as its semantic description");
+    check(test::requireValue(source.describe()).description == u"Set progress to 50%", "The source exposes the tooltip as its semantic description");
     auto& host = detail::access(ui);
     host.tooltipTime(1000);
     host.windowActive(true);
     host.keyDown({Key::tab});
     host.tooltipTime(1099);
-    check(tip.visible() && !*tip.visible(), "Focus waits for the configured delay");
+    check(tip.visible() && !test::requireValue(tip.visible()), "Focus waits for the configured delay");
     host.tooltipTime(1100);
-    check(tip.visible() && *tip.visible() && source.describe()->focused, "Tooltip appears without taking focus");
+    check(tip.visible() && test::requireValue(tip.visible()) && test::requireValue(source.describe()).focused, "Tooltip appears without taking focus");
     host.keyDown({Key::escape});
     host.tooltipTime(1300);
-    check(!*tip.visible() && source.describe()->focused, "Escape hides for the current focus visit");
+    check(!test::requireValue(tip.visible()) && test::requireValue(source.describe()).focused, "Escape hides for the current focus visit");
     other.focus(); source.focus();
     host.tooltipTime(1400);
-    check(*tip.visible(), "A new focus visit can show the tooltip again");
+    check(test::requireValue(tip.visible()), "A new focus visit can show the tooltip again");
 }
 
 void tooltipPointerVisitCanRestartAfterEscape() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = ui.addButton({.id = "source", .label = u"50%"}).value.value();
     auto tip = ui.addTooltip("form.title.pages.v03.half.tip", source, u"Set progress to 50%", 100).value.value();
     auto& host = detail::access(ui);
     host.tooltipTime(0); host.windowActive(true);
     host.tooltipHover("source"); host.tooltipTime(100);
-    check(*tip.visible(), "Pointer dwell displays the tooltip");
+    check(test::requireValue(tip.visible()), "Pointer dwell displays the tooltip");
     host.keyDown({Key::escape}); host.tooltipTime(500);
-    check(!*tip.visible(), "Escape suppresses the same pointer visit");
+    check(!test::requireValue(tip.visible()), "Escape suppresses the same pointer visit");
     host.tooltipHover(""); host.tooltipHover("source"); host.tooltipTime(599);
-    check(!*tip.visible(), "A fresh pointer visit waits again");
+    check(!test::requireValue(tip.visible()), "A fresh pointer visit waits again");
     host.tooltipTime(600);
-    check(*tip.visible(), "A fresh pointer visit may show again");
+    check(test::requireValue(tip.visible()), "A fresh pointer visit may show again");
     host.tooltipHover("");
-    check(!*tip.visible(), "Leaving the source closes the tooltip");
+    check(!test::requireValue(tip.visible()), "Leaving the source closes the tooltip");
 }
 
 void tooltipPointerFocusEndsOnLeave() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = ui.addButton({.id = "source", .label = u"50%"}).value.value();
     auto tip = ui.addTooltip("form.title.pages.v03.half.tip", source, u"Help", 100).value.value();
     auto& host = detail::access(ui);
@@ -1560,39 +1564,39 @@ void tooltipPointerFocusEndsOnLeave() {
     host.tooltipHover("source");
     host.pointerDown("source"); host.pointerUp("source");
     host.tooltipTime(100);
-    check(*tip.visible() && source.describe()->focused, "Pointer dwell shows the focused source tooltip");
+    check(test::requireValue(tip.visible()) && test::requireValue(source.describe()).focused, "Pointer dwell shows the focused source tooltip");
     host.tooltipHover("");
-    check(!*tip.visible() && source.describe()->focused, "Leaving after a pointer click hides the tooltip without changing focus");
+    check(!test::requireValue(tip.visible()) && test::requireValue(source.describe()).focused, "Leaving after a pointer click hides the tooltip without changing focus");
     host.keyDown({Key::tab});
     host.tooltipTime(200);
-    check(*tip.visible(), "Keyboard focus makes the source eligible again");
+    check(test::requireValue(tip.visible()), "Keyboard focus makes the source eligible again");
 }
 
 void tooltipWindowModalAndSourceLifetime() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = ui.addButton({.id = "source", .label = u"Source"}).value.value();
     auto tip = ui.addTooltip("form.title.pages.v03.half.tip", source, u"Help", 100).value.value();
     auto& host = detail::access(ui);
     host.tooltipTime(0); host.windowActive(true); forceFocusIndicators(ui); source.focus(); host.tooltipTime(100);
-    check(*tip.visible(), "Tooltip becomes visible");
+    check(test::requireValue(tip.visible()), "Tooltip becomes visible");
     host.windowActive(false); host.tooltipTime(1000);
-    check(!*tip.visible(), "Window deactivation cancels the tooltip");
+    check(!test::requireValue(tip.visible()), "Window deactivation cancels the tooltip");
     host.windowActive(true); host.tooltipTime(1099);
-    check(!*tip.visible(), "Window reactivation starts a fresh delay");
+    check(!test::requireValue(tip.visible()), "Window reactivation starts a fresh delay");
     host.tooltipTime(1100);
-    check(*tip.visible() && source.describe()->focused, "Tooltip returns without moving focus");
+    check(test::requireValue(tip.visible()) && test::requireValue(source.describe()).focused, "Tooltip returns without moving focus");
     host.modal(true);
-    check(!*tip.visible(), "Opening a modal closes the tooltip");
+    check(!test::requireValue(tip.visible()), "Opening a modal closes the tooltip");
     host.modal(false); host.tooltipTime(1200);
-    check(*tip.visible(), "Eligibility is recalculated after a modal closes");
+    check(test::requireValue(tip.visible()), "Eligibility is recalculated after a modal closes");
     source.enable(false); host.tooltipTime(1400);
-    check(!*tip.visible(), "Disabling the source cancels pending and visible tooltips");
+    check(!test::requireValue(tip.visible()), "Disabling the source cancels pending and visible tooltips");
     source.enable(true); source.focus(); host.tooltipTime(1450); source.remove(); host.tooltipTime(2000);
     check(tip.visible().status == Status::notFound, "Removal invalidates the tooltip and its pending timer");
 }
 
 void tooltipLayoutIsReadableAndPointerTransparent() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = ui.addButton({.id = "source", .label = u"Source"}).value.value();
     auto tip = ui.addTooltip("form.title.pages.v03.half.tip", source, u"An explanation that wraps near a window edge", 0).value.value();
     auto& host = detail::access(ui);
@@ -1600,7 +1604,7 @@ void tooltipLayoutIsReadableAndPointerTransparent() {
     test::FakeMeasure measure; ScrollState scroll;
     auto root = layout::column({layout::component(source)}, 0, 8);
     auto frame = arrange(root, ui, *appearance, measure, 160, 110, 1.f, scroll);
-    check(*tip.visible() && frame.overlays.size() == 1, "A visible tooltip produces an overlay");
+    check(test::requireValue(tip.visible()) && frame.overlays.size() == 1, "A visible tooltip produces an overlay");
     auto& popup = frame.overlays.front();
     check(test::inside(popup.bounds, {0, 0, 160, 110}) && popup.lines.size() > 1,
           "Tooltip wraps and stays inside a narrow window");
@@ -1627,7 +1631,7 @@ struct PaintRoleProbe : detail::ComponentPaint {
 };
 #include "focus_visibility.hpp"
 void x04ScrollableTextInventory() {
-    Ui ui; forceFocusIndicators(ui);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; forceFocusIndicators(ui);
     auto longText = ui.addLabel({.id="long", .value=std::u16string(4000, u'x')}).value.value();
     auto shortText = ui.addLabel({.id="short", .value=u"short"}).value.value();
     auto action = ui.addButton({.id="action", .label=u"Action"}).value.value();
@@ -1638,7 +1642,7 @@ void x04ScrollableTextInventory() {
     auto frame = arrange(page, ui, *appearance, measure, 640, 480, 1.f, outer);
     auto fits = layout::scroll(layout::column({layout::scrollText(longText, longScroll, 10000)}));
     arrange(fits, ui, *appearance, measure, 640, 480, 1.f, outer);
-    check(!x04::focusApplicable(*longText.describe()), "X04 excludes the same text when it fits");
+    check(!x04::focusApplicable(test::requireValue(longText.describe())), "X04 excludes the same text when it fits");
     frame = arrange(page, ui, *appearance, measure, 640, 480, 1.f, outer);
     std::vector<std::string> visited;
     for (const auto& entry : x04::inventory(ui)) {
@@ -1768,11 +1772,11 @@ void listPaintsOnlyVisibleRows() {
     auto placement=*original; auto first=placement.options[0]; auto second=placement.options[1];
     placement.clip={first.x, first.y, first.w, first.h+second.h/2};
     auto semantic=form.list->handles.list.describe();
-    PaintTextProbe paint(state,placement,*semantic,*appearance,1.f,true);
+    PaintTextProbe paint(state,placement,test::requireValue(semantic),*appearance,1.f,true);
     detail::componentType(placement.kind).paint(paint);
-    check(paint.textCalls <= 3 && paint.drawn.find(semantic->items[0].label)!=std::u16string::npos &&
-          paint.drawn.find(semantic->items[1].label)!=std::u16string::npos &&
-          paint.drawn.find(semantic->items[99].label)==std::u16string::npos,
+    check(paint.textCalls <= 3 && paint.drawn.find(test::requireValue(semantic).items[0].label)!=std::u16string::npos &&
+          paint.drawn.find(test::requireValue(semantic).items[1].label)!=std::u16string::npos &&
+          paint.drawn.find(test::requireValue(semantic).items[99].label)==std::u16string::npos,
           "Only the visible and partially visible rows produce text work");
 }
 // Model the core paint adapter's clipping, including associated-label text that is
@@ -1798,7 +1802,7 @@ struct ClippedPaintProbe : detail::ComponentPaint {
     void text(std::u16string_view value, int pixels, int x, int y, Color) override {
         if (value.empty()) return;
         if (associated && std::none_of(associated->begin(), associated->end(), [&](const Line& line) { return line.text == value; })) return;
-        mark({x, y, static_cast<int>(std::ceil(measure.measure(value, pixels).width)), measure.lineHeight(pixels)});
+        mark({x, y, static_cast<int>(std::ceil(test::requireValue(measure.measure(value, pixels)).width)), test::requireValue(measure.lineHeight(pixels))});
     }
 };
 void paintedStatesAgreeWithSemantics() {
@@ -1815,7 +1819,7 @@ void paintedStatesAgreeWithSemantics() {
         check(bool(semantic), "X04 state target has semantics");
         auto allRows = *item;
         if (allRows.kind == ComponentKind::list) allRows.clip = allRows.bounds;
-        PaintTextProbe paint(host, allRows, *semantic, *appearance, 1.f, true);
+        PaintTextProbe paint(host, allRows, test::requireValue(semantic), *appearance, 1.f, true);
         detail::componentType(item->kind).paint(paint);
         return Observation{paint.drawn, paint.colors};
     };
@@ -1832,79 +1836,79 @@ void paintedStatesAgreeWithSemantics() {
     check(hasColor(observe(h.name), palette.selection), "X04 selected text has a selection highlight");
     h.readOnly.invoke();
     auto readOnly = observe(h.name);
-    check(h.name.describe()->readOnly && contains(readOnly, wording.readOnlySuffix) &&
-          contains(readOnly, h.name.describe()->value), "X04 read-only field wording and value agree");
+    check(test::requireValue(h.name.describe()).readOnly && contains(readOnly, wording.readOnlySuffix) &&
+          contains(readOnly, test::requireValue(h.name.describe()).value), "X04 read-only field wording and value agree");
     h.disabled.invoke();
     auto disabledName = observe(h.name);
-    check(!h.name.describe()->enabled && contains(disabledName, wording.disabledSuffix) && hasColor(disabledName, palette.muted),
+    check(!test::requireValue(h.name.describe()).enabled && contains(disabledName, wording.disabledSuffix) && hasColor(disabledName, palette.muted),
           "X04 disabled field is identified and muted");
     auto disabledButton = observe(h.apply);
     auto disabledBox = observe(h.notices);
     auto disabledRadio = observe(h.mode);
     auto disabledRegion = observe(h.region);
     auto disabledVolume = observe(h.volume);
-    check(!h.apply.describe()->enabled && hasColor(disabledButton, palette.muted) &&
-          !h.notices.describe()->enabled && hasColor(disabledBox, palette.muted) &&
-          !h.mode.describe()->enabled && hasColor(disabledRadio, palette.muted) &&
-          !h.region.describe()->enabled && contains(disabledRegion, wording.disabledSuffix) && hasColor(disabledRegion, palette.muted) &&
-          !h.volume.describe()->enabled && contains(disabledVolume, wording.disabledSuffix) && hasColor(disabledVolume, palette.muted),
+    check(!test::requireValue(h.apply.describe()).enabled && hasColor(disabledButton, palette.muted) &&
+          !test::requireValue(h.notices.describe()).enabled && hasColor(disabledBox, palette.muted) &&
+          !test::requireValue(h.mode.describe()).enabled && hasColor(disabledRadio, palette.muted) &&
+          !test::requireValue(h.region.describe()).enabled && contains(disabledRegion, wording.disabledSuffix) && hasColor(disabledRegion, palette.muted) &&
+          !test::requireValue(h.volume.describe()).enabled && contains(disabledVolume, wording.disabledSuffix) && hasColor(disabledVolume, palette.muted),
           "X04 disabled controls use their restricted presentation");
 
     h.normal.invoke(); h.error.invoke();
     auto error = observe(h.name);
-    check(h.name.describe()->invalid && contains(error, h.name.describe()->error) && hasColor(error, palette.error),
+    check(test::requireValue(h.name.describe()).invalid && contains(error, test::requireValue(h.name.describe()).error) && hasColor(error, palette.error),
           "X04 field error text and error color agree with its semantics");
     h.name.setValue(u"draft"); form.updateSource(u"new source");
     h.mode.select({"focus"}); form.updateModeSource({"offline"});
     h.region.select({"central"}); form.updateRegionSource({"south"});
     h.volume.setValue(55); form.updateVolumeSource(70);
-    check(h.name.describe()->sourceConflict && contains(observe(h.state), u"Source updated") &&
-          h.latest.describe()->enabled && contains(observe(h.latest), u"Use Latest"),
+    check(test::requireValue(h.name.describe()).sourceConflict && contains(observe(h.state), u"Source updated") &&
+          test::requireValue(h.latest.describe()).enabled && contains(observe(h.latest), u"Use Latest"),
           "X04 field conflict notice and use-latest action are drawn");
-    check(h.mode.describe()->sourceConflict && contains(observe(h.mode), wording.conflictSuffix) &&
-          h.modeLatest.describe()->enabled && contains(observe(h.modeLatest), u"Use Latest") &&
-          h.region.describe()->sourceConflict && contains(observe(h.region), wording.conflictSuffix) &&
-          h.regionLatest.describe()->enabled && contains(observe(h.regionLatest), u"Use Latest") &&
-          h.volume.describe()->sourceConflict && contains(observe(h.volume), wording.conflictSuffix) &&
-          h.volumeLatest.describe()->enabled && contains(observe(h.volumeLatest), u"Use Latest"),
+    check(test::requireValue(h.mode.describe()).sourceConflict && contains(observe(h.mode), wording.conflictSuffix) &&
+          test::requireValue(h.modeLatest.describe()).enabled && contains(observe(h.modeLatest), u"Use Latest") &&
+          test::requireValue(h.region.describe()).sourceConflict && contains(observe(h.region), wording.conflictSuffix) &&
+          test::requireValue(h.regionLatest.describe()).enabled && contains(observe(h.regionLatest), u"Use Latest") &&
+          test::requireValue(h.volume.describe()).sourceConflict && contains(observe(h.volume), wording.conflictSuffix) &&
+          test::requireValue(h.volumeLatest.describe()).enabled && contains(observe(h.volumeLatest), u"Use Latest"),
           "X04 option and slider conflicts expose their notices and actions");
 
-    check(h.notices.describe()->checked == true && hasColor(observe(h.notices), palette.accent),
+    check(test::requireValue(h.notices.describe()).checked == true && hasColor(observe(h.notices), palette.accent),
           "X04 checked checkbox has an accent indicator");
     h.notices.toggle();
-    check(h.notices.describe()->checked == false && !hasColor(observe(h.notices), palette.accent),
+    check(test::requireValue(h.notices.describe()).checked == false && !hasColor(observe(h.notices), palette.accent),
           "X04 unchecked checkbox has no checked indicator");
     auto mode = h.mode.describe();
-    check(std::any_of(mode->items.begin(), mode->items.end(), [](const auto& o) { return o.selected; }) &&
+    check(std::any_of(test::requireValue(mode).items.begin(), test::requireValue(mode).items.end(), [](const auto& o) { return o.selected; }) &&
           hasColor(observe(h.mode), palette.accent), "X04 radio selection has an accent indicator");
     h.offlineDisabled.invoke();
-    check(!h.mode.describe()->items[2].enabled && contains(observe(h.mode), wording.disabledSuffix),
+    check(!test::requireValue(h.mode.describe()).items[2].enabled && contains(observe(h.mode), wording.disabledSuffix),
           "X04 disabled radio option is identified in the paint text");
     h.reset.invoke(); h.regionEmpty.invoke(); h.apply.invoke();
-    check(h.region.describe()->invalid && !h.region.describe()->error.empty() &&
-          contains(observe(h.region), h.region.describe()->error) && hasColor(observe(h.region), palette.error),
+    check(test::requireValue(h.region.describe()).invalid && !test::requireValue(h.region.describe()).error.empty() &&
+          contains(observe(h.region), test::requireValue(h.region.describe()).error) && hasColor(observe(h.region), palette.error),
           "X04 empty dropdown error is painted with the semantic error and error color");
 
     h.tabs.activate({"v02"});
     auto& list = form.list->handles.list;
-    check(!form.list->handles.erase.describe()->enabled && hasColor(observe(form.list->handles.erase), palette.muted),
+    check(!test::requireValue(form.list->handles.erase.describe()).enabled && hasColor(observe(form.list->handles.erase), palette.muted),
           "X04 disabled list delete button is muted");
     form.list->handles.zero.invoke();
-    check(list.describe()->items.empty() && contains(observe(list), wording.noItems), "X04 empty list has visible empty wording");
+    check(test::requireValue(list.describe()).items.empty() && contains(observe(list), wording.noItems), "X04 empty list has visible empty wording");
     form.list->handles.twenty.invoke(); form.list->handles.disableEight.invoke();
-    check(!list.describe()->items[7].enabled && contains(observe(list), wording.disabledSuffix),
+    check(!test::requireValue(list.describe()).items[7].enabled && contains(observe(list), wording.disabledSuffix),
           "X04 disabled list row has disabled wording");
     list.select({"T003"});
-    check(list.describe()->items[2].selected && hasColor(observe(list), palette.selection) &&
-          contains(observe(list), wording.selectedMarker + list.describe()->items[2].label),
+    check(test::requireValue(list.describe()).items[2].selected && hasColor(observe(list), palette.selection) &&
+          contains(observe(list), wording.selectedMarker + test::requireValue(list.describe()).items[2].label),
           "X04 selected list row has a selection highlight");
-    check(h.tabs.describe()->items[1].selected && hasColor(observe(h.tabs), palette.selection),
+    check(test::requireValue(h.tabs.describe()).items[1].selected && hasColor(observe(h.tabs), palette.selection),
           "X04 active tab has a selection highlight");
     h.tabs.activate({"v03"}); h.dialogOpen.invoke();
-    check(contains(observe(h.dialogTitle), h.dialogTitle.describe()->value) &&
-          contains(observe(h.dialogBody), h.dialogBody.describe()->value) &&
-          contains(observe(h.dialogCancel), h.dialogCancel.describe()->name) &&
-          contains(observe(h.dialogConfirm), h.dialogConfirm.describe()->name),
+    check(contains(observe(h.dialogTitle), test::requireValue(h.dialogTitle.describe()).value) &&
+          contains(observe(h.dialogBody), test::requireValue(h.dialogBody.describe()).value) &&
+          contains(observe(h.dialogCancel), test::requireValue(h.dialogCancel.describe()).name) &&
+          contains(observe(h.dialogConfirm), test::requireValue(h.dialogConfirm.describe()).name),
           "X04 open dialog text and button names are painted");
 }
 void hiddenAndClippedComponentsAreNotVisibleOrAdmitted() {
@@ -1920,13 +1924,13 @@ void hiddenAndClippedComponentsAreNotVisibleOrAdmitted() {
     check(apply != nullptr, "X04 visible page contains the apply button");
     auto area = intersect(apply->bounds, apply->clip);
     check(area.w == 0 || area.h == 0, "X04 apply starts fully clipped in this viewport");
-    check(!h.apply.describe()->visible && !form.list->handles.list.describe()->visible && h.tabs.describe()->visible,
+    check(!test::requireValue(h.apply.describe()).visible && !test::requireValue(form.list->handles.list.describe()).visible && test::requireValue(h.tabs.describe()).visible,
           "X04 semantics distinguish a clipped component, a hidden page and visible tabs");
     auto* hit = first.hit(std::max(0, apply->bounds.x), std::max(0, apply->bounds.y));
     check(!hit || hit->id != apply->id, "X04 a clipped button is not a hit target");
     h.tabs.activate({"v02"});
     auto second = frame();
-    check(!h.name.describe()->visible && second.find(h.tabs) && h.tabs.describe()->visible,
+    check(!test::requireValue(h.name.describe()).visible && second.find(h.tabs) && test::requireValue(h.tabs.describe()).visible,
           "X04 semantic visibility follows the active page");
     check(!second.find(h.name) && !second.find(h.progress) && h.name.setValue(u"hidden").status == Status::hidden &&
           h.dialogOpen.invoke().status == Status::hidden, "X04 V01 and V03 are absent and reject actions on V02");
@@ -1941,7 +1945,7 @@ void hiddenAndClippedComponentsAreNotVisibleOrAdmitted() {
         h.tabs.activate({page});
         auto current = frame();
         std::vector<Id> idsOnPage;
-        for (const auto& item : current.items) if (item.id != h.tabs.describe()->id) idsOnPage.push_back(item.id);
+        for (const auto& item : current.items) if (item.id != test::requireValue(h.tabs.describe()).id) idsOnPage.push_back(item.id);
         pageItems.push_back(std::move(idsOnPage));
     }
     int pageIndex = 0;
@@ -1961,28 +1965,28 @@ void x04ExecutingInventoryAtEachSizeAndScale() {
         editForm::Form form(ids, true); test::FakeMeasure measure;
         for (const auto& entry : x04::inventory(form)) {
             auto button = std::get_if<ButtonHandle>(&entry.handle);
-            if (!button || !detail::componentType(button->describe()->kind).supportsState(detail::ComponentState::executing) ||
+            if (!button || !detail::componentType(test::requireValue(button->describe()).kind).supportsState(detail::ComponentState::executing) ||
                 !x04::executionSupported(form, *button)) continue;
             check(x04::baselineContext(form), "X04 executing baseline");
             auto baseline = x04::snapshot(form);
-            auto before = button->describe(); auto message = std::string("X04 executing ") + before->id;
+            auto before = button->describe(); auto message = std::string("X04 executing ") + test::requireValue(before).id;
             check(x04::prepareExecution(form, entry), (message + " prepare").c_str());
             bool observed = false;
             check(x04::observeExecution(form, *button, [&] {
                 auto frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale),
-                                     int(size.second * scale), scale, form.scroll, before->id);
+                                     int(size.second * scale), scale, form.scroll, test::requireValue(before).id);
                 auto semantic = button->describe(); auto* item = frame.find(*button);
                 if (!item) return Result{Status::failed, u"Executing button was not arranged"};
-                PaintTextProbe paint(detail::access(form.ui), *item, *semantic, *appearance, scale, true);
+                PaintTextProbe paint(detail::access(form.ui), *item, test::requireValue(semantic), *appearance, scale, true);
                 detail::componentType(item->kind).paint(paint);
-                observed = semantic->visible && semantic->executing &&
-                    std::find(semantic->verbs.begin(), semantic->verbs.end(), Verb::invoke) == semantic->verbs.end() &&
-                    button->invoke().status == Status::busy && paint.drawn.find(semantic->name) != std::u16string::npos &&
+                observed = test::requireValue(semantic).visible && test::requireValue(semantic).executing &&
+                    std::find(test::requireValue(semantic).verbs.begin(), test::requireValue(semantic).verbs.end(), Verb::invoke) == test::requireValue(semantic).verbs.end() &&
+                    button->invoke().status == Status::busy && paint.drawn.find(test::requireValue(semantic).name) != std::u16string::npos &&
                     paint.drawn.find(appearance->componentPresentation().executingSuffix) != std::u16string::npos;
                 return Result{};
             }), (message + " bind or confirmation observer").c_str());
-            check(bool(button->invoke()) && observed && !*button->executing(), (message + " callback").c_str());
-            check(x04::restoreExecution(form, entry, before->enabled) && x04::sameModel(baseline, x04::snapshot(form)),
+            check(bool(button->invoke()) && observed && !test::requireValue(button->executing()), (message + " callback").c_str());
+            check(x04::restoreExecution(form, entry, test::requireValue(before).enabled) && x04::sameModel(baseline, x04::snapshot(form)),
                   (message + " restore").c_str());
         }
         check(bool(form.handles.tabs.activate({"v03"})) && bool(form.handles.progressZero.invoke()) && form.progress() == 0,
@@ -2118,18 +2122,18 @@ void x04SearchReadOnlyAtEachSizeAndScale() {
         editForm::Form form(ids, true); test::FakeMeasure measure; auto& search = form.list->handles.search;
         check(x04::driveSearchReadOnly(form) && bool(search.focus()), "X04 drive search read-only");
         auto frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale),
-                             int(size.second * scale), scale, form.scroll, search.describe()->id);
+                             int(size.second * scale), scale, form.scroll, test::requireValue(search.describe()).id);
         auto semantic = search.describe(); auto* item = frame.find(search);
-        check(item && semantic->visible && semantic->readOnly && semantic->enabled &&
+        check(item && test::requireValue(semantic).visible && test::requireValue(semantic).readOnly && test::requireValue(semantic).enabled &&
               search.setValue(u"blocked").status == Status::readOnly &&
               detail::access(form.ui).textInput(u"x").status == Status::readOnly, "X04 search read-only restriction");
-        PaintTextProbe paint(detail::access(form.ui), *item, *semantic, *appearance, scale, true);
+        PaintTextProbe paint(detail::access(form.ui), *item, test::requireValue(semantic), *appearance, scale, true);
         detail::componentType(item->kind).paint(paint);
-        check(paint.drawn.find(semantic->name) != std::u16string::npos &&
-              paint.drawn.find(semantic->value) != std::u16string::npos &&
+        check(paint.drawn.find(test::requireValue(semantic).name) != std::u16string::npos &&
+              paint.drawn.find(test::requireValue(semantic).value) != std::u16string::npos &&
               paint.drawn.find(appearance->componentPresentation().readOnlySuffix) != std::u16string::npos,
               "X04 search read-only paint");
-        check(x04::restoreSearchReadOnly(form) && !search.describe()->readOnly, "X04 search read-only recovery");
+        check(x04::restoreSearchReadOnly(form) && !test::requireValue(search.describe()).readOnly, "X04 search read-only recovery");
     }
 }
 
@@ -2150,7 +2154,7 @@ void x04ModalInventoryAtEachSizeAndScale() {
             for (const auto& expected : x04::normalText(*semantic))
                 check(paint.drawn.find(expected) != std::u16string::npos, (message + " paint").c_str());
         }
-        check(x04::closeModal(form) && !*form.handles.dialog.isOpen(), "X04 close modal");
+        check(x04::closeModal(form) && !test::requireValue(form.handles.dialog.isOpen()), "X04 close modal");
     }
 }
 
@@ -2160,16 +2164,16 @@ void x04TooltipAtEachSizeAndScale() {
         std::uint64_t now = 100; state.tooltipClock([&] { return now; }); state.windowActive(true); forceFocusIndicators(form.ui);
         check(x04::prepareTip(form), "X04 prepare tooltip");
         auto draw = [&] { return arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale),
-            int(size.second * scale), scale, form.scroll, form.handles.progressHalf.describe()->id); };
+            int(size.second * scale), scale, form.scroll, test::requireValue(form.handles.progressHalf.describe()).id); };
         draw(); now += 600; state.tooltipTime(now); auto frame = draw();
         auto tip = std::find_if(frame.overlays.begin(), frame.overlays.end(), [](const auto& p) { return p.tooltip; });
-        check(*form.handles.progressTip.visible() && tip != frame.overlays.end(), "X04 tooltip visible");
+        check(test::requireValue(form.handles.progressTip.visible()) && tip != frame.overlays.end(), "X04 tooltip visible");
         std::u16string text; for (const auto& line : tip->lines) text += line.text;
-        check(text.find(form.handles.progressHalf.describe()->description) != std::u16string::npos &&
+        check(text.find(test::requireValue(form.handles.progressHalf.describe()).description) != std::u16string::npos &&
               (!frame.hit(tip->bounds.x + 1, tip->bounds.y + 1) || !frame.hit(tip->bounds.x + 1, tip->bounds.y + 1)->tooltip),
               "X04 tooltip text and pointer transparency");
         state.keyDown({Key::escape});
-        check(!*form.handles.progressTip.visible() && form.handles.progressHalf.describe()->focused, "X04 tooltip Escape");
+        check(!test::requireValue(form.handles.progressTip.visible()) && test::requireValue(form.handles.progressHalf.describe()).focused, "X04 tooltip Escape");
         state.tooltipClock({});
     }
 }
@@ -2184,12 +2188,12 @@ void showcaseDrawingMotion() {
     auto tick = [&](auto elapsed) { check(bool(form.ui.simulateFrame(elapsed)), "deliver showcase frame"); place(); };
     auto completedWidth = [&] {
         auto content = h.chart.content();
-        for (const auto& command : content->commands)
+        for (const auto& command : test::requireValue(content).commands)
             if (command.kind == DrawingCommandKind::fillRect) return command.rect.w;
         return -1.f;
     };
     place();
-    const float trackWidth = h.chart.content()->size.w - 84.f;
+    const float trackWidth = test::requireValue(h.chart.content()).size.w - 84.f;
     check(trackWidth > 0 && std::abs(completedWidth() - trackWidth / 2) < 0.01f, "initial completed bar is half full");
     check(bool(h.progressFull.invoke()), "change chart data");
     tick(0ms);
@@ -2197,22 +2201,22 @@ void showcaseDrawingMotion() {
     check(std::abs(completedWidth() - trackWidth * 0.75f) < 0.01f, "chart reaches midpoint at 150 ms");
     tick(150ms);
     check(std::abs(completedWidth() - trackWidth) < 0.01f, "chart reaches endpoint at 300 ms");
-    auto dots = h.indicator.content()->commands;
+    auto dots = test::requireValue(h.indicator.content()).commands;
     tick(100ms);
-    check(dots != h.indicator.content()->commands, "indicator rotates");
-    check(bool(h.pauseIndicator.invoke()) && !*form.ui.animating(), "pause withdraws frame requests");
-    dots = h.indicator.content()->commands;
+    check(dots != test::requireValue(h.indicator.content()).commands, "indicator rotates");
+    check(bool(h.pauseIndicator.invoke()) && !test::requireValue(form.ui.animating()), "pause withdraws frame requests");
+    dots = test::requireValue(h.indicator.content()).commands;
     tick(500ms);
-    check(dots == h.indicator.content()->commands, "paused indicator stays still");
-    check(bool(h.pauseIndicator.invoke()) && *form.ui.animating(), "resume requests frames");
+    check(dots == test::requireValue(h.indicator.content()).commands, "paused indicator stays still");
+    check(bool(h.pauseIndicator.invoke()) && test::requireValue(form.ui.animating()), "resume requests frames");
     for (auto preference : {MotionPreference::reduce, MotionPreference::off}) {
         check(bool(form.ui.simulateSystemMotion(preference)), "change motion preference");
         check(bool(h.progressZero.invoke()), "empty chart");
         place();
-        check(completedWidth() == 0 && !*form.ui.animating(), "empty endpoint without frames");
+        check(completedWidth() == 0 && !test::requireValue(form.ui.animating()), "empty endpoint without frames");
         check(bool(h.progressFull.invoke()), "fill chart");
         place();
-        check(std::abs(completedWidth() - trackWidth) < 0.01f && !*form.ui.animating(), "full endpoint without frames");
+        check(std::abs(completedWidth() - trackWidth) < 0.01f && !test::requireValue(form.ui.animating()), "full endpoint without frames");
     }
 }
 
@@ -2241,7 +2245,7 @@ void x04NormalInventoryAtEachSizeAndScale() {
                     auto accent = appearance->palette(form.ui.presentation().variant).accent;
                     check(std::find(paint.colors.begin(), paint.colors.end(), accent) != paint.colors.end(),
                           "showcase drawing uses the current accent");
-                    if (semantic->id == form.handles.chart.describe()->id)
+                    if (semantic->id == test::requireValue(form.handles.chart.describe()).id)
                         check(paint.drawn.find(u"Complete") != std::u16string::npos, "chart labels the completed bar");
                 }
                 for (const auto& expected : x04::normalText(*semantic))
@@ -2271,17 +2275,17 @@ void x04DisabledInventoryAtEachSizeAndScale(bool dark = false) {
                 auto frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale),
                                      int(size.second * scale), scale, form.scroll);
                 auto semantic = tabs.describe(); auto* item = frame.find(tabs);
-                check(item && !semantic->items[1].enabled && tabs.activate({"v02"}).status == Status::disabled,
+                check(item && !test::requireValue(semantic).items[1].enabled && tabs.activate({"v02"}).status == Status::disabled,
                       "X04 disabled tab restriction");
-                PaintTextProbe paint(state, *item, *semantic, *appearance, scale, true);
+                PaintTextProbe paint(state, *item, test::requireValue(semantic), *appearance, scale, true);
                 detail::componentType(item->kind).paint(paint);
                 check(paint.drawn.find(appearance->componentPresentation().disabledTabMarker) != std::u16string::npos,
                       "X04 disabled tab cue");
-                state.pointerDown(semantic->id, 1);
-                check(state.pointerUp(semantic->id, 1).status == Status::disabled && *tabs.active() == OptionValue{"v01"},
+                state.pointerDown(test::requireValue(semantic).id, 1);
+                check(state.pointerUp(test::requireValue(semantic).id, 1).status == Status::disabled && test::requireValue(tabs.active()) == OptionValue{"v01"},
                       "X04 disabled tab rejects pointer");
                 state.keyDown({Key::right});
-                check(tabs.describe()->candidate == OptionValue{"v03"} && *tabs.active() == OptionValue{"v01"},
+                check(test::requireValue(tabs.describe()).candidate == OptionValue{"v03"} && test::requireValue(tabs.active()) == OptionValue{"v01"},
                       "X04 keyboard skips disabled tab");
                 check(bool(tabs.enablePage({"v02"}, true)) && bool(tabs.activate({"v02"})) && bool(tabs.activate({"v01"})),
                       "X04 disabled tab recovers");
@@ -2313,22 +2317,22 @@ void x04DisabledInventoryAtEachSizeAndScale(bool dark = false) {
             check(x04::setEnabled(entry.handle, true) && x04::focus(form.ui, entry.handle) &&
                   x04::setEnabled(entry.handle, initial->enabled), (message + " restore").c_str());
             if (semantic->kind == ComponentKind::radioGroup && initial->enabled) {
-                auto radio = std::get<RadioGroupHandle>(entry.handle); auto previous = *radio.draft();
+                auto radio = std::get<RadioGroupHandle>(entry.handle); auto previous = test::requireValue(radio.draft());
                 check(previous && bool(radio.select({"focus"})) && bool(radio.enableOption({"offline"}, false)) && bool(radio.focus()),
                       "X04 prepare disabled radio option");
                 auto optionFrame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale),
                                             int(size.second * scale), scale, form.scroll, initial->id);
                 auto optionSemantic = radio.describe(); auto* optionItem = optionFrame.find(radio);
-                check(optionItem && !optionSemantic->items[2].enabled && radio.select({"offline"}).status == Status::disabled,
+                check(optionItem && !test::requireValue(optionSemantic).items[2].enabled && radio.select({"offline"}).status == Status::disabled,
                       "X04 disabled radio option rejects public selection");
-                PaintTextProbe optionPaint(state, *optionItem, *optionSemantic, *appearance, scale, true);
+                PaintTextProbe optionPaint(state, *optionItem, test::requireValue(optionSemantic), *appearance, scale, true);
                 detail::componentType(optionItem->kind).paint(optionPaint);
-                check(optionPaint.drawn.find(optionSemantic->items[2].label + appearance->componentPresentation().disabledSuffix) != std::u16string::npos,
+                check(optionPaint.drawn.find(test::requireValue(optionSemantic).items[2].label + appearance->componentPresentation().disabledSuffix) != std::u16string::npos,
                       "X04 disabled radio option has a text cue");
-                state.pointerDown(optionSemantic->id, 2);
-                check(state.pointerUp(optionSemantic->id, 2).status == Status::disabled, "X04 disabled radio option rejects pointer");
+                state.pointerDown(test::requireValue(optionSemantic).id, 2);
+                check(state.pointerUp(test::requireValue(optionSemantic).id, 2).status == Status::disabled, "X04 disabled radio option rejects pointer");
                 state.keyDown({Key::right});
-                check(*radio.draft() == OptionValue{"focus"}, "X04 keyboard skips disabled radio option");
+                check(test::requireValue(radio.draft()) == OptionValue{"focus"}, "X04 keyboard skips disabled radio option");
                 check(bool(radio.enableOption({"offline"}, true)) && bool(radio.select({"offline"})) && bool(radio.select(*previous)),
                       "X04 radio option recovers");
             }
@@ -2367,14 +2371,14 @@ void x04GroupConflictsAtEachSizeAndScale() {
                    std::any_of(paint.colors.begin(), paint.colors.end(), [&](Color c) { auto a = appearance->palette().accent; return c.r == a.r && c.g == a.g && c.b == a.b; }))),
                   (message + " field paint").c_str());
             auto latest = x04::latestFor(form, entry);
-            check(latest.describe()->enabled, (message + " latest enabled").c_str());
+            check(test::requireValue(latest.describe()).enabled, (message + " latest enabled").c_str());
             frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale),
-                            int(size.second * scale), scale, form.scroll, latest.describe()->id);
+                            int(size.second * scale), scale, form.scroll, test::requireValue(latest.describe()).id);
             auto* action = frame.find(latest); auto actionSemantic = latest.describe();
-            check(action && actionSemantic->visible, (message + " latest visibility").c_str());
-            PaintTextProbe actionPaint(detail::access(form.ui), *action, *actionSemantic, *appearance, scale, true);
+            check(action && test::requireValue(actionSemantic).visible, (message + " latest visibility").c_str());
+            PaintTextProbe actionPaint(detail::access(form.ui), *action, test::requireValue(actionSemantic), *appearance, scale, true);
             detail::componentType(action->kind).paint(actionPaint);
-            check(actionPaint.drawn.find(actionSemantic->name) != std::u16string::npos, (message + " latest paint").c_str());
+            check(actionPaint.drawn.find(test::requireValue(actionSemantic).name) != std::u16string::npos, (message + " latest paint").c_str());
             check(bool(latest.invoke()) && !x04::describe(entry.handle)->sourceConflict &&
                   bool(form.handles.reset.invoke()) && x04::baselineContext(form), (message + " restore").c_str());
         }
@@ -2495,7 +2499,7 @@ void d01TextSurvivesScaleChange() {
         auto* field = moved.find(h.name);
         auto* session = host.edit(ids.name);
         check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 &&
-              session->selection.caret == 3 && h.name.describe()->focused, "D01 scale change preserves text, selection and focus");
+              session->selection.caret == 3 && test::requireValue(h.name.describe()).focused, "D01 scale change preserves text, selection and focus");
         int x = field->caretX(2), y = field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2;
         auto* hit = moved.hit(x, y);
         check(hit && hit->id == ids.name && moved.textOffset(h.name, x) == 2, "D01 scaled field hits the expected caret position");
@@ -2509,7 +2513,7 @@ void d01TextSurvivesScaleChange() {
         moved = draw(scales.second);
         field = moved.find(h.name); session = host.edit(ids.name);
         check(field && session && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 &&
-              session->selection.anchor == 1 && session->selection.caret == 3 && h.name.describe()->focused,
+              session->selection.anchor == 1 && session->selection.caret == 3 && test::requireValue(h.name.describe()).focused,
               "D01 composition and focus survive scale change");
         int start = field->caretX(session->begin());
         int candidate = field->caretX(session->visibleCaret());
@@ -2536,7 +2540,7 @@ void d01PopupSurvivesScaleChange() {
         host.keyDown({Key::down}); host.keyDown({Key::down});
         form.scroll.offset = 0; // force the next reveal to move the viewport
         auto moved = draw(scales.second);
-        check(h.region.describe()->focused && h.region.describe()->expanded && h.region.describe()->candidate == OptionValue{"south"},
+        check(test::requireValue(h.region.describe()).focused && test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).candidate == OptionValue{"south"},
               "D01 scale change retains the focused open popup and candidate");
         check(bool(test::popupInClient(moved, {0, 0, int(640 * scales.second), int(480 * scales.second)}, ids.region)),
               "D01 scaled popup stays inside the window and receives center hits");
@@ -2555,7 +2559,7 @@ void popupAndScrollMatrix() {
         auto draw = [&](std::string_view reveal = {}) {
             return arrange(form.page(), form.ui, *appearance, measure, w, height, scale, form.scroll, reveal);
         };
-        auto dropdownId = h.region.describe()->id;
+        auto dropdownId = test::requireValue(h.region.describe()).id;
         h.region.focus(); draw(dropdownId);
         check(bool(h.region.open()), "X02 open dropdown after scroll reveal");
         auto dropdown = draw(dropdownId);
@@ -2566,24 +2570,24 @@ void popupAndScrollMatrix() {
         check(hit && hit->popup && hit->id == dropdownId, "X02 dropdown receives the topmost hit");
         int wheelBefore = form.scroll.offset;
         check(!dropdown.wheel(form.ui, row.x + row.w / 2, row.y + row.h / 2, -48) &&
-              form.scroll.offset == wheelBefore && h.region.describe()->expanded,
+              form.scroll.offset == wheelBefore && test::requireValue(h.region.describe()).expanded,
               "X02 wheel input inside the dropdown does not move the background or dismiss it");
         host.keyDown({Key::down}); host.keyDown({Key::down}); host.keyDown({Key::escape});
-        check(!h.region.describe()->expanded && h.region.describe()->focused && *h.region.draft() == OptionValue{"north"},
+        check(!test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).focused && test::requireValue(h.region.draft()) == OptionValue{"north"},
               "X02 Escape cancels the candidate and retains focus and value");
         h.region.open(); host.keyDown({Key::down}); host.keyDown({Key::down}); host.keyDown({Key::tab});
-        check(!h.region.describe()->expanded && h.volume.describe()->focused && *h.region.draft() == OptionValue{"north"},
+        check(!test::requireValue(h.region.describe()).expanded && test::requireValue(h.volume.describe()).focused && test::requireValue(h.region.draft()) == OptionValue{"north"},
               "X02 Tab cancels the candidate and advances focus");
         h.region.focus(); h.region.open(); host.keyDown({Key::down}); host.keyDown({Key::down});
         auto outsideFrame = draw(dropdownId);
         const auto* tabs = outsideFrame.find(h.tabs);
         auto tab = tabs->options.front();
         auto* outsideHit = outsideFrame.hit(tab.x + tab.w / 2, tab.y + tab.h / 2);
-        check(outsideHit && outsideHit->id == h.tabs.describe()->id && !outsideHit->popup, "X02 outside hit reaches the page tab");
+        check(outsideHit && outsideHit->id == test::requireValue(h.tabs.describe()).id && !outsideHit->popup, "X02 outside hit reaches the page tab");
         host.closePopup(); host.pointerDown(outsideHit->id, outsideFrame.optionAt(*outsideHit, tab.x + tab.w / 2, tab.y + tab.h / 2));
         host.pointerUp(outsideHit->id, outsideFrame.optionAt(*outsideHit, tab.x + tab.w / 2, tab.y + tab.h / 2));
-        check(!h.region.describe()->expanded && h.tabs.describe()->focused && *h.region.draft() == OptionValue{"north"} &&
-              *h.tabs.active() == OptionValue{"v01"}, "X02 outside click cancels and still activates its target");
+        check(!test::requireValue(h.region.describe()).expanded && test::requireValue(h.tabs.describe()).focused && test::requireValue(h.region.draft()) == OptionValue{"north"} &&
+              test::requireValue(h.tabs.active()) == OptionValue{"v01"}, "X02 outside click cancels and still activates its target");
 
         // A relayout that re-reveals the focused source (resize, DPI change) is not scroll input:
         // the open dropdown keeps its candidate and follows its anchor (B04, D01).
@@ -2593,7 +2597,7 @@ void popupAndScrollMatrix() {
             form.scroll.offset = form.scroll.offset == 0 ? revealed.maximum : 0;
             auto relaid = draw(dropdownId);
             auto follow = std::find_if(relaid.overlays.begin(), relaid.overlays.end(), [](const Placement& p) { return p.popup && !p.tooltip; });
-            check(h.region.describe()->expanded && h.region.describe()->candidate == OptionValue{"south"} &&
+            check(test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).candidate == OptionValue{"south"} &&
                   follow != relaid.overlays.end() && bool(test::popupInClient(relaid, {0, 0, w, height}, dropdownId)),
                   "X02 relayout reveal keeps the open dropdown and its candidate");
             host.keyDown({Key::escape});
@@ -2601,21 +2605,21 @@ void popupAndScrollMatrix() {
 
         h.region.focus(); auto scrollFrame = draw(dropdownId);
         h.region.open(); host.keyDown({Key::down}); host.keyDown({Key::down});
-        check(h.region.describe()->candidate == OptionValue{"south"}, "X02 scroll starts with an unconfirmed candidate");
+        check(test::requireValue(h.region.describe()).candidate == OptionValue{"south"}, "X02 scroll starts with an unconfirmed candidate");
         int before = form.scroll.offset;
         int destination = before < scrollFrame.maximum ? before + 1 : before - 1;
-        check(!scrollFrame.scrollTo(form.ui, form.scroll, before) && h.region.describe()->expanded,
+        check(!scrollFrame.scrollTo(form.ui, form.scroll, before) && test::requireValue(h.region.describe()).expanded,
               "X02 a stationary viewport does not cancel the popup");
-        check(scrollFrame.scrollTo(form.ui, form.scroll, destination) && !h.region.describe()->expanded &&
-              !h.region.describe()->candidate && h.region.describe()->focused && *h.region.draft() == OptionValue{"north"},
+        check(scrollFrame.scrollTo(form.ui, form.scroll, destination) && !test::requireValue(h.region.describe()).expanded &&
+              !test::requireValue(h.region.describe()).candidate && test::requireValue(h.region.describe()).focused && test::requireValue(h.region.draft()) == OptionValue{"north"},
               "X02 a moving viewport cancels the dropdown without changing focus or value");
         h.region.open(); host.keyDown({Key::down}); host.keyDown({Key::down});
         auto wheelFrame = draw();
         auto viewport = wheelFrame.regions.front().clip;
         int wheelStep = form.scroll.offset + 3 <= wheelFrame.maximum ? -1 : 1;
         check(wheelFrame.wheel(form.ui, viewport.x + 1, viewport.y + 1, wheelStep) &&
-              !h.region.describe()->expanded && !h.region.describe()->candidate && h.region.describe()->focused &&
-              *h.region.draft() == OptionValue{"north"}, "X02 wheel outside the popup cancels through the shared frame path");
+              !test::requireValue(h.region.describe()).expanded && !test::requireValue(h.region.describe()).candidate && test::requireValue(h.region.describe()).focused &&
+              test::requireValue(h.region.draft()) == OptionValue{"north"}, "X02 wheel outside the popup cancels through the shared frame path");
         int afterFirstWheel = form.scroll.offset;
         check(wheelFrame.wheel(form.ui, viewport.x + 1, viewport.y + 1, wheelStep) &&
               form.scroll.offset == afterFirstWheel - wheelStep,
@@ -2655,14 +2659,14 @@ void popupAndScrollMatrix() {
             }
             geometry.scrollTo(form.ui, form.scroll, movement->before); geometry = draw();
             h.region.open(); host.keyDown({Key::down}); host.keyDown({Key::down});
-            check(h.region.describe()->expanded && h.region.describe()->candidate == OptionValue{"south"},
+            check(test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).candidate == OptionValue{"south"},
                   "X02 edge sample opens with an unconfirmed dropdown candidate");
             check(geometry.scrollTo(form.ui, form.scroll, movement->after), "X02 edge sample moves the viewport");
             auto after = draw(); anchor = after.find(h.region);
             auto visibleArea = intersect(anchor->bounds, anchor->clip);
             bool correctEdge = partial ? visibleArea.h > 0 && visibleArea.h < anchor->bounds.h : visibleArea.h == 0;
-            check(correctEdge && !h.region.describe()->expanded && !h.region.describe()->candidate &&
-                  h.region.describe()->focused && *h.region.draft() == OptionValue{"north"},
+            check(correctEdge && !test::requireValue(h.region.describe()).expanded && !test::requireValue(h.region.describe()).candidate &&
+                  test::requireValue(h.region.describe()).focused && test::requireValue(h.region.draft()) == OptionValue{"north"},
                   "X02 edge scroll cancels the dropdown and preserves value and focus");
         }
         // A focused source scrolled entirely out cannot show a tooltip while it is clipped.
@@ -2678,16 +2682,16 @@ void popupAndScrollMatrix() {
                              bottomCutoff >= 0 && bottomCutoff <= visibleFrame.maximum ? bottomCutoff : -1;
         if (clippedOffset >= 0 && clippedOffset != form.scroll.offset) {
             int previous = form.scroll.offset;
-            check(*regionTip.visible() && visibleFrame.scrollTo(form.ui, form.scroll, clippedOffset),
+            check(test::requireValue(regionTip.visible()) && visibleFrame.scrollTo(form.ui, form.scroll, clippedOffset),
                   "X02 start with a visible tooltip and scroll its source completely out");
             auto clippedFrame = draw(); tipNow += 200; host.tooltipTime(tipNow);
-            check(!*regionTip.visible() && h.region.describe()->focused,
+            check(!test::requireValue(regionTip.visible()) && test::requireValue(h.region.describe()).focused,
                   "X02 tooltip stays hidden while its focused source is fully clipped");
             clippedFrame.scrollTo(form.ui, form.scroll, previous); draw();
             tipNow += 99; host.tooltipTime(tipNow);
-            check(!*regionTip.visible(), "X02 returning a clipped source starts a new dwell");
+            check(!test::requireValue(regionTip.visible()), "X02 returning a clipped source starts a new dwell");
             ++tipNow; host.tooltipTime(tipNow);
-            check(*regionTip.visible(), "X02 tooltip returns only after the new dwell");
+            check(test::requireValue(regionTip.visible()), "X02 tooltip returns only after the new dwell");
         }
         host.tooltipClock({});
         h.longText.invoke();
@@ -2696,7 +2700,7 @@ void popupAndScrollMatrix() {
         auto& list = form.list->handles.list;
         check(bool(list.focus()), "X02 focus list");
         host.keyDown({Key::end});
-        auto listFrame = draw(list.describe()->id);
+        auto listFrame = draw(test::requireValue(list.describe()).id);
         auto* listItem = listFrame.find(list);
         check(listItem && !listItem->options.empty() && form.list->listScroll.offset > 0 &&
               test::inside(listItem->options.back(), listItem->clip),
@@ -2705,34 +2709,34 @@ void popupAndScrollMatrix() {
         check(bool(h.tabs.activate({"v03"})), "X02 open popup page");
         std::uint64_t now = 0;
         host.tooltipClock([&] { return now; }); host.windowActive(true);
-        auto sourceId = h.progressHalf.describe()->id;
+        auto sourceId = test::requireValue(h.progressHalf.describe()).id;
         draw(sourceId); h.progressHalf.focus(); now = 600; host.tooltipTime(now);
         auto tooltip = draw(sourceId);
         auto tip = std::find_if(tooltip.overlays.begin(), tooltip.overlays.end(), [](const Placement& p) { return p.tooltip; });
-        check(tip != tooltip.overlays.end() && inside(tip->bounds) && *h.progressTip.visible(), "X02 tooltip appears inside the window after scroll reveal");
+        check(tip != tooltip.overlays.end() && inside(tip->bounds) && test::requireValue(h.progressTip.visible()), "X02 tooltip appears inside the window after scroll reveal");
         if (tooltip.maximum > 0) {
             int current = form.scroll.offset;
             int next = current < tooltip.maximum ? current + 1 : current - 1;
-            check(tooltip.scrollTo(form.ui, form.scroll, next) && !*h.progressTip.visible() && h.progressHalf.describe()->focused,
+            check(tooltip.scrollTo(form.ui, form.scroll, next) && !test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused,
                   "X02 viewport movement hides the tooltip without moving focus");
             now += 499; host.tooltipTime(now);
-            check(!*h.progressTip.visible(), "X02 tooltip needs a fresh full dwell after scrolling");
+            check(!test::requireValue(h.progressTip.visible()), "X02 tooltip needs a fresh full dwell after scrolling");
             now += 1; host.tooltipTime(now);
-            check(*h.progressTip.visible(), "X02 tooltip may reappear after the fresh dwell");
+            check(test::requireValue(h.progressTip.visible()), "X02 tooltip may reappear after the fresh dwell");
         }
         host.keyDown({Key::escape});
-        check(!*h.progressTip.visible() && h.progressHalf.describe()->focused && form.progress() == 50,
+        check(!test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused && form.progress() == 50,
               "X02 tooltip Escape preserves focus and value");
         h.dialogOpen.focus(); h.progressHalf.focus(); now += 600; host.tooltipTime(now);
-        check(*h.progressTip.visible(), "X02 tooltip can return on a new focus visit");
+        check(test::requireValue(h.progressTip.visible()), "X02 tooltip can return on a new focus visit");
         h.dialogOpen.focus();
-        check(!*h.progressTip.visible() && h.dialogOpen.describe()->focused && form.progress() == 50,
+        check(!test::requireValue(h.progressTip.visible()) && test::requireValue(h.dialogOpen.describe()).focused && form.progress() == 50,
               "X02 tooltip closes on focus leave");
         host.tooltipHover(sourceId); host.pointerDown(sourceId); host.pointerUp(sourceId);
         now += 600; host.tooltipTime(now);
-        check(*h.progressTip.visible(), "X02 tooltip appears on a pointer visit");
+        check(test::requireValue(h.progressTip.visible()), "X02 tooltip appears on a pointer visit");
         host.tooltipHover({});
-        check(!*h.progressTip.visible() && h.progressHalf.describe()->focused && form.progress() == 50,
+        check(!test::requireValue(h.progressTip.visible()) && test::requireValue(h.progressHalf.describe()).focused && form.progress() == 50,
               "X02 tooltip pointer leave preserves focus and value");
         auto beforeModal = draw();
         check(bool(h.dialogOpen.invoke()), "X02 open modal dialog");
@@ -2748,7 +2752,7 @@ void popupAndScrollMatrix() {
         auto dialog = draw();
         auto* cancel = dialog.find(h.dialogCancel);
         auto* dialogHit = cancel ? dialog.hit(cancel->bounds.x + cancel->bounds.w / 2, cancel->bounds.y + cancel->bounds.h / 2) : nullptr;
-        check(dialog.modal && inside(dialog.modalPanel) && cancel && dialogHit && dialogHit->id == cancel->id && !*h.progressTip.visible(),
+        check(dialog.modal && inside(dialog.modalPanel) && cancel && dialogHit && dialogHit->id == cancel->id && !test::requireValue(h.progressTip.visible()),
               "X02 dialog bounds and hit are valid and tooltip closes");
         if (dialog.maximum > 0) {
             int current = form.scroll.offset;
@@ -2759,13 +2763,13 @@ void popupAndScrollMatrix() {
             std::cout << "X02 modal background scroll N/A: no overflow at " << size.w << 'x' << size.h << ' ' << int(scale * 100) << "%\n";
         }
         host.keyDown({Key::escape});
-        check(!*h.dialog.isOpen() && h.dialogOpen.describe()->focused && form.progress() == 50 && form.dialogConfirmations() == 0,
+        check(!test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogOpen.describe()).focused && form.progress() == 50 && form.dialogConfirmations() == 0,
               "X02 Escape cancels the dialog and restores focus");
         h.dialogOpen.invoke(); h.dialogCancel.invoke();
-        check(!*h.dialog.isOpen() && h.dialogOpen.describe()->focused && form.progress() == 50 && form.dialogConfirmations() == 0,
+        check(!test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogOpen.describe()).focused && form.progress() == 50 && form.dialogConfirmations() == 0,
               "X02 Cancel restores focus and preserves progress");
         h.dialogOpen.invoke(); h.dialogConfirm.invoke();
-        check(!*h.dialog.isOpen() && h.dialogOpen.describe()->focused && form.progress() == 0 && form.dialogConfirmations() == 1,
+        check(!test::requireValue(h.dialog.isOpen()) && test::requireValue(h.dialogOpen.describe()).focused && form.progress() == 0 && form.dialogConfirmations() == 1,
               "X02 Confirm restores focus and changes progress once");
     }
 }
@@ -2795,10 +2799,10 @@ void v03ResetRestoresTheTemporarySourceAndKeepsOtherPages() {
     check(form.progress() == 100 && form.dialogConfirmations() == 1 && !oldSource.describe(),
           "The confirmed result and removed temporary source precede reset");
     h.resetV03.invoke();
-    check(form.progress() == 50 && form.dialogConfirmations() == 0 && h.dialogResult.describe()->value.find(u"No result") != std::u16string::npos &&
+    check(form.progress() == 50 && form.dialogConfirmations() == 0 && test::requireValue(h.dialogResult.describe()).value.find(u"No result") != std::u16string::npos &&
           h.dialogTemporary.describe() && !oldSource.describe(), "Reset restores the initial model and creates a fresh temporary source");
     h.tabs.activate({"v01"});
-    check(*h.name.draft() == u"Retained V01 draft", "Resetting V03 preserves the V01 draft");
+    check(test::requireValue(h.name.draft()) == u"Retained V01 draft", "Resetting V03 preserves the V01 draft");
 }
 
 void closedDialogMembersAreHiddenAndRejectInput() {
@@ -2807,19 +2811,19 @@ void closedDialogMembersAreHiddenAndRejectInput() {
     check(bool(h.tabs.activate({"v03"})) && bool(h.dialogOpen.invoke()), "Open dialog for hidden regression");
     check(bool(h.dialogCancel.invoke()), "Close dialog for hidden regression");
     auto frame = arrange(form.page(), form.ui, *appearance, measure, 960, 720, 1.f, form.scroll);
-    check(!h.dialogTitle.describe()->visible && !h.dialogBody.describe()->visible &&
-          !h.dialogCancel.describe()->visible && !h.dialogConfirm.describe()->visible &&
+    check(!test::requireValue(h.dialogTitle.describe()).visible && !test::requireValue(h.dialogBody.describe()).visible &&
+          !test::requireValue(h.dialogCancel.describe()).visible && !test::requireValue(h.dialogConfirm.describe()).visible &&
           !frame.find(h.dialogTitle) && !frame.find(h.dialogBody) &&
           !frame.find(h.dialogCancel) && !frame.find(h.dialogConfirm), "Closed dialog has no visible members or placements");
     check(h.dialogCancel.focus().status == Status::hidden && h.dialogCancel.invoke().status == Status::hidden &&
           h.dialogConfirm.invoke().status == Status::hidden &&
-          host.pointerDown(h.dialogConfirm.describe()->id).status == Status::hidden &&
-          host.pointerDown(h.dialogTitle.describe()->id).status == Status::hidden &&
-          host.pointerDown(h.dialogBody.describe()->id).status == Status::hidden,
+          host.pointerDown(test::requireValue(h.dialogConfirm.describe()).id).status == Status::hidden &&
+          host.pointerDown(test::requireValue(h.dialogTitle.describe()).id).status == Status::hidden &&
+          host.pointerDown(test::requireValue(h.dialogBody.describe()).id).status == Status::hidden,
           "Closed dialog rejects focus, public operation and pointer as hidden");
     check(bool(h.progressHalf.focus()), "Focus visible background after closing");
     host.keyDown({Key::enter}); host.keyUp(Key::enter);
-    check(form.dialogConfirmations() == 0 && !*h.dialog.isOpen(), "Keyboard does not activate closed dialog");
+    check(form.dialogConfirmations() == 0 && !test::requireValue(h.dialog.isOpen()), "Keyboard does not activate closed dialog");
     check(bool(h.dialogConfirm.enable(false)) && h.dialogConfirm.invoke().status == Status::hidden,
           "Hidden takes precedence over a disabled dialog member");
 }
@@ -2828,14 +2832,14 @@ void dialogCancelPreservesProgress() {
     editForm::Form form(ids, true);
     auto& h = form.handles;
     h.tabs.activate({"v03"});
-    check(h.progressHalf.describe()->description == u"Adjusts demo progress without starting any background work.", "V03 tooltip uses the specified text");
+    check(test::requireValue(h.progressHalf.describe()).description == u"Adjusts demo progress without starting any background work.", "V03 tooltip uses the specified text");
     check(bool(h.dialogOpen.invoke()), "Open dialog");
-    check(h.dialogTitle.describe()->value == u"Reset Demo Progress" && h.dialogBody.describe()->value == u"Reset the demo progress to 0%? Data on other pages is kept." &&
-          h.dialogCancel.describe()->name == u"Cancel" && h.dialogConfirm.describe()->name == u"Reset Progress",
+    check(test::requireValue(h.dialogTitle.describe()).value == u"Reset Demo Progress" && test::requireValue(h.dialogBody.describe()).value == u"Reset the demo progress to 0%? Data on other pages is kept." &&
+          test::requireValue(h.dialogCancel.describe()).name == u"Cancel" && test::requireValue(h.dialogConfirm.describe()).name == u"Reset Progress",
           "Dialog uses the specified title and button text");
-    check(h.dialogCancel.describe()->focused, "Dialog starts on cancel");
+    check(test::requireValue(h.dialogCancel.describe()).focused, "Dialog starts on cancel");
     check(bool(h.dialogCancel.invoke()), "Cancel dialog");
-    check(form.progress() == 50 && form.dialogConfirmations() == 0 && h.dialogOpen.describe()->focused,
+    check(form.progress() == 50 && form.dialogConfirmations() == 0 && test::requireValue(h.dialogOpen.describe()).focused,
           "Cancel preserves progress and returns focus to its opener");
 }
 
@@ -2855,16 +2859,16 @@ void dialogConfinesInputAndConfirmsOnce() {
     check(h.progressFull.invoke().status == Status::blockedByModal &&
           h.tabs.activate({"v01"}).status == Status::blockedByModal && form.progress() == 50,
           "Background operations and page switching are blocked");
-    check(host.pointerDown(h.progressFull.describe()->id).status == Status::blockedByModal,
+    check(host.pointerDown(test::requireValue(h.progressFull.describe()).id).status == Status::blockedByModal,
           "Background pointer input is blocked");
     host.keyDown({Key::tab, true});
-    check(h.dialogConfirm.describe()->focused, "Shift+Tab wraps within the dialog");
+    check(test::requireValue(h.dialogConfirm.describe()).focused, "Shift+Tab wraps within the dialog");
     host.keyDown({Key::tab});
-    check(h.dialogCancel.describe()->focused, "Tab wraps back to cancel");
+    check(test::requireValue(h.dialogCancel.describe()).focused, "Tab wraps back to cancel");
     host.keyDown({Key::tab});
-    check(h.dialogConfirm.describe()->focused, "Tab enters confirm");
+    check(test::requireValue(h.dialogConfirm.describe()).focused, "Tab enters confirm");
     host.keyDown({Key::enter}); host.keyDown({Key::enter, false, false, true}); host.keyUp(Key::enter);
-    check(form.progress() == 0 && form.dialogConfirmations() == 1 && h.dialogOpen.describe()->focused,
+    check(form.progress() == 0 && form.dialogConfirmations() == 1 && test::requireValue(h.dialogOpen.describe()).focused,
           "Confirm settles once and restores opener focus");
 }
 
@@ -2876,10 +2880,10 @@ void dialogEscapeAndRemovedOpener() {
     h.dialogTemporary.invoke();
     check(bool(h.dialogTemporary.remove()), "Remove the temporary opener with the dialog fixture");
     host.keyDown({Key::escape});
-    check(form.progress() == 50 && form.dialogConfirmations() == 0 && h.dialogOpen.describe()->focused &&
+    check(form.progress() == 50 && form.dialogConfirmations() == 0 && test::requireValue(h.dialogOpen.describe()).focused &&
           h.dialogTemporary.invoke().status == Status::notFound,
           "Escape cancels once and returns focus to the permanent fallback");
-    check(bool(h.resetV03.invoke()) && bool(h.dialogTemporary.invoke()) && h.dialogCancel.describe()->focused,
+    check(bool(h.resetV03.invoke()) && bool(h.dialogTemporary.invoke()) && test::requireValue(h.dialogCancel.describe()).focused,
           "Reset recreates the removed temporary opener");
 }
 
@@ -2888,7 +2892,7 @@ void dialogRemovedOpenerCanConfirm() {
     auto& h = form.handles;
     h.tabs.activate({"v03"}); h.dialogTemporary.invoke(); h.dialogTemporary.remove();
     check(bool(h.dialogConfirm.invoke()) && form.progress() == 0 && form.dialogConfirmations() == 1 &&
-          h.dialogOpen.describe()->focused && h.dialogConfirm.invoke().status != Status::ok,
+          test::requireValue(h.dialogOpen.describe()).focused && h.dialogConfirm.invoke().status != Status::ok,
           "Confirm settles once and restores the permanent fallback after removal");
 }
 
@@ -2898,7 +2902,7 @@ void progressDisplaysClampedValuesWithoutChangingTheModel() {
     test::FakeMeasure measure;
     h.name.setValue(u"kept draft");
     check(bool(h.tabs.activate({"v03"})), "Open V03");
-    check(form.progress() == 50 && h.progress.describe()->value == u"50%", "Progress starts at 50%");
+    check(form.progress() == 50 && test::requireValue(h.progress.describe()).value == u"50%", "Progress starts at 50%");
     const struct { ButtonHandle button; int source; int shown; std::u16string text; } cases[] = {
         {h.progressZero, 0, 0, u"0%"}, {h.progressHalf, 50, 50, u"50%"},
         {h.progressFull, 100, 100, u"100%"}, {h.progressBelow, -10, 0, u"0%"},
@@ -2909,7 +2913,7 @@ void progressDisplaysClampedValuesWithoutChangingTheModel() {
         auto semantic = h.progress.describe();
         auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll);
         const auto* p = frame.find(h.progress);
-        check(form.progress() == c.source && semantic->numericValue == c.shown && semantic->value == c.text,
+        check(form.progress() == c.source && test::requireValue(semantic).numericValue == c.shown && test::requireValue(semantic).value == c.text,
               "Source stays unchanged while semantic value is clamped");
         check(p && !p->lines.empty() && p->lines.front().text.find(c.text) != std::u16string::npos &&
               p->progressFill.w == p->progressTrack.w * c.shown / 100,
@@ -2919,14 +2923,14 @@ void progressDisplaysClampedValuesWithoutChangingTheModel() {
     form.list->handles.search.setValue(u"Shared Template");
     form.list->handles.list.select({"T006"});
     h.tabs.activate({"v03"});
-    check(form.progress() == 110 && h.progress.describe()->value == u"100%", "Progress survives page switches");
-    check(bool(h.resetV03.invoke()) && form.progress() == 50 && h.progress.describe()->value == u"50%",
+    check(form.progress() == 110 && test::requireValue(h.progress.describe()).value == u"100%", "Progress survives page switches");
+    check(bool(h.resetV03.invoke()) && form.progress() == 50 && test::requireValue(h.progress.describe()).value == u"50%",
           "Reset restores V03 progress to 50%");
     h.tabs.activate({"v02"});
-    check(*form.list->handles.search.draft() == u"Shared Template" && form.list->selection() == OptionValue{"T006"},
+    check(test::requireValue(form.list->handles.search.draft()) == u"Shared Template" && form.list->selection() == OptionValue{"T006"},
           "Resetting V03 preserves V02 search and selection");
     h.tabs.activate({"v01"});
-    check(*h.name.draft() == u"kept draft", "Resetting V03 preserves the V01 draft");
+    check(test::requireValue(h.name.draft()) == u"kept draft", "Resetting V03 preserves the V01 draft");
 }
 
 // The same assembled state driver is exercised by the real-host observation.
@@ -2934,10 +2938,10 @@ void progressDisplaysClampedValuesWithoutChangingTheModel() {
 void x04NameConflictIsDrawnAtField() {
     for (auto size : {std::pair{960, 720}, std::pair{640, 480}}) for (float scale : {1.f, 1.5f}) {
         editForm::Form form(ids, true); auto& h = form.handles;
-        check(bool(x04::nameConflict.drive(form)) && h.name.describe()->sourceConflict && h.latest.describe()->enabled,
+        check(bool(x04::nameConflict.drive(form)) && test::requireValue(h.name.describe()).sourceConflict && test::requireValue(h.latest.describe()).enabled,
               "An external source change retains a conflicting name draft and offers latest");
         test::FakeMeasure measure;
-        auto frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale), int(size.second * scale), scale, form.scroll, h.name.describe()->id);
+        auto frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale), int(size.second * scale), scale, form.scroll, test::requireValue(h.name.describe()).id);
         auto* field = frame.find(h.name);
         std::u16string description, caption;
         if (field) {
@@ -2946,14 +2950,14 @@ void x04NameConflictIsDrawnAtField() {
         }
         auto semantic = h.name.describe();
         auto cue = appearance->componentPresentation().conflictSuffix;
-        bool associated = h.nameLabel.describe()->target == semantic->id && h.nameLabel.describe()->labelKind == LabelKind::name &&
-            h.nameHelp.describe()->target == semantic->id && h.nameHelp.describe()->labelKind == LabelKind::description &&
-            h.nameError.describe()->target == semantic->id && h.nameError.describe()->labelKind == LabelKind::error && semantic->labels.size() == 3;
-        check(field && semantic->visible && semantic->enabled && !semantic->readOnly && !semantic->invalid && associated &&
-              semantic->value == u"Draft" && caption.find(semantic->name) != std::u16string::npos &&
-              description.find(semantic->description) != std::u16string::npos && !cue.empty() && description.find(cue) != std::u16string::npos,
+        bool associated = test::requireValue(h.nameLabel.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameLabel.describe()).labelKind == LabelKind::name &&
+            test::requireValue(h.nameHelp.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameHelp.describe()).labelKind == LabelKind::description &&
+            test::requireValue(h.nameError.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameError.describe()).labelKind == LabelKind::error && test::requireValue(semantic).labels.size() == 3;
+        check(field && test::requireValue(semantic).visible && test::requireValue(semantic).enabled && !test::requireValue(semantic).readOnly && !test::requireValue(semantic).invalid && associated &&
+              test::requireValue(semantic).value == u"Draft" && caption.find(test::requireValue(semantic).name) != std::u16string::npos &&
+              description.find(test::requireValue(semantic).description) != std::u16string::npos && !cue.empty() && description.find(cue) != std::u16string::npos,
               "The conflicting name field retains its value and associations and lays out the source-change cue");
-        check(bool(x04::nameConflict.restore(form)) && !h.name.describe()->sourceConflict && *h.name.draft() == u"Latest",
+        check(bool(x04::nameConflict.restore(form)) && !test::requireValue(h.name.describe()).sourceConflict && test::requireValue(h.name.draft()) == u"Latest",
               "The latest action restores the field to the current source");
     }
 }
@@ -2964,7 +2968,7 @@ void x04NameReadOnlySizeScale() {
         check(bool(x04::nameReadOnly.drive(form)), "X04 drive name read-only through application fixture");
         check(bool(name.focus()), "Read-only name remains focusable");
         test::FakeMeasure measure;
-        auto frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale), int(size.second * scale), scale, form.scroll, name.describe()->id);
+        auto frame = arrange(form.page(), form.ui, *appearance, measure, int(size.first * scale), int(size.second * scale), scale, form.scroll, test::requireValue(name.describe()).id);
         auto* field = frame.find(name); auto semantic = name.describe();
         std::u16string caption, description;
         if (field) {
@@ -2973,15 +2977,15 @@ void x04NameReadOnlySizeScale() {
         }
         auto suffix = appearance->componentPresentation().readOnlySuffix;
         auto& h = form.handles;
-        bool associated = h.nameLabel.describe()->target == semantic->id && h.nameLabel.describe()->labelKind == LabelKind::name &&
-            h.nameHelp.describe()->target == semantic->id && h.nameHelp.describe()->labelKind == LabelKind::description &&
-            h.nameError.describe()->target == semantic->id && h.nameError.describe()->labelKind == LabelKind::error && semantic->labels.size() == 3;
-        check(field && semantic->visible && semantic->enabled && semantic->readOnly && !semantic->invalid && !semantic->sourceConflict && associated &&
-              semantic->value == *name.draft() && !suffix.empty() && description.find(semantic->description) != std::u16string::npos &&
-              caption.find(semantic->name) != std::u16string::npos && caption.find(suffix) != std::u16string::npos &&
+        bool associated = test::requireValue(h.nameLabel.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameLabel.describe()).labelKind == LabelKind::name &&
+            test::requireValue(h.nameHelp.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameHelp.describe()).labelKind == LabelKind::description &&
+            test::requireValue(h.nameError.describe()).target == test::requireValue(semantic).id && test::requireValue(h.nameError.describe()).labelKind == LabelKind::error && test::requireValue(semantic).labels.size() == 3;
+        check(field && test::requireValue(semantic).visible && test::requireValue(semantic).enabled && test::requireValue(semantic).readOnly && !test::requireValue(semantic).invalid && !test::requireValue(semantic).sourceConflict && associated &&
+              test::requireValue(semantic).value == test::requireValue(name.draft()) && !suffix.empty() && description.find(test::requireValue(semantic).description) != std::u16string::npos &&
+              caption.find(test::requireValue(semantic).name) != std::u16string::npos && caption.find(suffix) != std::u16string::npos &&
               name.setValue(u"rejected").status == Status::readOnly,
               "X04 read-only semantic restriction and label cue agree at each core size and scale");
-        check(bool(x04::nameReadOnly.restore(form)) && !name.describe()->readOnly,
+        check(bool(x04::nameReadOnly.restore(form)) && !test::requireValue(name.describe()).readOnly,
               "X04 restore name after read-only state");
     }
 }
@@ -2996,7 +3000,7 @@ void bothAppearancesGiveSameResults() {
         std::vector<int> statuses;
         auto step = [&](Result r) { statuses.push_back(static_cast<int>(r.status)); arrange(form.page(), ui, *each, measure, 640, 480, 1.f, form.scroll, detail::access(ui).focused()); };
         step(form.handles.name.focus());
-        step(form.handles.name.select(0, static_cast<unsigned>(form.handles.name.describe()->value.size())));
+        step(form.handles.name.select(0, static_cast<unsigned>(test::requireValue(form.handles.name.describe()).value.size())));
         step(form.handles.name.paste( u"Alpha\r\nBeta"));
         step(form.handles.apply.invoke());
         step(form.handles.readOnly.invoke());
@@ -3005,7 +3009,7 @@ void bothAppearancesGiveSameResults() {
         step(form.handles.apply.invoke());
         step(form.handles.normal.invoke());
         step(form.handles.name.focus());
-        step(form.handles.name.select(0, static_cast<unsigned>(form.handles.name.describe()->value.size())));
+        step(form.handles.name.select(0, static_cast<unsigned>(test::requireValue(form.handles.name.describe()).value.size())));
         step(form.handles.name.paste(u" "));
         step(form.handles.apply.invoke());
         auto frame = arrange(form.page(), ui, *each, measure, 960, 720, 1.f, form.scroll);
@@ -3015,10 +3019,10 @@ void bothAppearancesGiveSameResults() {
         std::vector<ComponentSnapshot> snapshot;
         const auto& h = form.handles;
         for (auto label : {h.title, h.intro, h.nameLabel, h.nameHelp, h.nameError, h.state, h.draft, h.result, h.count})
-            snapshot.push_back(*label.describe());
-        snapshot.push_back(*h.name.describe());
+            snapshot.push_back(test::requireValue(label.describe()));
+        snapshot.push_back(test::requireValue(h.name.describe()));
         for (auto button : {h.normal, h.readOnly, h.disabled, h.error, h.longText, h.reset, h.apply, h.latest})
-            snapshot.push_back(*button.describe());
+            snapshot.push_back(test::requireValue(button.describe()));
         ComponentSnapshot applied;
         applied.id = "applied";
         applied.value = form.applied() + u"/" + std::u16string(1, char16_t(u'0' + form.applies()));

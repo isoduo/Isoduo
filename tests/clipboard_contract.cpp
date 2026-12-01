@@ -47,7 +47,7 @@ std::u16string unicodeText(HWND window) {
 void multiLineCopy(HWND window, isoduo::detail::WindowsClipboard& clipboard) {
     const auto windowsText = test::copiedClipboardText(u"one\ntwo", test::ClipboardSeam::windows);
     check(windowsText == u"one\r\ntwo", "the shared predicate gives Windows CRLF");
-    isoduo::Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "note", .value = u"one\ntwo", .multiline = true, .visibleLines = 2}).value.value();
     check(bool(field.connectSource({[] { return std::u16string(u"one\ntwo"); }, test::ignoreNotifications})) &&
           bool(field.connectConfirmed([](const auto&) { return isoduo::Result{}; })), "connect the field");
@@ -57,7 +57,7 @@ void multiLineCopy(HWND window, isoduo::detail::WindowsClipboard& clipboard) {
     host.select("note", 0, 7);
     check(bool(host.copy("note")) && unicodeText(window) == windowsText, "a multi-line copy stores CRLF in CF_UNICODETEXT");
     auto read = clipboard.read();
-    check(read && *read == windowsText, "the Windows clipboard reads back CRLF");
+    check(read && test::requireValue(read) == windowsText, "the Windows clipboard reads back CRLF");
     host.select("note", 7, 7);
     check(bool(host.pasteClipboard("note")) && host.text("note") == u"one\ntwoone\ntwo", "pasting the CRLF text inserts LF");
     check(clipboard.write(u"a\r\nb") && unicodeText(window) == u"a\r\nb", "text that already has CRLF keeps it");
@@ -81,13 +81,13 @@ void clipboardContract() {
     check(SetClipboardData(legacyFormat, memory) != nullptr, "publish old registered format");
     CloseClipboard();
     auto input = clipboard.readRich();
-    auto rich = input ? isoduo::detail::parseRichPayload(*input) : std::nullopt;
+    auto rich = input ? isoduo::detail::parseRichPayload(test::requireValue(input)) : std::nullopt;
     check(rich && rich->text == u"Alpha" && rich->spans.size() == 1 && rich->spans[0].bold, "real clipboard reads legacy format and preserves style");
     auto output = isoduo::detail::serializeRichPayload(*rich);
     check(clipboard.writeRich(u"Alpha", output), "write migrated value");
     check(IsClipboardFormatAvailable(canonicalFormat) && !IsClipboardFormatAvailable(legacyFormat), "new clipboard transaction publishes only canonical format");
     auto read = clipboard.readRich();
-    check(read && test::canonicalRichRoundTrip(*read, *rich), "real clipboard canonical round trip");
+    check(read && test::canonicalRichRoundTrip(test::requireValue(read), *rich), "real clipboard canonical round trip");
     multiLineCopy(window, clipboard);
     DestroyWindow(window);
 }

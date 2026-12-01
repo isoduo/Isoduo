@@ -101,7 +101,7 @@ function(check_component component header code)
   execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/${component}" --config "${BUILD_TYPE}"
     COMMAND_ERROR_IS_FATAL ANY)
 endfunction()
-check_component(Core core.hpp "isoduo::Ui ui;")
+check_component(Core core.hpp "return isoduo::Ui::create() ? 0 : 1;")
 check_component(AppearanceWeb appearance.hpp "(void)isoduo::webAppearance();")
 check_component(AppearanceMaterial appearance.hpp "(void)isoduo::materialAppearance();")
 if(DESKTOP)

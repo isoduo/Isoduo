@@ -1,3 +1,4 @@
+#include "core_internal.hpp"
 #include "justify.hpp"
 #include <algorithm>
 #include <string>
@@ -45,7 +46,7 @@ bool safeCut(std::u16string_view text, std::size_t offset) {
 bool isSpace(char32_t c) { return c == u' '; }
 // The line shaped once for letters that will be drawn apart: optional ligatures off, kerning on (TextMeasure::measureApart).
 // Rich lines are measured run by run in each run's own face and joined, as the layout does for the natural run.
-TextRun measureLineApart(TextMeasure& measure, std::u16string_view text, int pixels, const std::vector<TextFieldLine::Piece>* styles) {
+TextRun measureLineApart(LayoutMeasure& measure, std::u16string_view text, int pixels, const std::vector<TextFieldLine::Piece>* styles) {
     if (!styles || styles->empty()) return measure.measureApart(text, pixels, FontStyle{});
     TextRun joined;
     joined.stops.push_back({0, 0.f});
@@ -71,7 +72,7 @@ bool isWideCharacter(char32_t c) {
            (c >= 0xfe10 && c <= 0xfe1f) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xffef) || (c >= 0x1b000 && c <= 0x1b16f) ||
            (c >= 0x20000 && c <= 0x3ffff);
 }
-std::optional<Justified> justifyLine(TextMeasure& measure, std::u16string_view text, int pixels, const TextRun& natural, float width, JustifyMethod method,
+std::optional<Justified> justifyLine(LayoutMeasure measure, std::u16string_view text, int pixels, const TextRun& natural, float width, JustifyMethod method,
                                       const std::vector<TextFieldLine::Piece>* styles) {
     std::size_t contentEnd = text.size();
     while (contentEnd > 0 && isBlank(text[contentEnd - 1])) --contentEnd;  // trailing spaces never stretch

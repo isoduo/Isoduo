@@ -1,3 +1,4 @@
+#include "core_internal.hpp"
 #include "vertical.hpp"
 #include "component_type.hpp"
 #include <algorithm>
@@ -107,7 +108,7 @@ VerticalParams verticalParams(const ComponentConfig& control, float scale) {
     return params;
 }
 
-std::vector<VerticalColumn> flowVertical(TextMeasure& measure, std::u16string_view text, int em, int maxDigits, int height) {
+std::vector<VerticalColumn> flowVertical(LayoutMeasure measure, std::u16string_view text, int em, int maxDigits, int height) {
     std::vector<VerticalColumn> columns;
     if (text.empty()) return columns;
     for (std::size_t paragraph = 0; paragraph <= text.size();) {

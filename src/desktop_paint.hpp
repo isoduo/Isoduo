@@ -16,7 +16,7 @@ struct PaintObservation {
     bool bold = false, italic = false;  // text: the face it was drawn in
 };
 template<class Target> void paintDesktop(Target& canvas, const Frame& frame, float s, bool windowFocused,
-                  Ui& ui, const Appearance& appearance, Text& text, TextMeasure& measure,
+                  Ui& ui, const Appearance& appearance, Text& text, ShapedMeasure& measure,
                   std::vector<PaintObservation>* observations = nullptr) {
     UiState::OperationScope operation(&access(ui));
     const auto p = detail::access(ui).effectivePalette(appearance);
@@ -127,7 +127,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             canvas.rounded(panel, radius, p.surface);
             observeMenu(DrawObservation::Type::rounded, {}, panel, p.surface, begin);
             canvas.clip = intersect(canvas.clip, item.menuInner);
-            const int line = measure.lineHeight(item.textSize);
+            const int line = LayoutMeasure(measure).lineHeight(item.textSize);
             for (const auto& row : item.menuRows) {
                 if (row.bounds.y + row.bounds.h <= item.menuInner.y || row.bounds.y >= item.menuInner.y + item.menuInner.h) continue;
                 if (row.separator) {

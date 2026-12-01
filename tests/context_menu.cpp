@@ -49,44 +49,44 @@ const MenuItemSnapshot* findItem(const MenuSnapshot& menu, std::string_view id) 
 }
 bool enabled(Ui& ui, std::string_view id) {
     auto menu = ui.contextMenu();
-    auto item = menu ? findItem(*menu, id) : nullptr;
+    auto item = menu ? findItem(test::requireValue(menu), id) : nullptr;
     return item && item->enabled;
 }
 bool hasVerb(Ui& ui, std::string_view id, Verb verb) {
     auto node = ui.semantics().get({std::string(id)});
-    return node && std::find(node->verbs.begin(), node->verbs.end(), verb) != node->verbs.end();
+    return node && std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), verb) != test::requireValue(node).verbs.end();
 }
 std::string highlighted(Ui& ui) {
     auto menu = ui.contextMenu();
     if (!menu) return "<closed>";
-    for (const auto& item : menu->items) if (item.highlighted) return item.id;
+    for (const auto& item : test::requireValue(menu).items) if (item.highlighted) return item.id;
     return "";
 }
 const std::vector<std::string> builtinLayout{"isoduo.undo", "isoduo.redo", "-", "isoduo.cut", "isoduo.copy", "isoduo.paste", "isoduo.delete", "-", "isoduo.select_all"};
 
 void textFieldMenuHasTheWindowsEditItems() {
-    Ui ui; auto field = addField(ui, "note", u"hello world");
-    check(!*ui.contextMenuOpen(), "no menu is open at the start");
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello world");
+    check(!test::requireValue(ui.contextMenuOpen()), "no menu is open at the start");
     check(ui.contextMenu().status == Status::hidden, "querying a closed menu reports hidden");
     check(bool(ui.openContextMenu(field.handle)), "a text field opens its built-in menu");
-    check(*ui.contextMenuOpen() && std::holds_alternative<TextFieldHandle>(ui.contextMenu()->target) &&
-          std::get<TextFieldHandle>(ui.contextMenu()->target) == field.handle, "the menu is open for the field");
+    check(test::requireValue(ui.contextMenuOpen()) && std::holds_alternative<TextFieldHandle>(test::requireValue(ui.contextMenu()).target) &&
+          std::get<TextFieldHandle>(test::requireValue(ui.contextMenu()).target) == field.handle, "the menu is open for the field");
     auto menu = ui.contextMenu();
-    check(idsOf(*menu) == builtinLayout, "built-in items: undo, redo, line, cut, copy, paste, delete, line, select all");
-    check(findItem(*menu, "isoduo.undo")->label == u"Undo" && findItem(*menu, "isoduo.redo")->label == u"Redo" &&
-          findItem(*menu, "isoduo.cut")->label == u"Cut" && findItem(*menu, "isoduo.copy")->label == u"Copy" &&
-          findItem(*menu, "isoduo.paste")->label == u"Paste" && findItem(*menu, "isoduo.delete")->label == u"Delete" &&
-          findItem(*menu, "isoduo.select_all")->label == u"Select All", "labels follow the Windows edit menu");
-    check(findItem(*menu, "isoduo.undo")->accessKey == u'U' && findItem(*menu, "isoduo.redo")->accessKey == u'R' &&
-          findItem(*menu, "isoduo.cut")->accessKey == u'T' && findItem(*menu, "isoduo.copy")->accessKey == u'C' &&
-          findItem(*menu, "isoduo.paste")->accessKey == u'P' && findItem(*menu, "isoduo.delete")->accessKey == u'D' &&
-          findItem(*menu, "isoduo.select_all")->accessKey == u'A', "items expose their access keys separately from their labels");
-    check(findItem(*menu, "isoduo.cut")->shortcutHint == u"Ctrl+X" && findItem(*menu, "isoduo.paste")->shortcutHint == u"Ctrl+V" &&
-          findItem(*menu, "isoduo.delete")->shortcutHint == u"Del", "shortcut hints are shown");
+    check(idsOf(test::requireValue(menu)) == builtinLayout, "built-in items: undo, redo, line, cut, copy, paste, delete, line, select all");
+    check(findItem(test::requireValue(menu), "isoduo.undo")->label == u"Undo" && findItem(test::requireValue(menu), "isoduo.redo")->label == u"Redo" &&
+          findItem(test::requireValue(menu), "isoduo.cut")->label == u"Cut" && findItem(test::requireValue(menu), "isoduo.copy")->label == u"Copy" &&
+          findItem(test::requireValue(menu), "isoduo.paste")->label == u"Paste" && findItem(test::requireValue(menu), "isoduo.delete")->label == u"Delete" &&
+          findItem(test::requireValue(menu), "isoduo.select_all")->label == u"Select All", "labels follow the Windows edit menu");
+    check(findItem(test::requireValue(menu), "isoduo.undo")->accessKey == u'U' && findItem(test::requireValue(menu), "isoduo.redo")->accessKey == u'R' &&
+          findItem(test::requireValue(menu), "isoduo.cut")->accessKey == u'T' && findItem(test::requireValue(menu), "isoduo.copy")->accessKey == u'C' &&
+          findItem(test::requireValue(menu), "isoduo.paste")->accessKey == u'P' && findItem(test::requireValue(menu), "isoduo.delete")->accessKey == u'D' &&
+          findItem(test::requireValue(menu), "isoduo.select_all")->accessKey == u'A', "items expose their access keys separately from their labels");
+    check(findItem(test::requireValue(menu), "isoduo.cut")->shortcutHint == u"Ctrl+X" && findItem(test::requireValue(menu), "isoduo.paste")->shortcutHint == u"Ctrl+V" &&
+          findItem(test::requireValue(menu), "isoduo.delete")->shortcutHint == u"Del", "shortcut hints are shown");
 }
 
 void itemsAreUnavailableWhenTheyCannotAct() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
     auto field = addField(ui, "note", u"hello world");
     ui.openContextMenu(field.handle);
     check(!enabled(ui, "isoduo.cut") && !enabled(ui, "isoduo.copy") && !enabled(ui, "isoduo.delete"), "no selection: cut, copy and delete are off");
@@ -108,7 +108,7 @@ void itemsAreUnavailableWhenTheyCannotAct() {
 }
 
 void readOnlyFieldOnlyCopiesAndSelects() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard); clipboard.content = u"x";
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard); clipboard.content = u"x";
     auto field = addField(ui, "note", u"hello", true);
     field.handle.select(0, 5);
     check(bool(ui.openContextMenu(field.handle)), "a read-only field still has its menu");
@@ -130,7 +130,7 @@ void builtInItemsMatchTheirShortcuts() {
         {"isoduo.select_all", {.ctrl = true, .letter = u'A'}, nullptr, u"hello world", std::nullopt, 0, 11},
     };
     for (const auto& c : cases) {
-        Ui byMenu, byKey; MemoryClipboard menuClipboard, keyClipboard;
+        auto byMenuOwner = test::createUi(); auto& byMenu = *byMenuOwner; auto byKeyOwner = test::createUi(); auto& byKey = *byKeyOwner; MemoryClipboard menuClipboard, keyClipboard;
         core(byMenu).setClipboard(&menuClipboard); core(byKey).setClipboard(&keyClipboard);
         if (c.clipboard) { menuClipboard.content = c.clipboard; keyClipboard.content = c.clipboard; }
         auto a = addField(byMenu, "f", u"hello world"), b = addField(byKey, "f", u"hello world");
@@ -146,7 +146,7 @@ void builtInItemsMatchTheirShortcuts() {
         check(menuClipboard.content == keyClipboard.content, "the same clipboard content");
         auto sa = *core(byMenu).describe("f"), sb = *core(byKey).describe("f");
         check(sa.verbs == sb.verbs, "the same undo history (undo and redo operations)");
-        auto selectionA = byMenu.semantics().get({"f"})->textSelection, selectionB = byKey.semantics().get({"f"})->textSelection;
+        auto selectionA = test::requireValue(byMenu.semantics().get({"f"})).textSelection, selectionB = test::requireValue(byKey.semantics().get({"f"})).textSelection;
         check(selectionA && selectionB && selectionA->anchor == selectionB->anchor && selectionA->caret == selectionB->caret, "the same selection");
         check(selectionA && selectionA->anchor == c.anchor && selectionA->caret == c.caret, (std::string(c.item) + ": the selection after the operation").c_str());
         check(a.handle.undo().status == b.handle.undo().status && *a.model == *b.model, "undo behaves the same afterwards");
@@ -169,32 +169,32 @@ const std::vector<std::string> richLayout{"isoduo.undo", "isoduo.redo", "-", "is
                                            "-", "isoduo.bold", "isoduo.italic", "isoduo.underline"};
 
 void richFieldMenuAddsBoldItalicUnderline() {
-    Ui ui; auto field = addRichField(ui, "note", u"hello world");
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addRichField(ui, "note", u"hello world");
     check(bool(ui.openContextMenu(field.handle)), "a rich field opens its built-in menu");
     auto menu = ui.contextMenu();
-    check(idsOf(*menu) == richLayout, "the built-in items, a line, then bold, italic and underline");
-    check(findItem(*menu, "isoduo.bold")->label == u"Bold" && findItem(*menu, "isoduo.italic")->label == u"Italic" &&
-          findItem(*menu, "isoduo.underline")->label == u"Underline", "labels follow the Windows rich-edit menu");
-    check(findItem(*menu, "isoduo.bold")->accessKey == u'B' && findItem(*menu, "isoduo.italic")->accessKey == u'I' &&
-          findItem(*menu, "isoduo.underline")->accessKey == u'U', "items expose their access keys separately from their labels");
-    check(findItem(*menu, "isoduo.bold")->shortcutHint == u"Ctrl+B" && findItem(*menu, "isoduo.italic")->shortcutHint == u"Ctrl+I" &&
-          findItem(*menu, "isoduo.underline")->shortcutHint == u"Ctrl+U", "shortcut hints are shown");
+    check(idsOf(test::requireValue(menu)) == richLayout, "the built-in items, a line, then bold, italic and underline");
+    check(findItem(test::requireValue(menu), "isoduo.bold")->label == u"Bold" && findItem(test::requireValue(menu), "isoduo.italic")->label == u"Italic" &&
+          findItem(test::requireValue(menu), "isoduo.underline")->label == u"Underline", "labels follow the Windows rich-edit menu");
+    check(findItem(test::requireValue(menu), "isoduo.bold")->accessKey == u'B' && findItem(test::requireValue(menu), "isoduo.italic")->accessKey == u'I' &&
+          findItem(test::requireValue(menu), "isoduo.underline")->accessKey == u'U', "items expose their access keys separately from their labels");
+    check(findItem(test::requireValue(menu), "isoduo.bold")->shortcutHint == u"Ctrl+B" && findItem(test::requireValue(menu), "isoduo.italic")->shortcutHint == u"Ctrl+I" &&
+          findItem(test::requireValue(menu), "isoduo.underline")->shortcutHint == u"Ctrl+U", "shortcut hints are shown");
     check(enabled(ui, "isoduo.bold") && enabled(ui, "isoduo.italic") && enabled(ui, "isoduo.underline"), "on in an editable rich field, with or without a selection");
     ui.closeContextMenu();
     // Only rich fields have them; a plain field keeps the old layout, and a read-only rich field disables them.
     auto plain = addField(ui, "plain", u"hello");
     ui.openContextMenu(plain.handle);
-    check(idsOf(*ui.contextMenu()) == builtinLayout, "a plain field has no style items");
+    check(idsOf(test::requireValue(ui.contextMenu())) == builtinLayout, "a plain field has no style items");
     ui.closeContextMenu();
     auto locked = addRichField(ui, "locked", u"hello", true);
     ui.openContextMenu(locked.handle);
-    check(idsOf(*ui.contextMenu()) == richLayout && !enabled(ui, "isoduo.bold") && !enabled(ui, "isoduo.italic") && !enabled(ui, "isoduo.underline"),
+    check(idsOf(test::requireValue(ui.contextMenu())) == richLayout && !enabled(ui, "isoduo.bold") && !enabled(ui, "isoduo.italic") && !enabled(ui, "isoduo.underline"),
           "a read-only rich field shows them but refuses every one");
     ui.closeContextMenu();
     // The application's own switches still reach it: replace drops the built-ins, style items included.
     auto handle = ui.addContextMenu(field.handle, {MenuItem{.id = "mine", .label = u"我的(M)", .accessKey = u'M'}}, MenuMode::replace).value.value();
     ui.openContextMenu(field.handle);
-    check(idsOf(*ui.contextMenu()) == std::vector<std::string>{"mine"}, "MenuMode::replace leaves no style items");
+    check(idsOf(test::requireValue(ui.contextMenu())) == std::vector<std::string>{"mine"}, "MenuMode::replace leaves no style items");
     (void)handle;
 }
 
@@ -206,7 +206,7 @@ void styleItemsMatchTheirShortcuts() {
         {"isoduo.bold", u'B', false}, {"isoduo.italic", u'I', false}, {"isoduo.underline", u'U', false},
     };
     for (const auto& c : cases) {
-        Ui byMenu, byKey;
+        auto byMenuOwner = test::createUi(); auto& byMenu = *byMenuOwner; auto byKeyOwner = test::createUi(); auto& byKey = *byKeyOwner;
         auto a = addRichField(byMenu, "f", u"hello world"), b = addRichField(byKey, "f", u"hello world");
         if (c.selection) { a.handle.select(0, 5); b.handle.select(0, 5); } else { a.handle.select(3, 3); b.handle.select(3, 3); }
         b.handle.focus();
@@ -234,36 +234,36 @@ void styleItemsMatchTheirShortcuts() {
 
 // Undo and Underline share U: the quick key cycles between them without running either, and Enter runs the highlighted one.
 void underlineSharesItsQuickKeyWithUndo() {
-    Ui ui; auto field = addRichField(ui, "note", u"hello world");
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addRichField(ui, "note", u"hello world");
     field.handle.select(0, 5); field.handle.focus();
     check(bool(type(ui, u'x')), "type over the selection, so that undo has something to undo");
     field.handle.select(0, 1);
     press(ui, Key::menu);
     check(enabled(ui, "isoduo.undo") && enabled(ui, "isoduo.underline"), "both items that share U are on");
     type(ui, u'U');
-    check(*ui.contextMenuOpen() && highlighted(ui) == "isoduo.undo", "U jumps to Undo without running it");
+    check(test::requireValue(ui.contextMenuOpen()) && highlighted(ui) == "isoduo.undo", "U jumps to Undo without running it");
     check(field.handle.richValue().value.value().spans.empty(), "nothing was run by the quick key");
     type(ui, u'u');
-    check(highlighted(ui) == "isoduo.underline" && *ui.contextMenuOpen(), "U again highlights Underline without running it");
+    check(highlighted(ui) == "isoduo.underline" && test::requireValue(ui.contextMenuOpen()), "U again highlights Underline without running it");
     type(ui, u'U');
     check(highlighted(ui) == "isoduo.undo", "and wraps around");
     type(ui, u'u');
-    check(bool(press(ui, Key::enter)) && !*ui.contextMenuOpen(), "Enter runs the highlighted Underline");
+    check(bool(press(ui, Key::enter)) && !test::requireValue(ui.contextMenuOpen()), "Enter runs the highlighted Underline");
     const auto spans = field.handle.richValue().value.value().spans;
     check(spans.size() == 1 && spans[0].start == 0 && spans[0].length == 1 && spans[0].underline, "the selected character is underlined");
     // B and I are unique letters: they run at once.
     press(ui, Key::menu);
-    check(bool(type(ui, u'b')) && !*ui.contextMenuOpen(), "B runs Bold at once");
+    check(bool(type(ui, u'b')) && !test::requireValue(ui.contextMenuOpen()), "B runs Bold at once");
     check(field.handle.richValue().value.value().spans.size() == 1 && field.handle.richValue().value.value().spans[0].bold, "the character is now bold too");
     press(ui, Key::menu);
-    check(bool(type(ui, u'I')) && !*ui.contextMenuOpen() && field.handle.richValue().value.value().spans[0].italic, "I runs Italic at once");
+    check(bool(type(ui, u'I')) && !test::requireValue(ui.contextMenuOpen()) && field.handle.richValue().value.value().spans[0].italic, "I runs Italic at once");
 }
 
 void keyboardMovesSkipsLinesAndWraps() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard); clipboard.content = u"x";
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard); clipboard.content = u"x";
     auto field = addField(ui, "note", u"hello");
     field.handle.focus();
-    check(bool(press(ui, Key::menu)) && *ui.contextMenuOpen(), "the menu key opens the menu");
+    check(bool(press(ui, Key::menu)) && test::requireValue(ui.contextMenuOpen()), "the menu key opens the menu");
     check(highlighted(ui).empty(), "nothing is highlighted at first");
     press(ui, Key::down); check(highlighted(ui) == "isoduo.undo", "Down enters at the first item");
     press(ui, Key::down); press(ui, Key::down);
@@ -274,10 +274,10 @@ void keyboardMovesSkipsLinesAndWraps() {
     press(ui, Key::down); check(highlighted(ui) == "isoduo.undo", "Down from the last item wraps to the first");
     press(ui, Key::end); check(highlighted(ui) == "isoduo.select_all", "End goes to the last item");
     press(ui, Key::home); check(highlighted(ui) == "isoduo.undo", "Home goes to the first item");
-    check(press(ui, Key::enter).status == Status::disabled && *ui.contextMenuOpen(), "a disabled item can be reached but not run, and the menu stays");
+    check(press(ui, Key::enter).status == Status::disabled && test::requireValue(ui.contextMenuOpen()), "a disabled item can be reached but not run, and the menu stays");
     press(ui, Key::end);
-    check(bool(press(ui, Key::space)) && !*ui.contextMenuOpen(), "Space runs the highlighted item and closes the menu");
-    check(core(ui).describe("note")->value == u"hello" && field.handle.describe()->focused, "select all ran; the field kept focus");
+    check(bool(press(ui, Key::space)) && !test::requireValue(ui.contextMenuOpen()), "Space runs the highlighted item and closes the menu");
+    check(core(ui).describe("note")->value == u"hello" && test::requireValue(field.handle.describe()).focused, "select all ran; the field kept focus");
     check(core(ui).focused() == "note", "focus is on the field again");
     press(ui, Key::menu);
     press(ui, Key::end); press(ui, Key::up);
@@ -285,23 +285,23 @@ void keyboardMovesSkipsLinesAndWraps() {
     // Code review 2026-11-12 item 13: a standard Win32 popup menu ignores the Apps key while open (probed with TrackPopupMenu: F10 and
     // Alt close it, VK_APPS does not), and the spec's close list is Esc / Alt / F10 / click outside / deactivation.
     press(ui, Key::menu);
-    check(*ui.contextMenuOpen() && highlighted(ui) == "isoduo.delete", "the menu key again leaves the open menu and its highlight alone");
+    check(test::requireValue(ui.contextMenuOpen()) && highlighted(ui) == "isoduo.delete", "the menu key again leaves the open menu and its highlight alone");
     press(ui, Key::escape);
-    check(!*ui.contextMenuOpen(), "Escape still closes it");
+    check(!test::requireValue(ui.contextMenuOpen()), "Escape still closes it");
     core(ui).keyDown({.key = Key::f10, .shift = true});
-    check(*ui.contextMenuOpen(), "Shift+F10 opens the menu");
+    check(test::requireValue(ui.contextMenuOpen()), "Shift+F10 opens the menu");
     core(ui).keyDown({.key = Key::enter});
-    check(*ui.contextMenuOpen(), "Enter with nothing highlighted does nothing");
+    check(test::requireValue(ui.contextMenuOpen()), "Enter with nothing highlighted does nothing");
 }
 
 void quickKeysRunUniqueAndCycleSharedLetters() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
     auto field = addField(ui, "note", u"hello world");
     field.handle.select(0, 5); field.handle.focus();
     press(ui, Key::menu);
-    check(bool(type(ui, u'c')) && !*ui.contextMenuOpen() && clipboard.content == std::u16string(u"hello"), "a unique quick key runs its item at once (lower case)");
+    check(bool(type(ui, u'c')) && !test::requireValue(ui.contextMenuOpen()) && clipboard.content == std::u16string(u"hello"), "a unique quick key runs its item at once (lower case)");
     press(ui, Key::menu);
-    check(bool(type(ui, u'A')) && !*ui.contextMenuOpen(), "upper case works the same");
+    check(bool(type(ui, u'A')) && !test::requireValue(ui.contextMenuOpen()), "upper case works the same");
     auto button = ui.addButton({.id = "b", .label = u"B"}).value.value();
     int runs = 0;
     auto menu = ui.addContextMenu(button, {
@@ -311,15 +311,15 @@ void quickKeysRunUniqueAndCycleSharedLetters() {
     }).value.value();
     button.focus(); press(ui, Key::menu);
     type(ui, u'U');
-    check(*ui.contextMenuOpen() && highlighted(ui) == "underline" && runs == 0, "a shared letter jumps to the first match without running");
+    check(test::requireValue(ui.contextMenuOpen()) && highlighted(ui) == "underline" && runs == 0, "a shared letter jumps to the first match without running");
     type(ui, u'u');
     check(highlighted(ui) == "uppercase" && runs == 0, "pressed again it goes to the next match");
     type(ui, u'U');
     check(highlighted(ui) == "underline", "and wraps around");
     type(ui, u'z');
-    check(highlighted(ui) == "underline" && *ui.contextMenuOpen(), "an unused letter does nothing");
+    check(highlighted(ui) == "underline" && test::requireValue(ui.contextMenuOpen()), "an unused letter does nothing");
     type(ui, u'O');
-    check(!*ui.contextMenuOpen() && runs == 0, "a unique letter runs its item");
+    check(!test::requireValue(ui.contextMenuOpen()) && runs == 0, "a unique letter runs its item");
     // Letters never reach the field while a menu is open.
     field.handle.focus(); press(ui, Key::menu); type(ui, u'q');
     check(core(ui).describe("note")->value == u"hello world", "a letter is a quick key, not text");
@@ -332,16 +332,16 @@ MenuItem command(std::string id, std::u16string label, char16_t key, int* runs =
 }
 
 void attachModesAppendReplaceAndOff() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
     auto field = addField(ui, "note", u"hello");
     auto menu = ui.addContextMenu(field.handle, {command("app.one", u"一(1)", u'1'), MenuItem::divider(), command("app.two", u"二(2)", u'2')}).value.value();
     ui.openContextMenu(field.handle);
     auto appended = builtinLayout; appended.insert(appended.end(), {"-", "app.one", "-", "app.two"});
-    check(idsOf(*ui.contextMenu()) == appended, "append (the default): built-in items, a separator, then the application's");
+    check(idsOf(test::requireValue(ui.contextMenu())) == appended, "append (the default): built-in items, a separator, then the application's");
     ui.closeContextMenu();
     check(bool(menu.setMode(MenuMode::replace)), "switch to replace");
     ui.openContextMenu(field.handle);
-    check(idsOf(*ui.contextMenu()) == std::vector<std::string>({"app.one", "-", "app.two"}), "replace: only the application's items");
+    check(idsOf(test::requireValue(ui.contextMenu())) == std::vector<std::string>({"app.one", "-", "app.two"}), "replace: only the application's items");
     ui.closeContextMenu();
     check(bool(menu.setMode(MenuMode::off)), "switch to off");
     check(ui.openContextMenu(field.handle).status == Status::notSupported, "off: this field has no menu");
@@ -349,30 +349,30 @@ void attachModesAppendReplaceAndOff() {
     check(bool(menu.setMode(MenuMode::append)), "back to append");
     check(bool(menu.setItems({})), "no application items");
     ui.openContextMenu(field.handle);
-    check(idsOf(*ui.contextMenu()) == builtinLayout, "append with nothing to add shows only the built-in items, with no stray separator");
+    check(idsOf(test::requireValue(ui.contextMenu())) == builtinLayout, "append with nothing to add shows only the built-in items, with no stray separator");
     ui.closeContextMenu();
     check(bool(menu.setItems({command("only", u"唯一(O)", u'O')})) && bool(menu.setMode(MenuMode::replace)), "replace with one item");
     ui.openContextMenu(field.handle);
-    check(idsOf(*ui.contextMenu()) == std::vector<std::string>({"only"}), "replace with one item");
+    check(idsOf(test::requireValue(ui.contextMenu())) == std::vector<std::string>({"only"}), "replace with one item");
     ui.closeContextMenu();
     // Separators at the ends or doubled are not shown.
     menu.setItems({MenuItem::divider(), command("a", u"甲", 0), MenuItem::divider(), MenuItem::divider(), command("b", u"乙", 0), MenuItem::divider()});
     ui.openContextMenu(field.handle);
-    check(idsOf(*ui.contextMenu()) == std::vector<std::string>({"a", "-", "b"}), "leading, trailing and repeated separators collapse");
+    check(idsOf(test::requireValue(ui.contextMenu())) == std::vector<std::string>({"a", "-", "b"}), "leading, trailing and repeated separators collapse");
 }
 
 void otherComponentsHaveNoMenuUntilOneIsAttached() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "b", .label = u"按鈕"}).value.value();
     check(ui.openContextMenu(button).status == Status::notSupported, "a button has no menu by default");
     check(!hasVerb(ui, "b", Verb::contextMenu), "and the semantic layer does not offer one");
-    check(core(ui).menuPointerOpen("b", std::nullopt, std::nullopt, {5, 5}).status == Status::notSupported && !*ui.contextMenuOpen(), "right button on it does nothing");
+    check(core(ui).menuPointerOpen("b", std::nullopt, std::nullopt, {5, 5}).status == Status::notSupported && !test::requireValue(ui.contextMenuOpen()), "right button on it does nothing");
     int runs = 0;
     auto menu = ui.addContextMenu(button, {command("go", u"執行(G)", u'G', &runs)});
     check(bool(menu), "attach a menu to a button");
     check(ui.addContextMenu(button, {}).status == Status::invalidValue, "a component carries one attachment");
-    check(bool(ui.openContextMenu(button)) && idsOf(*ui.contextMenu()) == std::vector<std::string>({"go"}), "the button opens it");
-    check(bool(type(ui, u'g')) && runs == 1 && !*ui.contextMenuOpen(), "its quick key runs the application's code");
+    check(bool(ui.openContextMenu(button)) && idsOf(test::requireValue(ui.contextMenu())) == std::vector<std::string>({"go"}), "the button opens it");
+    check(bool(type(ui, u'g')) && runs == 1 && !test::requireValue(ui.contextMenuOpen()), "its quick key runs the application's code");
     check(core(ui).focused() == "b", "the button was focused by opening its menu");
     auto bad = ui.addButton({.id = "c"}).value.value();
     check(ui.addContextMenu(bad, {command("x", u"x", 0), command("x", u"y", 0)}).status == Status::invalidValue, "duplicate ids are refused");
@@ -383,7 +383,7 @@ void otherComponentsHaveNoMenuUntilOneIsAttached() {
 }
 
 void menuClosesByEscapeAltF10AndDeactivation() {
-    Ui ui; auto field = addField(ui, "note", u"hello");
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
     core(ui).windowActive(true);
     struct Close { const char* name; std::function<void()> close; };
     const Close closers[] = {
@@ -395,10 +395,10 @@ void menuClosesByEscapeAltF10AndDeactivation() {
     };
     for (const auto& c : closers) {
         field.handle.focus();
-        check(bool(ui.openContextMenu(field.handle)) && *ui.contextMenuOpen(), "open before closing");
+        check(bool(ui.openContextMenu(field.handle)) && test::requireValue(ui.contextMenuOpen()), "open before closing");
         c.close();
-        check(!*ui.contextMenuOpen(), c.name);
-        check(core(ui).focused() == "note" && field.handle.describe()->focused, "focus is on the field after closing");
+        check(!test::requireValue(ui.contextMenuOpen()), c.name);
+        check(core(ui).focused() == "note" && test::requireValue(field.handle.describe()).focused, "focus is on the field after closing");
     }
     check(*field.model == u"hello", "closing changed nothing");
     // The open menu swallows keys meant for the field.
@@ -406,7 +406,7 @@ void menuClosesByEscapeAltF10AndDeactivation() {
     core(ui).keyDown({.ctrl = true, .letter = u'A'});
     core(ui).keyDown({.key = Key::backspace});
     core(ui).keyDown({.key = Key::left});
-    check(*field.model == u"hello" && *ui.contextMenuOpen(), "other keys do nothing while the menu is open");
+    check(*field.model == u"hello" && test::requireValue(ui.contextMenuOpen()), "other keys do nothing while the menu is open");
 }
 
 // Code review 2026-11-12 item 16: every way of closing a menu is announced (MenuClosed in UIA is built on this event), and
@@ -421,20 +421,20 @@ void everyWayOfClosingAnnouncesMenuClosed() {
         {"the semantic cancel verb", [](Ui& ui, Field&) { ui.semantics().perform({menuNodeId("note")}, Verb::cancel); }},
     };
     for (const auto& [name, close] : closers) {
-        Ui ui; auto field = addField(ui, "note", u"hello");
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
         core(ui).windowActive(true);
         std::vector<SemanticEventKind> kinds;
         auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { kinds.push_back(e.kind); });
         auto count = [&](SemanticEventKind kind) { return std::count(kinds.begin(), kinds.end(), kind); };
         for (int round = 1; round <= 2; ++round) {  // the second opening is announced like the first
             field.handle.focus();
-            check(bool(ui.openContextMenu(field.handle)) && *ui.contextMenuOpen(), "open");
+            check(bool(ui.openContextMenu(field.handle)) && test::requireValue(ui.contextMenuOpen()), "open");
             ui.semantics().dispatchEvents();
             check(count(SemanticEventKind::menuOpened) == round, (name + ": opening number " + std::to_string(round) + " is announced").c_str());
             if (round == 1) {
                 close(ui, field);
                 ui.semantics().dispatchEvents();
-                check(!*ui.contextMenuOpen() && count(SemanticEventKind::menuClosed) == 1, (name + ": closing is announced once").c_str());
+                check(!test::requireValue(ui.contextMenuOpen()) && count(SemanticEventKind::menuClosed) == 1, (name + ": closing is announced once").c_str());
             } else {
                 press(ui, Key::escape);
                 ui.semantics().dispatchEvents();
@@ -446,7 +446,7 @@ void everyWayOfClosingAnnouncesMenuClosed() {
 
 // Removing the component a menu hangs from closes the menu, and that is announced too.
 void removingTheComponentAnnouncesMenuClosed() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "b"}).value.value();
     ui.addContextMenu(button, {command("go", u"執行(G)", u'G')});
     std::vector<SemanticEventKind> kinds;
@@ -454,25 +454,25 @@ void removingTheComponentAnnouncesMenuClosed() {
     check(bool(ui.openContextMenu(button)), "open the button's menu");
     ui.semantics().dispatchEvents();
     check(std::count(kinds.begin(), kinds.end(), SemanticEventKind::menuOpened) == 1, "opening is announced");
-    check(bool(button.remove()) && !*ui.contextMenuOpen(), "removing the component closes the menu");
+    check(bool(button.remove()) && !test::requireValue(ui.contextMenuOpen()), "removing the component closes the menu");
     ui.semantics().dispatchEvents();
     check(std::count(kinds.begin(), kinds.end(), SemanticEventKind::menuClosed) == 1, "and the closing is announced once");
 }
 
 void menuCannotOpenOrSurviveWhenTheComponentCannotAct() {
-    Ui ui; auto field = addField(ui, "note", u"hello");
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
     field.handle.enable(false);
     check(ui.openContextMenu(field.handle).status == Status::disabled, "a disabled component opens no menu");
-    check(core(ui).menuPointerOpen("note", std::nullopt, 0, {1, 1}).status == Status::disabled && !*ui.contextMenuOpen(), "nor does the right button on it");
+    check(core(ui).menuPointerOpen("note", std::nullopt, 0, {1, 1}).status == Status::disabled && !test::requireValue(ui.contextMenuOpen()), "nor does the right button on it");
     field.handle.enable(true);
     ui.openContextMenu(field.handle);
     field.handle.enable(false);
-    check(!*ui.contextMenuOpen(), "disabling the component closes its open menu at once");
+    check(!test::requireValue(ui.contextMenuOpen()), "disabling the component closes its open menu at once");
     field.handle.enable(true);
     auto button = ui.addButton({.id = "b"}).value.value();
     ui.addContextMenu(button, {command("go", u"執行(G)", u'G')});
     ui.openContextMenu(button);
-    check(bool(button.remove()) && !*ui.contextMenuOpen(), "removing the component closes its open menu");
+    check(bool(button.remove()) && !test::requireValue(ui.contextMenuOpen()), "removing the component closes its open menu");
     check(ui.openContextMenu(button).status == Status::notFound, "a removed component cannot open one");
     // A modal dialog blocks the background.
     auto cancel = ui.addButton({.id = "cancel"}).value.value();
@@ -480,18 +480,18 @@ void menuCannotOpenOrSurviveWhenTheComponentCannotAct() {
     auto inner = addField(ui, "inner", u"x");
     auto dialog = ui.addDialog("d", {inner.handle, cancel}, inner.handle, fallback, [](bool) {}).value.value();
     ui.openContextMenu(field.handle);
-    check(bool(dialog.open()) && !*ui.contextMenuOpen(), "opening a dialog closes an open menu");
+    check(bool(dialog.open()) && !test::requireValue(ui.contextMenuOpen()), "opening a dialog closes an open menu");
     check(ui.openContextMenu(field.handle).status == Status::blockedByModal, "a background component refuses while a dialog is open");
-    check(core(ui).menuPointerOpen("note", std::nullopt, 0, {1, 1}).status == Status::blockedByModal && !*ui.contextMenuOpen(), "right button on the background does nothing");
+    check(core(ui).menuPointerOpen("note", std::nullopt, 0, {1, 1}).status == Status::blockedByModal && !test::requireValue(ui.contextMenuOpen()), "right button on the background does nothing");
     check(ui.semantics().perform({"note"}, Verb::contextMenu).status == Status::blockedByModal, "the semantic layer gives the same status");
-    check(bool(ui.openContextMenu(inner.handle)) && *ui.contextMenuOpen(), "a field inside the dialog opens its menu");
+    check(bool(ui.openContextMenu(inner.handle)) && test::requireValue(ui.contextMenuOpen()), "a field inside the dialog opens its menu");
     check(bool(ui.closeContextMenu()) && bool(dialog.settle(false)), "close");
     core(ui).rendererFailed(true);
     check(ui.openContextMenu(field.handle).status == Status::rendererFailed, "a failed renderer opens no menu");
 }
 
 void listMenuSelectsTheRowAndHandsItToTheApplication() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto selected = std::make_shared<std::optional<OptionValue>>();
     auto list = ui.addList({.id = "items", .label = u"項目"}, {{{"a"}, u"甲"}, {{"b"}, u"乙"}, {{"c"}, u"丙", false}}).value.value();
     check(bool(list.connectSource({[selected] { return *selected; }, test::ignoreNotifications})), "connect list source");
@@ -500,18 +500,18 @@ void listMenuSelectsTheRowAndHandsItToTheApplication() {
     auto menu = ui.addContextMenu(list, {
         {.id = "edit", .label = u"編輯(E)", .accessKey = u'E', .shortcutHint = u"Enter",
          .action = [&](const MenuContext& c) { ++runs; got = c.item; return Result{}; }}}).value.value();
-    check(bool(core(ui).menuPointerOpen("items", 1, std::nullopt, {10, 10})) && *ui.contextMenuOpen(), "right button on a row opens the menu");
+    check(bool(core(ui).menuPointerOpen("items", 1, std::nullopt, {10, 10})) && test::requireValue(ui.contextMenuOpen()), "right button on a row opens the menu");
     check(selected->has_value() && **selected == OptionValue{"b"}, "the row was selected first");
-    check(ui.contextMenu()->item && *ui.contextMenu()->item == OptionValue{"b"}, "the menu knows its row");
+    check(test::requireValue(ui.contextMenu()).item && *test::requireValue(ui.contextMenu()).item == OptionValue{"b"}, "the menu knows its row");
     check(bool(ui.invokeMenuItem("edit")) && runs == 1 && got && *got == OptionValue{"b"}, "the application's code receives that row");
-    check(core(ui).menuPointerOpen("items", 2, std::nullopt, {10, 10}).status == Status::disabled && !*ui.contextMenuOpen() && **selected == OptionValue{"b"},
+    check(core(ui).menuPointerOpen("items", 2, std::nullopt, {10, 10}).status == Status::disabled && !test::requireValue(ui.contextMenuOpen()) && **selected == OptionValue{"b"},
           "a disabled row opens nothing and keeps the selection");
-    check(bool(core(ui).menuPointerOpen("items", std::nullopt, std::nullopt, {10, 10})) && !ui.contextMenu()->item && **selected == OptionValue{"b"},
+    check(bool(core(ui).menuPointerOpen("items", std::nullopt, std::nullopt, {10, 10})) && !test::requireValue(ui.contextMenu()).item && **selected == OptionValue{"b"},
           "empty space opens the menu with no row and keeps the selection");
     ui.closeContextMenu();
     *selected = std::nullopt; got.reset();
     list.focus();
-    check(bool(press(ui, Key::menu)) && ui.contextMenu()->item && *ui.contextMenu()->item == OptionValue{"b"} && !selected->has_value(),
+    check(bool(press(ui, Key::menu)) && test::requireValue(ui.contextMenu()).item && *test::requireValue(ui.contextMenu()).item == OptionValue{"b"} && !selected->has_value(),
           "the menu key hands over the list's current row without selecting it");
     ui.invokeMenuItem("edit");
     check(got && *got == OptionValue{"b"}, "the application's code received the current row");
@@ -522,24 +522,24 @@ void listMenuSelectsTheRowAndHandsItToTheApplication() {
 }
 
 void itemsCanChangeWhileTheMenuIsOpen() {
-    Ui ui; auto field = addField(ui, "note", u"hello");
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
     int runs = 0;
     auto menu = ui.addContextMenu(field.handle, {command("one", u"一", 0, &runs), command("two", u"二", 0, &runs)}).value.value();
     ui.openContextMenu(field.handle);
     core(ui).menuHighlight("two");
     check(bool(menu.enableItem("two", false)) && !enabled(ui, "two") && highlighted(ui) == "two", "enabling and disabling updates the open menu");
-    check(ui.invokeMenuItem("two").status == Status::disabled && *ui.contextMenuOpen(), "a disabled item does not run and the menu stays open");
+    check(ui.invokeMenuItem("two").status == Status::disabled && test::requireValue(ui.contextMenuOpen()), "a disabled item does not run and the menu stays open");
     check(bool(menu.addItem(command("zero", u"零", 0), "one")), "add before an item");
-    check(idsOf(*ui.contextMenu()).end()[-3] == "zero" && idsOf(*ui.contextMenu()).end()[-2] == "one", "the new item appears in place");
+    check(idsOf(test::requireValue(ui.contextMenu())).end()[-3] == "zero" && idsOf(test::requireValue(ui.contextMenu())).end()[-2] == "one", "the new item appears in place");
     check(menu.addItem(command("one", u"重複", 0)).status == Status::invalidValue, "a duplicate id is refused");
     check(bool(menu.updateItem({.id = "one", .label = u"新的一", .action = [&](const MenuContext&) { runs += 100; return Result{}; }})) &&
-          findItem(*ui.contextMenu(), "one")->label == u"新的一", "update replaces an item");
+          findItem(test::requireValue(ui.contextMenu()), "one")->label == u"新的一", "update replaces an item");
     check(bool(menu.removeItem("two")) && highlighted(ui).empty(), "removing the highlighted item clears the highlight");
     check(menu.removeItem("two").status == Status::notFound, "removing it twice says so");
     check(bool(ui.invokeMenuItem("one")) && runs == 100, "the updated action runs");
-    check(menu.items()->size() == 2 && menu.items()->front().id == "zero", "items() lists the application's own items");
+    check(test::requireValue(menu.items()).size() == 2 && test::requireValue(menu.items()).front().id == "zero", "items() lists the application's own items");
     ui.openContextMenu(field.handle);
-    check(bool(menu.setMode(MenuMode::off)) && !*ui.contextMenuOpen(), "turning the menu off closes it");
+    check(bool(menu.setMode(MenuMode::off)) && !test::requireValue(ui.contextMenuOpen()), "turning the menu off closes it");
     menu.setMode(MenuMode::append);
     ui.openContextMenu(field.handle);
     check(ui.invokeMenuItem("separator:2").status == Status::invalidValue, "a separator cannot run");
@@ -548,12 +548,12 @@ void itemsCanChangeWhileTheMenuIsOpen() {
     menu.updateItem({.id = "one", .label = u"一", .action = [&](const MenuContext&) { return menu.removeItem("zero"); }});
     check(bool(ui.invokeMenuItem("one")), "an action can edit the menu");
     ui.openContextMenu(field.handle);
-    check(findItem(*ui.contextMenu(), "zero") == nullptr, "and the edit is in effect");
+    check(findItem(test::requireValue(ui.contextMenu()), "zero") == nullptr, "and the edit is in effect");
     ui.closeContextMenu();
     // Failure from the application's code is the item's result, and the menu is closed regardless.
     menu.updateItem({.id = "one", .label = u"一", .action = [](const MenuContext&) { return Result{Status::invalidValue, u"nope"}; }});
     ui.openContextMenu(field.handle);
-    check(ui.invokeMenuItem("one").status == Status::invalidValue && !*ui.contextMenuOpen(), "the application's result is returned and the menu closes");
+    check(ui.invokeMenuItem("one").status == Status::invalidValue && !test::requireValue(ui.contextMenuOpen()), "the application's result is returned and the menu closes");
 }
 
 Frame layoutOf(Ui& ui, int width, int height, ScrollState& scroll, float scale = 1.f) {
@@ -565,7 +565,7 @@ Frame layoutOf(Ui& ui, int width, int height, ScrollState& scroll, float scale =
 }
 
 void menuPanelSitsBesideThePointerFlipsAndScrolls() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
     auto field = addField(ui, "note", u"hello world");
     ScrollState scroll;
     auto frame = layoutOf(ui, 600, 400, scroll);
@@ -617,7 +617,7 @@ void menuPanelSitsBesideThePointerFlipsAndScrolls() {
 }
 
 void keyboardPositionFollowsTheCaretAndTheCurrentRow() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = addField(ui, "note", u"hello world");
     auto list = ui.addList({.id = "items", .label = u"項目"}, {{{"a"}, u"甲"}, {{"b"}, u"乙"}, {{"c"}, u"丙"}}).value.value();
     list.connectSource({[] { return std::optional<OptionValue>{}; }, [](std::function<void()>) { return [] {}; }});
@@ -647,13 +647,13 @@ void keyboardPositionFollowsTheCaretAndTheCurrentRow() {
     check(bool(press(ui, Key::menu)), "open again");
     frame = layoutOf(ui, 600, 400, scroll);
     rows = frame.find(list); panel = frame.menuPanel();
-    check(panel && rows && ui.contextMenu()->item && panel->bounds.y == rows->options[1].y && panel->bounds.x >= rows->options[1].x,
+    check(panel && rows && test::requireValue(ui.contextMenu()).item && panel->bounds.y == rows->options[1].y && panel->bounds.x >= rows->options[1].x,
           "the menu hangs from the list's current row");
 }
 
 // A multi-line field (#79) has the same built-in menu, and a keyboard-opened one hangs from the caret's own line.
 void multiLineFieldMenuHangsFromTheCaretLine() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard); clipboard.content = u"x\ny";
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard); clipboard.content = u"x\ny";
     auto model = std::make_shared<std::u16string>(u"first\nsecond\nthird");
     auto note = ui.addTextField({.id = "note", .label = u"說明", .value = *model, .multiline = true, .visibleLines = 3}).value.value();
     check(bool(note.connectSource({[model] { return *model; }, test::ignoreNotifications})) &&
@@ -662,7 +662,7 @@ void multiLineFieldMenuHangsFromTheCaretLine() {
     note.select(8, 8); note.focus();
     auto frame = layoutOf(ui, 600, 400, scroll);
     check(bool(press(ui, Key::menu)), "the menu key opens the menu in a multi-line field");
-    check(idsOf(*ui.contextMenu()) == builtinLayout && enabled(ui, "isoduo.paste"), "with the same built-in items");
+    check(idsOf(test::requireValue(ui.contextMenu())) == builtinLayout && enabled(ui, "isoduo.paste"), "with the same built-in items");
     frame = layoutOf(ui, 600, 400, scroll);
     const auto* field = frame.find(note);
     const auto caret = field->caretRect(8);
@@ -687,36 +687,36 @@ void multiLineFieldMenuHangsFromTheCaretLine() {
 }
 
 void semanticTreeShowsMenuAndItemsWhileOpen() {
-    Ui ui; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; MemoryClipboard clipboard; core(ui).setClipboard(&clipboard);
     auto field = addField(ui, "note", u"hello");
     auto& tree = ui.semantics();
     const auto menuId = menuNodeId("note");
     {
         auto before = tree.children({"note"});
-        check(!tree.get({menuId}) && std::find(before->begin(), before->end(), NodeRef{menuId}) == before->end(), "no menu node while closed");
+        check(!tree.get({menuId}) && std::find(test::requireValue(before).begin(), test::requireValue(before).end(), NodeRef{menuId}) == test::requireValue(before).end(), "no menu node while closed");
     }
     check(hasVerb(ui, "note", Verb::contextMenu), "a text field offers the context_menu verb");
-    check(bool(tree.perform({"note"}, Verb::contextMenu)) && *ui.contextMenuOpen(), "perform(context_menu) opens the menu");
+    check(bool(tree.perform({"note"}, Verb::contextMenu)) && test::requireValue(ui.contextMenuOpen()), "perform(context_menu) opens the menu");
     auto menu = tree.get({menuId});
-    check(menu && menu->role == Role::menu && menu->name == u"Context menu" && !menu->hidden && menu->enabled, "a menu node appears");
+    check(menu && test::requireValue(menu).role == Role::menu && test::requireValue(menu).name == u"Context menu" && !test::requireValue(menu).hidden && test::requireValue(menu).enabled, "a menu node appears");
     auto children = tree.children({"note"});
-    check(std::find(children->begin(), children->end(), NodeRef{menuId}) != children->end(), "as a child of the component");
+    check(std::find(test::requireValue(children).begin(), test::requireValue(children).end(), NodeRef{menuId}) != test::requireValue(children).end(), "as a child of the component");
     auto items = tree.children({menuId});
-    check(items && items->size() == 9 && items->front() == NodeRef{menuId, OptionValue{"isoduo.undo"}}, "with one child per item");
+    check(items && test::requireValue(items).size() == 9 && test::requireValue(items).front() == NodeRef{menuId, OptionValue{"isoduo.undo"}}, "with one child per item");
     auto copy = tree.get({menuId, OptionValue{"isoduo.copy"}});
-    check(copy && copy->role == Role::menuItem && copy->name == u"Copy" && copy->accessKey == u"C" && copy->acceleratorKey == u"Ctrl+C" && !copy->enabled,
+    check(copy && test::requireValue(copy).role == Role::menuItem && test::requireValue(copy).name == u"Copy" && test::requireValue(copy).accessKey == u"C" && test::requireValue(copy).acceleratorKey == u"Ctrl+C" && !test::requireValue(copy).enabled,
           "a disabled item: role, name, AccessKey, accelerator hint, not enabled");
-    check(std::find(copy->verbs.begin(), copy->verbs.end(), Verb::invoke) == copy->verbs.end() && tree.perform(copy->ref, Verb::invoke).status == Status::disabled,
+    check(std::find(test::requireValue(copy).verbs.begin(), test::requireValue(copy).verbs.end(), Verb::invoke) == test::requireValue(copy).verbs.end() && tree.perform(test::requireValue(copy).ref, Verb::invoke).status == Status::disabled,
           "it offers no invoke and refuses one");
     auto line = tree.get({menuId, OptionValue{"separator:2"}});
-    check(line && line->role == Role::menuSeparator && !line->focusable, "a separator node");
+    check(line && test::requireValue(line).role == Role::menuSeparator && !test::requireValue(line).focusable, "a separator node");
     check(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::focus).status == Status::ok && highlighted(ui) == "isoduo.select_all", "focus on an item highlights it");
-    check(tree.get({menuId, OptionValue{"isoduo.select_all"}})->focused && !tree.get({"note"})->focused, "keyboard focus belongs to the item, not the field");
-    check(bool(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::invoke)) && !*ui.contextMenuOpen() && !tree.get({menuId}), "invoke runs the item and the nodes vanish");
-    check(tree.get({"note"})->focused && tree.get({"note"})->textSelection->caret == 5 && tree.get({"note"})->textSelection->anchor == 0, "focus is back on the field, with everything selected");
+    check(test::requireValue(tree.get({menuId, OptionValue{"isoduo.select_all"}})).focused && !test::requireValue(tree.get({"note"})).focused, "keyboard focus belongs to the item, not the field");
+    check(bool(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::invoke)) && !test::requireValue(ui.contextMenuOpen()) && !tree.get({menuId}), "invoke runs the item and the nodes vanish");
+    check(test::requireValue(tree.get({"note"})).focused && test::requireValue(tree.get({"note"})).textSelection->caret == 5 && test::requireValue(tree.get({"note"})).textSelection->anchor == 0, "focus is back on the field, with everything selected");
     tree.perform({"note"}, Verb::contextMenu);
-    check(bool(tree.perform({menuId}, Verb::cancel)) && !*ui.contextMenuOpen(), "cancel on the menu closes it");
-    check(bool(tree.perform({"note"}, Verb::contextMenu, MenuPosition{7, 9})) && *ui.contextMenuOpen(), "a position can be passed");
+    check(bool(tree.perform({menuId}, Verb::cancel)) && !test::requireValue(ui.contextMenuOpen()), "cancel on the menu closes it");
+    check(bool(tree.perform({"note"}, Verb::contextMenu, MenuPosition{7, 9})) && test::requireValue(ui.contextMenuOpen()), "a position can be passed");
     check(tree.perform({"note"}, Verb::contextMenu, 5).status == Status::invalidValue, "a wrong argument is refused");
     ui.closeContextMenu();
     check(hasVerb(ui, "note", Verb::contextMenu), "the verb is still there after closing");
@@ -726,7 +726,7 @@ void semanticTreeShowsMenuAndItemsWhileOpen() {
 }
 
 void semanticEventsAnnounceOpeningFocusAndClosing() {
-    Ui ui; auto field = addField(ui, "note", u"hello");
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
     field.handle.focus();
     std::vector<std::pair<SemanticEventKind, NodeRef>> events;
     auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { events.push_back({e.kind, e.ref}); });
@@ -753,7 +753,7 @@ void semanticEventsAnnounceOpeningFocusAndClosing() {
 }
 
 void rapidMenuTransitionsReachOneSubscriberInOrder() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = addField(ui, "note", u"hello");
     check(bool(field.handle.focus()), "focus the menu owner");
     auto& tree = ui.semantics();
@@ -785,13 +785,13 @@ void rapidMenuTransitionsReachOneSubscriberInOrder() {
 }
 
 void queuedTextEventsRetainBothEdits() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     constexpr auto original = u"A\U0001F642\u4e2d";
     constexpr auto changed = u"A\U0001F642\u754c";
     auto field = addField(ui, "note", original);
     auto& tree = ui.semantics();
     tree.dispatchEvents();
-    const auto revision = tree.get({"note"})->textRevision;
+    const auto revision = test::requireValue(tree.get({"note"})).textRevision;
     std::vector<SemanticTextChange> edits;
     auto subscription = tree.subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::textChanged && event.ref.id == "note" && event.textChange)
@@ -803,14 +803,14 @@ void queuedTextEventsRetainBothEdits() {
     check(edits == std::vector<SemanticTextChange>{{original, changed}, {changed, original}},
           "queued events describe both edits in order");
     const auto current = tree.get({"note"});
-    check(current->value == original && current->textRevision > revision, "restoring text still invalidates the old revision");
+    check(test::requireValue(current).value == original && test::requireValue(current).textRevision > revision, "restoring text still invalidates the old revision");
 }
 
 void queuedTextEventsIdentifyOriginalFields() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto original = addField(ui, "note", u"Original");
     auto& tree = ui.semantics();
-    const auto first = tree.get({"note"})->instance;
+    const auto first = test::requireValue(tree.get({"note"})).instance;
     std::vector<std::optional<std::uint64_t>> instances;
     auto subscription = tree.subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::textChanged && event.ref.id == "note")
@@ -819,7 +819,7 @@ void queuedTextEventsIdentifyOriginalFields() {
     check(bool(original.handle.setValue(u"Old edit")), "queue an edit to the original field");
     check(bool(original.handle.remove()), "remove the original field");
     auto replacement = addField(ui, "note", u"New");
-    const auto second = tree.get({"note"})->instance;
+    const auto second = test::requireValue(tree.get({"note"})).instance;
     check(first != second, "the replacement has its own instance");
     check(bool(replacement.handle.setValue(u"New!")), "queue an edit to the replacement field");
     tree.dispatchEvents();

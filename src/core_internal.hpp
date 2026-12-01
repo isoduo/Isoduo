@@ -18,6 +18,7 @@
 #include <utility>
 
 namespace isoduo {
+class Desktop;
 struct RenderDiagnostic;
 using Id = std::string;
 namespace detail {
@@ -31,7 +32,43 @@ struct DrawingTextLayout {
     FontStyle face{};
     float width = 0;
 };
-std::vector<std::u16string> wrapStyled(TextMeasure&, std::u16string_view, int pixels, int width, FontStyle);
+struct MeasurementException {
+    const char* where;
+    std::exception_ptr exception;
+};
+// Internal layout calls preserve the origin of a throw until the owning public operation handles it.
+class LayoutMeasure {
+public:
+    explicit LayoutMeasure(TextMeasure& measure, bool trackOrigin = false) noexcept
+        : measure_(measure), trackOrigin_(trackOrigin) {}
+    TextRun measure(std::u16string_view text, int pixels) {
+        return invoke("TextMeasure::measure", [&] { return measure_.measureText(text, pixels); });
+    }
+    TextRun measure(std::u16string_view text, int pixels, FontStyle style) {
+        return invoke("TextMeasure::measure", [&] { return measure_.measureStyledText(text, pixels, style); });
+    }
+    TextRun measureApart(std::u16string_view text, int pixels, FontStyle style) {
+        return invoke("TextMeasure::measureApart", [&] { return measure_.measureTextApart(text, pixels, style); });
+    }
+    int lineHeight(int pixels) {
+        return invoke("TextMeasure::lineHeight", [&] { return measure_.measureLineHeight(pixels); });
+    }
+private:
+    template<class Body> std::invoke_result_t<Body&> invoke(const char* where, Body&& body) {
+        if (!trackOrigin_ || measure_.framework_) return body();
+        try {
+            return body();
+        } catch (...) {
+            throw MeasurementException{where, std::current_exception()};
+        }
+    }
+    TextMeasure& measure_;
+    bool trackOrigin_;
+};
+std::vector<std::u16string> wrapStyled(LayoutMeasure&, std::u16string_view, int pixels, int width, FontStyle);
+std::vector<WrappedLine> wrapMarked(LayoutMeasure&, std::u16string_view, int pixels, int width);
+std::vector<TextFieldLine> wrapLines(LayoutMeasure&, std::u16string_view, int pixels, int width,
+                                     const std::vector<StyleSpan>* spans = nullptr);
 struct TextHit { unsigned offset = 0; bool upstream = false; };
 // A component as the framework keeps it: the application's configuration plus its component type (#96). The public
 // ComponentConfig names no type; Ui::add_x sets it, and a component created as data (the UiState constructor,
@@ -46,6 +83,9 @@ bool validTextControl(const Component& control);
 class UiState {
     friend class HostClaim;
     friend class DesktopHost;
+    friend class isoduo::Desktop;
+    friend Frame isoduo::arrange(const layout::Node&, Ui&, const Appearance&, TextMeasure&,
+                                 int, int, float, ScrollState&, std::string_view);
     std::atomic_flag hostClaimed_{};
     void resetHost();
     friend class isoduo::SemanticTree;
@@ -88,7 +128,6 @@ public:
                 return R{};
             }
         };
-        // Semantic dispatch may drain notifications already queued before the stop.
         if constexpr (!std::is_void_v<R>)
             if (hasStopped()) return failed();
         try {
@@ -100,6 +139,9 @@ public:
                     if (hasStopped() && result.status != Status::failed) return failed();
                 return result;
             }
+        } catch (const MeasurementException& failure) {
+            if (owner) state->stop(failure.where, failure.exception);
+            return failed();
         } catch (...) {
             if (owner) state->stop(StopReasonKind::internalError, site.function_name(), std::current_exception());
             return failed();
@@ -143,7 +185,7 @@ public:
     SliderHandle addSlider(Component control, SliderRange range);
     DrawingAreaHandle addDrawingArea(Component control);
     void invalidateDrawings();
-    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, TextMeasure& measure);
+    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     ProgressHandle addProgress(Component control);
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
@@ -467,6 +509,7 @@ public:
     std::optional<Color> namedColor(std::string_view id, std::string_view name) const;
     bool modal() const { return modal_; }
     bool stopped() const noexcept { return stopReason_.has_value(); }
+    std::shared_ptr<const std::atomic<bool>> stopAdmission() const noexcept { return stopAdmission_; }
     const std::optional<StopReason>& stopReason() const noexcept { return stopReason_; }
     template <class T>
     std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
@@ -870,6 +913,8 @@ private:
     std::map<Id, TextProvider, std::less<>> providers_;
     void stop(std::string_view where, std::exception_ptr exception) noexcept;
     void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
+    // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.
+    std::shared_ptr<std::atomic<bool>> stopAdmission_ = std::make_shared<std::atomic<bool>>(false);
     std::optional<StopReason> stopReason_;
     void (*buttonBindFailure_)() = nullptr;
     bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;

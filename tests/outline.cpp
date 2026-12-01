@@ -52,7 +52,8 @@ const std::vector<Subject> subjects{
 };
 
 struct Page {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     std::vector<ComponentHandle> handles;
     Page() {
         auto text = ui.addTextField({.id = "text", .label = u"Name"}).value.value();
@@ -220,7 +221,7 @@ void anOverrideOfOutlineReachesThePaintedEdges() {
     const Color custom{40, 40, 40};
     check(bool(page.ui.setPaletteOverrides({{"Minimal Web", ThemeVariant::light(), "outline", custom}})), "outline override accepted");
     auto frame = page.frame(webAppearance());
-    auto palette = *page.ui.effectivePalette(webAppearance(), ThemeVariant::light());
+    auto palette = test::requireValue(page.ui.effectivePalette(webAppearance(), ThemeVariant::light()));
     check(palette.outline == custom, "effective palette carries the override");
     for (const auto& subject : subjects) {
         if (!subject.outlined) continue;

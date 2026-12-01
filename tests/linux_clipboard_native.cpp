@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
     const bool plain = mode == "plain";
     const bool large = mode == "large";
     const bool source = large || mode == "source" || mode == "readonly";
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     ComponentConfig config{.id = "clipboard", .label = u"Clipboard", .value = u"replace me"};
     config.multiline = config.rich = !plain;
@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     if (mode == "readonly") check(bool(field.readOnly(true)), "read-only field");
     check(bool(field.focus()), "initial focus");
     auto log = [&] {
-        const auto value = plain ? RichText{*field.draft(), {}} : *field.richValue();
+        const auto value = plain ? RichText{test::requireValue(field.draft()), {}} : test::requireValue(field.richValue());
         std::cout << "Value size " << value.text.size() << " [";
         for (char ch : utf8FromUtf16(value.text.substr(0, 40))) {
             if (ch == '\n') std::cout << "\\n";
@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
               << utf8FromUtf16(caps.version) << ' ' << utf8FromUtf16(caps.renderer) << std::endl;
     if (mode == "blocked-cut") {
         check(window->backend == DesktopBackendKind::wayland && bool(field.select(0, 10)), "Wayland selection before native input");
-        check(field.cut().status == Status::failed && *field.richValue() == initial,
+        check(field.cut().status == Status::failed && test::requireValue(field.richValue()) == initial,
               "a Wayland cut without native input fails with its selection intact");
         std::cout << "PASS Wayland cut rejected before native input\n";
         return 0;

@@ -5,36 +5,36 @@
 using namespace isoduo;
 using test::check;
 void exercise() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto nav = ui.addNavigationList({.id="nav"},
         {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", false, {}}}, {"one"});
     check(bool(nav), "navigation list is created");
     auto semantic = ui.semantics().get({"nav"});
     auto option = ui.semantics().get({"nav", OptionValue{"one"}});
-    check(semantic && semantic->role == Role::list && semantic->selectionRequired && option && option->role == Role::listItem && option->selected,
+    check(semantic && test::requireValue(semantic).role == Role::list && test::requireValue(semantic).selectionRequired && option && test::requireValue(option).role == Role::listItem && test::requireValue(option).selected,
           "navigation list exposes list and list-item semantics");
-    check(option && std::find(option->verbs.begin(), option->verbs.end(), Verb::select) != option->verbs.end(), "navigation item advertises select");
+    check(option && std::find(test::requireValue(option).verbs.begin(), test::requireValue(option).verbs.end(), Verb::select) != test::requireValue(option).verbs.end(), "navigation item advertises select");
     auto field = ui.addTextField({.id="field", .value=u"draft"}).value.value();
-    check(bool(nav->addMember({"one"}, field)), "attach member");
-    check(nav->selected()->id == "one", "initial page is selected");
-    check(bool(ui.semantics().perform({"nav", OptionValue{"two"}}, Verb::select)) && nav->selected()->id == "two", "semantic navigation selects page");
+    check(bool(test::requireValue(nav).addMember({"one"}, field)), "attach member");
+    check(test::requireValue(test::requireValue(nav).selected()).id == "one", "initial page is selected");
+    check(bool(ui.semantics().perform({"nav", OptionValue{"two"}}, Verb::select)) && test::requireValue(test::requireValue(nav).selected()).id == "two", "semantic navigation selects page");
     check(bool(ui.semantics().perform({"nav", OptionValue{"one"}}, Verb::select)), "semantic navigation restores page");
     int invalidations = 0; detail::access(ui).onInvalidate([&] { ++invalidations; });
-    int changes = 0; nav->onPageChange([&](auto, auto) { ++changes; });
-    check(bool(nav->select({"one"})) && changes == 0 && invalidations == 0, "reselect does not notify or redraw");
-    check(bool(nav->focus()), "focus navigation");
-    check(bool(detail::access(ui).keyDown({.key=Key::down})) && nav->selected()->id == "two", "down selects next page");
+    int changes = 0; test::requireValue(nav).onPageChange([&](auto, auto) { ++changes; });
+    check(bool(test::requireValue(nav).select({"one"})) && changes == 0 && invalidations == 0, "reselect does not notify or redraw");
+    check(bool(test::requireValue(nav).focus()), "focus navigation");
+    check(bool(detail::access(ui).keyDown({.key=Key::down})) && test::requireValue(test::requireValue(nav).selected()).id == "two", "down selects next page");
     check(field.setValue(u"other").status == Status::hidden, "inactive page refuses edits");
     detail::access(ui).keyDown({.key=Key::down});
-    check(nav->selected()->id == "two", "disabled page skipped at end");
+    check(test::requireValue(test::requireValue(nav).selected()).id == "two", "disabled page skipped at end");
     detail::access(ui).keyDown({.key=Key::home});
-    check(nav->selected()->id == "one", "home selects first page");
-    check(nav->enablePage({"one"}, false).status == Status::invalidValue, "cannot disable selected page");
+    check(test::requireValue(test::requireValue(nav).selected()).id == "one", "home selects first page");
+    check(test::requireValue(nav).enablePage({"one"}, false).status == Status::invalidValue, "cannot disable selected page");
     check(ui.addNavigationList({.id="bad"}, {}, {"one"}).status == Status::invalidValue, "empty rejected");
     check(ui.addNavigationList({.id="bad"}, {{{"x"},u"X",true,{}},{{"x"},u"Y",true,{}}}, {"x"}).status == Status::invalidValue, "duplicate rejected");
     check(ui.addNavigationList({.id="bad"}, {{{"x"},u"X",false,{}}}, {"x"}).status == Status::invalidValue, "disabled initial rejected");
     auto lockedList = ui.addList({.id="locked", .readOnly=true}, {{{"x"}, u"X", false}}).value.value();
-    check(!ui.semantics().get({"locked"})->selectionRequired, "ordinary list permits no selection");
+    check(!test::requireValue(ui.semantics().get({"locked"})).selectionRequired, "ordinary list permits no selection");
     check(lockedList.select({"x"}).status == Status::disabled &&
           ui.semantics().perform({"locked", OptionValue{"x"}}, Verb::select).status == Status::disabled,
           "disabled item precedes read-only list");
@@ -46,32 +46,32 @@ void exercise() {
     check(bool(field.focus()), "focus page member");
     bool blurred = false;
     field.onBlur([&] { blurred = true; });
-    check(bool(nav->select({"two"})) && blurred && detail::access(ui).focused() == "nav", "switching a focused member blurs and focuses navigation");
-    check(bool(nav->select({"one"})) && bool(field.focus()), "return to page member");
+    check(bool(test::requireValue(nav).select({"two"})) && blurred && detail::access(ui).focused() == "nav", "switching a focused member blurs and focuses navigation");
+    check(bool(test::requireValue(nav).select({"one"})) && bool(field.focus()), "return to page member");
     detail::access(ui).pointerDown("nav", 2);
     detail::access(ui).pointerUp("nav", 2);
-    check(detail::access(ui).focused() == "field" && nav->selected()->id == "one", "disabled pointer row does nothing");
+    check(detail::access(ui).focused() == "field" && test::requireValue(test::requireValue(nav).selected()).id == "one", "disabled pointer row does nothing");
     check(ui.addNavigationList({.id="bad"}, {{{"   "},u"X",true,{}}}, {"   "}).status == Status::invalidValue, "blank page identity rejected");
     detail::access(ui).pointerDown("nav", 1);
     detail::access(ui).pointerUp("nav", 1);
-    check(nav->selected()->id == "two" && detail::access(ui).focused() == "nav", "enabled pointer row selects and focuses navigation");
+    check(test::requireValue(test::requireValue(nav).selected()).id == "two" && detail::access(ui).focused() == "nav", "enabled pointer row selects and focuses navigation");
     detail::access(ui).keyDown({.key=Key::end});
-    check(nav->selected()->id == "two", "end selects last enabled page");
+    check(test::requireValue(test::requireValue(nav).selected()).id == "two", "end selects last enabled page");
     for (Key key : {Key::left, Key::right, Key::space, Key::enter}) {
         detail::access(ui).keyDown({.key=key});
         detail::access(ui).keyUp(key);
-        check(nav->selected()->id == "two", "non-navigation key does not select a different page");
+        check(test::requireValue(test::requireValue(nav).selected()).id == "two", "non-navigation key does not select a different page");
     }
     detail::access(ui).keyDown({.key=Key::up});
-    check(nav->selected()->id == "one", "up selects preceding page");
+    check(test::requireValue(test::requireValue(nav).selected()).id == "one", "up selects preceding page");
     std::u16string value; std::function<void()> notify;
-    Ui shortcuts;
+    auto shortcutsOwner = test::createUi(); auto& shortcuts = *shortcutsOwner;
     auto text = shortcuts.addTextField({.id="text"}).value.value();
     auto save = shortcuts.addButton({.id="save"}).value.value();
     int saves = 0;
     save.bind([&] { ++saves; return Result{}; });
     check(bool(shortcuts.addShortcut({.letter=u'S',.ctrl=true}, save)), "register shortcut");
-    check(shortcuts.semantics().get({"save"})->acceleratorKey == u"Ctrl+S", "semantic shortcut for Save");
+    check(test::requireValue(shortcuts.semantics().get({"save"})).acceleratorKey == u"Ctrl+S", "semantic shortcut for Save");
     check(bool(text.focus()), "focus text for shortcut");
     check(bool(detail::access(shortcuts).keyDown({.ctrl=true,.letter=u'S'})) && saves == 1, "unhandled text chord reaches shortcut");
     detail::access(shortcuts).keyDown({.ctrl=true,.repeat=true,.letter=u'S'});
@@ -84,7 +84,7 @@ void exercise() {
     auto scoped = shortcuts.addButton({.id="scoped"}).value.value();
     int edits = 0; scoped.bind([&] { ++edits; return Result{}; });
     check(bool(shortcuts.addShortcut({.key=Key::del}, scoped, list)), "register scoped Delete");
-    check(shortcuts.semantics().get({"scoped"})->acceleratorKey == u"Delete", "semantic scoped shortcut");
+    check(test::requireValue(shortcuts.semantics().get({"scoped"})).acceleratorKey == u"Delete", "semantic scoped shortcut");
     list.focus(); detail::access(shortcuts).keyDown({.key=Key::del});
     check(edits==1, "focused list routes Delete to scoped target");
     text.focus(); detail::access(shortcuts).keyDown({.key=Key::del});
@@ -98,7 +98,7 @@ void exercise() {
     detail::access(shortcuts).keyDown({.ctrl=true,.letter=u'S'});
     check(saves==1, "composition blocks shortcuts");
     detail::access(shortcuts).compositionCancel();
-    Ui dialogUi;
+    auto dialogUiOwner = test::createUi(); auto& dialogUi = *dialogUiOwner;
     auto opener = dialogUi.addButton({.id="opener"}).value.value();
     auto backup = dialogUi.addButton({.id="backup"}).value.value();
     auto input = dialogUi.addTextField({.id="input"}).value.value();
@@ -119,7 +119,7 @@ void exercise() {
     check(bool(textDialog.settle(false)) && detail::access(dialogUi).focused()=="backup", "removed opener returns focus to fallback");
     auto pages = dialogUi.addNavigationList({.id="pages"}, {{{"a"},u"A",true,{}}}, {"a"}).value.value();
     check(pages.addMember({"a"},input).status == Status::invalidValue, "dialog member cannot also belong to page");
-    Ui reentry;
+    auto reentryOwner = test::createUi(); auto& reentry = *reentryOwner;
     auto source = reentry.addTextField({.id="source"}).value.value();
     auto fallback2 = reentry.addButton({.id="backup"}).value.value();
     auto a = reentry.addButton({.id="a"}).value.value();
@@ -129,9 +129,9 @@ void exercise() {
     Result nested, hiddenDuringTransition;
     source.onBlur([&] { nested=secondDialog.open(); hiddenDuringTransition=secondDialog.settle(false); });
     source.focus();
-    check(bool(firstDialog.open()) && nested.status==Status::busy && !*secondDialog.isOpen(), "opening cannot reenter another dialog during blur");
+    check(bool(firstDialog.open()) && nested.status==Status::busy && !test::requireValue(secondDialog.isOpen()), "opening cannot reenter another dialog during blur");
     check(hiddenDuringTransition.status==Status::hidden, "hidden dialog takes precedence over transition busy");
-    Ui rapidUi;
+    auto rapidUiOwner = test::createUi(); auto& rapidUi = *rapidUiOwner;
     auto rapidBackground = rapidUi.addButton({.id="background"}).value.value();
     auto rapidButton = rapidUi.addButton({.id="member"}).value.value();
     auto rapidDialog = rapidUi.addDialog("rapid", {rapidButton}, rapidButton, rapidBackground, [](bool) {}).value.value();
@@ -142,7 +142,7 @@ void exercise() {
     check(bool(rapidDialog.open()) && bool(rapidDialog.settle(false)), "rapid dialog transitions succeed");
     rapidUi.semantics().dispatchEvents();
     check(visibilityChanges == std::vector<bool>{false, true}, "queued dialog events retain each visibility transition");
-    Ui modalUi;
+    auto modalUiOwner = test::createUi(); auto& modalUi = *modalUiOwner;
     auto first = modalUi.addButton({.id="first"}).value.value();
     auto fallback = modalUi.addButton({.id="fallback"}).value.value();
     auto dialog = modalUi.addDialog("dialog", {first}, first, fallback, [](bool) {}).value.value();
@@ -152,21 +152,21 @@ void exercise() {
     check(bool(dialog2), "multiple dialogs can be registered");
     auto firstChildren = modalUi.semantics().children({"dialog"});
     auto secondChildren = modalUi.semantics().children({"dialog2"});
-    check(firstChildren && firstChildren->size() == 1 && (*firstChildren)[0].id == "first" &&
-          secondChildren && secondChildren->size() == 1 && (*secondChildren)[0].id == "second",
+    check(firstChildren && test::requireValue(firstChildren).size() == 1 && (test::requireValue(firstChildren))[0].id == "first" &&
+          secondChildren && test::requireValue(secondChildren).size() == 1 && (test::requireValue(secondChildren))[0].id == "second",
           "each semantic dialog owns only its own members");
     check(bool(dialog.open(fallback)), "open modal");
-    check(dialog2->open(fallback).status == Status::busy, "second dialog cannot open concurrently");
-    check(!modalUi.semantics().get({"dialog"})->hidden && modalUi.semantics().get({"dialog2"})->hidden &&
-          !modalUi.semantics().get({"first"})->hidden && modalUi.semantics().get({"second"})->hidden,
+    check(test::requireValue(dialog2).open(fallback).status == Status::busy, "second dialog cannot open concurrently");
+    check(!test::requireValue(modalUi.semantics().get({"dialog"})).hidden && test::requireValue(modalUi.semantics().get({"dialog2"})).hidden &&
+          !test::requireValue(modalUi.semantics().get({"first"})).hidden && test::requireValue(modalUi.semantics().get({"second"})).hidden,
           "only the active semantic dialog and its members are visible");
-    check(bool(dialog.settle(false)) && bool(dialog2->open()), "second dialog opens after first settles");
-    check(*dialog2->isOpen() && !*dialog.isOpen(), "only active dialog reports open");
-    check(modalUi.semantics().get({"dialog"})->hidden && !modalUi.semantics().get({"dialog2"})->hidden &&
-          modalUi.semantics().get({"first"})->hidden && !modalUi.semantics().get({"second"})->hidden,
+    check(bool(dialog.settle(false)) && bool(test::requireValue(dialog2).open()), "second dialog opens after first settles");
+    check(test::requireValue(test::requireValue(dialog2).isOpen()) && !test::requireValue(dialog.isOpen()), "only active dialog reports open");
+    check(test::requireValue(modalUi.semantics().get({"dialog"})).hidden && !test::requireValue(modalUi.semantics().get({"dialog2"})).hidden &&
+          test::requireValue(modalUi.semantics().get({"first"})).hidden && !test::requireValue(modalUi.semantics().get({"second"})).hidden,
           "semantic dialog visibility follows the active dialog");
-    check(bool(dialog2->settle(false)) && bool(dialog.open(fallback)), "first dialog can reopen");
-    check(nav2.select({"b"}).status == Status::blockedByModal && nav2.selected()->id == "a", "modal blocks navigation selection");
+    check(bool(test::requireValue(dialog2).settle(false)) && bool(dialog.open(fallback)), "first dialog can reopen");
+    check(nav2.select({"b"}).status == Status::blockedByModal && test::requireValue(nav2.selected()).id == "a", "modal blocks navigation selection");
     check(modalUi.addNavigationList({.id="nav"}, {{{"x"},u"X",true,{first}}}, {"x"}).status == Status::invalidValue, "dialog member rejected");
 }
 

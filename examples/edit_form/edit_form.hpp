@@ -90,7 +90,10 @@ public:
     } handles;
     // Page model must outlive Ui subscriptions and their disconnect callbacks.
     std::unique_ptr<listPage::Page> list;
-    isoduo::Ui ui;
+private:
+    std::unique_ptr<isoduo::Ui> uiOwner_;
+public:
+    isoduo::Ui& ui;
     isoduo::ScrollState scroll;
     isoduo::layout::Node page() const;
     const Ids& ids() const { return ids_; }

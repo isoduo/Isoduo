@@ -4,6 +4,7 @@
 #include "desktop_linux_test.hpp"
 #endif
 #include "renderer.hpp"
+#include "check.hpp"
 #include "subprocess.hpp"
 #include "utf.hpp"
 
@@ -35,7 +36,8 @@ void check(bool pass, const char* message) {
 }
 
 struct Host {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = ::test::createUi();
+    Ui& ui = *uiOwner;
     ScrollState scroll;
     RendererTestHooks hooks;
     std::vector<RenderDiagnostic> stops;

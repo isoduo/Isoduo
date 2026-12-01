@@ -28,7 +28,7 @@ Frame layoutOf(Ui& ui, std::vector<layout::Node> nodes, ScrollState& scroll) {
 std::string highlighted(Ui& ui) {
     auto menu = ui.contextMenu();
     if (!menu) return "<closed>";
-    for (const auto& item : menu->items) if (item.highlighted) return item.id;
+    for (const auto& item : test::requireValue(menu).items) if (item.highlighted) return item.id;
     return "";
 }
 Rect rowOf(const Frame& frame, std::string_view id) {
@@ -37,7 +37,7 @@ Rect rowOf(const Frame& frame, std::string_view id) {
 }
 
 void menuTakesEveryPointerActionWhileOpen() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto field = addField(ui, {.id = "note", .label = u"欄位", .value = u"hello world"});
     auto nodes = [&] { return std::vector<layout::Node>{layout::component(field)}; };
@@ -49,25 +49,25 @@ void menuTakesEveryPointerActionWhileOpen() {
     auto& state = core(ui);
     check(!detail::routeMenuPointer(state, frame, PointerAction::move, all.x + 2, all.y + 2) && highlighted(ui) == "isoduo.select_all",
           "moving over a row highlights it");
-    check(!detail::routeMenuPointer(state, frame, PointerAction::press, all.x + 2, all.y + 2) && *ui.contextMenuOpen(),
+    check(!detail::routeMenuPointer(state, frame, PointerAction::press, all.x + 2, all.y + 2) && test::requireValue(ui.contextMenuOpen()),
           "a press on a row keeps the menu open");
-    check(!detail::routeMenuPointer(state, frame, PointerAction::release, undo.x + 2, undo.y + 2) && *ui.contextMenuOpen() &&
+    check(!detail::routeMenuPointer(state, frame, PointerAction::release, undo.x + 2, undo.y + 2) && test::requireValue(ui.contextMenuOpen()) &&
           core(ui).edit("note")->selection.anchor == core(ui).edit("note")->selection.caret,
           "releasing over another row runs nothing");
     check(!detail::routeMenuPointer(state, frame, PointerAction::press, all.x + 2, all.y + 2) &&
-          !detail::routeMenuPointer(state, frame, PointerAction::release, all.x + 2, all.y + 2) && !*ui.contextMenuOpen() &&
+          !detail::routeMenuPointer(state, frame, PointerAction::release, all.x + 2, all.y + 2) && !test::requireValue(ui.contextMenuOpen()) &&
           core(ui).edit("note")->selection.anchor == 0 && core(ui).edit("note")->selection.caret == 11,
           "a press and release on one row runs it");
     check(bool(field.select(0, 0)) && bool(ui.openContextMenu(field, MenuPosition{100, 60})), "open again");
     frame = layoutOf(ui, nodes(), scroll);
-    check(!detail::routeMenuPointer(state, frame, PointerAction::rightPress, all.x + 2, all.y + 2) && *ui.contextMenuOpen(),
+    check(!detail::routeMenuPointer(state, frame, PointerAction::rightPress, all.x + 2, all.y + 2) && test::requireValue(ui.contextMenuOpen()),
           "a right press inside the menu keeps it open");
-    check(!detail::routeMenuPointer(state, frame, PointerAction::rightRelease, all.x + 2, all.y + 2) && !*ui.contextMenuOpen() &&
+    check(!detail::routeMenuPointer(state, frame, PointerAction::rightRelease, all.x + 2, all.y + 2) && !test::requireValue(ui.contextMenuOpen()) &&
           core(ui).edit("note")->selection.caret == 11, "a right release on a row runs it at once");
     for (auto action : {PointerAction::press, PointerAction::rightPress}) {
         check(bool(field.select(0, 0)) && bool(ui.openContextMenu(field, MenuPosition{100, 60})), "open again");
         frame = layoutOf(ui, nodes(), scroll);
-        check(detail::routeMenuPointer(state, frame, action, 99, 59) && !*ui.contextMenuOpen() &&
+        check(detail::routeMenuPointer(state, frame, action, 99, 59) && !test::requireValue(ui.contextMenuOpen()) &&
               core(ui).edit("note")->selection.caret == 0, "a press outside only closes the menu and asks the host to swallow its release");
     }
 }
@@ -75,7 +75,7 @@ void menuTakesEveryPointerActionWhileOpen() {
 // A right click on the third line of a multi-line field moves the caret to that line. (Windows used to measure
 // the click on the first line: the caret jumped to the same column of line one.)
 void rightClickOpensTheMenuAtTheLineUnderThePointer() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto field = addField(ui, {.id = "lines", .label = u"欄位", .value = u"ab\ncd\nef", .multiline = true, .visibleLines = 3});
     auto frame = layoutOf(ui, {layout::component(field)}, scroll);
@@ -85,14 +85,15 @@ void rightClickOpensTheMenuAtTheLineUnderThePointer() {
     const int y = placed->view.text.y + placed->view.rowHeight * 2 + placed->view.rowHeight / 2;
     const auto target = detail::pointerMenuTarget(core(ui), frame, x, y);
     check(target && target->id == "lines" && target->kind == ComponentKind::textField, "the field under the pointer is the target");
-    check(bool(detail::openPointerMenu(core(ui), frame, *target, x, y)) && *ui.contextMenuOpen(), "its menu opens");
+    check(bool(detail::openPointerMenu(core(ui), frame, *target, x, y)) && test::requireValue(ui.contextMenuOpen()), "its menu opens");
     check(core(ui).edit("lines")->selection.caret == 6, "the caret moves to the start of the third line");
     check(!detail::pointerMenuTarget(core(ui), frame, 599, 399), "empty space opens nothing");
 }
 
 // A page with one scroll region: the track runs down the right edge, the thumb covers its top third.
 struct ThumbFixture {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     ScrollState page;
     Frame frame;
     ThumbFixture() {

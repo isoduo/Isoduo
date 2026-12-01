@@ -56,6 +56,8 @@ struct RunResult {
     std::optional<RendererFailure> failure;
     std::optional<StartupFailure> startup;
     // The first reason recorded by Ui::stopReason() if run() encounters a stopped UI.
+    // If copying its text fails, this retains the kind and leaves where and message empty.
+    // The Ui retains the complete reason.
     std::optional<StopReason> stop = std::nullopt;
 };
 class Desktop {
@@ -68,7 +70,8 @@ public:
     // closes its window and returns Status::failed with RunResult::stop.
     // If its Ui has already stopped, run() returns that result without entering the event loop.
     RunResult run();
-    // A stopped Ui is terminal. Rebuilding can recover a renderer failure on a live Ui.
+    // A stopped Ui is terminal. Result-bearing operations return failed, including after teardown.
+    // Rebuilding can recover a renderer failure on a live Ui.
     Result rebuildRenderer();
     Result close();
 #ifdef __linux__
@@ -78,9 +81,10 @@ public:
 #endif
     Result setTitle(std::u16string title);
     // The one member any thread may call. Queues work to run once on the desktop thread inside run(), after
-    // the native input already read, in the order posted; it wakes an idle host. Returns notFound once the
-    // host has closed: work that has not run by then is destroyed without running. The caller keeps the
-    // Desktop alive while it posts. On Windows the work runs from the window procedure, so it can also run inside
+    // the native input already read, in the order posted; it wakes an idle host. Nonempty work returns notFound
+    // after ordinary closure. All posts return failed after a UI stop. Work still queued at closure or stop is
+    // discarded. The caller keeps the Desktop alive while it posts. On Windows the work runs from the window
+    // procedure, so it can also run inside
     // a nested native message loop on the desktop thread, such as a modal dialog the application shows; on Linux
     // it runs only from run()'s own loop.
     Result post(std::function<void()> work);

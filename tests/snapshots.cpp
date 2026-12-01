@@ -30,13 +30,14 @@ struct Subject { std::string id; ComponentHandle handle; };
 // One public, assembled inventory, including single/multi-line and rich text and attached labels.
 // Drivers change a state once, then run the same checks over every applicable component kind.
 struct World {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     test::FakeMeasure measure;
     ScrollState pageScroll;
     std::vector<Subject> subjects;
     TextFieldHandle multi;
     ButtonHandle button;
-    template <class H> H keep(H h) { subjects.push_back({h.describe()->id, h}); return h; }
+    template <class H> H keep(H h) { subjects.push_back({test::requireValue(h.describe()).id, h}); return h; }
     explicit World(bool enabled = true, bool readOnly = false) {
         auto config = [&](std::string id) { return ComponentConfig{.id = std::move(id), .label = u"Fallback", .enabled = enabled}; };
         auto textConfig = config("text"); textConfig.readOnly = readOnly;
@@ -79,7 +80,7 @@ struct World {
     }
     layout::Node root() const {
         std::vector<layout::Node> nodes;
-        for (const auto& s : subjects) if (describe(s.handle)->target.empty()) nodes.push_back(layout::component(s.handle));
+        for (const auto& s : subjects) if (test::requireValue(describe(s.handle)).target.empty()) nodes.push_back(layout::component(s.handle));
         return layout::scroll(layout::column(std::move(nodes)));
     }
     Frame arrangePage(int height = 2400) {
@@ -91,10 +92,10 @@ void compareAll(World& w, const char* state) {
         const auto context = std::string(state) + "/" + subject.id;
         const auto component = describe(subject.handle);
         const auto node = w.ui.semantics().get({subject.id});
-        check(component && node && sameCommonFields(*component, *node), (context + ": common fields agree").c_str());
-        for (const auto& option : component->items) {
+        check(component && node && sameCommonFields(test::requireValue(component), test::requireValue(node)), (context + ": common fields agree").c_str());
+        for (const auto& option : test::requireValue(component).items) {
             const auto item = w.ui.semantics().get({subject.id, option.value});
-            check(item && item->enabled == option.enabled && item->selected == option.selected && item->invalid == option.invalid,
+            check(item && test::requireValue(item).enabled == option.enabled && test::requireValue(item).selected == option.selected && test::requireValue(item).invalid == option.invalid,
                   (context + "/" + option.value.id + ": enabled, selected and invalid agree").c_str());
         }
     }
@@ -102,31 +103,31 @@ void compareAll(World& w, const char* state) {
 
 void normal() {
     World world; compareAll(world, "before_layout"); world.arrangePage(); compareAll(world, "normal");
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = ui.addLabel({.id = "label", .label = u"Fallback", .value = u"Displayed"}).value.value();
     test::FakeMeasure measure; ScrollState scroll;
     arrange(layout::component(label), ui, webAppearance(), measure, 300, 200, 1.f, scroll);
     const auto component = label.describe();
     const auto node = ui.semantics().get({"label"});
-    check(component && node && component->name == u"Displayed" && component->value == u"Displayed" &&
-          component->name == node->name, "normal/label: both snapshots name a label by its displayed text");
-    check(sameCommonFields(*component, *node), "normal/label: all common fields agree");
+    check(component && node && test::requireValue(component).name == u"Displayed" && test::requireValue(component).value == u"Displayed" &&
+          test::requireValue(component).name == test::requireValue(node).name, "normal/label: both snapshots name a label by its displayed text");
+    check(sameCommonFields(test::requireValue(component), test::requireValue(node)), "normal/label: all common fields agree");
     auto field = ui.addTextField({.id = "multi", .value = u"a\nb\nc\nd", .multiline = true, .visibleLines = 2}).value.value();
     arrange(layout::component(field), ui, webAppearance(), measure, 300, 200, 1.f, scroll);
-    check(sameCommonFields(*field.describe(), *ui.semantics().get({"multi"})), "normal/multi: all common fields agree");
-    check(!field.describe()->writingMode && !field.describe()->verticalDigits &&
-          field.describe()->scroll == std::optional{TextFieldScroll{0, 2, 4}}, "normal/multi: only labels have writing settings, scrolling is one value");
+    check(sameCommonFields(test::requireValue(field.describe()), test::requireValue(ui.semantics().get({"multi"}))), "normal/multi: all common fields agree");
+    check(!test::requireValue(field.describe()).writingMode && !test::requireValue(field.describe()).verticalDigits &&
+          test::requireValue(field.describe()).scroll == std::optional{TextFieldScroll{0, 2, 4}}, "normal/multi: only labels have writing settings, scrolling is one value");
     auto name = ui.addLabel({.id = "label.name", .value = u"Other", .target = "label", .labelKind = LabelKind::name}).value.value();
-    check(label.describe()->name == u"Displayed" && ui.semantics().get({"label"})->name == u"Displayed",
+    check(test::requireValue(label.describe()).name == u"Displayed" && test::requireValue(ui.semantics().get({"label"})).name == u"Displayed",
           "normal/label: an association does not replace the label's own displayed name");
 }
 void disabled() {
     World w(false); w.arrangePage(); compareAll(w, "disabled");
     for (const auto& subject : w.subjects) {
         const auto snapshot = describe(subject.handle);
-        check(!snapshot->enabled && snapshot->verbs.empty(), ("disabled/" + subject.id + ": no component actions").c_str());
-        for (const auto& option : snapshot->items)
-            check(w.ui.semantics().get({subject.id, option.value})->verbs.empty(), "disabled: item keeps its setting but offers no action");
+        check(!test::requireValue(snapshot).enabled && test::requireValue(snapshot).verbs.empty(), ("disabled/" + subject.id + ": no component actions").c_str());
+        for (const auto& option : test::requireValue(snapshot).items)
+            check(test::requireValue(w.ui.semantics().get({subject.id, option.value})).verbs.empty(), "disabled: item keeps its setting but offers no action");
     }
 }
 void readOnly() {
@@ -138,7 +139,7 @@ void readOnly() {
                                 std::holds_alternative<SliderHandle>(subject.handle) ||
                                 std::holds_alternative<ListHandle>(subject.handle) ||
                                 std::holds_alternative<ProgressHandle>(subject.handle);
-        if (applicable) check(snapshot->readOnly, ("read_only/" + subject.id + ": state reached").c_str());
+        if (applicable) check(test::requireValue(snapshot).readOnly, ("read_only/" + subject.id + ": state reached").c_str());
     }
 }
 void contextMenuOpen() {
@@ -147,12 +148,12 @@ void contextMenuOpen() {
         const auto menu = w.ui.addContextMenu(subject.handle, {{.id = "inspect", .label = u"Inspect", .action = [](const auto&) { return Result{}; }}});
         check(bool(menu) && bool(w.ui.openContextMenu(subject.handle)), ("context_menu/" + subject.id + ": opened").c_str());
         compareAll(w, "context_menu_open");
-        for (const auto& other : w.subjects) check(!describe(other.handle)->focused, "context_menu: components do not own keyboard input");
+        for (const auto& other : w.subjects) check(!test::requireValue(describe(other.handle)).focused, "context_menu: components do not own keyboard input");
         w.ui.closeContextMenu();
     }
 }
 void attachedErrorVisible() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "box", .label = u"Check"}).value.value();
     box.connectSource(constantSource(false));
     box.connectConfirmed([](const auto&) { return Result{Status::invalidValue, u"Error"}; });
@@ -161,7 +162,7 @@ void attachedErrorVisible() {
     test::FakeMeasure measure; ScrollState scroll;
     arrange(layout::component(box), ui, webAppearance(), measure, 300, 200, 1.f, scroll);
     const auto node = ui.semantics().get({"box.error"});
-    check(node && node->bounds && node->visible && error.describe()->visible && sameCommonFields(*error.describe(), *node),
+    check(node && test::requireValue(node).bounds && test::requireValue(node).visible && test::requireValue(error.describe()).visible && sameCommonFields(test::requireValue(error.describe()), test::requireValue(node)),
           "attached error: the visible error line has the same visibility in both snapshots");
 }
 void hidden() {
@@ -174,7 +175,7 @@ void hidden() {
     w.arrangePage(); compareAll(w, "hidden");
     for (const auto& s : w.subjects) {
         const auto node = w.ui.semantics().get({s.id});
-        check(node->hidden && !node->visible && node->verbs.empty(), ("hidden/" + s.id + ": state reached").c_str());
+        check(test::requireValue(node).hidden && !test::requireValue(node).visible && test::requireValue(node).verbs.empty(), ("hidden/" + s.id + ": state reached").c_str());
     }
 }
 void blockedByModal() {
@@ -186,17 +187,17 @@ void blockedByModal() {
     compareAll(w, "blocked_by_modal");
     for (const auto& s : w.subjects) {
         const auto node = w.ui.semantics().get({s.id});
-        check(node->blockedByModal && node->verbs.empty(), ("modal/" + s.id + ": state reached").c_str());
+        check(test::requireValue(node).blockedByModal && test::requireValue(node).verbs.empty(), ("modal/" + s.id + ": state reached").c_str());
     }
 }
 void multilineScrolled() {
     World w; w.arrangePage();
     for (const auto& subject : w.subjects) {
-        if (const auto* field = std::get_if<TextFieldHandle>(&subject.handle); field && field->describe()->multiline)
+        if (const auto* field = std::get_if<TextFieldHandle>(&subject.handle); field && test::requireValue(field->describe()).multiline)
             check(bool(field->setScrollLine(3)), "multiline_scrolled: set first display line");
     }
     w.arrangePage(); compareAll(w, "multiline_scrolled");
-    check(w.multi.describe()->scroll == std::optional{TextFieldScroll{3, 2, 6}}, "multiline_scrolled: scrolled view reached");
+    check(test::requireValue(w.multi.describe()).scroll == std::optional{TextFieldScroll{3, 2, 6}}, "multiline_scrolled: scrolled view reached");
 }
 void scrolledOffscreen() {
     World w;
@@ -208,7 +209,7 @@ void scrolledOffscreen() {
         check(frame.maximum > 0 && frame.scrollTo(w.ui, scroll, frame.maximum), "scrolled_offscreen: scroll past subject");
         arrange(root, w.ui, webAppearance(), w.measure, 400, 100, 1.f, scroll);
         compareAll(w, "scrolled_offscreen");
-        check(!describe(subject.handle)->visible && !w.ui.semantics().get({subject.id})->bounds,
+        check(!test::requireValue(describe(subject.handle)).visible && !test::requireValue(w.ui.semantics().get({subject.id})).bounds,
               ("scrolled_offscreen/" + subject.id + ": no visible area").c_str());
     }
 }
@@ -224,32 +225,32 @@ void errors() {
             check(bool(nav->addMember({"a"}, w.multi)), "errors: place multi on navigation page");
     }
     w.arrangePage(); compareAll(w, "errors");
-    check(w.ui.semantics().get({"tabs", OptionValue{"a"}})->invalid &&
-          w.ui.semantics().get({"navigation", OptionValue{"a"}})->invalid, "errors: page items carry the member's error mark");
+    check(test::requireValue(w.ui.semantics().get({"tabs", OptionValue{"a"}})).invalid &&
+          test::requireValue(w.ui.semantics().get({"navigation", OptionValue{"a"}})).invalid, "errors: page items carry the member's error mark");
 }
 void dropdownOpen() {
     World w; w.arrangePage();
     for (const auto& subject : w.subjects) if (const auto* dropdown = std::get_if<DropdownHandle>(&subject.handle)) {
         check(bool(dropdown->open()), "dropdown_open: open popup");
         w.arrangePage(); compareAll(w, "dropdown_open");
-        check(dropdown->describe()->expanded, "dropdown_open: expanded state reached");
+        check(test::requireValue(dropdown->describe()).expanded, "dropdown_open: expanded state reached");
     }
 }
 void componentEquality() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     const auto list = ui.addList({.id = "list", .label = u"List"}, {{{"a"}, u"Alpha"}}).value.value();
-    const auto original = *list.describe();
+    const auto original = test::requireValue(list.describe());
     auto changed = original;
     check(original == changed, "component equality: a copied snapshot is equal");
     changed.items.front().label = u"Changed";
     check(!(original == changed), "component equality: items are part of the whole snapshot");
 }
 void nodeEquality() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     const auto label = ui.addLabel({.id = "label", .value = u"Displayed"}).value.value();
     test::FakeMeasure measure; ScrollState scroll;
     arrange(layout::component(label), ui, webAppearance(), measure, 300, 200, 1.f, scroll);
-    const auto original = *ui.semantics().get({"label"});
+    const auto original = test::requireValue(ui.semantics().get({"label"}));
     auto changed = original;
     check(original == changed, "node equality: a copied snapshot is equal");
     check(changed.bounds.has_value(), "node equality: the arranged label has bounds");
@@ -258,7 +259,7 @@ void nodeEquality() {
 }
 
 void snapshotsKeepTheirValuesAfterEditing() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     const auto box = ui.addCheckbox({.id = "box", .label = u"Enabled"}).value.value();
     const auto radio = ui.addRadioGroup({.id = "mode", .label = u"Mode"}, {{{"a"}, u"Alpha"}}).value.value();
     check(bool(box.connectSource(constantSource(false))) && bool(radio.connectSource(constantSource(std::optional<OptionValue>{}))),
@@ -269,15 +270,15 @@ void snapshotsKeepTheirValuesAfterEditing() {
     const auto nodeBefore = tree.get({"box"});
     const auto emptySelection = radio.draft();
     const auto missingNode = tree.get({"missing"});
-    check(before && nodeBefore && sameCommonFields(*before, *nodeBefore) && nodeBefore->checked == false,
+    check(before && nodeBefore && sameCommonFields(test::requireValue(before), test::requireValue(nodeBefore)) && test::requireValue(nodeBefore).checked == false,
           "a false checkbox value is present in both snapshots");
-    check(emptySelection && !*emptySelection && missingNode.status == Status::notFound && !missingNode.value,
+    check(emptySelection && !test::requireValue(emptySelection) && missingNode.status == Status::notFound && !missingNode.value,
           "an empty selection is a successful query, and a missing node has no snapshot");
     check(bool(tree.perform({"box"}, Verb::toggle)), "toggle through the semantic entry point");
     const auto after = box.describe();
     const auto nodeAfter = tree.get({"box"});
-    check(after && nodeAfter && sameCommonFields(*after, *nodeAfter) && nodeAfter->checked == true &&
-          before->checked == false && nodeBefore->checked == false,
+    check(after && nodeAfter && sameCommonFields(test::requireValue(after), test::requireValue(nodeAfter)) && test::requireValue(nodeAfter).checked == true &&
+          test::requireValue(before).checked == false && test::requireValue(nodeBefore).checked == false,
           "new snapshots show the edit while earlier snapshots keep their own values");
 }
 }

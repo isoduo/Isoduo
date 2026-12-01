@@ -1,4 +1,5 @@
-﻿#include "uia_demo_messages.hpp"
+﻿#include "check.hpp"
+#include "uia_demo_messages.hpp"
 #include "desktop_host.hpp"
 #include "core_internal.hpp"
 #include "settings_demo.hpp"
@@ -11,11 +12,11 @@ WNDPROC originalProc = nullptr;
 LRESULT CALLBACK testProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     if (message == uiaDemo::messageExpectPage) {
         const char* pages[] = {"general", "items", "appearance", "about", "items", "items", "general", "appearance"};
-        if (w > 7 || !active->nav.selected() || active->nav.selected()->id != pages[w]) return 0;
+        if (w > 7 || !active->nav.selected() || test::requireValue(active->nav.selected()).id != pages[w]) return 0;
         if (w == 4) return active->itemDialog.isOpen().value.value_or(false);
         if (w == 5) return active->deleteDialog.isOpen().value.value_or(false);
         if (w == 6) return active->closeDialog.isOpen().value.value_or(false);
-        if (w == 7) return active->ui.semantics().get({"appearance.font"})->expanded;
+        if (w == 7) return test::requireValue(active->ui.semantics().get({"appearance.font"})).expanded;
         return 1;
     }
     if (message == uiaDemo::messageNavigate) {

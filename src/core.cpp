@@ -130,7 +130,9 @@ void detail::UiState::stop(std::string_view where, std::exception_ptr exception)
 
 void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept try {
     if (stopped()) return;
+    stopAdmission_->store(true, std::memory_order_release);
     stopReason_.emplace(StopReason{kind, std::string(where), {}});
+    semanticPending_.clear();
     if (exception) {
         try {
             std::rethrow_exception(exception);
@@ -430,7 +432,7 @@ bool validDrawingRect(DipRect rect) {
     return std::isfinite(rect.x) && std::isfinite(rect.y) && std::isfinite(rect.w) && std::isfinite(rect.h)
         && rect.w >= 0 && rect.h >= 0;
 }
-detail::DrawingTextLayout layoutDrawingText(TextMeasure& measure, int bodySize, float scale,
+detail::DrawingTextLayout layoutDrawingText(detail::LayoutMeasure& measure, int bodySize, float scale,
         std::u16string_view text, DrawingTextStyle style, std::optional<float> width) {
     detail::DrawingTextLayout layout;
     layout.pixels = style.size == DrawingTextSize::caption ? std::max(1, bodySize * 7 / 8) : bodySize;
@@ -520,7 +522,7 @@ void detail::UiState::invalidateDrawings() {
         if (area.draw) area.content.pending = true;
 }
 
-void detail::UiState::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, TextMeasure& measure) {
+void detail::UiState::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
     auto entry = drawings_.find(placement.id);
     if (entry == drawings_.end() || removalPending(placement.id)) return;
     auto& area = entry->second;
@@ -1283,9 +1285,9 @@ Result SliderHandle::connectSource(Source<int> source) const {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         if (!source.read || !source.subscribe) return {Status::invalidValue, u"A numeric source requires read and subscribe"};
         auto& f = ui_->numerics_.at(id_);
-        int value = 0;
-        try { value = source.read(); } catch (...) { return {Status::failed, u"Source read failed"}; }
-        if (snapSlider(f.range, value) != value) return {Status::invalidValue, u"Source value is outside the slider's valid values"};
+        const auto value = ui_->readSource(source.read, "connectSource: slider read");
+        if (!value) return {Status::failed, u"Source read failed"};
+        if (snapSlider(f.range, *value) != *value) return {Status::invalidValue, u"Source value is outside the slider's valid values"};
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->numericSourceChanged(id); };
         if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
@@ -2538,7 +2540,7 @@ void detail::UiState::sourceChanged(const Id& id) {
         if (!read) return;
         auto normalized = normalizeRichValue(std::move(*read), find(id)->maxLength);
         if (!normalized) return;
-        latest = std::move(*normalized);
+        latest = std::move(*normalized.get());
     } else {
         auto read = readSource(std::get<Source<std::u16string>>(field.source).read, "sourceChanged: text read");
         if (!read) return;
@@ -2993,7 +2995,7 @@ Result detail::UiState::setRichValue(std::string_view id, RichText value) {
     auto normal = normalizeRichValue(std::move(value), find(id)->maxLength);
     if (!normal) return {normal.status, normal.message};
     field->session.select(0, static_cast<unsigned>(field->session.text.size()));
-    return replaceRange(id, *field, 0, static_cast<unsigned>(field->session.text.size()), normal->text, &normal->spans);
+    return replaceRange(id, *field, 0, static_cast<unsigned>(field->session.text.size()), normal.get()->text, &normal.get()->spans);
 }
 Query<RichText> detail::UiState::richValue(std::string_view id) const {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
@@ -3211,7 +3213,7 @@ Result detail::UiState::pasteClipboard(std::string_view id) {
     auto content = clipboard_->read();
     if (!content) return {content.status, content.message};
     auto payload = isRich(id) ? clipboard_->readRich() : Query<std::string>{};
-    return applyClipboard(id, *content, payload ? std::string_view(*payload) : std::string_view{});
+    return applyClipboard(id, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
 }
 // The private payload must describe the same text as its plain representation.
 Result detail::UiState::applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload) {
@@ -3936,6 +3938,12 @@ void detail::UiState::replaceRich(std::string_view id, RichText rich) {
     field.multi.first = field.multi.anchor = 0; field.multi.caret = ~0u; field.multi.pendingFirst.reset();  // show the caret afresh
 }
 Ui::Ui() : state_(std::make_unique<detail::UiState>(std::vector<detail::Component>{})), semantics_(new SemanticTree(*state_)) {}
+
+Query<std::unique_ptr<Ui>> Ui::create() noexcept try {
+    return {Status::ok, {}, std::unique_ptr<Ui>(new Ui)};
+} catch (...) {
+    return {Status::failed, {}, {}};
+}
 SemanticTree& Ui::semantics() { return *semantics_; }
 Ui::~Ui() = default;
 // Controls supplied as data after construction: registered exactly as the constructor registers them.
@@ -4353,7 +4361,7 @@ Query<std::vector<NodeRef>> SemanticTree::children(const NodeRef& parent) const 
             });
         } else {
             auto node = get(parent); if (!node) return {node.status, node.message, {}};
-            if (!parent.item && node->role == Role::dialog) {
+            if (!parent.item && node.get()->role == Role::dialog) {
                 const auto& members = u.dialogs_.at(parent.id).members;
                 for (const auto& c : u.controls_)
                     if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
@@ -4383,8 +4391,8 @@ Query<std::optional<NodeRef>> SemanticTree::hover() const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<std::optional<NodeRef>> {
         auto target = state_->hoverQuery();
         if (!target) return {target.status, target.message, std::nullopt};
-        if (!*target) return {Status::ok, {}, std::optional<NodeRef>{}};
-        return {Status::ok, {}, std::optional<NodeRef>{NodeRef{(*target)->id, (*target)->item}}};
+        if (!*target.get()) return {Status::ok, {}, std::optional<NodeRef>{}};
+        return {Status::ok, {}, std::optional<NodeRef>{NodeRef{(*target.get())->id, (*target.get())->item}}};
     });
 }
 Result SemanticTree::clearSimulatedHover() {
@@ -4407,34 +4415,34 @@ Query<Color> SemanticTree::textColor(const NodeRef& ref, std::string_view name) 
 Query<TextSpan> SemanticTree::textUnit(std::string_view id, TextUnitKind unit, unsigned offset) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<TextSpan> {
         auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
-        if (n->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
+        if (n.get()->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
         return unit == TextUnitKind::word ? state_->wordAt(id, offset) : state_->paragraphAt(id, offset);
     });
 }
 Query<unsigned> SemanticTree::wordStop(std::string_view id, unsigned offset, bool forward) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<unsigned> {
         auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
-        if (n->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
+        if (n.get()->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
         return state_->wordStop(id, offset, forward);
     });
 }
 Query<std::u16string> SemanticTree::text(std::string_view id) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<std::u16string> {
         auto n = get({std::string(id)}); if (!n) return {n.status, n.message, {}};
-        if (n->role != Role::textField) return {Status::notSupported, {}, {}};
-        return {Status::ok, {}, n->value};
+        if (n.get()->role != Role::textField) return {Status::notSupported, {}, {}};
+        return {Status::ok, {}, n.get()->value};
     });
 }
 std::vector<NodeSnapshot> detail::UiState::semanticSnapshot() {
     SemanticTree tree(*this); std::vector<NodeSnapshot> nodes;
     auto visit = [&](auto&& self, const NodeRef& parent, const ComponentSnapshot* owner) -> void {
         auto children = tree.children(parent); if (!children) return;
-        for (const auto& ref : *children) {
+        for (const auto& ref : *children.get()) {
             // Options share their owner's component description for this capture. Rebuilding
             // its entire items vector per option made event capture quadratic in allocations.
             auto node = ref.item && owner ? semanticNode(ref, *owner) : tree.get(ref);
             if (!node) continue;
-            nodes.push_back(*node);
+            nodes.push_back(*node.get());
             if (ref.item) continue;  // option and menu-item nodes are leaves
             const auto description = find(ref.id) ? describe(ref.id) : std::nullopt;
             self(self, ref, description ? &*description : nullptr);
@@ -4545,7 +4553,7 @@ Subscription SemanticTree::subscribe(std::function<void(const SemanticEvent&)> c
 void SemanticTree::dispatchEvents() {
     return detail::UiState::publicOperation(state_, [&] {
         auto& u = *state_;
-        if (std::this_thread::get_id() != u.owner_ || u.drawing_ || u.semanticDispatching_) return;
+        if (std::this_thread::get_id() != u.owner_ || u.stopped() || u.drawing_ || u.semanticDispatching_) return;
         u.semanticDispatching_ = true;
         struct Reset { bool& dispatching; ~Reset() { dispatching = false; } } reset{u.semanticDispatching_};
         for (unsigned round = 0; round < 64 && !u.semanticPending_.empty(); ++round) {
@@ -4555,9 +4563,11 @@ void SemanticTree::dispatchEvents() {
                 auto subscribers = u.semanticSubscribers_;
                 for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
                     try { (*callback)(event); } catch (...) { u.stop("SemanticTree::dispatchEvents: subscriber", std::current_exception()); }
+                    if (u.stopped()) return;
                 }
             }
             u.commitRemovals();
+            if (u.stopped()) return;
         }
         u.semanticDispatching_ = false;
         if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();
@@ -4569,20 +4579,20 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
         auto node = get(ref);
         if (!node) return {node.status, node.message};
         if (state_->rendererFailed_) return {Status::rendererFailed, {}};
-        if (node->role == Role::menu) return verb == Verb::cancel ? state_->closeMenu() : Result{Status::notSupported, {}};
-        if (node->role == Role::menuSeparator) return {Status::notSupported, {}};
-        if (node->role == Role::menuItem) {
+        if (node.get()->role == Role::menu) return verb == Verb::cancel ? state_->closeMenu() : Result{Status::notSupported, {}};
+        if (node.get()->role == Role::menuSeparator) return {Status::notSupported, {}};
+        if (node.get()->role == Role::menuItem) {
             if (verb == Verb::invoke) return state_->menuExecute(ref.item->id);
             if (verb == Verb::focus || verb == Verb::hover) return state_->menuHighlight(ref.item->id);  // a menu row's hover is its highlight
             return {Status::notSupported, {}};
         }
         if (verb == Verb::hover) {
-            if (node->role == Role::dialog || node->role == Role::tooltip) return {Status::notSupported, {}};
+            if (node.get()->role == Role::dialog || node.get()->role == Role::tooltip) return {Status::notSupported, {}};
             return state_->simulateHover(ref.id, ref.item);
         }
         auto invalidArgument = [&]() -> Result {
             if (auto result = state_->available(ref.id); !result) return result;
-            if ((verb == Verb::setValue || verb == Verb::paste) && node->readOnly) return {Status::readOnly, {}};
+            if ((verb == Verb::setValue || verb == Verb::paste) && node.get()->readOnly) return {Status::readOnly, {}};
             if (state_->textComposing(ref.id)) return {Status::busy, {}};
             return {Status::invalidValue, {}};
         };
@@ -4596,10 +4606,10 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
         const auto* control = state_->find(ref.id);
         const detail::ComponentType* type = control ? &detail::componentType(control->kind) : nullptr;
         if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
-        if (type && !ref.item && verb == Verb::focus && (type->canFocus() || node->focusable)) return state_->focus(ref.id);
-        if (node->role == Role::dialog && verb == Verb::cancel) return state_->settleDialog(ref.id, false);
+        if (type && !ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return state_->focus(ref.id);
+        if (node.get()->role == Role::dialog && verb == Verb::cancel) return state_->settleDialog(ref.id, false);
         if (!type) return {Status::notSupported, {}};
-        if (auto result = type->perform({*state_, ref, verb, argument, *node, invalidArgument})) return *result;
+        if (auto result = type->perform({*state_, ref, verb, argument, *node.get(), invalidArgument})) return *result;
         if (verb == Verb::confirm && !ref.item && type->confirmPending(*state_, *control))
             return std::visit([](const auto& handle) -> Result {
                 if constexpr (requires { handle.confirm(); }) return handle.confirm();

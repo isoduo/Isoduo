@@ -63,7 +63,7 @@ const Subject subjects[] = {
             auto confirm = ui.addButton(control(id + ".apply", u"Apply")).value.value();
             check(bool(ui.connectConfirmation(confirm, {field}, [](const std::vector<ConfirmFieldChange>&) { return ConfirmationResult{}; })), "the text field is confirmed");
             field.setValue(u"draft"); *model = u"newest"; source.notify();
-            check(field.describe()->sourceConflict, "the text field reports a conflict");
+            check(test::requireValue(field.describe()).sourceConflict, "the text field reports a conflict");
         }
         putError(ui, id, error);
         return layout::component(field);
@@ -80,7 +80,7 @@ const Subject subjects[] = {
             group.connectSource({[model] { return *model; }, source.subscribe()});
             check(bool(group.connectConfirmed([](const Change<RadioGroupHandle>&) { return Result{}; })), "the radio group holds a draft");
             group.select({"b"}); *model = OptionValue{"c"}; source.notify();
-            check(group.describe()->sourceConflict, "the radio group reports a conflict");
+            check(test::requireValue(group.describe()).sourceConflict, "the radio group reports a conflict");
         }
         putError(ui, id, error);
         return layout::component(group);
@@ -92,7 +92,7 @@ const Subject subjects[] = {
             box.connectSource({[model] { return *model; }, source.subscribe()});
             check(bool(box.connectConfirmed([](const Change<DropdownHandle>&) { return Result{}; })), "the dropdown holds a draft");
             box.select({"b"}); *model = OptionValue{"c"}; source.notify();
-            check(box.describe()->sourceConflict, "the dropdown reports a conflict");
+            check(test::requireValue(box.describe()).sourceConflict, "the dropdown reports a conflict");
         }
         putError(ui, id, error);
         return layout::component(box);
@@ -104,7 +104,7 @@ const Subject subjects[] = {
             slider.connectSource({[model] { return *model; }, source.subscribe()});
             check(bool(slider.connectConfirmed([](const Change<SliderHandle>&) { return Result{}; })), "the slider holds a draft");
             slider.setValue(10); *model = 20; source.notify();
-            check(slider.describe()->sourceConflict, "the slider reports a conflict");
+            check(test::requireValue(slider.describe()).sourceConflict, "the slider reports a conflict");
         }
         putError(ui, id, error);
         return layout::component(slider);
@@ -146,7 +146,7 @@ std::map<std::string, std::string> record() {
     std::map<std::string, std::string> all;
     // 240: lines wrap to several rows. 40: nearly every word is wider than the column. 0: a column with no width at all.
     for (const auto& run : runs()) for (int width : {240, 40, 0}) {
-        Ui ui; ScrollState scroll; test::FakeMeasure measure;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll; test::FakeMeasure measure;
         std::vector<layout::Node> nodes; std::vector<std::string> ids;
         for (const auto& subject : subjects)
             for (const auto& state : states) {

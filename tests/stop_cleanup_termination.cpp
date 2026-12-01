@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include <isoduo/desktop.hpp>
 
 #ifdef _WIN32
@@ -23,7 +24,7 @@ constexpr int terminated = 86;
 
 // Spec #206, case 4-2 (Q17).
 int runScenario(bool injectCleanupFailure) {
-    Ui ui;
+    auto uiOwner = ::test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     RendererTestHooks hooks;
     DesktopConfig config;

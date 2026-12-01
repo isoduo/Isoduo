@@ -144,7 +144,7 @@ void appearancePersistence() {
     settingsDemo::Demo reopened; reopened.loadDocument(*loaded.document); reopened.nav.select({"appearance"});
     test::check(reopened.ui.presentation().textSize==20, "reopen retains saved size");
     auto font=reopened.ui.semantics().get({"appearance.font",isoduo::OptionValue{"family:NoSuchFont"}});
-    test::check(font && font->selected && font->name==u"NoSuchFont (not installed)", "saved missing font stays selected");
+    test::check(font && test::requireValue(font).selected && test::requireValue(font).name==u"NoSuchFont (not installed)", "saved missing font stays selected");
     std::filesystem::remove_all(path);
 }
 void accentPersistence() {
@@ -163,8 +163,8 @@ void accentPersistence() {
     test::check(bool(saving.setAccent("orange")), "make an unsaved accent change");
     auto loaded=store.load(); test::check(loaded.document && loaded.document->accent=="green", "saved accent is in the file");
     settingsDemo::Demo reopened; reopened.loadDocument(*loaded.document); reopened.nav.select({"appearance"});
-    test::check(reopened.accentId()=="green" && reopened.ui.semantics().get({"appearance.accent",isoduo::OptionValue{"green"}})->selected, "reopened demo shows the saved accent");
-    test::check(reopened.ui.effectivePalette(isoduo::webAppearance(),isoduo::ThemeVariant::light())->accent==isoduo::Color{20,110,50}, "reopened demo paints the saved accent");
+    test::check(reopened.accentId()=="green" && test::requireValue(reopened.ui.semantics().get({"appearance.accent",isoduo::OptionValue{"green"}})).selected, "reopened demo shows the saved accent");
+    test::check(test::requireValue(reopened.ui.effectivePalette(isoduo::webAppearance(),isoduo::ThemeVariant::light())).accent==isoduo::Color{20,110,50}, "reopened demo paints the saved accent");
     std::filesystem::remove_all(path);
 }
 // #90: the focus ring settings are saved with the presentation. Unknown or out-of-range values make the whole file corrupt (as an
@@ -204,9 +204,9 @@ void focusRingPersistence() {
                 loaded.document->presentation.focusRingRadius==12 && loaded.document->focusColor=="green", "the file has the saved values");
     settingsDemo::Demo reopened; reopened.loadDocument(*loaded.document); reopened.nav.select({"appearance"});
     auto& again=reopened.ui.semantics();
-    test::check(again.get({"appearance.focus_mode",isoduo::OptionValue{"always"}})->selected && again.get({"appearance.focus_width"})->numericValue==5 && again.get({"appearance.focus_radius"})->numericValue==12 &&
-                *again.get({"appearance.focus_radius_same"})->checked==false && again.get({"appearance.focus_color",isoduo::OptionValue{"green"}})->selected, "the reopened demo shows them on the page");
-    test::check(reopened.ui.presentation().focusRingWidth==5 && reopened.ui.effectivePalette(isoduo::webAppearance(),isoduo::ThemeVariant::light())->focus==isoduo::Color{20,110,50}, "and applies them");
+    test::check(test::requireValue(again.get({"appearance.focus_mode",isoduo::OptionValue{"always"}})).selected && test::requireValue(again.get({"appearance.focus_width"})).numericValue==5 && test::requireValue(again.get({"appearance.focus_radius"})).numericValue==12 &&
+                *test::requireValue(again.get({"appearance.focus_radius_same"})).checked==false && test::requireValue(again.get({"appearance.focus_color",isoduo::OptionValue{"green"}})).selected, "the reopened demo shows them on the page");
+    test::check(reopened.ui.presentation().focusRingWidth==5 && test::requireValue(reopened.ui.effectivePalette(isoduo::webAppearance(),isoduo::ThemeVariant::light())).focus==isoduo::Color{20,110,50}, "and applies them");
     std::filesystem::remove_all(path);
 }
 // #84: the "justified text as left" setting is saved with the presentation and comes back on load.
@@ -227,7 +227,7 @@ void justifyAsLeftPersistence() {
     test::check(bool(saving.ui.semantics().perform({"appearance.justify_left"}, isoduo::Verb::toggle)), "turn it off again, unsaved");
     auto loaded=store.load(); test::check(loaded.document && loaded.document->presentation.justifyAsLeft, "the saved file has it on");
     settingsDemo::Demo reopened; reopened.loadDocument(*loaded.document); reopened.nav.select({"appearance"});
-    test::check(reopened.ui.presentation().justifyAsLeft && *reopened.ui.semantics().get({"appearance.justify_left"})->checked, "the reopened demo applies it and shows the checkbox on");
+    test::check(reopened.ui.presentation().justifyAsLeft && *test::requireValue(reopened.ui.semantics().get({"appearance.justify_left"})).checked, "the reopened demo applies it and shows the checkbox on");
     std::filesystem::remove_all(path);
 }
 void failures();
@@ -339,11 +339,11 @@ void dialogFailures() {
     test::check(!state.invoke("app.save"),"save failure returned");
     auto message=state.describe("app.error_dialog.message");
     test::check(message && message->value.find(u"disk full")!=std::u16string::npos,"error dialog contains reason");
-    test::check(!demo.ui.semantics().get({"app.error_dialog.ok"})->hidden,"save error dialog shown");
+    test::check(!test::requireValue(demo.ui.semantics().get({"app.error_dialog.ok"})).hidden,"save error dialog shown");
     test::check(bool(state.invoke("app.error_dialog.ok")) && state.describe("app.save")->enabled,"failure leaves document dirty");
     demo.showLoadNotice(u"corrupt",u"renamed");
-    test::check(!demo.ui.semantics().get({"app.load_dialog.ok"})->hidden,"load dialog shown");
-    test::check(bool(state.invoke("app.load_dialog.ok")) && demo.nav.describe()->focused,"load dialog returns focus to navigation");
+    test::check(!test::requireValue(demo.ui.semantics().get({"app.load_dialog.ok"})).hidden,"load dialog shown");
+    test::check(bool(state.invoke("app.load_dialog.ok")) && test::requireValue(demo.nav.describe()).focused,"load dialog returns focus to navigation");
 }
 void edgeDocuments() {
     const std::string base=R"({"format":"isoduo-settings-demo","version":1,"general":{"name":"A","notices":true,"mode":"normal","region":"north","volume":40},"items":[{"id":"T005","name":"A","note":""}],"next_item_id":6,"presentation":{"font_family":"NoSuchFont","text_size":16,"variant":"light","density":"standard"}})";

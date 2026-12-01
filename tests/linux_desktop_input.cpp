@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "isoduo/desktop.hpp"
 #include "isoduo/semantics.hpp"
 #include "utf.hpp"
@@ -10,7 +11,7 @@ using namespace isoduo;
 int main(int argc, char** argv) {
     const bool material = argc == 2 && std::string_view(argv[1]) == "material";
     const auto& appearance = material ? materialAppearance() : webAppearance();
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll, innerScroll;
     if (argc == 2 && std::string_view(argv[1]) == "peer") {
         DesktopConfig config;
@@ -53,7 +54,7 @@ int main(int argc, char** argv) {
         auto tree = ui.semantics();
         auto hover = *tree.hover().value;
         std::cout << "State " << activations << ' ' << tree.get({"action"}).value->focused
-                  << ' ' << tree.get({"field"}).value->focused << ' ' << *tip.visible()
+                  << ' ' << tree.get({"field"}).value->focused << ' ' << test::requireValue(tip.visible())
                   << ' ' << (hover ? hover->id : "-") << ' ' << tree.text("field").value->size()
                   << ' ' << ui.focusIndicatorVisible() << '\n';
         const auto snapshot = [&](std::string_view id, const NodeRef& ref) {

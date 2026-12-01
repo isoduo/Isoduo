@@ -38,9 +38,10 @@ template<class T> struct Query {
     Status status = Status::ok;
     std::u16string message;
     std::optional<T> value;
-    explicit operator bool() const { return status == Status::ok && value.has_value(); }
-    const T* operator->() const { return &value.value(); }
-    const T& operator*() const { return value.value(); }
+    explicit operator bool() const noexcept { return status == Status::ok && value.has_value(); }
+    // The pointer belongs to this query and is null for failure or an absent value.
+    T* get() noexcept { return *this ? std::addressof(*value) : nullptr; }
+    const T* get() const noexcept { return *this ? std::addressof(*value) : nullptr; }
 };
 // Public text field limit in UTF-16 units. A text field may choose its own; an edit that would
 // exceed it is rejected whole, leaving text and history untouched.
@@ -269,9 +270,9 @@ bool validMultiLine(std::u16string_view text, std::size_t maxLength = defaultMax
 // connection. Its subscription returns a disconnection function that must not throw. Throwing from that function is
 // a usage error and calls std::terminate if it is invoked during Subscription destruction or move assignment.
 // Connecting calls the new subscribe before it cancels the previous subscription: a subscribe that throws fails the
-// call (Status::failed) and keeps the previous connection working; a read that throws while connecting fails it too,
-// and stops the Ui once the previous connection is gone (ADR 0003). One template told apart by value type (#95), so a
-// source of one value type never converts to another: Source<std::u16string> (text fields), Source<RichText> (text
+// call (Status::failed) and keeps the previous connection working. A read that throws while connecting fails the call
+// and stops the Ui, including when the previous subscription is still installed (ADR 0003).
+// Source types are distinct: Source<std::u16string> (text fields), Source<RichText> (text
 // fields created with ComponentConfig::rich), Source<bool> (checkboxes), Source<int> (sliders, progress displays) and
 // Source<std::optional<OptionValue>> (radio groups, dropdowns, lists). Write one as `{read, subscribe}`.
 // Integer sources (Source<int>) also feed read-only progress displays, which accept values outside 0-100.
@@ -581,6 +582,7 @@ struct DipSize {
     bool operator==(const DipSize&) const = default;
 };
 class TextMeasure;
+namespace detail { class LayoutMeasure; }
 enum class DrawingTextSize { body, caption };
 struct DrawingTextStyle {
     DrawingTextSize size = DrawingTextSize::body;
@@ -629,7 +631,7 @@ private:
     detail::UiState* activeState() const noexcept;
     std::thread::id owner_ = std::this_thread::get_id();
     MotionPreference motionPreference_ = MotionPreference::noPreference;
-    TextMeasure* measure_ = nullptr;
+    detail::LayoutMeasure* measure_ = nullptr;
     int textSize_ = 0;
     DipSize size_;
     float scale_ = 1;
@@ -863,7 +865,8 @@ struct HoverTarget { std::string id; std::optional<OptionValue> item; bool opera
 // Owns the component tree. Components are operated through the handles returned at creation.
 class Ui {
 public:
-    Ui();
+    // Returns failed with no environment if construction cannot complete.
+    [[nodiscard]] static Query<std::unique_ptr<Ui>> create() noexcept;
     ~Ui();
     Ui(const Ui&) = delete;
     Ui& operator=(const Ui&) = delete;
@@ -946,6 +949,7 @@ public:
     const std::vector<std::string>& diagnostics() const;
     SemanticTree& semantics();
 private:
+    Ui();
     friend detail::UiState& detail::access(Ui&);
     friend const detail::UiState& detail::access(const Ui&);
     std::unique_ptr<detail::UiState> state_;

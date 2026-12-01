@@ -7,7 +7,7 @@ using namespace isoduo;
 namespace {
 // An empty backend requests automatic selection; an empty selection means no native session was found.
 void expectWindowFailure(std::optional<DesktopBackendKind> requested, std::optional<DesktopBackendKind> selected) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto page = [] { return layout::column({}); };
     DesktopConfig config;

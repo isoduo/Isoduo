@@ -25,6 +25,8 @@ struct RendererTestHooks {
         uiaWorker,
         openGLDebugCallback,
         stopCleanup,
+        followFocus,
+        stopResultCopy,
         startupBeforeWindow,
         startupRenderer,
         rebuildRenderer,
@@ -33,6 +35,7 @@ struct RendererTestHooks {
         vulkanTeardownDiagnostic,
     };
     std::optional<InternalErrorSite> internalErrorOnce;
+    bool failPostAllocationOnce = false;
     bool nonStandardInternalError = false;
     bool loseVulkanDeviceOnTeardown = false;
     static void injectInternalError(RendererTestHooks* hooks, InternalErrorSite site) {
