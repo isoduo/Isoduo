@@ -58,26 +58,96 @@ void registeredComponentReachesLayoutHitAndInput() {
         check(activations == 2, "Pointer and keyboard each activate once");
     }
 }
+void checkRejectedLayout(const Ui& ui, const Frame& frame, std::size_t before, std::u16string_view message) {
+    check(frame.items.empty() && frame.regions.empty() && frame.overlays.empty() && frame.viewport == Rect{} &&
+          !frame.hit(0, 0), "Invalid layout returns an empty frame");
+    check(frame.result.status == Status::invalidValue && frame.result.message == message,
+          "The result identifies the first layout error");
+    const auto& diagnostics = ui.diagnostics();
+    check(diagnostics.size() == before + 1 && diagnostics.back().starts_with("Isoduo usageError arrange:"),
+          "Invalid layout produces one usage diagnostic");
+    check(!ui.stopReason(), "Invalid layout leaves the UI running");
+}
+
+void layoutRejectsInvalidScrollHeight() {
+    Ui ui;
+    auto label = *ui.addLabel({.id = "label", .value = u"Label"});
+    FakeMeasure measure;
+    ScrollState page, nested;
+    ScrollState untouched;
+    untouched.offset = 100;
+    auto root = layout::column({layout::scroll(layout::column({}), untouched, 20),
+                                layout::scroll(layout::verticalText(label, -1), nested, 0)});
+    const auto before = ui.diagnostics().size();
+    auto frame = arrange(root, ui, webAppearance(), measure, 200, 100, 1.f, page);
+    checkRejectedLayout(ui, frame, before, u"Nested scroll height must be positive");
+    check(untouched.offset == 100, "Validation runs before arrangement can change scroll state");
+    auto repaired = arrange(layout::component(label), ui, webAppearance(), measure, 200, 100, 1.f, page);
+    check(repaired.result.status == Status::ok && repaired.find(label), "A corrected tree is usable on the next arrange");
+}
+
 void layoutRejectsForeignOrExpiredHandles() {
     Ui first, second;
     auto firstButton = first.addButton({.id = "same"}).value.value();
     auto secondButton = second.addButton({.id = "same"}).value.value();
     FakeMeasure measure; ScrollState scroll;
     auto frame = arrange(layout::component(firstButton), first, webAppearance(), measure, 200, 100, 1.f, scroll);
-    check(frame.find(firstButton) && !frame.find(secondButton), "Placement uses component identity, not its string ID");
-    bool rejected = false;
-    try { arrange(layout::component(secondButton), first, webAppearance(), measure, 200, 100, 1.f, scroll); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    check(rejected, "A foreign component cannot enter another tree's layout");
+    check(frame.result.status == Status::ok && frame.find(firstButton) && !frame.find(secondButton),
+          "Placement uses component identity, not its string ID");
+    auto before = first.diagnostics().size();
+    frame = arrange(layout::component(secondButton), first, webAppearance(), measure, 200, 100, 1.f, scroll);
+    checkRejectedLayout(first, frame, before, u"Layout component must exist in this UI");
     layout::Node expired;
     { Ui temporary; expired = layout::component(temporary.addButton({.id = "gone"}).value.value()); }
-    rejected = false;
-    try { arrange(expired, first, webAppearance(), measure, 200, 100, 1.f, scroll); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    check(rejected, "An expired component cannot enter a layout");
+    before = first.diagnostics().size();
+    frame = arrange(expired, first, webAppearance(), measure, 200, 100, 1.f, scroll);
+    checkRejectedLayout(first, frame, before, u"Layout component must exist in this UI");
 }
 bool overlap(Rect a, Rect b) {
     return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+void layoutRejectsInvalidVerticalHeight() {
+    Ui ui;
+    auto label = *ui.addLabel({.id = "label", .value = u"Label"});
+    FakeMeasure measure;
+    ScrollState page;
+    auto root = layout::verticalText(label, -1);
+    const auto before = ui.diagnostics().size();
+    auto frame = arrange(root, ui, webAppearance(), measure, 200, 100, 1.f, page);
+    checkRejectedLayout(ui, frame, before, u"Vertical text height must not be negative");
+}
+
+void layoutRejectsRemovedComponent() {
+    Ui ui;
+    auto label = *ui.addLabel({.id = "label", .value = u"Label"});
+    check(bool(label.remove()), "The component has been removed");
+    FakeMeasure measure;
+    ScrollState page;
+    const auto before = ui.diagnostics().size();
+    auto frame = arrange(layout::component(label), ui, webAppearance(), measure, 200, 100, 1.f, page);
+    checkRejectedLayout(ui, frame, before, u"Layout component must exist in this UI");
+}
+
+void arrangeReportsInternalFailure() {
+    struct FailingComponent final : detail::ComponentType {
+        ComponentHandle handle(detail::UiState& ui, const detail::Component& component) const override {
+            return ui.typedHandle<ButtonHandle>(component);
+        }
+        void arrange(detail::ComponentLayout&) const override { throw std::runtime_error("Arrange failed"); }
+        void paint(detail::ComponentPaint&) const override {}
+    } component;
+    constexpr auto kind = static_cast<ComponentKind>(100);
+    detail::ScopedComponentType registration(kind, component);
+    Ui ui;
+    detail::access(ui).seedTestControls({{kind, {.id = "failing"}}});
+    FakeMeasure measure;
+    ScrollState page;
+    auto frame = arrange(hostControl(ui, "failing"), ui, webAppearance(), measure, 200, 100, 1.f, page);
+    check(frame.result.status == Status::failed && frame.items.empty(), "An internal error returns an empty failed frame");
+    const auto& stop = ui.stopReason();
+    check(stop && stop->kind == StopReasonKind::internalError && stop->message == "Arrange failed",
+          "The UI stops with the original internal error");
 }
 
 void longLabelWrapsAndPushesFollowingControlsDown() {
@@ -600,6 +670,10 @@ int main() {
         {"C07 slider track and drag", sliderTrackAndDragShareGeometry},
         {"C05 radio pointer geometry", radioOptionsShareGeometryWithPointerInput},
         {"Registered component reaches layout, hit and input", registeredComponentReachesLayoutHitAndInput},
+        {"#206 1-4 invalid nested scroll height", layoutRejectsInvalidScrollHeight},
+        {"#206 1-4 invalid vertical text height", layoutRejectsInvalidVerticalHeight},
+        {"#206 1-5 removed component reference", layoutRejectsRemovedComponent},
+        {"Arrange reports an internal failure", arrangeReportsInternalFailure},
         {"Layout rejects foreign and expired handles", layoutRejectsForeignOrExpiredHandles},
         {"AC05 long label wraps and pushes following controls down", longLabelWrapsAndPushesFollowingControlsDown},
         {"AC05 Latin words wrap at spaces", latinWordsWrapAtSpaces},
