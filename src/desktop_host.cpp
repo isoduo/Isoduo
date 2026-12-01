@@ -195,7 +195,11 @@ std::unique_ptr<Renderer> DesktopHost::createRenderer() {
     if (renderBackend_ == RenderBackendKind::vulkan) return createVulkanRenderer(window_, hooks_, vulkanSession_, debugContext_,
         [this](RenderDiagnostic event){ diagnostics_.push(std::move(event)); });
     return std::make_unique<Renderer>(window_, hooks_, debugContext_,
-        [this](RenderDiagnostic event) { diagnostics_.push(std::move(event)); });
+        [this](RenderDiagnostic event) { diagnostics_.push(std::move(event)); },
+        [this](std::string_view where, std::exception_ptr error) noexcept {
+            if (reportingStop_) std::terminate();
+            access(ui_).stop(StopReasonKind::internalError, where, std::move(error));
+        });
 }
 Result DesktopHost::rebuildRenderer() {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
@@ -207,7 +211,9 @@ Result DesktopHost::rebuildRenderer() {
     renderer_.reset();
     try {
         renderer_ = createRenderer();
+        if (stopReason()) return {Status::failed, u"UI is stopped"};
         renderer_->restoreAtlas(text_.atlasPages());
+        if (stopReason()) return {Status::failed, u"UI is stopped"};
         capabilities_=renderer_->capabilities();
     } catch (const StartupError& e) { renderer_.reset(); return {Status::failed,e.failure.message}; }
       catch (const std::exception& e) { renderer_.reset(); std::string text=e.what(); return {Status::failed,utf16FromUtf8(text)}; }
@@ -474,6 +480,7 @@ void DesktopHost::paint() {
     double gpu=0;
     try { gpu=renderer_->draw(recording.list, r.right, r.bottom, perfEnabled_, perfOffscreen_, &submission, &presented); }
     catch (const DeferredFrame&) {
+        if (stopReason()) return;
         refreshVisibility();
         if (!hidden_) {
             SetTimer(window_, presentRetryTimer, 16, nullptr);
@@ -482,15 +489,18 @@ void DesktopHost::paint() {
         return;
     }
     catch (const FrameError& e) {
+        if (stopReason()) return;
         for (auto code : e.codes) diagnostics_.push(frameDiagnostic(code));
         PostMessageW(window_,WM_APP+43,0,0);
         failRenderer(e.failure); return;
     }
     catch (const std::exception& e) {
+        if (stopReason()) return;
         std::string message=e.what();
         PostMessageW(window_,WM_APP+43,0,0);
         failRenderer({RendererFailureKind::resourceFailed,0,utf16FromUtf8(message)}); return;
     }
+    if (stopReason()) return;
     auto end=std::chrono::steady_clock::now();
     if(perfEnabled_) {
         FILETIME created{},exited{},kernel{},user{},now{}; GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user); GetSystemTimeAsFileTime(&now);

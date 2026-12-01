@@ -44,7 +44,9 @@ IUnknown* makeSelectionProvider(Provider*);
 struct EventQueue : std::enable_shared_from_this<EventQueue> {
     std::mutex mutex;
     std::deque<std::function<void()>> pending;
+    const std::function<void(std::exception_ptr)> onError;
     bool running = false;
+    explicit EventQueue(std::function<void(std::exception_ptr)> report) : onError(std::move(report)) {}
     void post(std::function<void()> action) {
         std::lock_guard lock(mutex); pending.push_back(std::move(action));
         if (running) return;
@@ -56,7 +58,8 @@ struct EventQueue : std::enable_shared_from_this<EventQueue> {
                 { std::lock_guard guard(self->mutex);
                   if (self->pending.empty()) { self->running = false; break; }
                   next = std::move(self->pending.front()); self->pending.pop_front(); }
-                try { next(); } catch (...) { }
+                try { next(); }
+                catch (...) { self->onError(std::current_exception()); }
             }
             if (SUCCEEDED(init)) CoUninitialize();
         }).detach();
@@ -71,11 +74,7 @@ struct Request {
 struct UiaBridge::Impl : std::enable_shared_from_this<UiaBridge::Impl> {
     Ui* ui; std::function<const Frame&()> frame; HWND hwnd; DWORD thread; std::mutex mutex; std::atomic<bool> alive = true, identityAvailable = true;
     std::deque<std::shared_ptr<Request>> queue;
-    std::shared_ptr<EventQueue> events = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> focusEvents = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> structureEvents = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> overlayEvents = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> textEvents = std::make_shared<EventQueue>();
+    std::shared_ptr<EventQueue> events, focusEvents, structureEvents, overlayEvents, textEvents;
     std::vector<Provider*> providers;
     Subscription subscription;
     bool observing = false;
@@ -1429,12 +1428,23 @@ void UiaBridge::Impl::observe() {
 }
 UiaBridge::UiaBridge(Ui& ui, HWND hwnd, std::function<const Frame&()> frame, RendererTestHooks* hooks)
     : impl_(std::make_shared<Impl>(ui, hwnd, std::move(frame), hooks)) {
+    auto report = [weak = impl_->weak_from_this()](std::exception_ptr error) noexcept {
+        if (auto ctx = weak.lock()) ctx->scheduleInternalError("UIA worker", std::move(error));
+    };
+    for (auto* queue : {&impl_->events, &impl_->focusEvents, &impl_->structureEvents,
+                        &impl_->overlayEvents, &impl_->textEvents})
+        *queue = std::make_shared<EventQueue>(report);
     impl_->comInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 }
 UiaBridge::~UiaBridge() { close(); }
 LRESULT UiaBridge::getObject(WPARAM w, LPARAM l) {
     if (static_cast<LONG>(l) != UiaRootObjectId) return 0;
     impl_->observe();
+    if (auto* hooks = impl_->hooks; hooks && hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::uiaWorker) {
+        // Exercise the worker even when no external UIA client is listening.
+        hooks->internalErrorOnce.reset();
+        impl_->events->post([] { throw std::runtime_error("Injected UIA worker failure"); });
+    }
     return UiaReturnRawElementProvider(impl_->hwnd, w, l, impl_->provider({}));
 }
 void UiaBridge::dispatch() { impl_->dispatch(); }
