@@ -62,6 +62,7 @@ class Desktop {
 public:
     ~Desktop();
     // A stopped Ui refuses a new Desktop with Status::failed and no StartupFailure.
+    // An internal startup error also yields this result and records the reason in Ui::stopReason().
     static CreateResult create(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig = {});
     // A UI stop affects only this Desktop's environment. The host reports the stop,
     // closes its window and returns Status::failed with RunResult::stop.
@@ -93,6 +94,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 struct CreateResult { Status status; std::optional<StartupFailure> failure; std::unique_ptr<Desktop> desktop; };
+// Includes the Ui's stop reason when an internal error prevents creation.
 RunResult runDesktop(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll,
                 DesktopConfig config = {});
 }

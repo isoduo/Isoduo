@@ -178,6 +178,7 @@ private:
     void configureFont(std::u16string_view family);
     void release();
     bool finishStop();
+    void reportStopAndRelease() noexcept;
     LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
     void failRenderer(RendererFailure failure);
     template<class Target> void draw(Target& canvas, const Frame& frame, float scale, bool windowFocused);

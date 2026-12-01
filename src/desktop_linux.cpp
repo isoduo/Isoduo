@@ -184,7 +184,9 @@ struct Desktop::Impl {
         caps = renderer->capabilities();
     }
     void attach() {
+        RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::startupBeforeWindow);
         window = openWindow(config);
+        RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::startupRenderer);
         createRenderer();
         text.setStyledLookup(systemStyledFontFile);
         auto& state = claim.state();
@@ -215,6 +217,11 @@ struct Desktop::Impl {
     void refreshPreferences() {
         applyLinuxDesktopPreferences(claim.state(), readLinuxDesktopPreferences());
     }
+    void reportStartupStop() noexcept try {
+        if (window) diagnostics.notifyStop(*ui.stopReason());
+    } catch (...) {
+        std::terminate();
+    }
     void release() {
         accessibility.reset();
         if (attached) {
@@ -222,6 +229,7 @@ struct Desktop::Impl {
             attached = false;
         }
         claim.release();
+        if (renderer && ui.stopReason()) renderer->beginStopCleanup();
         renderer.reset();
         vulkanSession.reset();
         window.reset();
@@ -415,6 +423,7 @@ struct Desktop::Impl {
             const auto listStart = measureFrame ? PerfClock::now() : PerfClock::time_point{};
             const auto [width, height, scale] = layoutGeometry;
             prepareAtlas(scale);
+            RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::displayList);
             RecordingCanvas canvas(width, height, access(ui).effectivePalette(appearance).background);
             paintDesktop(canvas, frame, scale, focused, ui, appearance, text, measure);
             if (closing || ui.stopReason()) return;
@@ -444,9 +453,6 @@ struct Desktop::Impl {
             if (ui.stopReason()) return;
             for (auto code : error.codes) diagnostics.push(frameDiagnostic(code));
             fail(error.failure);
-        } catch (const std::exception& error) {
-            if (ui.stopReason()) return;
-            fail({RendererFailureKind::resourceFailed, 0, utf16FromUtf8(error.what())});
         }
     }
     void fail(RendererFailure error) {
@@ -705,26 +711,38 @@ Desktop::~Desktop() = default;
 
 CreateResult Desktop::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                              ScrollState& scroll, DesktopConfig config) {
-    return UiState::publicOperation(&access(ui), [&] {
-        return LinuxDesktopTest::create(ui, appearance, std::move(page), scroll, std::move(config), nullptr);
-    });
+    return LinuxDesktopTest::create(ui, appearance, std::move(page), scroll, std::move(config), nullptr);
 }
 CreateResult LinuxDesktopTest::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                                       ScrollState& scroll, DesktopConfig config, RendererTestHooks* hooks) {
-    HostClaim claim(ui);
-    if (claim.status() == Status::busy) return {Status::busy, {}, {}};
-    const auto backend = config.backend = selectedBackend(config.backend);
-    try {
-        auto impl = std::make_unique<Desktop::Impl>(std::move(claim), ui, appearance, std::move(page), scroll, std::move(config), hooks);
-        impl->attach();
-        return {Status::ok, {}, std::unique_ptr<Desktop>(new Desktop(std::move(impl)))};
-    } catch (const StartupError& error) {
-        auto failure = error.failure;
-        failure.backend = backend;
-        return {Status::failed, std::move(failure), {}};
-    } catch (const std::exception& error) {
-        return {Status::failed, StartupFailure{StartupFailureKind::resource, {}, {}, utf16FromUtf8(error.what()), backend}, {}};
-    }
+    return UiState::publicOperation(&access(ui), [&]() -> CreateResult {
+        HostClaim claim(ui);
+        if (claim.status() == Status::busy) return {Status::busy, {}, {}};
+        const auto backend = config.backend = selectedBackend(config.backend);
+        std::unique_ptr<Desktop::Impl> impl;
+        try {
+            impl = std::make_unique<Desktop::Impl>(std::move(claim), ui, appearance, std::move(page), scroll, std::move(config), hooks);
+            impl->attach();
+            if (ui.stopReason()) {
+                impl->reportStartupStop();
+                return {Status::failed, {}, {}};
+            }
+            return {Status::ok, {}, std::unique_ptr<Desktop>(new Desktop(std::move(impl)))};
+        } catch (StartupError& error) {
+            if (ui.stopReason()) {
+                if (impl) impl->reportStartupStop();
+                return {Status::failed, {}, {}};
+            }
+            error.failure.backend = backend;
+            return {Status::failed, std::move(error.failure), {}};
+        } catch (...) {
+            // Before Impl exists, publicOperation records the error without a host.
+            if (!impl) throw;
+            impl->claim.stop(StopReasonKind::internalError, "desktop startup", std::current_exception());
+            impl->reportStartupStop();
+            return {Status::failed, {}, {}};
+        }
+    });
 }
 bool LinuxDesktopTest::x11InputMethodOpen(const Desktop& desktop) {
     const auto& window = desktop.impl_->window;
@@ -877,13 +895,7 @@ RunResult Desktop::run() {
         host.closing = true;
         try {
             // Report while the window is live. RunScope releases the host before returning.
-            RenderDiagnostic event;
-            event.severity = DiagnosticSeverity::error;
-            event.kind = DiagnosticKind::uiStopped;
-            event.code = stopReasonCode(stop->kind);
-            event.operationId = stop->where;
-            event.nativeMessage = stop->message;
-            host.diagnostics.notifyStop(std::move(event));
+            host.diagnostics.notifyStop(*stop);
             if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
                 host.hooks->internalErrorOnce.reset();
                 throw std::runtime_error("Injected stop cleanup failure");
@@ -926,26 +938,27 @@ Result Desktop::rebuildRenderer() {
     if (host.hooks) ++host.hooks->rebuildAttempts;
     host.renderer.reset();
     try {
+        RendererTestHooks::injectInternalError(host.hooks, RendererTestHooks::InternalErrorSite::rebuildRenderer);
         host.createRenderer();
         if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
         host.renderer->restoreAtlas(host.text.atlasPages());
         if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
-    } catch (const StartupError& error) {
+        host.failure.reset();
+        host.claim.state().rendererFailed(false);
+        host.invalidateFrame();
+        return {};
+    } catch (StartupError& error) {
         host.renderer.reset();
-        return {Status::failed, error.failure.message};
-    } catch (const std::exception& error) {
-        host.renderer.reset();
-        return {Status::failed, utf16FromUtf8(error.what())};
+        return {Status::failed, std::move(error.failure.message)};
+    } catch (...) {
+        host.claim.stop(StopReasonKind::internalError, "renderer rebuild", std::current_exception());
+        return {Status::failed, {}};
     }
-    host.failure.reset();
-    host.claim.state().rendererFailed(false);
-    host.invalidateFrame();
-    return {};
 }
 RunResult runDesktop(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                      ScrollState& scroll, DesktopConfig config) {
     auto creation = Desktop::create(ui, appearance, std::move(page), scroll, std::move(config));
-    if (!creation.desktop) return {creation.status, {}, std::move(creation.failure)};
+    if (!creation.desktop) return {creation.status, {}, std::move(creation.failure), ui.stopReason()};
     return creation.desktop->run();
 }
 }

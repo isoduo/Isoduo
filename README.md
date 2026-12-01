@@ -532,6 +532,16 @@ GNOME Wayland and Xfce/Xorg sessions with lavapipe on Linux. The Linux driver
 also accepts `wayland` or `x11` in place of `auto` to select a session explicitly.
 Use a Debug build with Khronos validation installed for the Vulkan API misuse row.
 
+Run `ctest --test-dir <build-dir> --output-on-failure -R '^(desktop_renderer_internal_|desktop_vulkan_stop_teardown|desktop_stop_cleanup_termination$)'`
+on Win32 and in native GNOME Wayland and Xfce/Xorg sessions. These Release tests
+inject exceptions before and during startup, during rebuild, and after the first
+presented frame in display-list creation and renderer drawing. An internal
+startup error returns `Status::failed` with no `StartupFailure` and leaves its
+reason available on `Ui`. With a live window, the stop diagnostic precedes
+window closure. The Vulkan subprocess also checks termination on a secondary
+diagnostic enqueue failure during UI stop, alongside ordinary teardown and
+device-loss controls. The demo cannot inject these failures.
+
 The Windows CTest `clipboard_contract` exercises native clipboard formats in a
 private window station. It requires Windows Secondary Logon to start the local
 worker and fails if it cannot establish isolation. The `serialized_contract`

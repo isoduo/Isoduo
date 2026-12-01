@@ -189,11 +189,14 @@ class SurfaceRenderer final : public Renderer {
         d_.running = true;
     }
     ~SurfaceRenderer() override {
-        if (d_.api.deviceWaitIdle(d_.device)!=VK_ERROR_DEVICE_LOST) return;
+        auto result = d_.api.deviceWaitIdle(d_.device);
+        if (d_.hooks && std::exchange(d_.hooks->loseVulkanDeviceOnTeardown, false)) result = VK_ERROR_DEVICE_LOST;
+        if (result != VK_ERROR_DEVICE_LOST) return;
         try {
             d_.diagnostic("vkDeviceWaitIdle",VK_ERROR_DEVICE_LOST,RendererFailureKind::deviceReset);
         } catch (...) {
-            // The device is already being destroyed. Reporting its loss must leave cleanup runnable.
+            if (stopCleanup_) std::terminate();
+            // Device-loss reporting is best effort during ordinary renderer teardown.
             constexpr auto message = "Isoduo Vulkan: vkDeviceWaitIdle returned VK_ERROR_DEVICE_LOST during teardown\n";
 #ifdef _WIN32
             OutputDebugStringA(message);
@@ -235,6 +238,7 @@ class SurfaceRenderer final : public Renderer {
     Image readBack(const DrawList &list, int width, int height) override { return readPixels(d_, list, width, height); }
     double draw(const DrawList &list, int width, int height, bool measure, bool offscreen, double *submission,
                 std::chrono::steady_clock::time_point *displayed) override {
+        RendererTestHooks::injectInternalError(d_.hooks, RendererTestHooks::InternalErrorSite::rendererDraw);
         ++frameNumber_;
         if (d_.hooks) d_.hooks->vulkanDrawAttempts = frameNumber_;
         auto start = std::chrono::steady_clock::now();

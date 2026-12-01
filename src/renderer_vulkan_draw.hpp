@@ -230,6 +230,8 @@ struct Drawing {
             event.kind=DiagnosticKind::deviceReset;
             event.backendDetail=faultReport();
         }
+        if (std::string_view(call) == "vkDeviceWaitIdle")
+            RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::vulkanTeardownDiagnostic);
         session.sink(std::move(event));
     }
     void checked(const char *call, VkResult result, Kind failure = Kind::resource) {

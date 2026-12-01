@@ -8,7 +8,9 @@
 #include <filesystem>
 #include <chrono>
 #include <memory>
+#include <new>
 #include <string_view>
+#include <utility>
 namespace isoduo::detail {
 #ifndef _WIN32
 class EglWindow;
@@ -23,8 +25,22 @@ struct RendererTestHooks {
         uiaWorker,
         openGLDebugCallback,
         stopCleanup,
+        startupBeforeWindow,
+        startupRenderer,
+        rebuildRenderer,
+        displayList,
+        rendererDraw,
+        vulkanTeardownDiagnostic,
     };
     std::optional<InternalErrorSite> internalErrorOnce;
+    bool nonStandardInternalError = false;
+    bool loseVulkanDeviceOnTeardown = false;
+    static void injectInternalError(RendererTestHooks* hooks, InternalErrorSite site) {
+        if (!hooks || hooks->internalErrorOnce != site) return;
+        hooks->internalErrorOnce.reset();
+        if (hooks->nonStandardInternalError) throw 206;
+        throw std::bad_alloc();
+    }
     bool failContext33 = false, failRebuildOnce = false, hideRobustness = false, hideKhrDebug = false, misuseOnce = false;
     std::optional<std::uint32_t> apiVersionOverride;
     bool hideVulkanLoader = false, hideInstanceProcAddr = false, hidePhysicalDevices = false, hideInstanceExtension = false;
@@ -90,8 +106,10 @@ public:
     virtual RendererCapabilities capabilities() const;
     virtual void restoreAtlas(const std::vector<const AtlasPage*>& pages);
     virtual void resized() {}
+    void beginStopCleanup() noexcept { stopCleanup_ = true; }
 protected:
     Renderer();
+    bool stopCleanup_ = false;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

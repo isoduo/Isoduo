@@ -1,5 +1,6 @@
 ﻿#include "diagnostic_queue.hpp"
 #include "utf.hpp"
+#include "core_internal.hpp"
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -26,6 +27,15 @@ void DiagnosticQueue::notifyCore(RenderDiagnostic event) {
     if (!callback_ || dispatching_) return;
     event.uiEnvironment = environment_;
     deliver(event);
+}
+void DiagnosticQueue::notifyStop(const StopReason& reason) {
+    RenderDiagnostic event;
+    event.severity = DiagnosticSeverity::error;
+    event.kind = DiagnosticKind::uiStopped;
+    event.code = stopReasonCode(reason.kind);
+    event.operationId = reason.where;
+    event.nativeMessage = reason.message;
+    notifyCore(std::move(event));
 }
 void DiagnosticQueue::deliver(const RenderDiagnostic& event) {
     struct ResetDispatch {

@@ -7,6 +7,8 @@
 #include <mutex>
 #include <utility>
 
+namespace isoduo { struct StopReason; }
+
 namespace isoduo::detail {
 class DiagnosticQueue {
 public:
@@ -17,7 +19,7 @@ public:
     // The core has already recorded and written this to debug output. The host
     // delivers it synchronously, even when the pending renderer queue is full.
     void notifyCore(RenderDiagnostic event);
-    void notifyStop(RenderDiagnostic event) { notifyCore(std::move(event)); }
+    void notifyStop(const StopReason& reason);
     using Output = std::function<void(const std::wstring&)>;
     void setOutput(Output output) { output_ = std::move(output); }
 private:

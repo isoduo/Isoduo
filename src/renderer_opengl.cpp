@@ -545,6 +545,7 @@ void Renderer::restoreAtlas(const std::vector<const AtlasPage*>& pages) {
     require(gl.glGetError() == GL_NO_ERROR, StartupFailureKind::resource, u"Atlas upload failed");
 }
 double Renderer::draw(const DrawList& list,int width,int height,bool measure,bool offscreen,double* submissionMs,std::chrono::steady_clock::time_point* presented){
+    RendererTestHooks::injectInternalError(impl_->hooks, RendererTestHooks::InternalErrorSite::rendererDraw);
     Impl::DebugErrorScope report{*impl_};
     auto start=std::chrono::steady_clock::now();
     impl_->activate();
