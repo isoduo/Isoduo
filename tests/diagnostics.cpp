@@ -24,6 +24,7 @@ int main() {
     for (auto backend : {u"OpenGL",u"Vulkan"}) {
         isoduo::Diagnostics details(1);
         isoduo::RenderDiagnostic sample; sample.backend=backend; sample.nativeMessage="line\nUTF-8: \xc3\xa9";
+        sample.kind = isoduo::DiagnosticKind::usageError;
         sample.backendDetail="future-format"; sample.componentId="button\t1"; sample.operationId="op";
         sample.nativeCode=123; sample.sourceTime=std::chrono::system_clock::time_point(std::chrono::seconds(42));
         sample.receivedAt=std::chrono::system_clock::time_point(std::chrono::milliseconds(42456));
@@ -33,6 +34,7 @@ int main() {
         auto detailLoaded=isoduo::Diagnostics::load(detailStream);
         if (detailLoaded.incomplete || detailLoaded.records.size()!=1) return EXIT_FAILURE;
         auto copy=detailLoaded.records[0];
+        if (copy.kind != isoduo::DiagnosticKind::usageError) return EXIT_FAILURE;
         if (copy.receivedAt != sample.receivedAt || copy.uiEnvironment != nullptr) return EXIT_FAILURE;
         if (copy.backend!=sample.backend || copy.nativeMessage!=sample.nativeMessage || copy.componentId!=sample.componentId || copy.operationId!=sample.operationId || copy.nativeCode!=sample.nativeCode || copy.sourceTime!=sample.sourceTime || copy.backendDetail!=sample.backendDetail || !copy.backendDetailUninterpreted) return EXIT_FAILURE;
         auto corrupted=detailStream.str(); corrupted[corrupted.find("future") == std::string::npos ? 18 : corrupted.find("future")]='X';

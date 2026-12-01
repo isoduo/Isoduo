@@ -163,6 +163,35 @@ static int windowProcedureError(RenderBackendKind backend) {
     return 0;
 }
 
+// Spec #206, case 3-3. The UIA client runs this host in a separate process.
+static int uiaProviderError() {
+    Ui ui;
+    ScrollState scroll;
+    auto field = ui.addTextField({.id = "uia.failure.field", .value = u"UIA fixture"}).value.value();
+    StopObservation observation;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    const auto uiThread = GetCurrentThreadId();
+    bool stoppedOnUiThread = false;
+    DesktopConfig config;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::uiStopped) stoppedOnUiThread = GetCurrentThreadId() == uiThread;
+        observation.observe(event);
+    };
+    RendererTestHooks hooks;
+    hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::uiaProvider;
+    auto created = DesktopHost::createForTest(ui, webAppearance(), [field] { return layout::component(field); },
+                                              scroll, config, &hooks);
+    check(bool(created.desktop), "Create the UIA provider error test window");
+    auto& desktop = *created.desktop;
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    const auto result = desktop.run();
+    observation.verify(ui, desktop, result, diagnosticsBefore, "Injected UIA provider failure", "UIA provider",
+                       StopReasonKind::internalError);
+    check(stoppedOnUiThread, "The stop diagnostic arrives on the UI thread");
+    std::cout << "UIA provider stop order and reason verified on the UI thread\n";
+    return 0;
+}
+
 static void diagnostics(const Appearance& appearance) {
     editForm::Form form;
     RendererTestHooks hooks; hooks.hideKhrDebug=true;
@@ -550,6 +579,7 @@ static void vulkanPresentation(DesktopConfig config) {
 }
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--uia-provider-error") return uiaProviderError();
         if (argc == 3 && std::string_view(argv[1]) == "--ui-stop")
             return uiStop(test::rendererFaultSweep::renderBackend(argv[2]));
         if (argc == 4 && std::string_view(argv[1]) == "--application-exception")

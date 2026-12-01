@@ -142,7 +142,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
             RECT client{}; GetClientRect(window_, &client);
             if (client.right > 0 && client.bottom > 0) frame_ = arrange(client.right, client.bottom, scale());
             return frame_;
-        });
+        }, hooks_);
         inputContext_ = ImmGetContext(window_);
         if (inputContext_) ImmReleaseContext(window_, inputContext_);
         clipboard_ = std::make_unique<WindowsClipboard>(window_);
@@ -183,6 +183,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         capabilities_ = renderer_->capabilities();
         clientSize(options.width, options.height);
         PostMessageW(window_,WM_APP+43,0,0);
+        claim_.state().onUsageDiagnostic([this](RenderDiagnostic event) { diagnostics_.notifyCore(std::move(event)); });
         std::lock_guard lock(postMutex_);
         postWindow_ = window_;
     } catch (...) {
@@ -198,6 +199,7 @@ std::unique_ptr<Renderer> DesktopHost::createRenderer() {
 }
 Result DesktopHost::rebuildRenderer() {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
+    if (stopReason()) return {Status::failed, u"UI is stopped"};
     if (!window_) return {Status::notFound, u"Desktop window is closed"};
     if (painting_) return {Status::busy, u"Painting in progress"};
     if (!rendererFailure_) return {Status::invalidValue, u"Renderer is not failed"};
@@ -707,7 +709,13 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (uia_ && static_cast<LONG>(l) == UiaRootObjectId) return uia_->getObject(w, l);
         break;
     case uiaDispatchMessage:
-        if (uia_) uia_->dispatch();
+        if (uia_) {
+            if (auto error = uia_->takeInternalError()) {
+                access(ui_).stop(StopReasonKind::internalError, error->where, std::move(error->exception));
+            } else {
+                uia_->dispatch();
+            }
+        }
         return 0;
     case WM_APP+44:
         if (rendererFailure_) {
@@ -1119,7 +1127,9 @@ Desktop::Desktop(std::unique_ptr<Impl> impl):impl_(std::move(impl)) {}
 Desktop::~Desktop() = default;
 detail::DesktopHost& detail::DesktopHost::fromDesktop(Desktop& desktop) { return *desktop.impl_->host; }
 CreateResult Desktop::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig options) {
-    return detail::DesktopHost::createForTest(ui,appearance,std::move(page),scroll,std::move(options),nullptr);
+    return detail::UiState::publicOperation(&detail::access(ui), [&] {
+        return detail::DesktopHost::createForTest(ui, appearance, std::move(page), scroll, std::move(options), nullptr);
+    });
 }
 CreateResult detail::DesktopHost::createForTest(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig options, detail::RendererTestHooks* hooks) {
     HostClaim claim(ui);
@@ -1147,7 +1157,10 @@ RunResult Desktop::run() {
     if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, {}, {}};
     if (impl_->running) return {Status::busy, {}, {}};
     auto& host=*impl_->host;
-    if (!host.window()) return {Status::notFound, {}, {}};
+    if (!host.window()) {
+        if (const auto& stop = host.stopReason()) return {Status::failed, {}, {}, stop};
+        return {Status::notFound, {}, {}};
+    }
     impl_->running = true;
     struct RunScope {
         Impl& impl;

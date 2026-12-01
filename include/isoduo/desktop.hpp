@@ -55,14 +55,19 @@ struct RunResult {
     Status status = Status::ok;
     std::optional<RendererFailure> failure;
     std::optional<StartupFailure> startup;
-    // The first reason recorded by Ui::stopReason() when the host runs to a UI stop.
+    // The first reason recorded by Ui::stopReason() if run() encounters a stopped UI.
     std::optional<StopReason> stop = std::nullopt;
 };
 class Desktop {
 public:
     ~Desktop();
+    // A stopped Ui refuses a new Desktop with Status::failed and no StartupFailure.
     static CreateResult create(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig = {});
+    // A UI stop affects only this Desktop's environment. The host reports the stop,
+    // closes its window and returns Status::failed with RunResult::stop.
+    // If its Ui has already stopped, run() returns that result without entering the event loop.
     RunResult run();
+    // A stopped Ui is terminal. Rebuilding can recover a renderer failure on a live Ui.
     Result rebuildRenderer();
     Result close();
 #ifdef __linux__

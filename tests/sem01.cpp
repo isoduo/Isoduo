@@ -2,12 +2,88 @@
 #include "isoduo/semantics.hpp"
 #include "isoduo/layout.hpp"
 #include "fake_measure.hpp"
+#include "check.hpp"
 #include <stdexcept>
 #include <algorithm>
 #include <string>
 using namespace isoduo;
 static void check(bool ok) { if (!ok) throw std::runtime_error("SEM01 failed"); }
+namespace {
+struct CreationProbe {
+    Ui ui;
+    ButtonHandle source = ui.addButton({.id = "source", .label = u"Source"}).value.value();
+    ButtonHandle fallback = ui.addButton({.id = "fallback", .label = u"Fallback"}).value.value();
+    int changes = 0;
+    int events = 0;
+    int reads = 0;
+    Subscription subscription;
+
+    CreationProbe() {
+        auto label = ui.addLabel({.id = "observed"}).value.value();
+        test::check(bool(label.connectSource([this] { ++reads; return u"Observed"; })), "connect an observable read callback");
+        subscription = ui.semantics().subscribe([this](const auto&) { ++events; });
+        test::check(bool(ui.onChange([this] { ++changes; })), "observe changes");
+    }
+
+    template <class Create>
+    void rejects(Create create, std::string_view parameter, std::string_view reason) {
+        ui.semantics().dispatchEvents();
+        const auto children = ui.semantics().children({}).value.value();
+        const auto before = ui.diagnostics().size();
+        const auto beforeChanges = changes;
+        const auto beforeEvents = events;
+        const auto beforeReads = reads;
+        const auto answer = create();
+        ui.semantics().dispatchEvents();
+        test::check(answer.status == Status::invalidValue && !answer.value, "rejects invalid creation");
+        test::check(ui.semantics().children({}).value.value() == children, "keeps the semantic tree intact");
+        test::check(changes == beforeChanges && events == beforeEvents, "emits no change or semantic notification");
+        test::check(reads == beforeReads, "does not invoke a read callback during rejection");
+        test::check(ui.diagnostics().size() == before + 1, "records exactly one usage diagnostic");
+        const auto& message = ui.diagnostics().back();
+        test::check(message.find(parameter) != std::string::npos && message.find(reason) != std::string::npos,
+                    "explains the parameter and why it was rejected");
+    }
+};
+
+void duplicateCreation() {
+    CreationProbe probe;
+    probe.rejects([&] { return probe.ui.addLabel({.id = "source"}); }, "id 'source'", "already in use");
+}
+
+void duplicateOpaqueId() {
+    CreationProbe probe;
+    const std::string id = "opaque\xff";
+    test::check(bool(probe.ui.addButton({.id = id, .label = u"Opaque"})), "creates a component with an opaque ID");
+    probe.rejects([&] { return probe.ui.addLabel({.id = id}); }, "id", "opaque\\xff");
+}
+
+void invalidDialogCreation() {
+    CreationProbe probe;
+    int results = 0;
+    probe.rejects([&] {
+        return probe.ui.addDialog("dialog", {probe.source}, probe.source, probe.source, [&](bool) { ++results; });
+    }, "fallback", "member");
+    test::check(results == 0, "the rejected dialog never calls its result handler");
+    test::check(bool(probe.ui.addDialog("dialog", {probe.source}, probe.source, probe.fallback, [&](bool) { ++results; })),
+                "a corrected dialog can reuse the rejected ID and members");
+}
+
+void invalidTooltipCreation() {
+    CreationProbe probe;
+    probe.rejects([&] { return probe.ui.addTooltip("tip", probe.source, u""); }, "text", "empty");
+    test::check(bool(probe.ui.addTooltip("tip", probe.source, u"Help")), "a corrected tooltip can reuse the rejected ID and source");
+}
+}
+
 int main() {
+    const test::Case usageCases[] = {
+        {"1-1 duplicate component creation", duplicateCreation},
+        {"duplicate opaque component ID", duplicateOpaqueId},
+        {"1-2 invalid dialog creation", invalidDialogCreation},
+        {"1-2 invalid tooltip creation", invalidTooltipCreation},
+    };
+    if (test::run("usage diagnostics", usageCases)) return 1;
     {
         Ui probe;
         auto unnamed = probe.addButton({.id = "probe.unnamed"}).value.value();
