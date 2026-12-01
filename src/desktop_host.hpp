@@ -171,6 +171,7 @@ private:
     std::vector<PaintObservation> paintObservations_;
 
     Frame arrange(int width, int height, float scale);
+    Frame arrangePage(int width, int height, float scale, ScrollState&, std::string_view reveal);
     void configureFont(std::u16string_view family);
     void release();
     bool finishStop();

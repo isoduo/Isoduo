@@ -13,24 +13,51 @@
 using namespace isoduo;
 using namespace isoduo::detail;
 static void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+
+struct StopObservation {
+    HWND window = nullptr;
+    bool windowAliveAtDiagnostic = false;
+    std::vector<RenderDiagnostic> stops;
+
+    void observe(const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        windowAliveAtDiagnostic = IsWindow(window);
+        stops.push_back(event);
+    }
+
+    void verify(const Ui& ui, const Desktop& desktop, const RunResult& result,
+                std::size_t diagnosticsBefore, std::string_view message, std::string_view where = {}) const {
+        check(result.status == Status::failed, "The desktop reports the UI stop");
+        check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
+        check(!IsWindow(window) && !desktop.nativeWindow(), "The stop closes the window before returning");
+        const auto& reason = ui.stopReason();
+        check(reason && reason->kind == StopReasonKind::applicationException && !reason->where.empty() &&
+              (where.empty() || reason->where == where) && reason->message == message, "The UI records the throwing callback");
+        check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
+              result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
+        const auto& event = stops.front();
+        check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
+              event.code == "applicationException" && event.operationId == reason->where &&
+              event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
+        std::string diagnostic = "Isoduo uiStopped [applicationException] " + reason->where;
+        if (!message.empty()) diagnostic += ": " + reason->message;
+        check(ui.diagnostics().size() == diagnosticsBefore + 1 && ui.diagnostics().back() == diagnostic,
+              "The same stop is recorded in the core diagnostics");
+    }
+};
+
 static int uiStop(RenderBackendKind backend) {
     Ui ui;
     ScrollState scroll;
     auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
     constexpr auto message = "posted button command failed";
     check(bool(button.bind([=]() -> Result { throw std::runtime_error(message); })), "Bind the throwing command");
-    HWND hwnd = nullptr;
-    bool windowAliveAtDiagnostic = false;
     int otherCallbacks = 0;
-    std::vector<RenderDiagnostic> stops;
+    StopObservation observation;
     const auto diagnosticsBefore = ui.diagnostics().size();
     DesktopConfig config;
     config.renderBackend = backend;
-    config.onDiagnostic = [&](const RenderDiagnostic& event) {
-        if (event.kind != DiagnosticKind::uiStopped) return;
-        windowAliveAtDiagnostic = IsWindow(hwnd);
-        stops.push_back(event);
-    };
+    config.onDiagnostic = [&](const RenderDiagnostic& event) { observation.observe(event); };
     config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::keepOpen; };
     config.onRendererFailed = [&](Desktop&, const RendererFailure&) { ++otherCallbacks; };
     auto created = Desktop::create(ui, webAppearance(), [button] { return layout::component(button); }, scroll, config);
@@ -39,29 +66,70 @@ static int uiStop(RenderBackendKind backend) {
          created.failure->kind == StartupFailureKind::contextVersion)) return 77;
     check(bool(created.desktop), "Create the stop test window");
     auto& desktop = *created.desktop;
-    hwnd = static_cast<HWND>(desktop.nativeWindow());
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
     Status command = Status::ok;
     check(bool(desktop.post([&] { command = button.invoke().status; })), "Post the throwing command");
     bool laterWork = false;
     check(bool(desktop.post([&] { laterWork = true; desktop.close(); })), "Post fallback close");
     const auto result = desktop.run();
     check(command == Status::failed, "The button command failed");
-    check(result.status == Status::failed, "The desktop reports the UI stop");
-    check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
+    observation.verify(ui, desktop, result, diagnosticsBefore, message);
     check(otherCallbacks == 0 && !laterWork, "Stopping bypasses other application handlers");
-    check(!IsWindow(hwnd) && !desktop.nativeWindow(), "The stop closes the window before returning");
-    const auto& reason = ui.stopReason();
-    check(reason && reason->kind == StopReasonKind::applicationException &&
-          !reason->where.empty() && reason->message == message, "The UI records the throwing command");
-    check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
-          result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
-    const auto& event = stops.front();
-    check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
-          event.code == "applicationException" && event.operationId == reason->where &&
-          event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
-    check(ui.diagnostics().size() == diagnosticsBefore + 1 &&
-          ui.diagnostics().back() == "Isoduo uiStopped [applicationException] " + reason->where + ": " + message,
-          "The same stop is recorded in the core diagnostics");
+    return 0;
+}
+
+// Spec #206, cases 2-2 and 2-5 (Q9).
+static int applicationException(RenderBackendKind backend, std::string_view where) {
+    Ui ui;
+    ScrollState scroll;
+    StopObservation observation;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    const auto message = where == "post" ? "" : "application callback failed";
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) { observation.observe(event); };
+    int calls = 0;
+    auto page = [&] {
+        if (where == "page") {
+            ++calls;
+            throw std::runtime_error(message);
+        }
+        return layout::column({});
+    };
+    if (where == "onCloseRequested") config.onCloseRequested = [&](Desktop&) -> CloseDecision {
+        ++calls;
+        throw std::runtime_error(message);
+    };
+    RendererTestHooks hooks;
+    if (where == "onRendererFailed") {
+        if (backend == RenderBackendKind::vulkan) hooks.submitResultAtFrame = {1, -2};
+        else hooks.errorAtFrame = 1;
+        config.onRendererFailed = [&](Desktop&, const RendererFailure& failure) {
+            check(failure.kind == RendererFailureKind::frameError, "Deliver the injected frame error");
+            ++calls;
+            throw std::runtime_error(message);
+        };
+    }
+    auto created = config.onRendererFailed
+        ? DesktopHost::createForTest(ui, webAppearance(), page, scroll, config, &hooks)
+        : Desktop::create(ui, webAppearance(), page, scroll, config);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the application exception test window");
+    auto& desktop = *created.desktop;
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    bool laterWork = false;
+    if (where == "post") {
+        check(bool(desktop.post([&] { ++calls; throw 214; })), "Post the throwing work");
+        check(bool(desktop.post([&] { laterWork = true; desktop.close(); })), "Post fallback close");
+    }
+    if (where == "onCloseRequested")
+        check(PostMessageW(observation.window, WM_CLOSE, 0, 0), "Queue a close request");
+    auto result = desktop.run();
+    check(calls == 1, "The desktop called the throwing application callback");
+    observation.verify(ui, desktop, result, diagnosticsBefore, message, where);
+    check(!laterWork, "Stopping discards later posted work");
     return 0;
 }
 static void diagnostics(const Appearance& appearance) {
@@ -453,6 +521,8 @@ int main(int argc, char** argv) {
     try {
         if (argc == 3 && std::string_view(argv[1]) == "--ui-stop")
             return uiStop(test::rendererFaultSweep::renderBackend(argv[2]));
+        if (argc == 4 && std::string_view(argv[1]) == "--application-exception")
+            return applicationException(test::rendererFaultSweep::renderBackend(argv[2]), argv[3]);
         if (argc == 4 && std::string_view(argv[1]) == "--fault-sweep" &&
             std::string_view(argv[2]) == "--render-backend") {
             DesktopConfig config;

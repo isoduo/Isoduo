@@ -43,6 +43,7 @@ bool validTextControl(const Component& control);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend class HostClaim;
+    friend class DesktopHost;
     std::atomic_flag hostClaimed_{};
     void resetHost();
     friend class isoduo::SemanticTree;
