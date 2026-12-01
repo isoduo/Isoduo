@@ -14,7 +14,6 @@
 #include <cmath>
 #include <exception>
 #include <fstream>
-#include <iostream>
 #include <stdexcept>
 #include <type_traits>
 
@@ -93,7 +92,7 @@ std::u16string composition(HIMC imc, DWORD kind) {
 }
 std::wstring wide(std::u16string_view text) { return std::wstring(text.begin(), text.end()); }
 
-LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
+LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM w, LPARAM l) noexcept {
     auto host = reinterpret_cast<DesktopHost*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
         host = static_cast<DesktopHost*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
@@ -101,16 +100,11 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(host));
     }
     if (!host) return DefWindowProcW(window, msg, w, l);
-    // Extension or backend failure: stop this UI instead of letting C++ unwind into Win32.
-    auto stop = [&](const char* what) {
-        std::cerr << "Isoduo host: " << what << '\n';
-        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-        PostQuitMessage(1);
-        return LRESULT{0};
-    };
     try { return host->message(msg, w, l); }
-    catch (const std::exception& e) { return stop(e.what()); }
-    catch (...) { return stop("unknown exception"); }
+    catch (...) {
+        host->stopFromWindowProcedure(std::current_exception());
+        return 0;
+    }
 }
 }
 
@@ -271,6 +265,13 @@ void DesktopHost::runPosted() {
         }
     }
 }
+void DesktopHost::stopFromWindowProcedure(std::exception_ptr exception) noexcept {
+    // An exception from finishStop() cannot start another stop while it is releasing the host.
+    if (reportingStop_) std::terminate();
+    access(ui_).stop(StopReasonKind::internalError, "window procedure", std::move(exception));
+    finishStop();
+}
+
 bool DesktopHost::finishStop() {
     const auto& reason = stopReason();
     if (!reason) return false;
@@ -723,6 +724,10 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_APP+43:
         diagnostics_.drain([this] { return stopReason().has_value(); }); return 0;
     case postedWorkMessage_:
+        if (hooks_ && hooks_->internalErrorOnce == RendererTestHooks::InternalErrorSite::windowProcedure) {
+            hooks_->internalErrorOnce.reset();
+            throw std::runtime_error("Injected window procedure failure");
+        }
         runPosted(); return 0;
     case WM_APP+45:
         ui_.semantics().dispatchEvents(); return 0;

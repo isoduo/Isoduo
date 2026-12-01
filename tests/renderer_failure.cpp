@@ -26,20 +26,22 @@ struct StopObservation {
     }
 
     void verify(const Ui& ui, const Desktop& desktop, const RunResult& result,
-                std::size_t diagnosticsBefore, std::string_view message, std::string_view where = {}) const {
+                std::size_t diagnosticsBefore, std::string_view message, std::string_view where = {},
+                StopReasonKind kind = StopReasonKind::applicationException) const {
         check(result.status == Status::failed, "The desktop reports the UI stop");
         check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
         check(!IsWindow(window) && !desktop.nativeWindow(), "The stop closes the window before returning");
         const auto& reason = ui.stopReason();
-        check(reason && reason->kind == StopReasonKind::applicationException && !reason->where.empty() &&
-              (where.empty() || reason->where == where) && reason->message == message, "The UI records the throwing callback");
+        check(reason && reason->kind == kind && !reason->where.empty() &&
+              (where.empty() || reason->where == where) && reason->message == message, "The UI records the kind and origin of the failure");
         check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
               result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
         const auto& event = stops.front();
+        const auto* code = kind == StopReasonKind::internalError ? "internalError" : "applicationException";
         check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
-              event.code == "applicationException" && event.operationId == reason->where &&
+              event.code == code && event.operationId == reason->where &&
               event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
-        std::string diagnostic = "Isoduo uiStopped [applicationException] " + reason->where;
+        std::string diagnostic = std::string("Isoduo uiStopped [") + code + "] " + reason->where;
         if (!message.empty()) diagnostic += ": " + reason->message;
         check(ui.diagnostics().size() == diagnosticsBefore + 1 && ui.diagnostics().back() == diagnostic,
               "The same stop is recorded in the core diagnostics");
@@ -132,6 +134,35 @@ static int applicationException(RenderBackendKind backend, std::string_view wher
     check(!laterWork, "Stopping discards later posted work");
     return 0;
 }
+
+// Spec #206, case 3-2 (Q9).
+static int windowProcedureError(RenderBackendKind backend) {
+    Ui ui;
+    ScrollState scroll;
+    StopObservation observation;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) { observation.observe(event); };
+    RendererTestHooks hooks;
+    auto created = DesktopHost::createForTest(ui, webAppearance(), [] { return layout::column({}); },
+                                              scroll, config, &hooks);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the window procedure error test window");
+    auto& desktop = *created.desktop;
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::windowProcedure;
+    bool ranWork = false;
+    check(bool(desktop.post([&] { ranWork = true; desktop.close(); })), "Wake the window and queue a fallback close");
+    const auto result = desktop.run();
+    observation.verify(ui, desktop, result, diagnosticsBefore, "Injected window procedure failure", {},
+                       StopReasonKind::internalError);
+    check(!ranWork, "Stopping discards the queued work");
+    return 0;
+}
+
 static void diagnostics(const Appearance& appearance) {
     editForm::Form form;
     RendererTestHooks hooks; hooks.hideKhrDebug=true;
@@ -523,6 +554,8 @@ int main(int argc, char** argv) {
             return uiStop(test::rendererFaultSweep::renderBackend(argv[2]));
         if (argc == 4 && std::string_view(argv[1]) == "--application-exception")
             return applicationException(test::rendererFaultSweep::renderBackend(argv[2]), argv[3]);
+        if (argc == 3 && std::string_view(argv[1]) == "--window-procedure-error")
+            return windowProcedureError(test::rendererFaultSweep::renderBackend(argv[2]));
         if (argc == 4 && std::string_view(argv[1]) == "--fault-sweep" &&
             std::string_view(argv[2]) == "--render-backend") {
             DesktopConfig config;
