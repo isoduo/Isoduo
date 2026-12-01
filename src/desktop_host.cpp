@@ -140,7 +140,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         if (hooks_ && !hooks_->startupResourceError.empty()) throw std::runtime_error(hooks_->startupResourceError);
         if (options.platformAccessibilityEnabled) uia_ = std::make_unique<UiaBridge>(ui_, window_, [this]() -> const Frame& {
             RECT client{}; GetClientRect(window_, &client);
-            if (client.right > 0 && client.bottom > 0) frame_ = arrange(client.right, client.bottom, scale());
+            if (client.right > 0 && client.bottom > 0) updateLayout(client.right, client.bottom, scale());
             return frame_;
         }, hooks_);
         inputContext_ = ImmGetContext(window_);
@@ -174,7 +174,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
             RECT client{}; GetClientRect(window_, &client);
             if (client.right <= 0 || client.bottom <= 0) return;
             reveal_ = detail::access(ui_).focused();
-            frame_ = arrange(client.right, client.bottom, scale());
+            updateLayout(client.right, client.bottom, scale());
             reveal_.clear();
             syncIme();
         });
@@ -195,7 +195,11 @@ std::unique_ptr<Renderer> DesktopHost::createRenderer() {
     if (renderBackend_ == RenderBackendKind::vulkan) return createVulkanRenderer(window_, hooks_, vulkanSession_, debugContext_,
         [this](RenderDiagnostic event){ diagnostics_.push(std::move(event)); });
     return std::make_unique<Renderer>(window_, hooks_, debugContext_,
-        [this](RenderDiagnostic event) { diagnostics_.push(std::move(event)); });
+        [this](RenderDiagnostic event) { diagnostics_.push(std::move(event)); },
+        [this](std::string_view where, std::exception_ptr error) noexcept {
+            if (reportingStop_) std::terminate();
+            access(ui_).stop(StopReasonKind::internalError, where, std::move(error));
+        });
 }
 Result DesktopHost::rebuildRenderer() {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
@@ -207,7 +211,9 @@ Result DesktopHost::rebuildRenderer() {
     renderer_.reset();
     try {
         renderer_ = createRenderer();
+        if (stopReason()) return {Status::failed, u"UI is stopped"};
         renderer_->restoreAtlas(text_.atlasPages());
+        if (stopReason()) return {Status::failed, u"UI is stopped"};
         capabilities_=renderer_->capabilities();
     } catch (const StartupError& e) { renderer_.reset(); return {Status::failed,e.failure.message}; }
       catch (const std::exception& e) { renderer_.reset(); std::string text=e.what(); return {Status::failed,utf16FromUtf8(text)}; }
@@ -284,14 +290,22 @@ bool DesktopHost::finishStop() {
     reportingStop_ = true;
     quit_ = true;
     failed_ = true;
-    RenderDiagnostic event;
-    event.severity = DiagnosticSeverity::error;
-    event.kind = DiagnosticKind::uiStopped;
-    event.code = stopReasonCode(reason->kind);
-    event.operationId = reason->where;
-    event.nativeMessage = reason->message;
-    diagnostics_.notifyStop(std::move(event));
-    release();
+    try {
+        RenderDiagnostic event;
+        event.severity = DiagnosticSeverity::error;
+        event.kind = DiagnosticKind::uiStopped;
+        event.code = stopReasonCode(reason->kind);
+        event.operationId = reason->where;
+        event.nativeMessage = reason->message;
+        diagnostics_.notifyStop(std::move(event));
+        if (hooks_ && hooks_->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+            hooks_->internalErrorOnce.reset();
+            throw std::runtime_error("Injected stop cleanup failure");
+        }
+        release();
+    } catch (...) {
+        std::terminate();
+    }
     // GetMessage may have delivered a sent message while waiting for a queued message.
     if (waitingForMessage_) PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
     return true;
@@ -420,6 +434,18 @@ Frame DesktopHost::arrange(int width, int height, float scale) {
     atlasScale_ = scale;
     return arrangePage(width, height, scale, scroll_, reveal_);
 }
+void DesktopHost::updateLayout(int width, int height, float scale) {
+    auto candidate = arrange(width, height, scale);
+    if (candidate.result.status == Status::invalidValue) {
+        // A rejected layout leaves the previous geometry in use. Removed instances can no longer be painted or hit.
+        auto retired = [this](const auto& entry) { return claim_.state().retiredComponent(entry.component); };
+        std::erase_if(frame_.items, retired);
+        std::erase_if(frame_.overlays, retired);
+        std::erase_if(frame_.regions, retired);
+        return;
+    }
+    frame_ = std::move(candidate);
+}
 Frame DesktopHost::arrangePage(int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
     if (stopReason()) return {};
     std::optional<layout::Node> page;
@@ -445,13 +471,13 @@ void DesktopHost::paint() {
     const auto dispatched = std::exchange(pendingPaintTime_, {});
     detail::UiState::HostFrame clock(state, dispatched);
     refreshVisibility();
-    frame_ = arrange(r.right, r.bottom, s);
+    updateLayout(r.right, r.bottom, s);
     if (stopReason()) return;
     if (!dispatched && state.framesReady()) {
         const auto revision = layoutRevision_;
         state.dispatchFrames();
         if (!window_ || rendererFailure_ || stopReason()) return;
-        if (revision != layoutRevision_) frame_ = arrange(r.right, r.bottom, s);
+        if (revision != layoutRevision_) updateLayout(r.right, r.bottom, s);
         if (stopReason()) return;
     }
     auto afterLayout=std::chrono::steady_clock::now();
@@ -474,6 +500,7 @@ void DesktopHost::paint() {
     double gpu=0;
     try { gpu=renderer_->draw(recording.list, r.right, r.bottom, perfEnabled_, perfOffscreen_, &submission, &presented); }
     catch (const DeferredFrame&) {
+        if (stopReason()) return;
         refreshVisibility();
         if (!hidden_) {
             SetTimer(window_, presentRetryTimer, 16, nullptr);
@@ -482,15 +509,18 @@ void DesktopHost::paint() {
         return;
     }
     catch (const FrameError& e) {
+        if (stopReason()) return;
         for (auto code : e.codes) diagnostics_.push(frameDiagnostic(code));
         PostMessageW(window_,WM_APP+43,0,0);
         failRenderer(e.failure); return;
     }
     catch (const std::exception& e) {
+        if (stopReason()) return;
         std::string message=e.what();
         PostMessageW(window_,WM_APP+43,0,0);
         failRenderer({RendererFailureKind::resourceFailed,0,utf16FromUtf8(message)}); return;
     }
+    if (stopReason()) return;
     auto end=std::chrono::steady_clock::now();
     if(perfEnabled_) {
         FILETIME created{},exited{},kernel{},user{},now{}; GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user); GetSystemTimeAsFileTime(&now);
@@ -646,7 +676,7 @@ void DesktopHost::followComposition() {
 }
 void DesktopHost::relayout() {
     RECT r{};
-    if (window_ && !painting_ && GetClientRect(window_, &r) && r.right > 0 && r.bottom > 0) frame_ = arrange(r.right, r.bottom, scale());
+    if (window_ && !painting_ && GetClientRect(window_, &r) && r.right > 0 && r.bottom > 0) updateLayout(r.right, r.bottom, scale());
 }
 void DesktopHost::dragText(int x, int y) {
     const auto& id = detail::access(ui_).focused();

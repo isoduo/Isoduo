@@ -5,13 +5,18 @@
 #else
 #include <cstdio>
 #endif
-#include <algorithm>
 #include <utility>
 
 namespace isoduo::detail {
 DiagnosticQueue::DiagnosticQueue(Callback callback, const void* environment)
     : callback_(std::move(callback)), environment_(environment) {}
 void DiagnosticQueue::push(RenderDiagnostic event) {
+    // Renderer producers can run on other threads. Events produced during
+    // delivery go straight to debug output, even in Release.
+    if (dispatching_) {
+        writeOutput(event);
+        return;
+    }
     std::lock_guard lock(mutex_);
     if(pending_.size() == 256) { ++omitted_; return; }
     event.uiEnvironment = environment_;
@@ -20,47 +25,60 @@ void DiagnosticQueue::push(RenderDiagnostic event) {
 void DiagnosticQueue::notifyCore(RenderDiagnostic event) {
     if (!callback_ || dispatching_) return;
     event.uiEnvironment = environment_;
+    deliver(event);
+}
+void DiagnosticQueue::deliver(const RenderDiagnostic& event) {
+    struct ResetDispatch {
+        std::atomic<bool>& dispatching;
+        ~ResetDispatch() { dispatching = false; }
+    };
     dispatching_ = true;
+    const ResetDispatch reset{dispatching_};
     try {
         callback_(event);
     } catch (...) {
         callback_ = {};
+        constexpr auto message = L"Isoduo: onDiagnostic threw and was disabled\n";
+        if (output_) output_(message);
 #ifdef _WIN32
-        OutputDebugStringW(L"Isoduo: onDiagnostic threw and was disabled\n");
+        else OutputDebugStringW(message);
 #else
-        std::fputs("Isoduo: onDiagnostic threw and was disabled\n", stderr);
+        else std::fputs("Isoduo: onDiagnostic threw and was disabled\n", stderr);
 #endif
     }
-    dispatching_ = false;
+}
+void DiagnosticQueue::writeOutput(const RenderDiagnostic& event) const {
+    const auto text = utf8FromUtf16(event.backend) + " [" + std::to_string(event.nativeCode) + "] " +
+                      event.code + " " + event.nativeMessage + "\n";
+#ifndef _WIN32
+    if (!output_) {
+        std::fputs(text.c_str(), stderr);
+        return;
+    }
+#endif
+    const auto message = utf16FromUtf8(text);
+    const std::wstring wide(message.begin(), message.end());
+    if (output_) {
+        output_(wide);
+        return;
+    }
+#ifdef _WIN32
+    OutputDebugStringW(wide.c_str());
+#endif
 }
 void DiagnosticQueue::drain(const std::function<bool()>& stopped) {
-    if(dispatching_) return;
-    dispatching_ = true;
+    if (dispatching_) return;
     std::deque<RenderDiagnostic> batch;
     std::size_t omitted;
     { std::lock_guard lock(mutex_); batch.swap(pending_); omitted=std::exchange(omitted_,std::size_t{0}); }
     for (auto& event : batch) {
         if (stopped && stopped()) break;
         event.omittedBefore = std::exchange(omitted,std::size_t{0});
-        if(callback_) { try { callback_(event); } catch (...) { callback_ = {}; } }
+        if (callback_) deliver(event);
 #ifndef NDEBUG
-        else {
-            std::wstring text(event.backend.begin(),event.backend.end());
-            text += L" [" + std::to_wstring(event.nativeCode) + L"] ";
-            text.append(event.code.begin(),event.code.end()); text += L" ";
-            auto message = utf16FromUtf8(event.nativeMessage);
-            text.append(message.begin(), message.end());
-            text += L"\n"; if (output_) output_(text);
-#ifdef _WIN32
-            else OutputDebugStringW(text.c_str());
-#else
-            else std::fputs(utf8FromUtf16(event.backend).append(" [" + std::to_string(event.nativeCode) + "] ")
-                .append(event.code).append(" ").append(event.nativeMessage).append("\n").c_str(), stderr);
-#endif
-        }
+        else writeOutput(event);
 #endif
     }
-    dispatching_ = false;
 }
 void enqueueFontDiagnostics(DiagnosticQueue& queue,long catalogError,const FontResolution& resolution) {
 #ifdef _WIN32

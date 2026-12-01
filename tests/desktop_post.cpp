@@ -9,6 +9,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -98,12 +99,80 @@ void unrunWorkIsDiscardedWithTheHost() {
     check(bool(next.desktop), "Destroying an unrun host releases the Ui");
     check(watch.expired() && !ran, "Destroying the host destroys queued work without running it");
 }
+
+// Failure reporting spec #206, case 2-6.
+void throwingDiagnosticReceiverIsDisabled() {
+    Ui ui;
+    auto presentation = ui.presentation();
+    presentation.fontFamily = u"Isoduo missing font for case 2-6";
+    check(bool(ui.setPresentation(presentation)), "Request a missing font for the first diagnostic");
+    check(bool(ui.addLabel({.id = "status"})), "Create the component used to trigger later diagnostics");
+    ScrollState scroll;
+    int calls = 0;
+    DesktopConfig config;
+    config.onDiagnostic = [&](const RenderDiagnostic&) {
+        ++calls;
+        throw std::runtime_error("diagnostic receiver failed");
+    };
+    auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
+    check(created.desktop != nullptr, "Open the native window");
+    auto& desktop = *created.desktop;
+    int callsBeforeRejection = 0;
+    Status rejection = Status::ok;
+    Status addition = Status::failed;
+    check(bool(desktop.post([&] {
+        callsBeforeRejection = calls;
+        rejection = ui.addLabel({.id = "status"}).status;
+        addition = ui.addLabel({.id = "next"}).status;
+        desktop.close();
+    })), "Post work to verify the UI after the receiver throws");
+    check(desktop.run().status == Status::ok && !ui.stopReason(), "The desktop closes normally after the exception");
+    check(rejection == Status::invalidValue && addition == Status::ok, "The UI still handles rejected and valid work");
+    check(callsBeforeRejection == 1 && calls == 1, "Only the first diagnostic reaches the throwing receiver");
+}
+
+// Failure reporting spec #206, case 2-7.
+void diagnosticReceiverDoesNotReceiveItsOwnDiagnostics() {
+    Ui ui;
+    check(bool(ui.addLabel({.id = "status"})), "Create the component used to trigger usage diagnostics");
+    ScrollState scroll;
+    int usageCalls = 0;
+    int fontCalls = 0;
+    Status nestedRejection = Status::ok;
+    Status fontChange = Status::failed;
+    DesktopConfig config;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::usageError && ++usageCalls == 1) {
+            nestedRejection = ui.addLabel({.id = "status"}).status;
+            auto presentation = ui.presentation();
+            presentation.fontFamily = u"Isoduo missing font for case 2-7";
+            fontChange = ui.setPresentation(presentation).status;
+        }
+        if (event.code == "font.family_unavailable") ++fontCalls;
+    };
+    auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
+    check(created.desktop != nullptr, "Open the native window");
+    auto& desktop = *created.desktop;
+    Status outerRejection = Status::ok;
+    check(bool(desktop.post([&] {
+        outerRejection = ui.addLabel({.id = "status"}).status;
+        desktop.close();
+    })), "Trigger the first diagnostic and close after pending delivery");
+    check(desktop.run().status == Status::ok && !ui.stopReason(), "The desktop closes normally");
+    check(outerRejection == Status::invalidValue && nestedRejection == Status::invalidValue &&
+          ui.diagnostics().size() == 2, "Both rejected operations are recorded by the core");
+    check(fontChange == Status::ok, "The receiver requested a different, missing font");
+    check(usageCalls == 1, "The receiver never receives its nested usage diagnostic");
+    check(fontCalls == 0, "The receiver never receives the font diagnostic it generated");
+}
 }
 
 int main() {
     const test::Case cases[] = {
         {"posted work runs on the desktop thread", postedWorkRunsOnTheDesktopThread},
         {"unrun work is discarded with the host", unrunWorkIsDiscardedWithTheHost},
+        {"a throwing diagnostic receiver is disabled", throwingDiagnosticReceiverIsDisabled},
+        {"a receiver does not receive its own diagnostics", diagnosticReceiverDoesNotReceiveItsOwnDiagnostics},
     };
     return test::run("desktop post", cases);
 }

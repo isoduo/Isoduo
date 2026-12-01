@@ -10,6 +10,8 @@
 #include <chrono>
 #include <optional>
 #include <thread>
+#include <objbase.h>
+#include <UIAutomation.h>
 using namespace isoduo;
 using namespace isoduo::detail;
 static void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
@@ -135,6 +137,83 @@ static int applicationException(RenderBackendKind backend, std::string_view wher
     return 0;
 }
 
+// Spec #206, cases 2-3 and 2-4 (Q7).
+static int layoutUsage(RenderBackendKind backend, bool initiallyInvalid) {
+    Ui ui;
+    ScrollState scroll;
+    auto original = ui.addButton({.id = "original", .label = u"Original"}).value.value();
+    auto replacement = ui.addButton({.id = "replacement", .label = u"Replacement"}).value.value();
+    auto missing = ui.addButton({.id = "missing", .label = u"Missing"}).value.value();
+    if (initiallyInvalid) check(bool(missing.remove()), "Make the first layout invalid");
+    int originalClicks = 0;
+    int replacementClicks = 0;
+    check(bool(original.bind([&] { ++originalClicks; return Result{}; })), "Bind the original button");
+    check(bool(replacement.bind([&] { ++replacementClicks; return Result{}; })), "Bind the replacement button");
+
+    int usageErrors = 0;
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::usageError && event.operationId == "arrange" && event.uiEnvironment == &ui)
+            ++usageErrors;
+    };
+    bool recovered = false;
+    auto created = Desktop::create(ui, webAppearance(), [&] {
+        if (recovered) return layout::component(replacement);
+        return layout::column({layout::component(original), layout::component(missing)});
+    }, scroll, config);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the layout usage test window");
+    auto& desktop = *created.desktop;
+    const auto caps = desktop.capabilities();
+    check(caps.renderBackend == backend, "Use the requested renderer");
+    std::cout << "Renderer: " << std::string(caps.renderer.begin(), caps.renderer.end()) << " / "
+              << std::string(caps.vendor.begin(), caps.vendor.end()) << " / "
+              << std::string(caps.version.begin(), caps.version.end()) << '\n';
+    const auto window = static_cast<HWND>(desktop.nativeWindow());
+    const auto paint = [&] {
+        InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
+    };
+    const auto click = [&] {
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+        SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(5, 5));
+    };
+
+    int clicksWithInvalidPage = 0;
+    bool originalVisible = false;
+    bool removed = initiallyInvalid;
+    check(bool(desktop.post([&] {
+        if (!initiallyInvalid) {
+            paint();
+            click();
+            removed = bool(missing.remove());
+        }
+        paint();
+        const auto snapshot = original.describe();
+        originalVisible = snapshot && snapshot.value->visible;
+        click();
+        clicksWithInvalidPage = originalClicks;
+        recovered = true;
+        paint();
+        click();
+        desktop.close();
+    })), "Queue layout changes and native clicks");
+    const auto result = desktop.run();
+    check(result.status == Status::ok && !result.stop && !result.failure && !ui.stopReason(),
+          "The desktop runs to a normal close after a layout usage error");
+    check(removed, "Remove the button referenced by the invalid page");
+    check(usageErrors > 0, "The desktop reports an arrange usage error");
+    if (initiallyInvalid)
+        check(!originalVisible && clicksWithInvalidPage == 0, "An invalid first layout has no visible or clickable button");
+    else
+        check(clicksWithInvalidPage == 2, "The last valid button remains clickable during an invalid layout");
+    check(originalClicks == clicksWithInvalidPage && replacementClicks == 1, "The next valid layout becomes clickable");
+    return 0;
+}
+
 // Spec #206, case 3-2 (Q9).
 static int windowProcedureError(RenderBackendKind backend) {
     Ui ui;
@@ -189,6 +268,56 @@ static int uiaProviderError() {
                        StopReasonKind::internalError);
     check(stoppedOnUiThread, "The stop diagnostic arrives on the UI thread");
     std::cout << "UIA provider stop order and reason verified on the UI thread\n";
+    return 0;
+}
+
+// Spec #206, case 3-5 (Q11).
+static int externalCallbackError(RenderBackendKind backend, RendererTestHooks::InternalErrorSite site) {
+    const bool uiaWorker = site == RendererTestHooks::InternalErrorSite::uiaWorker;
+    Ui ui;
+    ScrollState scroll;
+    StopObservation observation;
+    const auto owner = std::this_thread::get_id();
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    bool onOwner = true;
+    int otherCallbacks = 0;
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.debugContext = uiaWorker ? DebugContext::off : DebugContext::on;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::uiStopped) onOwner &= std::this_thread::get_id() == owner;
+        observation.observe(event);
+    };
+    config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::close; };
+    config.onRendererFailed = [&](Desktop& desktop, const RendererFailure&) { ++otherCallbacks; desktop.close(); };
+    RendererTestHooks hooks;
+    auto created = DesktopHost::createForTest(ui, webAppearance(), [] { return layout::column({}); }, scroll, config, &hooks);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the callback error test window");
+    auto& desktop = *created.desktop;
+    if (!uiaWorker && !desktop.capabilities().debugMessages) {
+        std::cout << "OpenGL KHR_debug callback unavailable\n";
+        return 77;
+    }
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    check(SetTimer(observation.window, 221, 5000, [](HWND window, UINT, UINT_PTR id, DWORD) {
+        KillTimer(window, id);
+        PostMessageW(window, WM_CLOSE, 0, 0);
+    }) != 0, "Arm fallback close");
+    hooks.internalErrorOnce = site;
+    if (uiaWorker) {
+        check(PostMessageW(observation.window, WM_GETOBJECT, 0, UiaRootObjectId), "Request the UIA root");
+    } else {
+        hooks.misuseOnce = true;
+    }
+    const auto result = desktop.run();
+    observation.verify(ui, desktop, result, diagnosticsBefore,
+                       uiaWorker ? "Injected UIA worker failure" : "Injected OpenGL debug callback failure",
+                       uiaWorker ? "UIA worker" : "OpenGL debug callback", StopReasonKind::internalError);
+    check(onOwner && otherCallbacks == 0, "The UI thread delivers the stop and bypasses other application handlers");
+    check(desktop.post([] {}).status == Status::notFound, "The stop detaches the host before returning");
     return 0;
 }
 
@@ -584,8 +713,16 @@ int main(int argc, char** argv) {
             return uiStop(test::rendererFaultSweep::renderBackend(argv[2]));
         if (argc == 4 && std::string_view(argv[1]) == "--application-exception")
             return applicationException(test::rendererFaultSweep::renderBackend(argv[2]), argv[3]);
+        if (argc == 3 && std::string_view(argv[1]) == "--layout-usage")
+            return layoutUsage(test::rendererFaultSweep::renderBackend(argv[2]), false);
+        if (argc == 3 && std::string_view(argv[1]) == "--layout-usage-initial")
+            return layoutUsage(test::rendererFaultSweep::renderBackend(argv[2]), true);
         if (argc == 3 && std::string_view(argv[1]) == "--window-procedure-error")
             return windowProcedureError(test::rendererFaultSweep::renderBackend(argv[2]));
+        if (argc == 2 && std::string_view(argv[1]) == "--opengl-debug-error")
+            return externalCallbackError(RenderBackendKind::openGL, RendererTestHooks::InternalErrorSite::openGLDebugCallback);
+        if (argc == 3 && std::string_view(argv[1]) == "--uia-worker-error")
+            return externalCallbackError(test::rendererFaultSweep::renderBackend(argv[2]), RendererTestHooks::InternalErrorSite::uiaWorker);
         if (argc == 4 && std::string_view(argv[1]) == "--fault-sweep" &&
             std::string_view(argv[2]) == "--render-backend") {
             DesktopConfig config;
