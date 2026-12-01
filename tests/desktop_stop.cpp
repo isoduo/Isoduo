@@ -62,6 +62,10 @@ void appearancePaintFailure(DesktopConfig config) {
     auto& ui = *uiOwner;
     ScrollState scroll;
     const auto field = test::requireValue(ui.addTextField({.id = "text", .value = u"Ready"}));
+    const auto area = test::requireValue(ui.addDrawingArea({.id = "redraw"}));
+    check(bool(area.onDraw([](const DrawingEnvironment& env) {
+        return env.fillRect({0, 0, 12, 12}, {20, 80, 140});
+    })), "Install a retained drawing to request the second paint");
     unsigned stopEvents = 0, rendererEvents = 0;
     bool diagnosticHadWindow = false, queued = false, paintedNormally = false;
     std::unique_ptr<Desktop> desktop;
@@ -74,7 +78,9 @@ void appearancePaintFailure(DesktopConfig config) {
         ++rendererEvents;
         failed.close();
     };
-    auto result = Desktop::create(ui, appearance, [&] { return layout::component(field); }, scroll, config);
+    auto result = Desktop::create(ui, appearance, [&] {
+        return layout::column({layout::component(field), layout::drawingArea(area, 24)});
+    }, scroll, config);
     if (config.renderBackend == RenderBackendKind::vulkan && result.failure &&
         (result.failure->kind == StartupFailureKind::renderBackendUnavailable ||
          result.failure->kind == StartupFailureKind::contextVersion)) std::exit(77);
@@ -85,11 +91,11 @@ void appearancePaintFailure(DesktopConfig config) {
         if (!queued) {
             queued = bool(desktop->post([&] {
                 appearance.broken = true;
-                field.setValue(u"Trigger failing repaint");
+                if (!area.requestRedraw()) desktop->close();
             }));
+            if (!queued) desktop->close();
         }
     };
-    check(bool(desktop->post([&] { field.setValue(u"Trigger normal repaint"); })), "Queue a normal repaint");
 
     const auto run = desktop->run();
     check(paintedNormally && queued && stopEvents == 1 && diagnosticHadWindow && !desktop->nativeWindow() &&
