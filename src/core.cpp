@@ -124,15 +124,21 @@ void detail::UiState::stop(std::string_view where, std::exception_ptr exception)
 void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
     if (stopped()) return;
     stopReason_.emplace(StopReason{kind, std::string(where), {}});
-    if (!exception) return;
-    try {
-        std::rethrow_exception(exception);
-    } catch (const std::exception& error) {
-        stopReason_->message = error.what();
-    } catch (...) {
-        // The stop reason already records the kind and call site.
-        return;
+    if (exception) {
+        try {
+            std::rethrow_exception(exception);
+        } catch (const std::exception& error) {
+            stopReason_->message = error.what();
+        } catch (...) {
+            // The stop reason records the kind and call site for a non-standard exception.
+            stopReason_->message.clear();
+        }
     }
+    const auto& reason = *stopReason_;
+    std::string diagnostic = std::string("Isoduo uiStopped [") + stopReasonCode(reason.kind) + "] " + reason.where;
+    if (!reason.message.empty()) diagnostic += ": " + reason.message;
+    diagnosticMessages.push_back(diagnostic);
+    outputDiagnostic(diagnostic + "\n");
 }
 
 // The write paths the checkbox, radio group, dropdown and slider share (#94); the text field uses connectFieldWrite too.

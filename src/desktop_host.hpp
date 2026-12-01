@@ -42,7 +42,7 @@ public:
     std::function<void()> onPresented;  // Native frame verification observer.
     HWND window() const { return window_; }
     void attach(HWND window) { window_ = window; }  // from WM_NCCREATE, before CreateWindowExW returns
-    int run();                              // GetMessage loop until WM_QUIT
+    int run();                              // GetMessage loop until quit or a UI stop
     void dispatch(MSG& message);            // TranslateMessage + DispatchMessage, as run() does
     void pump();                            // dispatch everything already queued
     void clientSize(int widthDip, int heightDip);
@@ -80,6 +80,7 @@ public:
     double inputPresentMs() const { return inputPresentMs_; }
     int frames() const { return frames_; }
     bool failed() const { return failed_; }
+    const std::optional<StopReason>& stopReason() const noexcept { return ui_.stopReason(); }
     bool rendererFailed() const { return rendererFailure_.has_value(); }
     const std::optional<RendererFailure>& rendererFailure() const { return rendererFailure_; }
     void onRendererFailure(std::function<void(const RendererFailure&)> callback) { failureCallback_ = std::move(callback); }
@@ -139,6 +140,9 @@ private:
     bool failed_ = false;
     bool painting_ = false;
     bool quit_ = false;
+    bool waitingForMessage_ = false;
+    bool handlingMessage_ = false;
+    bool reportingStop_ = false;
     bool closingRequest_ = false;
     std::function<CloseDecision()> closeCallback_;
     std::thread::id owner_ = std::this_thread::get_id();
@@ -169,6 +173,8 @@ private:
     Frame arrange(int width, int height, float scale);
     void configureFont(std::u16string_view family);
     void release();
+    bool finishStop();
+    LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
     void failRenderer(RendererFailure failure);
     template<class Target> void draw(Target& canvas, const Frame& frame, float scale, bool windowFocused);
     void finishComposition();         // ask the IME to commit before focus moves

@@ -11,7 +11,10 @@ public:
     using Callback = std::function<void(const RenderDiagnostic&)>;
     DiagnosticQueue(Callback callback, const void* environment);
     void push(RenderDiagnostic event);
-    void drain();
+    void drain(const std::function<bool()>& stopped = {});
+    // The core has already recorded and written this to debug output. The host
+    // delivers it synchronously, even when the pending renderer queue is full.
+    void notifyStop(RenderDiagnostic event);
     using Output = std::function<void(const std::wstring&)>;
     void setOutput(Output output) { output_ = std::move(output); }
 private:

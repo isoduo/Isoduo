@@ -261,9 +261,31 @@ void DesktopHost::runPosted() {
         work.swap(posted_);
     }
     for (auto& item : work) {
-        if (quit_ || !window_) break;
+        if (quit_ || !window_ || stopReason()) break;
         item();
     }
+}
+bool DesktopHost::finishStop() {
+    const auto& reason = stopReason();
+    if (!reason) return false;
+    if (reportingStop_) return true;
+    if (!postWindow_) return false;
+    // Let the outer native message unwind before destroying resources it may still be using.
+    if (handlingMessage_) return true;
+    reportingStop_ = true;
+    quit_ = true;
+    failed_ = true;
+    RenderDiagnostic event;
+    event.severity = DiagnosticSeverity::error;
+    event.kind = DiagnosticKind::uiStopped;
+    event.code = stopReasonCode(reason->kind);
+    event.operationId = reason->where;
+    event.nativeMessage = reason->message;
+    diagnostics_.notifyStop(std::move(event));
+    release();
+    // GetMessage may have delivered a sent message while waiting for a queued message.
+    if (waitingForMessage_) PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
+    return true;
 }
 void DesktopHost::release() {
     if (claim_.status() != Status::ok) return;
@@ -293,7 +315,7 @@ void DesktopHost::release() {
     DestroyWindow(window_);
     window_ = nullptr;
     claim_.release();
-    diagnostics_.drain();
+    if (!stopReason()) diagnostics_.drain();
 }
 float DesktopHost::scale() const { return forcedScale_ > 0 ? forcedScale_ : GetDpiForWindow(window_) / 96.f; }
 void DesktopHost::clientSize(int widthDip, int heightDip) {
@@ -305,13 +327,19 @@ void DesktopHost::clientSize(int widthDip, int heightDip) {
 int DesktopHost::run() {
     MSG msg{};
     BOOL result = 0;
-    while (!quit_ && (result = GetMessageW(&msg, nullptr, 0, 0)) > 0) dispatch(msg);
+    while (!finishStop() && !quit_) {
+        waitingForMessage_ = true;
+        result = GetMessageW(&msg, nullptr, 0, 0);
+        waitingForMessage_ = false;
+        if (result <= 0) break;
+        dispatch(msg);
+    }
     return result < 0 || failed_ ? 1 : quit_ ? 0 : static_cast<int>(msg.wParam);
 }
 void DesktopHost::dispatch(MSG& message) {
     TranslateMessage(&message);
     DispatchMessageW(&message);
-    followFocus();
+    if (!finishStop() && window_) followFocus();
 }
 void DesktopHost::deliverFrameTimerForTest() {
     if (frameInterval_) SendMessageW(window_, WM_TIMER, animationTimer, 0);
@@ -366,13 +394,16 @@ void DesktopHost::followFocus() {
     InvalidateRect(window_, nullptr, FALSE);
 }
 void DesktopHost::pump() {
+    if (finishStop()) return;
     followFocus();
     MSG msg{};
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) { failed_ = true; break; }
         dispatch(msg);
+        if (stopReason()) return;
     }
-    diagnostics_.drain();
+    diagnostics_.drain([this] { return stopReason().has_value(); });
+    finishStop();
 }
 
 Frame DesktopHost::arrange(int width, int height, float scale) {
@@ -394,11 +425,13 @@ void DesktopHost::paint() {
     detail::UiState::HostFrame clock(state, dispatched);
     refreshVisibility();
     frame_ = arrange(r.right, r.bottom, s);
+    if (stopReason()) return;
     if (!dispatched && state.framesReady()) {
         const auto revision = layoutRevision_;
         state.dispatchFrames();
-        if (!window_ || rendererFailure_) return;
+        if (!window_ || rendererFailure_ || stopReason()) return;
         if (revision != layoutRevision_) frame_ = arrange(r.right, r.bottom, s);
+        if (stopReason()) return;
     }
     auto afterLayout=std::chrono::steady_clock::now();
     reveal_.clear();
@@ -406,6 +439,7 @@ void DesktopHost::paint() {
     paintObservations_.clear();
     recording.countInk = observePaint_;
     draw(recording, frame_, s, GetFocus() == window_);
+    if (stopReason()) return;
     auto afterList=std::chrono::steady_clock::now();
     for (const auto& observation : recording.list.observations) {
         paintObservations_.push_back({static_cast<PaintObservation::Type>(observation.type), observation.owner, observation.text,
@@ -603,6 +637,7 @@ void DesktopHost::dragText(int x, int y) {
     InvalidateRect(window_, nullptr, FALSE);
 }
 void DesktopHost::afterInput(const Id& focusBefore) {
+    if (stopReason()) return;
     if (detail::access(ui_).focused() != focusBefore) reveal_ = detail::access(ui_).focused();
     // The input method anchors at the caret's wrapped line, so settle the lines this input changed first.
     if (const auto* focused = detail::access(ui_).find(detail::access(ui_).focused()); focused && focused->multiline) relayout();
@@ -611,6 +646,22 @@ void DesktopHost::afterInput(const Id& focusBefore) {
 }
 
 LRESULT DesktopHost::message(UINT msg, WPARAM w, LPARAM l) {
+    if (finishStop()) return 0;
+    LRESULT result;
+    {
+        struct MessageScope {
+            bool& handling;
+            bool previous;
+            explicit MessageScope(bool& flag) : handling(flag), previous(std::exchange(flag, true)) {}
+            ~MessageScope() { handling = previous; }
+        } messageScope(handlingMessage_);
+        result = handleMessage(msg, w, l);
+    }
+    finishStop();
+    return result;
+}
+
+LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     const bool closeKey = msg == WM_SYSKEYDOWN && w == VK_F4 && (l & (1LL << 29));
     if (rendererFailure_ && !closeKey && ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
         (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_IME_STARTCOMPOSITION && msg <= WM_IME_COMPOSITION) ||
@@ -642,7 +693,7 @@ LRESULT DesktopHost::message(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_APP+43:
-        diagnostics_.drain(); return 0;
+        diagnostics_.drain([this] { return stopReason().has_value(); }); return 0;
     case postedWorkMessage_:
         runPosted(); return 0;
     case WM_APP+45:
@@ -673,6 +724,7 @@ LRESULT DesktopHost::message(UINT msg, WPARAM w, LPARAM l) {
         if (closingRequest_) return 0;
         closingRequest_ = true;
         if (!rendererFailure_) { logIme(L"host:close"); finishComposition(); }
+        if (stopReason()) return 0;
         auto decision = closeCallback_ ? closeCallback_() : CloseDecision::close;
         if (decision == CloseDecision::close) quit_ = true;
         closingRequest_ = false;
@@ -1061,8 +1113,13 @@ RunResult Desktop::run() {
         Impl& impl;
         ~RunScope() { impl.host->close(); impl.running = false; }
     } run{*impl_};
-    ShowWindow(host.window(),SW_SHOW); SetFocus(host.window()); UpdateWindow(host.window());
+    if (!host.stopReason()) {
+        ShowWindow(host.window(), SW_SHOW);
+        if (host.window()) SetFocus(host.window());
+        if (host.window()) UpdateWindow(host.window());
+    }
     int result=host.run();
+    if (const auto& stop = host.stopReason()) return {Status::failed, {}, {}, stop};
     auto failure=host.rendererFailure();
     if (failure) return {Status::rendererFailed,failure,{}};
     return {result ? Status::failed : Status::ok,{}, {}};
