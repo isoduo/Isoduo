@@ -20,7 +20,15 @@ using isoduo::test::ProcessChar;
 using Site = RendererTestHooks::InternalErrorSite;
 constexpr int terminated = 86;
 constexpr int unavailable = 77;
-constexpr auto title = u"Isoduo renderer internal error verification";
+#ifdef _WIN32
+bool hostWindowExists() {
+    // Match the class without querying the title through the window procedure during stop.
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr, window, L"Isoduo.DesktopHost", nullptr)))
+        if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId()) return true;
+    return false;
+}
+#endif
 
 void check(bool pass, const char* message) {
     if (!pass) throw std::runtime_error(message);
@@ -39,7 +47,6 @@ struct Host {
     CreateResult create(RenderBackendKind backend, std::function<void()> onStop = {},
                         std::function<void(Desktop&, const RendererFailure&)> onRendererFailure = {}) {
         DesktopConfig config;
-        config.title = title;
         config.renderBackend = backend;
         config.debugContext = DebugContext::off;
         config.platformAccessibilityEnabled = false;
@@ -49,7 +56,7 @@ struct Host {
             if (event.kind != DiagnosticKind::uiStopped) return;
             stops.push_back(event);
 #ifdef _WIN32
-            liveAtStop = FindWindowW(L"Isoduo.DesktopHost", L"Isoduo renderer internal error verification") != nullptr;
+            liveAtStop = hostWindowExists();
 #else
             liveAtStop = desktop && desktop->nativeWindow();
 #endif
@@ -134,7 +141,7 @@ int internalError(RenderBackendKind backend, std::string_view site, bool nonstan
               "Internal startup failure returns failed without a StartupFailure");
         host.verifyReason(StopReasonKind::internalError, message, hasWindow ? 1 : 0);
 #ifdef _WIN32
-        check(host.liveAtStop == hasWindow && !FindWindowW(L"Isoduo.DesktopHost", L"Isoduo renderer internal error verification"),
+        check(host.liveAtStop == hasWindow && !hostWindowExists(),
               "Startup stop reports before releasing a window when one exists");
 #endif
         const auto run = runDesktop(host.ui, webAppearance(), [] { return layout::column({}); }, host.scroll);
