@@ -942,6 +942,7 @@ public:
     // Whether focus indicators are being drawn now: the latest real input was a key, the system asks for
     // keyboard cues, or the presentation forces them. Editable text fields are drawn focused regardless.
     bool focusIndicatorVisible() const;
+    // Includes usage errors and UI stops in every build.
     const std::vector<std::string>& diagnostics() const;
     SemanticTree& semantics();
 private:
