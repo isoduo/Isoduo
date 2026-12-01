@@ -20,6 +20,9 @@
 namespace isoduo {
 using Id = std::string;
 namespace detail {
+inline const char* stopReasonCode(StopReasonKind kind) noexcept {
+    return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
+}
 struct DrawingTextLayout {
     std::vector<std::u16string> lines;
     int pixels = 0, lineHeight = 0;

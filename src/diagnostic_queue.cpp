@@ -17,13 +17,30 @@ void DiagnosticQueue::push(RenderDiagnostic event) {
     event.uiEnvironment = environment_;
     pending_.push_back(std::move(event));
 }
-void DiagnosticQueue::drain() {
+void DiagnosticQueue::notifyStop(RenderDiagnostic event) {
+    if (!callback_ || dispatching_) return;
+    event.uiEnvironment = environment_;
+    dispatching_ = true;
+    try {
+        callback_(event);
+    } catch (...) {
+        callback_ = {};
+#ifdef _WIN32
+        OutputDebugStringW(L"Isoduo: onDiagnostic threw and was disabled\n");
+#else
+        std::fputs("Isoduo: onDiagnostic threw and was disabled\n", stderr);
+#endif
+    }
+    dispatching_ = false;
+}
+void DiagnosticQueue::drain(const std::function<bool()>& stopped) {
     if(dispatching_) return;
     dispatching_ = true;
     std::deque<RenderDiagnostic> batch;
     std::size_t omitted;
     { std::lock_guard lock(mutex_); batch.swap(pending_); omitted=std::exchange(omitted_,std::size_t{0}); }
     for (auto& event : batch) {
+        if (stopped && stopped()) break;
         event.omittedBefore = std::exchange(omitted,std::size_t{0});
         if(callback_) { try { callback_(event); } catch (...) { callback_ = {}; } }
 #ifndef NDEBUG

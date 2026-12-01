@@ -9,7 +9,9 @@
 
 namespace isoduo {
 enum class DiagnosticSeverity { info, warning, error };
-enum class DiagnosticKind { apiMisuse, performance, shader, resource, deviceReset, other };
+enum class DiagnosticKind { apiMisuse, performance, shader, resource, deviceReset, other, uiStopped };
+// A uiStopped diagnostic carries the stop kind in code, the call site in
+// operationId, and the exception message (if available) in nativeMessage.
 struct RenderDiagnostic {
     std::u16string backend;
     DiagnosticSeverity severity = DiagnosticSeverity::warning;

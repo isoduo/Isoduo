@@ -13,6 +13,57 @@
 using namespace isoduo;
 using namespace isoduo::detail;
 static void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+static int uiStop(RenderBackendKind backend) {
+    Ui ui;
+    ScrollState scroll;
+    auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
+    constexpr auto message = "posted button command failed";
+    check(bool(button.bind([=]() -> Result { throw std::runtime_error(message); })), "Bind the throwing command");
+    HWND hwnd = nullptr;
+    bool windowAliveAtDiagnostic = false;
+    int otherCallbacks = 0;
+    std::vector<RenderDiagnostic> stops;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        windowAliveAtDiagnostic = IsWindow(hwnd);
+        stops.push_back(event);
+    };
+    config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::keepOpen; };
+    config.onRendererFailed = [&](Desktop&, const RendererFailure&) { ++otherCallbacks; };
+    auto created = Desktop::create(ui, webAppearance(), [button] { return layout::component(button); }, scroll, config);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the stop test window");
+    auto& desktop = *created.desktop;
+    hwnd = static_cast<HWND>(desktop.nativeWindow());
+    Status command = Status::ok;
+    check(bool(desktop.post([&] { command = button.invoke().status; })), "Post the throwing command");
+    bool laterWork = false;
+    check(bool(desktop.post([&] { laterWork = true; desktop.close(); })), "Post fallback close");
+    const auto result = desktop.run();
+    check(command == Status::failed, "The button command failed");
+    check(result.status == Status::failed, "The desktop reports the UI stop");
+    check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
+    check(otherCallbacks == 0 && !laterWork, "Stopping bypasses other application handlers");
+    check(!IsWindow(hwnd) && !desktop.nativeWindow(), "The stop closes the window before returning");
+    const auto& reason = ui.stopReason();
+    check(reason && reason->kind == StopReasonKind::applicationException &&
+          !reason->where.empty() && reason->message == message, "The UI records the throwing command");
+    check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
+          result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
+    const auto& event = stops.front();
+    check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
+          event.code == "applicationException" && event.operationId == reason->where &&
+          event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
+    check(ui.diagnostics().size() == diagnosticsBefore + 1 &&
+          ui.diagnostics().back() == "Isoduo uiStopped [applicationException] " + reason->where + ": " + message,
+          "The same stop is recorded in the core diagnostics");
+    return 0;
+}
 static void diagnostics(const Appearance& appearance) {
     editForm::Form form;
     RendererTestHooks hooks; hooks.hideKhrDebug=true;
@@ -400,6 +451,8 @@ static void vulkanPresentation(DesktopConfig config) {
 }
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--ui-stop")
+            return uiStop(test::rendererFaultSweep::renderBackend(argv[2]));
         if (argc == 4 && std::string_view(argv[1]) == "--fault-sweep" &&
             std::string_view(argv[2]) == "--render-backend") {
             DesktopConfig config;

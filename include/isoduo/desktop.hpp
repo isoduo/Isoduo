@@ -51,7 +51,13 @@ struct DesktopConfig {
     RenderBackendKind renderBackend = RenderBackendKind::openGL;
 };
 struct CreateResult;
-struct RunResult { Status status = Status::ok; std::optional<RendererFailure> failure; std::optional<StartupFailure> startup; };
+struct RunResult {
+    Status status = Status::ok;
+    std::optional<RendererFailure> failure;
+    std::optional<StartupFailure> startup;
+    // The first reason recorded by Ui::stopReason() when the host runs to a UI stop.
+    std::optional<StopReason> stop = std::nullopt;
+};
 class Desktop {
 public:
     ~Desktop();
