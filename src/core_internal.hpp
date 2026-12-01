@@ -883,6 +883,9 @@ public:
     Status status() const { return state_ ? Status::ok : Status::busy; }
     UiState& state() const { return *state_; }
     void stop(std::string_view where, std::exception_ptr exception) noexcept { state_->stop(where, exception); }
+    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
+        state_->stop(kind, where, exception);
+    }
     void release();
 private:
     UiState* state_;
