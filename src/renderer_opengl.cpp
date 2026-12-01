@@ -5,7 +5,6 @@
 #include <EGL/eglext.h>
 #endif
 #include "glcorearb.h"
-#include <stdexcept>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -15,7 +14,12 @@
 
 namespace isoduo::detail {
 namespace {
-void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+void require(bool ok, StartupFailureKind kind, const char16_t* message) {
+    if (!ok) throw StartupError{{kind, {}, {}, message}};
+}
+void require(bool ok, RendererFailureKind kind, const char16_t* message) {
+    if (!ok) throw FrameError{{kind, 0, message}, {}};
+}
 auto findSymbol(const char* name) {
 #ifdef _WIN32
     PROC p = wglGetProcAddress(name);
@@ -30,7 +34,8 @@ auto findSymbol(const char* name) {
 }
 auto symbol(const char* name) {
     auto p = findSymbol(name);
-    if (!p) throw std::runtime_error(std::string("Missing GL symbol: ") + name);
+    if (!p)
+        throw StartupError{{StartupFailureKind::contextCreation, {}, {}, u"Missing GL symbol: " + utf16FromUtf8(name)}};
     return p;
 }
 
@@ -101,7 +106,12 @@ struct GL {
 static GLuint shader(GL& g, GLenum kind, const char* source) {
     GLuint s = g.glCreateShader(kind); g.glShaderSource(s, 1, &source, nullptr); g.glCompileShader(s);
     GLint ok{}; g.glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char log[4096]{}; g.glGetShaderInfoLog(s, sizeof(log), nullptr, log); g.glDeleteShader(s); throw std::runtime_error(log); }
+    if (!ok) {
+        char log[4096]{};
+        g.glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+        g.glDeleteShader(s);
+        throw StartupError{{StartupFailureKind::shader, {}, {}, utf16FromUtf8(log)}};
+    }
     return s;
 }
 struct Scene {
@@ -146,7 +156,11 @@ void main(){
         } catch (...) {if(vs)g.glDeleteShader(vs);if(fs)g.glDeleteShader(fs);throw;}
         g.glDeleteShader(vs);g.glDeleteShader(fs);
         GLint ok{};g.glGetProgramiv(program,GL_LINK_STATUS,&ok);
-        if(!ok){char log[4096]{};g.glGetProgramInfoLog(program,sizeof(log),nullptr,log);throw std::runtime_error(log);}
+        if (!ok) {
+            char log[4096]{};
+            g.glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+            throw StartupError{{StartupFailureKind::shader, {}, {}, utf16FromUtf8(log)}};
+        }
         g.glGenVertexArrays(1,&vao);g.glGenTextures(4,textures);
         for(auto texture : textures){g.glBindTexture(GL_TEXTURE_2D,texture);
             g.glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);g.glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);}
@@ -199,19 +213,26 @@ struct Renderer::Impl {
 #endif
             auto to16=[](const std::string& value) { return utf16FromUtf8(value); };
 #ifdef _WIN32
-            dc=GetDC(window);require(dc!=nullptr,"GetDC failed");
+            dc=GetDC(window);
+            require(dc != nullptr, StartupFailureKind::contextCreation, u"GetDC failed");
             PIXELFORMATDESCRIPTOR pfd{};pfd.nSize=sizeof(pfd);pfd.nVersion=1;
             pfd.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER;pfd.iPixelType=PFD_TYPE_RGBA;pfd.cColorBits=32;pfd.cAlphaBits=8;
-            int format=GetPixelFormat(dc); if (!format) { format=ChoosePixelFormat(dc,&pfd); require(format&&SetPixelFormat(dc,format,&pfd),"Pixel format failed"); }
-            bootstrap=wglCreateContext(dc);require(bootstrap&&wglMakeCurrent(dc,bootstrap),"WGL bootstrap failed");
+            int format=GetPixelFormat(dc);
+            if (!format) {
+                format=ChoosePixelFormat(dc,&pfd);
+                require(format && SetPixelFormat(dc,format,&pfd), StartupFailureKind::contextCreation, u"Pixel format failed");
+            }
+            bootstrap=wglCreateContext(dc);
+            require(bootstrap && wglMakeCurrent(dc,bootstrap), StartupFailureKind::contextCreation, u"WGL bootstrap failed");
             using Create=HGLRC(WINAPI*)(HDC,HGLRC,const int*);
             auto getString = reinterpret_cast<PFNGLGETSTRINGPROC>(symbol("glGetString"));
             auto version = reinterpret_cast<const char*>(getString(GL_VERSION));
             auto vendor = reinterpret_cast<const char*>(getString(GL_RENDERER));
             std::string actual = std::string(version ? version : "unknown") + " / " + (vendor ? vendor : "unknown");
             if (hooks && hooks->failContext33) throw StartupError{{StartupFailureKind::contextVersion,u"OpenGL 3.3 core",u"2.1",u"OpenGL 3.3 core is required"}};
-            Create create = nullptr;
-            try { create=reinterpret_cast<Create>(symbol("wglCreateContextAttribsARB")); } catch (...) { throw StartupError{{StartupFailureKind::contextVersion,u"OpenGL 3.3 core",to16(actual),u"OpenGL 3.3 core is required"}}; }
+            auto create = reinterpret_cast<Create>(findSymbol("wglCreateContextAttribsARB"));
+            if (!create)
+                throw StartupError{{StartupFailureKind::contextVersion,u"OpenGL 3.3 core",to16(actual),u"OpenGL 3.3 core is required"}};
             using Extensions=const char*(WINAPI*)(HDC);
             auto extproc=wglGetProcAddress("wglGetExtensionsStringARB");
             auto ext=extproc ? reinterpret_cast<Extensions>(extproc)(dc) : nullptr;
@@ -227,9 +248,10 @@ struct Renderer::Impl {
                 auto kind=(major<3 || (major==3 && minor<3)) ? StartupFailureKind::contextVersion : StartupFailureKind::contextCreation;
                 throw StartupError{{kind,u"OpenGL 3.3 core",to16(actual),u"Unable to create OpenGL 3.3 core context"}};
             }
-            require(wglMakeCurrent(nullptr,nullptr)!=FALSE,"WGL detach failed");
-            require(wglDeleteContext(bootstrap)!=FALSE,"WGL bootstrap cleanup failed");bootstrap=nullptr;
-            activate();
+            require(wglMakeCurrent(nullptr,nullptr) != FALSE, StartupFailureKind::contextCreation, u"WGL detach failed");
+            require(wglDeleteContext(bootstrap) != FALSE, StartupFailureKind::contextCreation, u"WGL bootstrap cleanup failed");
+            bootstrap=nullptr;
+            activateForStartup();
             using SwapInterval = BOOL (WINAPI*)(int);
             if (auto interval = findSymbol("wglSwapIntervalEXT")) reinterpret_cast<SwapInterval>(interval)(1);
 #else
@@ -251,13 +273,16 @@ struct Renderer::Impl {
                 bool supported=major>4 || (major==4 && minor>=3);
                 for (GLint i=0;i<count;++i) { auto extname=reinterpret_cast<const char*>(getStringI(GL_EXTENSIONS,static_cast<GLuint>(i))); if (extname && std::string(extname)=="GL_KHR_debug") supported=true; }
                 if (supported) {
-                    try {
-                        debugCallback=reinterpret_cast<PFNGLDEBUGMESSAGECALLBACKPROC>(symbol("glDebugMessageCallback"));
-                        pushGroup=reinterpret_cast<PFNGLPUSHDEBUGGROUPPROC>(symbol("glPushDebugGroup"));
-                        popGroup=reinterpret_cast<PFNGLPOPDEBUGGROUPPROC>(symbol("glPopDebugGroup"));
+                    auto callbackProc=reinterpret_cast<PFNGLDEBUGMESSAGECALLBACKPROC>(findSymbol("glDebugMessageCallback"));
+                    auto pushProc=reinterpret_cast<PFNGLPUSHDEBUGGROUPPROC>(findSymbol("glPushDebugGroup"));
+                    auto popProc=reinterpret_cast<PFNGLPOPDEBUGGROUPPROC>(findSymbol("glPopDebugGroup"));
+                    if (callbackProc && pushProc && popProc) {
+                        debugCallback=callbackProc;
+                        pushGroup=pushProc;
+                        popGroup=popProc;
                         gl.glEnable(GL_DEBUG_OUTPUT); gl.glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
                         debugCallback(receive,this); caps.debugMessages=true;
-                    } catch (...) { debugCallback=nullptr; pushGroup=nullptr; popGroup=nullptr; }
+                    }
                 }
             }
             if (robust) {
@@ -275,13 +300,8 @@ struct Renderer::Impl {
             scene=std::make_unique<Scene>(gl);
             auto fragment = hooks ? hooks->fragmentShaderOverride : std::string{};
             if (hooks && hooks->rebuildAttempts > 0 && std::exchange(hooks->failRebuildOnce, false)) fragment = "invalid shader";
-            try { scene->init(fragment); }
-            catch (const std::exception& e) { throw StartupError{{StartupFailureKind::shader,{}, {},to16(e.what())}}; }
+            scene->init(fragment);
             if (gl.glGetError()!=GL_NO_ERROR) throw StartupError{{StartupFailureKind::resource,{}, {},u"OpenGL resource creation failed"}};
-        } catch (const StartupError&) { release(); throw; }
-          catch (const std::exception& e) {
-            std::string message=e.what(); release();
-            throw StartupError{{StartupFailureKind::contextCreation,{}, {},utf16FromUtf8(message)}};
         } catch (...) { release(); throw; }
     }
 #ifndef _WIN32
@@ -322,7 +342,7 @@ struct Renderer::Impl {
             throw StartupError{{kind,u"OpenGL 3.3 core",std::move(actual),
                 u"EGL could not create an OpenGL 3.3 core context (error " + utf16FromUtf8(std::to_string(code)) + u")"}};
         }
-        activate();
+        activateForStartup();
         eglSwapInterval(display, 1);
         return robust;
     }
@@ -334,7 +354,12 @@ struct Renderer::Impl {
         return context != EGL_NO_CONTEXT && eglMakeCurrent(window.display(), surface, surface, context);
 #endif
     }
-    void activate() { require(makeCurrent(), "OpenGL context activation failed"); }
+    void activateForStartup() {
+        require(makeCurrent(), StartupFailureKind::contextCreation, u"OpenGL context activation failed");
+    }
+    void activate() {
+        require(makeCurrent(), RendererFailureKind::resourceFailed, u"OpenGL context activation failed");
+    }
     void present() {
 #ifdef _WIN32
         if (!SwapBuffers(dc)) throw FrameError{{RendererFailureKind::presentFailed,GetLastError(),u"SwapBuffers failed"},{}};
@@ -379,7 +404,8 @@ struct Renderer::Impl {
             g.glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
             g.glBindFramebuffer(GL_FRAMEBUFFER,sc.fbo);
             g.glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,sc.target,0);
-            require(g.glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"Framebuffer incomplete");
+            require(g.glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+                RendererFailureKind::resourceFailed, u"Framebuffer incomplete");
         } else g.glBindFramebuffer(GL_FRAMEBUFFER,0);
         g.glViewport(0,0,width,height);g.glDisable(GL_FRAMEBUFFER_SRGB);g.glDisable(GL_DITHER);
         g.glEnable(GL_BLEND);g.glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
@@ -488,13 +514,13 @@ RenderDiagnostic frameDiagnostic(unsigned code) {
     return diagnostic;
 }
 void Renderer::restoreAtlas(const std::vector<const AtlasPage*>& pages) {
-    impl_->activate();
+    impl_->activateForStartup();
     auto& gl=impl_->gl;
     for (std::size_t i=0; i<pages.size() && i<4; ++i) {
         const auto& page=*pages[i]; gl.glBindTexture(GL_TEXTURE_2D,impl_->scene->textures[i]);
         gl.glTexImage2D(GL_TEXTURE_2D,0,GL_R8,page.width,page.height,0,GL_RED,GL_UNSIGNED_BYTE,page.pixels.data());
     }
-    require(gl.glGetError()==GL_NO_ERROR,"Atlas upload failed");
+    require(gl.glGetError() == GL_NO_ERROR, StartupFailureKind::resource, u"Atlas upload failed");
 }
 double Renderer::draw(const DrawList& list,int width,int height,bool measure,bool offscreen,double* submissionMs,std::chrono::steady_clock::time_point* presented){
     auto start=std::chrono::steady_clock::now();
