@@ -639,6 +639,7 @@ private:
     ThemeVariant variant_;
     bool enabled_ = true;
     detail::UiState* state_ = nullptr;
+    std::string_view componentId_;
     bool* callbackFailed_ = nullptr;
     std::weak_ptr<std::vector<DrawingCommand>> commands_;
 };

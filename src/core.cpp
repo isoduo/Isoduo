@@ -155,8 +155,11 @@ void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exc
 
 // The write paths the checkbox, radio group, dropdown and slider share (#94); the text field uses connectFieldWrite too.
 template <class Connection>
-Result detail::UiState::connectFieldWrite(Connection& field, std::function<Result(const typename Connection::Change&)> write, bool immediate) {
-    if (!field.acceptsWrite(immediate) || !write) return {Status::invalidValue, u"Write needs an ungrouped connected source"};
+Result detail::UiState::connectFieldWrite(const Id& id, Connection& field,
+        std::function<Result(const typename Connection::Change&)> write, bool immediate) {
+    if (!field.acceptsWrite(immediate) || !write)
+        return rejectUsage(immediate ? "connectImmediate" : "connectConfirmed",
+            u"Provide a write callback for an ungrouped connected source", id);
     (immediate ? field.immediate : field.confirmed) = std::move(write);
     return {};
 }
@@ -298,7 +301,7 @@ Result detail::UiState::setPresentation(const PresentationSettings& settings) {
         (settings.focusRingWidth && (*settings.focusRingWidth < minFocusRingWidth || *settings.focusRingWidth > maxFocusRingWidth)) ||
         (settings.focusRingRadius && (*settings.focusRingRadius < minFocusRingRadius || *settings.focusRingRadius > maxFocusRingRadius)) ||
         (settings.motion != Motion::automatic && settings.motion != Motion::off))
-        return {Status::invalidValue, u"Invalid presentation setting"};
+        return rejectUsage("Ui::setPresentation", u"settings contains an invalid text size, density, hover, focus or motion value");
     if (settings.variant.name == "high-contrast") return {Status::notSupported, u"High contrast is a later phase"};
     if (settings.variant.name != "light" && settings.variant.name != "dark") return {Status::notFound, u"Unknown theme variant"};
     if (settings == presentation_) return {};
@@ -389,7 +392,7 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
             }
         }
     }
-    if (!problems.empty()) return {Status::invalidValue, u"Palette overrides rejected: " + problems};
+    if (!problems.empty()) return rejectUsage("Ui::setPaletteOverrides", u"Palette overrides rejected: " + problems);
     if (paletteOverrides_ != overrides) invalidateDrawings();
     paletteOverrides_ = std::move(overrides);
     if (invalidate_) invalidate_();
@@ -457,8 +460,11 @@ detail::UiState* DrawingEnvironment::activeState() const noexcept {
 Query<DipSize> DrawingEnvironment::measureText(std::u16string_view text, DrawingTextStyle style, std::optional<float> width) const {
     return detail::UiState::publicOperation(activeState(), [&]() -> Query<DipSize> {
         if (auto result = access(); !result) return {result.status, result.message, {}};
-        if (!validMultiLine(text) || (width && (!std::isfinite(*width) || *width < 0)))
-            return {Status::invalidValue, u"Invalid drawing text or wrap width", {}};
+        if (!validMultiLine(text) || (width && (!std::isfinite(*width) || *width < 0))) {
+            auto result = state_->rejectUsage("DrawingEnvironment::measureText",
+                u"Measurement requires valid UTF-16 text and finite nonnegative wrap width", componentId_);
+            return {result.status, std::move(result.message), {}};
+        }
         auto layout = layoutDrawingText(*measure_, textSize_, scale_, text, style, width);
         return {Status::ok, {}, DipSize{layout.width / scale_, float(layout.lines.size()) * layout.lineHeight / scale_}};
     });
@@ -467,7 +473,9 @@ Result DrawingEnvironment::drawText(std::u16string_view text, DipRect rect, Draw
     return detail::UiState::publicOperation(activeState(), [&]() -> Result {
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
-        if (!validMultiLine(text) || !validDrawingRect(rect)) return {Status::invalidValue, u"Invalid drawing text or rectangle"};
+        if (!validMultiLine(text) || !validDrawingRect(rect))
+            return state_->rejectUsage("DrawingEnvironment::drawText",
+                u"Drawing text requires valid UTF-16 text and a finite rectangle with nonnegative dimensions", componentId_);
         commands->push_back({DrawingCommandKind::drawText, rect, color, opacity, 0, {}, std::u16string(text), style});
         return {};
     });
@@ -476,7 +484,9 @@ Result DrawingEnvironment::clip(DipRect rect, const std::function<Result(const D
     return detail::UiState::publicOperation(activeState(), [&]() -> Result {
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
-        if (!validDrawingRect(rect) || !draw) return {Status::invalidValue, u"Invalid clip block"};
+        if (!validDrawingRect(rect) || !draw)
+            return state_->rejectUsage("DrawingEnvironment::clip",
+                u"Clipping requires a finite rectangle with nonnegative dimensions and a draw callback", componentId_);
 
         // All copies of the environment write to the active block, including a captured outer environment.
         DrawingCommand block{DrawingCommandKind::clip, rect, {}};
@@ -500,7 +510,8 @@ Result DrawingEnvironment::roundedRect(DipRect rect, float radius, Color color, 
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
         if (!validDrawingRect(rect) || !std::isfinite(radius) || radius < 0)
-            return {Status::invalidValue, u"Invalid rounded rectangle"};
+            return state_->rejectUsage("DrawingEnvironment::roundedRect",
+                u"Rounded rectangles require finite coordinates and nonnegative finite dimensions and radius", componentId_);
         commands->push_back({DrawingCommandKind::roundedRect, rect, color, opacity, radius});
         return {};
     });
@@ -511,7 +522,8 @@ Result DrawingEnvironment::fillRect(DipRect rect, Color color, unsigned char opa
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
         if (!validDrawingRect(rect))
-            return {Status::invalidValue, u"Drawing rectangles require finite coordinates and nonnegative dimensions"};
+            return state_->rejectUsage("DrawingEnvironment::fillRect",
+                u"Drawing rectangles require finite coordinates and nonnegative finite dimensions", componentId_);
         commands->push_back({DrawingCommandKind::fillRect, rect, color, opacity});
         return {};
     });
@@ -554,17 +566,21 @@ void detail::UiState::arrangeDrawing(const Placement& placement, const Appearanc
     auto commands = std::make_shared<std::vector<DrawingCommand>>();
     env.commands_ = commands;
     env.state_ = this;
+    env.componentId_ = placement.id;
     bool callbackFailed = false;
     env.callbackFailed_ = &callbackFailed;
     Result result;
     drawing_ = true;
+    struct EndDrawing {
+        bool& drawing;
+        ~EndDrawing() { drawing = false; }
+    } endDrawing{drawing_};
     try {
         result = area.draw(env);
     } catch (...) {
         result.status = Status::failed;
     }
     if (callbackFailed || stopped()) result.status = Status::failed;
-    drawing_ = false;
     area.scale = scale;
     area.content = {result ? DrawingStatus::drawn : DrawingStatus::failed, false, size, {}};
     area.primitives.clear();
@@ -633,7 +649,7 @@ Result DrawingAreaHandle::requestFrame() const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_, true); !r) return r;
         auto& area = ui_->drawings_.at(id_);
-        if (!area.frame) return {Status::invalidValue, u"No frame callback registered"};
+        if (!area.frame) return ui_->rejectUsage("DrawingAreaHandle::requestFrame", u"No frame callback registered", id_);
         if (!area.request) {
             area.request = ++ui_->nextRequest_;
             if (ui_->scheduleFrames) ui_->scheduleFrames();
@@ -706,7 +722,8 @@ ProgressHandle detail::UiState::addProgress(Component control) {
 Result ProgressHandle::connectSource(Source<int> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"A numeric source requires read and subscribe"};
+        if (!source.read || !source.subscribe)
+            return ui_->rejectUsage("ProgressHandle::connectSource", u"A numeric source requires read and subscribe", id_);
         auto& field = ui_->progresses_.at(id_);
         auto weak = lifetime_; auto state = ui_;
         auto id = id_;
@@ -784,7 +801,8 @@ Result CheckboxHandle::enable(bool enabled) const {
 Result CheckboxHandle::connectSource(Source<bool> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"A boolean source requires read and subscribe"};
+        if (!source.read || !source.subscribe)
+            return ui_->rejectUsage("CheckboxHandle::connectSource", u"A boolean source requires read and subscribe", id_);
         auto& field = ui_->bools_.at(id_);
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->boolSourceChanged(id); };
@@ -811,13 +829,13 @@ void detail::UiState::boolSourceChanged(const Id& id) {
 Result CheckboxHandle::connectImmediate(std::function<Result(const Change<CheckboxHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->bools_.at(id_), std::move(write), true);
+        return ui_->connectFieldWrite(id_, ui_->bools_.at(id_), std::move(write), true);
     });
 }
 Result CheckboxHandle::connectConfirmed(std::function<Result(const Change<CheckboxHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->bools_.at(id_), std::move(write), false);
+        return ui_->connectFieldWrite(id_, ui_->bools_.at(id_), std::move(write), false);
     });
 }
 Result CheckboxHandle::confirm() const {
@@ -873,7 +891,8 @@ ListHandle detail::UiState::addList(Component control, std::vector<OptionItem> i
 Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"An option source requires read and subscribe"};
+        if (!source.read || !source.subscribe)
+            return ui_->rejectUsage("ListHandle::connectSource", u"An option source requires read and subscribe", id_);
         auto& f = ui_->lists_.at(id_); auto weak = lifetime_; auto* state = ui_;
         auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id) && state->invalidate_) state->invalidate_(); };
@@ -883,7 +902,9 @@ Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) cons
 Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        auto& f = ui_->lists_.at(id_); if (!f.source.read || !write) return {Status::invalidValue, u"A source and write are required"};
+        auto& f = ui_->lists_.at(id_);
+        if (!f.source.read || !write)
+            return ui_->rejectUsage("ListHandle::connectImmediate", u"A connected source and a write callback are required", id_);
         f.immediate = std::move(write); return {};
     });
 }
@@ -931,7 +952,9 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         std::set<std::string> ids;
-        for (const auto& item : items) if (item.value.id.empty() || !ids.insert(item.value.id).second) return {Status::invalidValue, u"Invalid list identity"};
+        for (const auto& item : items)
+            if (item.value.id.empty() || !ids.insert(item.value.id).second)
+                return ui_->rejectUsage("ListHandle::setItems", u"Items require distinct nonempty IDs", id_);
         if (ui_->dispatching_) return {Status::busy, u"Operation is already executing"};
         auto& f = ui_->lists_.at(id_);
         if (f.writing) return {Status::busy, u"Operation is already executing"};
@@ -1000,14 +1023,15 @@ Result RadioGroupHandle::enableOption(OptionValue value, bool enabled) const {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         auto& options = ui_->radios_.at(id_).options;
         auto it = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.value == value; });
-        if (it == options.end()) return {Status::invalidValue, u"Unknown option"};
+        if (it == options.end()) return ui_->rejectUsage("RadioGroupHandle::enableOption", u"Unknown option", id_);
         it->enabled = enabled; if (ui_->invalidate_) ui_->invalidate_(); return {};
     });
 }
 Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"An option source requires read and subscribe"};
+        if (!source.read || !source.subscribe)
+            return ui_->rejectUsage("RadioGroupHandle::connectSource", u"An option source requires read and subscribe", id_);
         auto& field = ui_->radios_.at(id_);
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->optionSourceChanged(id); };
@@ -1031,13 +1055,13 @@ void detail::UiState::optionSourceChanged(const Id& id) {
 Result RadioGroupHandle::connectImmediate(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->radios_.at(id_), std::move(write), true);
+        return ui_->connectFieldWrite(id_, ui_->radios_.at(id_), std::move(write), true);
     });
 }
 Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->radios_.at(id_), std::move(write), false);
+        return ui_->connectFieldWrite(id_, ui_->radios_.at(id_), std::move(write), false);
     });
 }
 Result RadioGroupHandle::confirm() const {
@@ -1141,7 +1165,9 @@ Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         if (ui_->dispatching_) return {Status::busy, u"Operation is already executing"};
         std::set<std::string> ids;
-        for (const auto& o : options) if (o.value.id.empty() || !ids.insert(o.value.id).second) return {Status::invalidValue, u"Invalid dropdown option"};
+        for (const auto& option : options)
+            if (option.value.id.empty() || !ids.insert(option.value.id).second)
+                return ui_->rejectUsage("DropdownHandle::setItems", u"Items require distinct nonempty IDs", id_);
         auto& f = ui_->dropdowns_.at(id_); f.options = std::move(options);
         auto valid = [&](const std::optional<OptionValue>& value) {
             return value && std::any_of(f.options.begin(), f.options.end(), [&](const auto& o) { return o.enabled && o.value == *value; });
@@ -1155,7 +1181,8 @@ Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
 Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"An option source requires read and subscribe"};
+        if (!source.read || !source.subscribe)
+            return ui_->rejectUsage("DropdownHandle::connectSource", u"An option source requires read and subscribe", id_);
         auto& f = ui_->dropdowns_.at(id_);
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->dropdownSourceChanged(id); };
@@ -1182,13 +1209,13 @@ void detail::UiState::dropdownSourceChanged(const Id& id) {
 Result DropdownHandle::connectImmediate(std::function<Result(const Change<DropdownHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->dropdowns_.at(id_), std::move(write), true);
+        return ui_->connectFieldWrite(id_, ui_->dropdowns_.at(id_), std::move(write), true);
     });
 }
 Result DropdownHandle::connectConfirmed(std::function<Result(const Change<DropdownHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->dropdowns_.at(id_), std::move(write), false);
+        return ui_->connectFieldWrite(id_, ui_->dropdowns_.at(id_), std::move(write), false);
     });
 }
 Result DropdownHandle::confirm() const {
@@ -1258,7 +1285,8 @@ Result SliderHandle::setValue(int value) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->available(id_); !result) return result;
         const auto range = ui_->numerics_.at(id_).range;
-        if (value < range.minimum || value > range.maximum) return {Status::invalidValue, u"Value is outside the slider range"};
+        if (value < range.minimum || value > range.maximum)
+            return ui_->rejectUsage("SliderHandle::setValue", u"Value is outside the slider range", id_);
         return ui_->sliderSetValue(id_, value);
     });
 }
@@ -1283,11 +1311,13 @@ Result SliderHandle::useLatest() const {
 Result SliderHandle::connectSource(Source<int> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"A numeric source requires read and subscribe"};
+        if (!source.read || !source.subscribe)
+            return ui_->rejectUsage("SliderHandle::connectSource", u"A numeric source requires read and subscribe", id_);
         auto& f = ui_->numerics_.at(id_);
         const auto value = ui_->readSource(source.read, "connectSource: slider read");
         if (!value) return {Status::failed, u"Source read failed"};
-        if (snapSlider(f.range, *value) != *value) return {Status::invalidValue, u"Source value is outside the slider's valid values"};
+        if (snapSlider(f.range, *value) != *value)
+            return ui_->rejectUsage("SliderHandle::connectSource", u"Source value is outside the slider's valid values", id_);
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->numericSourceChanged(id); };
         if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
@@ -1316,13 +1346,13 @@ void detail::UiState::numericSourceChanged(const Id& id) {
 Result SliderHandle::connectImmediate(std::function<Result(const Change<SliderHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->numerics_.at(id_), std::move(write), true);
+        return ui_->connectFieldWrite(id_, ui_->numerics_.at(id_), std::move(write), true);
     });
 }
 Result SliderHandle::connectConfirmed(std::function<Result(const Change<SliderHandle>&)> write) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return detail::UiState::connectFieldWrite(ui_->numerics_.at(id_), std::move(write), false);
+        return ui_->connectFieldWrite(id_, ui_->numerics_.at(id_), std::move(write), false);
     });
 }
 Result SliderHandle::confirm() const {
@@ -1491,7 +1521,7 @@ Result detail::UiState::simulateSystemMotion(MotionPreference preference) {
     if (auto r = creationAccess(); !r) return r;
     if (hostClaimed_.test()) return {Status::notSupported, u"Desktop supplies the system motion preference"};
     if (preference != MotionPreference::noPreference && preference != MotionPreference::reduce &&
-        preference != MotionPreference::off) return {Status::invalidValue, u"Invalid motion preference"};
+        preference != MotionPreference::off) return rejectUsage("Ui::simulateSystemMotion", u"Invalid system motion preference");
     return setSystemMotion(preference);
 }
 void detail::UiState::setWindowHidden(bool hidden) {
@@ -1554,7 +1584,7 @@ Result detail::UiState::simulateFrame(FrameClock::duration advance) {
     if (stopped()) return {Status::failed, u"UI is stopped"};
     if (hostClaimed_.test()) return {Status::notSupported, u"Desktop supplies frames"};
     if (advance < FrameClock::duration::zero() || advance > FrameClock::time_point::max() - frameTime_)
-        return {Status::invalidValue, u"Invalid frame advance"};
+        return rejectUsage("Ui::simulateFrame", u"Frame advance must be nonnegative and representable");
     frameTime_ += advance;
     animationTime([this] { return frameTime_; });
     return dispatchFrames();
@@ -1704,6 +1734,7 @@ void detail::HostClaim::release() {
 }
 void detail::UiState::resetHost() {
     onUsageDiagnostic({});
+    drawingUsageDiagnostics_.clear();
     onInvalidate({});
     onRelayout({});
     onSemanticPending({});
@@ -2088,10 +2119,10 @@ Result detail::UiState::addPageMember(const Id& id, OptionValue page, ComponentH
     auto member = layoutId(component);
     if (!member || !find(*member) || removalPending(*member) || pageMembers_.contains(*member) ||
         dialogMember(*member))
-        return {Status::invalidValue, u"Invalid page member"};
+        return rejectUsage("addMember", u"The member must be live in this UI and belong to no page or dialog", id);
     auto& t = tabs_.at(id);
     auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
-    if (it == t.pages.end()) return {Status::invalidValue, u"Unknown page"};
+    if (it == t.pages.end()) return rejectUsage("addMember", u"Unknown page", id);
     auto index = static_cast<std::size_t>(it - t.pages.begin());
     it->members.push_back(std::move(component));
     pageMembers_.emplace(*member, std::make_pair(id, index));
@@ -2104,9 +2135,9 @@ Result detail::UiState::enablePage(const Id& id, const OptionValue& page, bool e
     if (auto r = configurationAccess(id); !r) return r;
     auto& t = tabs_.at(id);
     auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
-    if (it == t.pages.end()) return {Status::invalidValue, u"Unknown page"};
+    if (it == t.pages.end()) return rejectUsage("enablePage", u"Unknown page", id);
     auto index = static_cast<std::size_t>(it - t.pages.begin());
-    if (!enabled && index == t.active) return {Status::invalidValue, u"Active page cannot be disabled"};
+    if (!enabled && index == t.active) return rejectUsage("enablePage", u"Active page cannot be disabled", id);
     it->enabled = enabled;
     if (!enabled && index == t.candidate) t.candidate = t.active;
     if (invalidate_) invalidate_();
@@ -2173,14 +2204,14 @@ Query<OptionValue> NavigationListHandle::selected() const {
 Result LabelHandle::connectSource(std::function<std::u16string()> read) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (!read) return {Status::invalidValue, u"A label source requires a reader"};
+        if (!read) return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires a reader", id_);
         return ui_->bindText(id_, std::move(read));
     });
 }
 Result LabelHandle::connectSource(Source<std::u16string> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"A label source requires read and subscribe"};
+        if (!source.read || !source.subscribe) return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires read and subscribe", id_);
         return ui_->bindText(id_, std::move(source.read), std::move(source.subscribe));
     });
 }
@@ -2194,7 +2225,8 @@ Result detail::UiState::writingSupport(const Component& control) {
 Result LabelHandle::setWritingMode(WritingMode mode) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (mode != WritingMode::horizontal && mode != WritingMode::vertical) return {Status::invalidValue, u"Unknown writing mode"};
+        if (mode != WritingMode::horizontal && mode != WritingMode::vertical)
+            return ui_->rejectUsage("LabelHandle::setWritingMode", u"Unknown writing mode", id_);
         ui_->setLabelWriting(id_, mode, std::nullopt);
         return {};
     });
@@ -2208,7 +2240,8 @@ Query<WritingMode> LabelHandle::writingMode() const {
 Result LabelHandle::setVerticalDigits(int digits) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (digits < 0 || digits > maxVerticalDigits) return {Status::invalidValue, u"The digit limit of vertical writing is 0-3"};
+        if (digits < 0 || digits > maxVerticalDigits)
+            return ui_->rejectUsage("LabelHandle::setVerticalDigits", u"verticalDigits must be between 0 and 3", id_);
         ui_->setLabelWriting(id_, std::nullopt, digits);
         return {};
     });
@@ -2234,8 +2267,8 @@ Result ButtonHandle::focus() const {
 Result ButtonHandle::bind(std::function<Result()> action) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (!action) return {Status::invalidValue, u"An action is required"};
-        if (ui_->confirmationButtons_.contains(id_)) return {Status::invalidValue, u"Confirmation action cannot be rebound"};
+        if (!action) return ui_->rejectUsage("ButtonHandle::bind", u"An action is required", id_);
+        if (ui_->confirmationButtons_.contains(id_)) return ui_->rejectUsage("ButtonHandle::bind", u"Confirmation action cannot be rebound", id_);
         if (auto failure = std::exchange(ui_->buttonBindFailure_, nullptr)) failure();
         ui_->bind(id_, std::move(action));
         return {};
@@ -2343,7 +2376,7 @@ Result ButtonHandle::invoke() const {
 }
 Query<bool> ButtonHandle::executing() const { return semanticProperty(describe(), &ComponentSnapshot::executing); }
 Result TextFieldHandle::paste(std::u16string_view text) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->paste(id_, text); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->paste(id_, text, "TextFieldHandle::paste"); });
 }
 Result TextFieldHandle::undo() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->undo(id_); });
@@ -2352,7 +2385,7 @@ Result TextFieldHandle::redo() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->redo(id_); });
 }
 Result TextFieldHandle::select(unsigned anchor, unsigned caret) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->select(id_, anchor, caret); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->select(id_, anchor, caret, true); });
 }
 Result TextFieldHandle::copy() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->copy(id_); });
@@ -2390,9 +2423,9 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
     if (auto access = mutationAccess(); !access) return access;
     OperationScope operation(this);
     if (button.ui_ != this || button.lifetime_.expired() || !submit || fields.empty())
-        return {Status::invalidValue, u"Invalid confirmation group"};
+        return rejectUsage("Ui::connectConfirmation", u"Provide a live button from this UI, at least one field and a submit callback");
     if (auto r = configurationAccess(button.id_); !r) return r;
-    if (actions_.contains(button.id_)) return {Status::invalidValue, u"Confirmation button already has an action"};
+    if (actions_.contains(button.id_)) return rejectUsage("Ui::connectConfirmation", u"Confirmation button already has an action", button.id_);
     std::set<Id> members;
     for (const auto& member : fields) {
         bool valid = std::visit([&](const auto& h) {
@@ -2401,7 +2434,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
             auto it = state.find(h.id_);
             return it != state.end() && it->second.joinable();
         }, member);
-        if (!valid) return {Status::invalidValue, u"Confirmation fields must be distinct, connected and ungrouped"};
+        if (!valid) return rejectUsage("Ui::connectConfirmation", u"Confirmation fields must be distinct, connected and ungrouped", button.id_);
     }
     for (const auto& member : fields) std::visit([&](const auto& h) { fieldsOf<std::decay_t<decltype(h)>>().at(h.id_).confirmationMember = true; }, member);
     confirmationButtons_.insert(button.id_);
@@ -2471,7 +2504,8 @@ Result detail::UiState::connectRichWrite(const Id& id, std::function<Result(cons
     if (auto result = configurationAccess(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
-    if (!write) return {Status::invalidValue, u"Write needs an ungrouped connected source"};
+    if (!write) return rejectUsage(immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed",
+                                   u"A write callback is required", id);
     return connectWrite(id, [this, write = std::move(write)](const Change<TextFieldHandle>& change) {
         auto& field = edits_.at(change.field.id_);
         return write(Change<TextFieldHandle, RichText>{change.field, RichText{change.value, field.spans}, RichText{change.origin, field.originSpans}});
@@ -2482,7 +2516,7 @@ Result detail::UiState::connectWrite(const Id& id, std::function<Result(const Ch
     if (auto result = configurationAccess(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::invalidValue, u"Write needs an ungrouped connected source"};
-    return connectFieldWrite(it->second, std::move(write), immediate);
+    return connectFieldWrite(id, it->second, std::move(write), immediate);
 }
 Result TextFieldHandle::confirm() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->confirm(id_); });
@@ -2508,7 +2542,8 @@ Result TextFieldHandle::connectRichSource(Source<RichText> source) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
         if (!ui_->isRich(id_)) return {Status::notSupported, u"Not a rich text field"};
-        if (!source.read || !source.subscribe) return {Status::invalidValue, u"A rich text source requires read and subscribe"};
+        if (!source.read || !source.subscribe)
+            return ui_->rejectUsage("TextFieldHandle::connectRichSource", u"A rich text source requires read and subscribe", id_);
         return ui_->connectSource(id_, std::move(source));
     });
 }
@@ -2518,7 +2553,7 @@ Result detail::UiState::connectSource(const Id& id, TextFieldSource source) {
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::notFound, u"Component no longer exists"};
     if (!std::visit([](const auto& s) { return s.read && s.subscribe; }, source))
-        return {Status::invalidValue, u"A text source requires read and subscribe"};
+        return rejectUsage("TextFieldHandle::connectSource", u"A text source requires read and subscribe", id);
     auto weak = std::weak_ptr<void>(componentLifetimes_.at(id));
     auto changed = [weak, this, id] { if (!weak.expired() && !removalPending(id)) sourceChanged(id); };
     auto& field = it->second;
@@ -2581,7 +2616,9 @@ Result detail::UiState::useLatest(const Id& id) {
     return result;
 }
 Result TextFieldHandle::setValue(std::u16string value) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setValue(id_, std::move(value)); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->setValue(id_, std::move(value), "TextFieldHandle::setValue");
+    });
 }
 Result TextFieldHandle::setRichValue(RichText value) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->setRichValue(id_, std::move(value)); });
@@ -2625,7 +2662,7 @@ Query<unsigned> TextFieldHandle::visibleLines() const {
     });
 }
 Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setScrollLine(id_, firstVisibleLine); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setScrollLine(id_, firstVisibleLine, true); });
 }
 Query<unsigned> TextFieldHandle::scrollLine() const {
     return detail::UiState::operate(*this, [&]() -> Query<unsigned> { return ui_->scrollLine(id_); });
@@ -2640,35 +2677,52 @@ Query<WordSegmentation> TextFieldHandle::wordSegmentationInUse() const {
     return detail::UiState::operate(*this, [&]() -> Query<WordSegmentation> { return ui_->wordSegmentationInUse(id_); });
 }
 Query<TextSpan> TextFieldHandle::wordAt(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Query<TextSpan> { return ui_->wordAt(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Query<TextSpan> {
+        return ui_->wordAt(id_, offset, "TextFieldHandle::wordAt");
+    });
 }
 Query<TextSpan> TextFieldHandle::paragraphAt(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Query<TextSpan> { return ui_->paragraphAt(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Query<TextSpan> {
+        return ui_->paragraphAt(id_, offset, "TextFieldHandle::paragraphAt");
+    });
 }
 Query<unsigned> TextFieldHandle::nextWordStop(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Query<unsigned> { return ui_->wordStop(id_, offset, true); });
+    return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
+        return ui_->wordStop(id_, offset, true, "TextFieldHandle::nextWordStop");
+    });
 }
 Query<unsigned> TextFieldHandle::previousWordStop(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Query<unsigned> { return ui_->wordStop(id_, offset, false); });
+    return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
+        return ui_->wordStop(id_, offset, false, "TextFieldHandle::previousWordStop");
+    });
 }
 Result TextFieldHandle::selectWord(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectWord(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::word, false, "TextFieldHandle::selectWord");
+    });
 }
 Result TextFieldHandle::selectParagraph(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectParagraph(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::paragraph, false, "TextFieldHandle::selectParagraph");
+    });
 }
 Result TextFieldHandle::doubleClick(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->doubleClick(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::word, true, "TextFieldHandle::doubleClick");
+    });
 }
 Result TextFieldHandle::tripleClick(unsigned offset) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->tripleClick(id_, offset); });
+    return detail::UiState::operate(*this, [&]() -> Result {
+        return ui_->selectUnit(id_, offset, detail::UiState::Field::UnitDrag::Unit::paragraph, true, "TextFieldHandle::tripleClick");
+    });
 }
 Result detail::UiState::setVisibleLines(std::string_view id, unsigned lines) {
     OperationScope operation(this);
     if (auto r = configurationAccess(id); !r) return r;
     auto* control = const_cast<Component*>(find(id));
     if (!control->multiline) return {Status::notSupported, u"Not a multi-line field"};
-    if (lines < 1 || lines > maxVisibleLines) return {Status::invalidValue, u"A multi-line field shows at least one line"};
+    if (lines < 1 || lines > maxVisibleLines)
+        return rejectUsage("setVisibleLines", u"visibleLines must be between 1 and 1000", id);
     control->visibleLines = lines;
     auto& m = edits_.find(id)->second.multi;
     if (m.placed) {  // keep the position valid for the new page size until the next arrange settles it
@@ -2685,8 +2739,8 @@ Result detail::UiState::setTextAlign(std::string_view id, TextAlign align) {
     if (auto r = configurationAccess(id); !r) return r;
     auto* control = const_cast<Component*>(find(id));
     if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields align their text"};
-    if (!validTextAlign(align)) return {Status::invalidValue, u"Unknown alignment"};
-    if (!admitsTextAlign(control->kind, align)) return {Status::invalidValue, u"Only a label can distribute its text"};
+    if (!validTextAlign(align)) return rejectUsage("setTextAlign", u"Unknown text alignment", id);
+    if (!admitsTextAlign(control->kind, align)) return rejectUsage("setTextAlign", u"Only a label can distribute its text", id);
     control->textAlign = align;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
@@ -2697,7 +2751,7 @@ Result detail::UiState::setJustifyMethod(std::string_view id, JustifyMethod meth
     if (auto r = configurationAccess(id); !r) return r;
     auto* control = const_cast<Component*>(find(id));
     if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields justify their text"};
-    if (!validJustifyMethod(method)) return {Status::invalidValue, u"Unknown justification method"};
+    if (!validJustifyMethod(method)) return rejectUsage("setJustifyMethod", u"Unknown justification method", id);
     control->justifyMethod = method;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
@@ -2708,7 +2762,8 @@ Result detail::UiState::setLineSpacing(std::string_view id, double multiple) {
     if (auto r = configurationAccess(id); !r) return r;
     auto* control = const_cast<Component*>(find(id));
     if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields have line spacing"};
-    if (!validLineSpacing(multiple)) return {Status::invalidValue, u"Line spacing is 1.0 to 3.0 times the line height"};
+    if (!validLineSpacing(multiple))
+        return rejectUsage("setLineSpacing", u"Line spacing is 1.0 to 3.0 times the line height", id);
     control->lineSpacing = multiple;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
@@ -2719,7 +2774,7 @@ Result detail::UiState::setParagraphSpacing(std::string_view id, int dip) {
     if (auto r = configurationAccess(id); !r) return r;
     auto* control = const_cast<Component*>(find(id));
     if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields have paragraph spacing"};
-    if (!validParagraphSpacing(dip)) return {Status::invalidValue, u"Paragraph spacing is 0 to 48 DIP"};
+    if (!validParagraphSpacing(dip)) return rejectUsage("setParagraphSpacing", u"Paragraph spacing is 0 to 48 DIP", id);
     control->paragraphSpacing = dip;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
@@ -2759,14 +2814,17 @@ Result LabelHandle::setParagraphSpacing(int dip) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
 }
 Query<int> LabelHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
-Result detail::UiState::setScrollLine(std::string_view id, unsigned first) {
+Result detail::UiState::setScrollLine(std::string_view id, unsigned first, bool reportUsage) {
     OperationScope operation(this);
     if (auto r = available(id); !r) return r;
     if (!find(id)->multiline) return {Status::notSupported, u"Not a multi-line field"};
     auto& m = edits_.find(id)->second.multi;
     if (!m.placed) { m.pendingFirst = first; if (invalidate_) invalidate_(); return {}; }  // clamped by the first arrange
     const auto count = static_cast<unsigned>(m.view.lines.size());
-    if (first > (count > m.view.visible ? count - m.view.visible : 0)) return {Status::invalidValue, u"No such scroll position"};
+    if (first > (count > m.view.visible ? count - m.view.visible : 0)) {
+        if (reportUsage) return rejectUsage("TextFieldHandle::setScrollLine", u"firstVisibleLine is past the last scroll position", id);
+        return {Status::invalidValue, u"No such scroll position"};
+    }
     scrollLinesTo(id, first);
     return {};
 }
@@ -2894,15 +2952,16 @@ Result detail::UiState::availableOption(std::string_view id, const OptionValue& 
     }
     return result;
 }
-Result detail::UiState::setValue(std::string_view id, std::u16string value) {
+Result detail::UiState::setValue(std::string_view id, std::u16string value, std::string_view usageOperation) {
     OperationScope operation(this);
     Field* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
     if (field->session.text == value && field->spans.empty()) return {};
-    field->session.select(0, static_cast<unsigned>(field->session.text.size()));
+    const auto end = static_cast<unsigned>(field->session.text.size());
     // On a rich field the new text is unstyled: the inserted spans are empty, not the typing style.
     static const std::vector<StyleSpan> unstyled;
-    return replaceRange(id, *field, 0, static_cast<unsigned>(field->session.text.size()), value, field->rich ? &unstyled : nullptr);
+    // Undo selects the replaced value. Leave the actual selection alone until validation succeeds.
+    return replaceRange(id, *field, 0, end, value, field->rich ? &unstyled : nullptr, usageOperation, Selection{0, end});
 }
 Result detail::UiState::writable(std::string_view id, Field*& field) {
     OperationScope operation(this);
@@ -2917,12 +2976,14 @@ Result detail::UiState::writable(std::string_view id, Field*& field) {
     return {};
 }
 // Every content change funnels through here so history, value mirror and notification agree.
-Result detail::UiState::replaceSelection(std::string_view id, Field& field, std::u16string_view insertion) {
+Result detail::UiState::replaceSelection(std::string_view id, Field& field, std::u16string_view insertion,
+                                         std::string_view usageOperation) {
     OperationScope operation(this);
-    return replaceRange(id, field, field.session.begin(), field.session.end(), insertion, nullptr);
+    return replaceRange(id, field, field.session.begin(), field.session.end(), insertion, nullptr, usageOperation);
 }
 Result detail::UiState::replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
-                                      const std::vector<StyleSpan>* insertedSpans) {
+                                      const std::vector<StyleSpan>* insertedSpans, std::string_view usageOperation,
+                                      std::optional<Selection> undoSelection) {
     OperationScope operation(this);
     auto& session = field.session;
     auto next = session.text;
@@ -2931,7 +2992,10 @@ Result detail::UiState::replaceRange(std::string_view id, Field& field, unsigned
     const auto limit = control.maxLength;
     if (!validValue(control, next)) {
         auto digits = std::to_string(limit);
-        return {Status::invalidValue, std::u16string(control.multiline ? u"Enter valid text (up to " : u"Enter valid single-line text (up to ") + std::u16string(digits.begin(), digits.end()) + u" UTF-16 code units)"};
+        auto message = std::u16string(control.multiline ? u"Enter valid text (up to " : u"Enter valid single-line text (up to ") +
+                       std::u16string(digits.begin(), digits.end()) + u" UTF-16 code units)";
+        if (!usageOperation.empty()) return rejectUsage(usageOperation, std::move(message), id);
+        return {Status::invalidValue, std::move(message)};
     }
     auto caret = first + static_cast<unsigned>(insertion.size());
     // Typed or plain-pasted text takes the typing style; inserted spans (a rich paste, a rich value) bring their own.
@@ -2946,7 +3010,7 @@ Result detail::UiState::replaceRange(std::string_view id, Field& field, unsigned
         field.origin = field.sourceValue;
         field.originSpans = field.sourceSpans;
     }
-    field.past.push_back({session.text, session.selection, field.spans});
+    field.past.push_back({session.text, undoSelection.value_or(session.selection), field.spans});
     field.future.clear();
     session.text = std::move(next);
     field.spans = std::move(nextSpans);
@@ -2993,7 +3057,7 @@ Result detail::UiState::setRichValue(std::string_view id, RichText value) {
     Field* field = nullptr;
     if (auto result = richWritable(id, field); !result) return result;
     auto normal = normalizeRichValue(std::move(value), find(id)->maxLength);
-    if (!normal) return {normal.status, normal.message};
+    if (!normal) return rejectUsage("TextFieldHandle::setRichValue", std::move(normal.message), id);
     field->session.select(0, static_cast<unsigned>(field->session.text.size()));
     return replaceRange(id, *field, 0, static_cast<unsigned>(field->session.text.size()), normal.get()->text, &normal.get()->spans);
 }
@@ -3009,7 +3073,8 @@ Result detail::UiState::setStyle(std::string_view id, unsigned begin, unsigned e
     if (auto result = richWritable(id, field); !result) return result;
     const auto& text = field->session.text;
     auto boundary = [&](unsigned pos) { return pos <= text.size() && !(pos > 0 && pos < text.size() && text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff); };
-    if (begin > end || !boundary(begin) || !boundary(end)) return {Status::invalidValue, u"No such text range"};
+    if (begin > end || !boundary(begin) || !boundary(end))
+        return rejectUsage("TextFieldHandle::setStyle", u"begin and end must form a valid UTF-16 text range", id);
     return commitStyle(id, *field, detail::applyStyleChange(field->spans, begin, end, change));
 }
 Query<TextStyle> detail::UiState::typingStyle(std::string_view id) const {
@@ -3055,7 +3120,8 @@ Result detail::UiState::setColors(std::string_view id, std::vector<NamedColor> c
     if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
     std::set<std::string> names;
     for (const auto& color : colors)
-        if (color.name.empty() || !names.insert(color.name).second) return {Status::invalidValue, u"Color names must be non-empty and distinct"};
+        if (color.name.empty() || !names.insert(color.name).second)
+            return rejectUsage("TextFieldHandle::setColors", u"Color names must be nonempty and distinct", id);
     it->second.colors = std::move(colors);
     if (invalidate_) invalidate_();
     return {};
@@ -3175,11 +3241,12 @@ std::u16string pasteAsMultiLine(std::u16string_view text) {
     }
     return result;
 }
-Result detail::UiState::paste(std::string_view id, std::u16string_view text) {
+Result detail::UiState::paste(std::string_view id, std::u16string_view text, std::string_view usageOperation) {
     OperationScope operation(this);
     Field* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
-    return replaceSelection(id, *field, find(id)->multiline ? pasteAsMultiLine(text) : pasteAsSingleLine(text));
+    auto normalized = find(id)->multiline ? pasteAsMultiLine(text) : pasteAsSingleLine(text);
+    return replaceSelection(id, *field, normalized, usageOperation);
 }
 Result detail::UiState::copy(std::string_view id) {
     OperationScope operation(this);
@@ -3330,7 +3397,7 @@ Result detail::UiState::selectPointer(std::string_view id, unsigned anchor, unsi
     session.caretUpstream = upstream && session.selection.caret == caret;
     return {};
 }
-Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
+Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage) {
     OperationScope operation(this);
     if (auto result = available(id); !result) return result;
     auto it = edits_.find(id);
@@ -3341,7 +3408,10 @@ Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned ca
         return pos <= text.size() && !(pos > 0 && pos < text.size() &&
             text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff);
     };
-    if (!boundary(anchor) || !boundary(caret)) return {Status::invalidValue, {}};
+    if (!boundary(anchor) || !boundary(caret)) {
+        if (reportUsage) return rejectUsage("TextFieldHandle::select", u"anchor and caret must be valid UTF-16 offsets", id);
+        return {Status::invalidValue, {}};
+    }
     it->second.session.select(anchor, caret);
     it->second.drag = {};
     return {};
@@ -3353,7 +3423,7 @@ Result detail::UiState::setWordSegmentation(std::string_view id, WordSegmentatio
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::notSupported, u"Not a text field"};
     if (mode != WordSegmentation::dictionary && mode != WordSegmentation::perCharacter && mode != WordSegmentation::scriptRun)
-        return {Status::invalidValue, u"Unknown word segmentation"};
+        return rejectUsage("setWordSegmentation", u"Unknown word segmentation", id);
     it->second.segmentation = mode;
     it->second.drag = {};
     return {};
@@ -3370,28 +3440,42 @@ Query<WordSegmentation> detail::UiState::wordSegmentationInUse(std::string_view 
     if (it == edits_.end()) return {Status::notSupported, u"Not a text field", std::nullopt};
     return {Status::ok, {}, segmentationInUse(it->second.session.text, it->second.segmentation, dictionary())};
 }
-Query<TextSpan> detail::UiState::wordAt(std::string_view id, unsigned offset) const {
+Result detail::UiState::invalidTextOffset(std::string_view id, std::string_view usageOperation) {
+    constexpr auto message = u"Offset is past the end of the text";
+    if (!usageOperation.empty()) return rejectUsage(usageOperation, message, id);
+    return {Status::invalidValue, message};
+}
+Query<TextSpan> detail::UiState::wordAt(std::string_view id, unsigned offset, std::string_view usageOperation) {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::notSupported, u"Not a text field", std::nullopt};
     const auto& text = it->second.session.text;
-    if (offset > text.size()) return {Status::invalidValue, u"Offset is past the end of the text", std::nullopt};
+    if (offset > text.size()) {
+        auto result = invalidTextOffset(id, usageOperation);
+        return {result.status, std::move(result.message), {}};
+    }
     return {Status::ok, {}, wordSpan(text, wordsOf(it->second), offset)};
 }
-Query<TextSpan> detail::UiState::paragraphAt(std::string_view id, unsigned offset) const {
+Query<TextSpan> detail::UiState::paragraphAt(std::string_view id, unsigned offset, std::string_view usageOperation) {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::notSupported, u"Not a text field", std::nullopt};
     const auto& text = it->second.session.text;
-    if (offset > text.size()) return {Status::invalidValue, u"Offset is past the end of the text", std::nullopt};
+    if (offset > text.size()) {
+        auto result = invalidTextOffset(id, usageOperation);
+        return {result.status, std::move(result.message), {}};
+    }
     return {Status::ok, {}, paragraphSpan(text, offset)};
 }
-Query<unsigned> detail::UiState::wordStop(std::string_view id, unsigned offset, bool forward) const {
+Query<unsigned> detail::UiState::wordStop(std::string_view id, unsigned offset, bool forward, std::string_view usageOperation) {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::notSupported, u"Not a text field", std::nullopt};
     const auto& text = it->second.session.text;
-    if (offset > text.size()) return {Status::invalidValue, u"Offset is past the end of the text", std::nullopt};
+    if (offset > text.size()) {
+        auto result = invalidTextOffset(id, usageOperation);
+        return {result.status, std::move(result.message), {}};
+    }
     return {Status::ok, {}, nextWordStop(text, wordsOf(it->second), offset, forward)};
 }
 std::vector<unsigned> detail::UiState::wordUnitBoundaries(std::string_view id) const {
@@ -3403,7 +3487,8 @@ std::vector<unsigned> detail::UiState::paragraphBoundaries(std::string_view id) 
     auto it = edits_.find(id);
     return it == edits_.end() ? std::vector<unsigned>{} : paragraphBounds(it->second.session.text);
 }
-Result detail::UiState::selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm) {
+Result detail::UiState::selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm,
+                                   std::string_view usageOperation) {
     OperationScope operation(this);
     if (auto result = available(id); !result) return result;
     auto it = edits_.find(id);
@@ -3411,7 +3496,7 @@ Result detail::UiState::selectUnit(std::string_view id, unsigned offset, Field::
     auto& field = it->second;
     if (field.session.composing) return {Status::busy, u"Finish or cancel text composition first"};
     const auto& text = field.session.text;
-    if (offset > text.size()) return {Status::invalidValue, u"Offset is past the end of the text"};
+    if (offset > text.size()) return invalidTextOffset(id, usageOperation);
     const bool word = unit == Field::UnitDrag::Unit::word;
     const TextSpan span = word ? wordSpan(text, wordsOf(field), offset) : paragraphSpan(text, offset);
     field.session.select(span.begin, span.end);
@@ -3619,13 +3704,13 @@ Result detail::UiState::addShortcut(Shortcut chord, ButtonHandle target, Compone
     auto scopeId = layoutId(scope);
     if (!targetId || !find(*targetId) || (!std::holds_alternative<std::monostate>(scope) && (!scopeId || !find(*scopeId))) ||
         chord.key == Key::tab || chord.key == Key::escape || (chord.key == Key::other && !chord.letter))
-        return {Status::invalidValue, u"Invalid shortcut"};
+        return rejectUsage("Ui::addShortcut", u"Provide a valid target, scope and key chord");
     if (auto r = configurationAccess(*targetId); !r) return r;
-    if (chord.letter && !chord.ctrl) return {Status::invalidValue, u"Letter shortcuts require Ctrl"};
+    if (chord.letter && !chord.ctrl) return rejectUsage("Ui::addShortcut", u"Letter shortcuts require Ctrl", *targetId);
     Id scopeName = scopeId.value_or(Id{});
     for (const auto& entry : shortcuts_)
         if (entry.scope == scopeName && entry.chord.key == chord.key && entry.chord.letter == chord.letter && entry.chord.ctrl == chord.ctrl && entry.chord.shift == chord.shift)
-            return {Status::invalidValue, u"Duplicate shortcut"};
+            return rejectUsage("Ui::addShortcut", u"Duplicate shortcut", *targetId);
     shortcuts_.push_back({chord, *targetId, std::move(scopeName)});
     return {};
 }
@@ -3978,7 +4063,8 @@ Result detail::UiState::validateCreationId(std::string_view id) const {
     }
     return {Status::invalidValue, u"id '" + displayId + u"' is already in use; existing component type: " + utf16FromUtf8(type)};
 }
-Result detail::UiState::rejectUsage(std::string_view operation, std::u16string message, std::string_view component) {
+Result detail::UiState::rejectUsage(std::string_view operation, std::u16string message, std::string_view component,
+                                   bool writeDebugOutput) {
     RenderDiagnostic event;
     event.severity = DiagnosticSeverity::error;
     event.kind = DiagnosticKind::usageError;
@@ -3988,9 +4074,20 @@ Result detail::UiState::rejectUsage(std::string_view operation, std::u16string m
     event.nativeMessage = utf8FromUtf16(message);
     auto diagnostic = "Isoduo usageError " + event.operationId + ": " + event.nativeMessage;
     diagnosticMessages.push_back(diagnostic);
-    outputDiagnostic(diagnostic + "\n");
-    if (usageDiagnostic_) usageDiagnostic_(std::move(event));
+    if (writeDebugOutput) outputDiagnostic(diagnostic + "\n");
+    if (usageDiagnostic_) {
+        // Application diagnostics can mutate the UI. Drawing keeps the area and its commands borrowed.
+        if (drawing_) drawingUsageDiagnostics_.push_back(std::move(event));
+        else usageDiagnostic_(std::move(event));
+    }
     return {Status::invalidValue, std::move(message)};
+}
+void detail::UiState::deliverDrawingUsageDiagnostics() {
+    auto pending = std::exchange(drawingUsageDiagnostics_, {});
+    for (auto& event : pending) {
+        if (stopped() || !usageDiagnostic_) break;
+        usageDiagnostic_(std::move(event));
+    }
 }
 void detail::UiState::onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback) {
     usageDiagnostic_ = std::move(callback);

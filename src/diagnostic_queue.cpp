@@ -9,6 +9,14 @@
 #include <utility>
 
 namespace isoduo::detail {
+void writeDesktopUsageDiagnostic(const char* message) {
+#ifdef _WIN32
+    OutputDebugStringA(message);
+#else
+    std::fputs(message, stderr);
+#endif
+}
+
 DiagnosticQueue::DiagnosticQueue(Callback callback, const void* environment)
     : callback_(std::move(callback)), environment_(environment) {}
 void DiagnosticQueue::push(RenderDiagnostic event) {

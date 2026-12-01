@@ -140,16 +140,25 @@ void stoppedDesktopAdmission(DesktopConfig config) {
 
     auto checkAdmission = [&] {
         Status workerPost = Status::ok;
+        Status workerEmptyPost = Status::ok;
+        Status workerTitle = Status::ok;
+        const auto before = ui.diagnostics().size();
         {
-            std::jthread worker([&] { workerPost = desktop->post([&] { ranWork = true; }).status; });
+            std::jthread worker([&] {
+                workerPost = desktop->post([&] { ranWork = true; }).status;
+                workerEmptyPost = desktop->post({}).status;
+                workerTitle = desktop->setTitle(u"Invalid\ntitle").status;
+            });
         }
-        check(workerPost == Status::failed && desktop->post([&] { ranWork = true; }).status == Status::failed &&
+        check(workerPost == Status::failed && workerEmptyPost == Status::failed &&
+              desktop->post([&] { ranWork = true; }).status == Status::failed &&
               desktop->post({}).status == Status::failed,
               "A stopped desktop refuses to queue work from either thread");
-        check(desktop->setTitle(u"Stopped").status == Status::failed &&
+        check(workerTitle == Status::failed && desktop->setTitle(u"Stopped").status == Status::failed &&
               desktop->setTitle(u"Invalid\ntitle").status == Status::failed &&
               desktop->close().status == Status::failed && desktop->rebuildRenderer().status == Status::failed,
               "A stopped desktop refuses title changes, close requests and renderer rebuilds");
+        check(ui.diagnostics().size() == before, "Terminal admission emits no additional diagnostics");
     };
     auto refusedWhileAttached = Desktop::create(ui, webAppearance(), page, scroll, config);
     check(refusedWhileAttached.status == Status::failed && !refusedWhileAttached.desktop && !refusedWhileAttached.failure,

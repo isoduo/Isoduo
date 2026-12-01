@@ -186,6 +186,7 @@ public:
     DrawingAreaHandle addDrawingArea(Component control);
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
+    void deliverDrawingUsageDiagnostics();
     ProgressHandle addProgress(Component control);
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
@@ -320,7 +321,8 @@ public:
     }
     const Component* find(std::string_view id) const;
     Result validateCreationId(std::string_view id) const;
-    Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {});
+    Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {},
+                       bool writeDebugOutput = true);
     void onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback);
     void seedTestControls(std::vector<Component> controls);
     std::map<Id, std::string, std::less<>> overlayIds;
@@ -339,7 +341,7 @@ public:
     // Current display text: field content, or label text (bound provider wins over static value).
     std::u16string text(std::string_view id) const;
     EditSession* edit(std::string_view id);
-    Result setValue(std::string_view id, std::u16string value);
+    Result setValue(std::string_view id, std::u16string value, std::string_view usageOperation = {});
     Result invoke(std::string_view id);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value) const;
@@ -413,10 +415,10 @@ public:
     // C03 text field operations. Keyboard, pointer and these semantic calls share admission rules.
     // Offsets are UTF-16 and never split a surrogate pair. Each successful edit is one undo entry.
     Result textInput(std::u16string_view text);  // committed characters for the focused field
-    Result select(std::string_view id, unsigned anchor, unsigned caret);
+    Result select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage = false);
     Result undo(std::string_view id);
     Result redo(std::string_view id);
-    Result paste(std::string_view id, std::u16string_view text);
+    Result paste(std::string_view id, std::u16string_view text, std::string_view usageOperation = {});
     Result pasteClipboard(std::string_view id);  // Ctrl+V: styles come along when the clipboard holds a matching payload
     Result copy(std::string_view id);  // writes the selection to the clipboard
     Result cut(std::string_view id);
@@ -445,7 +447,7 @@ public:
     Result selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream);
     // Multi-line configuration and view position, shared by the typed handle and the semantic verb.
     Result setVisibleLines(std::string_view id, unsigned lines);
-    Result setScrollLine(std::string_view id, unsigned first);
+    Result setScrollLine(std::string_view id, unsigned first, bool reportUsage = false);
     Query<unsigned> scrollLine(std::string_view id) const;
     // Text flow (#80), labels and text fields; shared by the typed handles and the semantic verbs.
     Result setTextAlign(std::string_view id, TextAlign align);
@@ -457,9 +459,9 @@ public:
     Result setWordSegmentation(std::string_view id, WordSegmentation mode);
     Query<WordSegmentation> wordSegmentation(std::string_view id) const;
     Query<WordSegmentation> wordSegmentationInUse(std::string_view id) const;
-    Query<TextSpan> wordAt(std::string_view id, unsigned offset) const;
-    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset) const;
-    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward) const;
+    Query<TextSpan> wordAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
+    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
+    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward, std::string_view usageOperation = {});
     // The UIA word and paragraph unit boundaries of a field's committed text (empty for anything that is not a text field).
     std::vector<unsigned> wordUnitBoundaries(std::string_view id) const;
     std::vector<unsigned> paragraphBoundaries(std::string_view id) const;
@@ -576,6 +578,8 @@ private:
     friend class ::isoduo::DialogHandle;
     friend class ::isoduo::TooltipHandle;
     std::function<void(RenderDiagnostic)> usageDiagnostic_;
+    std::vector<RenderDiagnostic> drawingUsageDiagnostics_;
+    Result invalidTextOffset(std::string_view id, std::string_view usageOperation);
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
     // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
@@ -769,7 +773,8 @@ private:
         }(static_cast<ConfirmField*>(nullptr));
     }
     // The write paths the checkbox, radio group, dropdown and slider share (a text field adds history and composition).
-    template <class Connection> static Result connectFieldWrite(Connection& field, std::function<Result(const typename Connection::Change&)> write, bool immediate);
+    template <class Connection> Result connectFieldWrite(const Id& id, Connection& field,
+        std::function<Result(const typename Connection::Change&)> write, bool immediate);
     template <class Handle> Result confirmField(const Handle& handle);
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
     // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new
@@ -873,17 +878,20 @@ private:
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
     unsigned countClick(const Id& id, int x, int y);
-    Result selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm);
+    Result selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm,
+                      std::string_view usageOperation = {});
     Result focusable(const Component& control) const;
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;
     Result writable(std::string_view id, Field*& field);
     Result richWritable(std::string_view id, Field*& field);
-    Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion);
+    Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion,
+                            std::string_view usageOperation = {});
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
-                         const std::vector<StyleSpan>* insertedSpans);
+                         const std::vector<StyleSpan>* insertedSpans, std::string_view usageOperation = {},
+                         std::optional<Selection> undoSelection = {});
     Result commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans);
     TextStyle insertionStyle(const Field& field, unsigned first, unsigned last) const;
     bool sourceMatches(const Field& field) const { return field.session.text == field.sourceValue && field.spans == field.sourceSpans; }
