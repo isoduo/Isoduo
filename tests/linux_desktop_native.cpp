@@ -10,6 +10,7 @@
 #include <atomic>
 #include <barrier>
 #include <clocale>
+#include <condition_variable>
 #include <cstdio>
 #include <thread>
 
@@ -38,15 +39,17 @@ void checkStartup(const CreateResult& result) {
     }
     check(result.status == Status::ok && !!result.desktop, "Native desktop opens");
 }
-enum class StopScenario { command, page, post, close, renderer, firstCause, eventDispatch };
+enum class StopScenario { command, page, post, close, renderer, firstCause, eventDispatch, openGLDebug };
 
-// Failure reporting spec, cases 2-1, 2-2, 2-5 and 3-2.
+// Failure reporting spec, cases 2-1, 2-2, 2-5, 3-2 and 3-5 (Q11).
 int uiStop(DesktopConfig config, StopScenario scenario) {
     Ui ui;
     ScrollState scroll;
     const auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
     const bool invokesCommand = scenario == StopScenario::command || scenario == StopScenario::firstCause;
     const bool dispatchError = scenario == StopScenario::eventDispatch;
+    const bool openGLDebug = scenario == StopScenario::openGLDebug;
+    if (openGLDebug) config.debugContext = DebugContext::on;
     constexpr auto commandMessage = "posted button command failed";
     if (invokesCommand)
         check(bool(button.bind([=]() -> Result { throw std::runtime_error(commandMessage); })), "Bind the throwing command");
@@ -64,10 +67,16 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
         where = "Linux event dispatch";
         message = "Injected Linux event dispatch failure";
         break;
+    case StopScenario::openGLDebug:
+        where = "OpenGL debug callback";
+        message = "Injected OpenGL debug callback failure";
+        break;
     }
 
     Desktop* desktop = nullptr;
     bool windowAliveAtDiagnostic = false;
+    bool onOwner = true;
+    const auto owner = std::this_thread::get_id();
     bool laterWork = false;
     int closeCalls = 0;
     int rendererCalls = 0;
@@ -76,6 +85,7 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     const auto diagnosticsBefore = ui.diagnostics().size();
     config.onDiagnostic = [&](const RenderDiagnostic& event) {
         if (event.kind != DiagnosticKind::uiStopped) return;
+        onOwner &= std::this_thread::get_id() == owner;
         const auto* window = desktop ? desktop->nativeWindow() : nullptr;
         windowAliveAtDiagnostic = window && window->display &&
             (window->backend == DesktopBackendKind::wayland ? window->surface != nullptr : window->windowId != 0);
@@ -110,7 +120,7 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
             throw std::runtime_error(message);
         }
         return layout::component(button);
-    }, scroll, config, dispatchError || scenario == StopScenario::renderer ? &hooks : nullptr);
+    }, scroll, config, dispatchError || openGLDebug || scenario == StopScenario::renderer ? &hooks : nullptr);
     if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
         (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
          created.failure->kind == StartupFailureKind::contextVersion)) return 77;
@@ -123,6 +133,10 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     std::cout << "Backend " << (window->backend == DesktopBackendKind::wayland ? "wayland" : "x11") << '\n';
     std::cout << "Renderer " << utf8FromUtf16(caps.renderer)
               << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
+    if (openGLDebug && !caps.debugMessages) {
+        std::cout << "OpenGL KHR_debug callback unavailable\n";
+        return 77;
+    }
 
     Status command = Status::ok;
     if (invokesCommand) {
@@ -134,13 +148,26 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     if (scenario == StopScenario::post)
         check(bool(desktop->post([&] { throw std::runtime_error(message); })), "Post throwing work");
     if (scenario == StopScenario::close || dispatchError) LinuxDesktopTest::queueCloseRequest(*desktop);
-    if (scenario != StopScenario::page && scenario != StopScenario::renderer)
+    if (scenario != StopScenario::page && scenario != StopScenario::renderer && !openGLDebug)
         check(bool(desktop->post(fallbackClose)), "Post fallback close");
+    std::jthread fallback;
+    if (openGLDebug) {
+        hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::openGLDebugCallback;
+        hooks.misuseOnce = true;
+        fallback = std::jthread([&](std::stop_token stop) {
+            std::condition_variable_any wake;
+            std::mutex mutex;
+            std::unique_lock lock(mutex);
+            wake.wait_for(lock, stop, std::chrono::seconds(5), [] { return false; });
+            if (!stop.stop_requested()) desktop->post(fallbackClose);
+        });
+    }
     const auto result = desktop->run();
     if (scenario == StopScenario::page) check(pageCalled, "The desktop called page to arrange a frame");
     if (invokesCommand) check(command == Status::failed, "The button command failed");
     check(result.status == Status::failed, "The desktop reports the UI stop");
-    check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
+    check(stops.size() == 1 && windowAliveAtDiagnostic && onOwner,
+          "One stop diagnostic arrives on the UI thread while the window exists");
     check(closeCalls == (scenario == StopScenario::close ? 1 : 0) &&
           rendererCalls == (scenario == StopScenario::renderer ? 1 : 0) && !laterWork,
           "Stopping bypasses remaining application handlers");
@@ -149,8 +176,9 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::notFound,
           "The stop closes the window and detaches the host before returning");
     const auto& reason = ui.stopReason();
-    const auto kind = dispatchError ? StopReasonKind::internalError : StopReasonKind::applicationException;
-    const auto* code = dispatchError ? "internalError" : "applicationException";
+    const bool internalError = dispatchError || openGLDebug;
+    const auto kind = internalError ? StopReasonKind::internalError : StopReasonKind::applicationException;
+    const auto* code = internalError ? "internalError" : "applicationException";
     check(reason && reason->kind == kind && reason->where == where && reason->message == message,
           "The UI records the first stop reason");
     check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
@@ -453,7 +481,7 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
                      "<faults|close|program|wrapper|low-version|locale|configured-locale"
                      "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
-                     "|renderer-exception|first-cause-exception|event-dispatch-error} --render-backend {opengl|vulkan}>\n";
+                     "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -478,6 +506,8 @@ int main(int argc, char** argv) {
             if (mode == "renderer-exception") return uiStop(config, StopScenario::renderer);
             if (mode == "first-cause-exception") return uiStop(config, StopScenario::firstCause);
             if (mode == "event-dispatch-error") return uiStop(config, StopScenario::eventDispatch);
+            if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
+                return uiStop(config, StopScenario::openGLDebug);
             check(mode == "frames", "Unknown renderer verification mode");
             applicationFrames(config);
             return 0;

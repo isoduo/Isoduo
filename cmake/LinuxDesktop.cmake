@@ -75,6 +75,9 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_desktop_native)
   target_include_directories(isoduo_linux_desktop_native PRIVATE src third_party)
   target_link_libraries(isoduo_linux_desktop_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb Isoduo::AppearanceMaterial)
+  add_test(NAME desktop_opengl_debug_error_opengl
+    COMMAND isoduo_linux_desktop_native auto opengl-debug-error --render-backend opengl)
+  set_tests_properties(desktop_opengl_debug_error_opengl PROPERTIES SKIP_RETURN_CODE 77 LABELS opengl TIMEOUT 45)
   foreach(backend IN ITEMS opengl vulkan)
     add_test(NAME drawing_frames_${backend}
       COMMAND isoduo_linux_desktop_native auto frames --render-backend ${backend})

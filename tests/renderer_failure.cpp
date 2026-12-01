@@ -10,6 +10,8 @@
 #include <chrono>
 #include <optional>
 #include <thread>
+#include <objbase.h>
+#include <UIAutomation.h>
 using namespace isoduo;
 using namespace isoduo::detail;
 static void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
@@ -189,6 +191,56 @@ static int uiaProviderError() {
                        StopReasonKind::internalError);
     check(stoppedOnUiThread, "The stop diagnostic arrives on the UI thread");
     std::cout << "UIA provider stop order and reason verified on the UI thread\n";
+    return 0;
+}
+
+// Spec #206, case 3-5 (Q11).
+static int externalCallbackError(RenderBackendKind backend, RendererTestHooks::InternalErrorSite site) {
+    const bool uiaWorker = site == RendererTestHooks::InternalErrorSite::uiaWorker;
+    Ui ui;
+    ScrollState scroll;
+    StopObservation observation;
+    const auto owner = std::this_thread::get_id();
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    bool onOwner = true;
+    int otherCallbacks = 0;
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.debugContext = uiaWorker ? DebugContext::off : DebugContext::on;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::uiStopped) onOwner &= std::this_thread::get_id() == owner;
+        observation.observe(event);
+    };
+    config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::close; };
+    config.onRendererFailed = [&](Desktop& desktop, const RendererFailure&) { ++otherCallbacks; desktop.close(); };
+    RendererTestHooks hooks;
+    auto created = DesktopHost::createForTest(ui, webAppearance(), [] { return layout::column({}); }, scroll, config, &hooks);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the callback error test window");
+    auto& desktop = *created.desktop;
+    if (!uiaWorker && !desktop.capabilities().debugMessages) {
+        std::cout << "OpenGL KHR_debug callback unavailable\n";
+        return 77;
+    }
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    check(SetTimer(observation.window, 221, 5000, [](HWND window, UINT, UINT_PTR id, DWORD) {
+        KillTimer(window, id);
+        PostMessageW(window, WM_CLOSE, 0, 0);
+    }) != 0, "Arm fallback close");
+    hooks.internalErrorOnce = site;
+    if (uiaWorker) {
+        check(PostMessageW(observation.window, WM_GETOBJECT, 0, UiaRootObjectId), "Request the UIA root");
+    } else {
+        hooks.misuseOnce = true;
+    }
+    const auto result = desktop.run();
+    observation.verify(ui, desktop, result, diagnosticsBefore,
+                       uiaWorker ? "Injected UIA worker failure" : "Injected OpenGL debug callback failure",
+                       uiaWorker ? "UIA worker" : "OpenGL debug callback", StopReasonKind::internalError);
+    check(onOwner && otherCallbacks == 0, "The UI thread delivers the stop and bypasses other application handlers");
+    check(desktop.post([] {}).status == Status::notFound, "The stop detaches the host before returning");
     return 0;
 }
 
@@ -586,6 +638,10 @@ int main(int argc, char** argv) {
             return applicationException(test::rendererFaultSweep::renderBackend(argv[2]), argv[3]);
         if (argc == 3 && std::string_view(argv[1]) == "--window-procedure-error")
             return windowProcedureError(test::rendererFaultSweep::renderBackend(argv[2]));
+        if (argc == 2 && std::string_view(argv[1]) == "--opengl-debug-error")
+            return externalCallbackError(RenderBackendKind::openGL, RendererTestHooks::InternalErrorSite::openGLDebugCallback);
+        if (argc == 3 && std::string_view(argv[1]) == "--uia-worker-error")
+            return externalCallbackError(test::rendererFaultSweep::renderBackend(argv[2]), RendererTestHooks::InternalErrorSite::uiaWorker);
         if (argc == 4 && std::string_view(argv[1]) == "--fault-sweep" &&
             std::string_view(argv[2]) == "--render-backend") {
             DesktopConfig config;

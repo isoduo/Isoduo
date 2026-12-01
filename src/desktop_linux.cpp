@@ -175,7 +175,10 @@ struct Desktop::Impl {
                 [this](RenderDiagnostic event){ diagnostics.push(std::move(event)); });
         } else {
             renderer = std::make_unique<Renderer>(window->renderWindow(), hooks, config.debugContext,
-                [this](auto event) { diagnostics.push(std::move(event)); });
+                [this](auto event) { diagnostics.push(std::move(event)); },
+                [this](std::string_view where, std::exception_ptr error) noexcept {
+                    claim.stop(StopReasonKind::internalError, where, std::move(error));
+                });
         }
         caps = renderer->capabilities();
     }
@@ -410,21 +413,25 @@ struct Desktop::Impl {
                 double submissionMs = 0;
                 PerfClock::time_point presented;
                 const auto gpuMs = renderer->draw(canvas.list, width, height, true, false, &submissionMs, &presented);
+                if (ui.stopReason()) return;
                 measureFrame({frame, layoutGeometry, presented, std::exchange(pendingLayoutMs, 0),
                     elapsedMs(listStart, beforeDelay), submissionMs, gpuMs, delayMs, focused,
                     access(ui).animationRunning()});
             } else {
                 renderer->draw(canvas.list, width, height);
             }
-            if (observeFrame) observeFrame(frame, layoutGeometry);
+            if (!ui.stopReason() && observeFrame) observeFrame(frame, layoutGeometry);
         } catch (const DeferredFrame&) {
+            if (ui.stopReason()) return;
             dirty = true;
             window->deferFrame();
             if (config.backend == DesktopBackendKind::x11) retryAt = nowMs() + 16;
         } catch (const FrameError& error) {
+            if (ui.stopReason()) return;
             for (auto code : error.codes) diagnostics.push(frameDiagnostic(code));
             fail(error.failure);
         } catch (const std::exception& error) {
+            if (ui.stopReason()) return;
             fail({RendererFailureKind::resourceFailed, 0, utf16FromUtf8(error.what())});
         }
     }
@@ -876,7 +883,9 @@ Result Desktop::rebuildRenderer() {
     host.renderer.reset();
     try {
         host.createRenderer();
+        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
         host.renderer->restoreAtlas(host.text.atlasPages());
+        if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
     } catch (const StartupError& error) {
         host.renderer.reset();
         return {Status::failed, error.failure.message};
