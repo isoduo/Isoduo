@@ -56,6 +56,8 @@ struct RunResult {
     std::optional<RendererFailure> failure;
     std::optional<StartupFailure> startup;
     // The first reason recorded by Ui::stopReason() if run() encounters a stopped UI.
+    // If copying its text fails, this retains the kind and leaves where and message empty.
+    // The Ui retains the complete reason.
     std::optional<StopReason> stop = std::nullopt;
 };
 class Desktop {

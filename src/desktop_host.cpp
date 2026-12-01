@@ -2,6 +2,7 @@
 #include "core_internal.hpp"
 #include "component_type.hpp"
 #include "desktop_host.hpp"
+#include "desktop_run_result.hpp"
 #include "renderer_vulkan.hpp"
 #include "pointer_routing.hpp"
 #include "uia_provider.hpp"
@@ -1231,9 +1232,8 @@ CreateResult detail::DesktopHost::createForTest(Ui& ui, const Appearance& appear
 RunResult Desktop::run() {
     if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, {}, {}};
     auto& host = *impl_->host;
-    auto stoppedResult = [&]() noexcept -> RunResult { return {Status::failed, {}, {}, host.stopReason()}; };
     if (impl_->running || !host.window()) {
-        if (host.stopReason()) return stoppedResult();
+        if (const auto& stop = host.stopReason()) return detail::stoppedRunResult(*stop, host.hooks_);
         return {impl_->running ? Status::busy : Status::notFound, {}, {}};
     }
     impl_->running = true;
@@ -1259,7 +1259,7 @@ RunResult Desktop::run() {
         detail::access(host.ui_).stop(StopReasonKind::internalError, "Desktop::run", std::current_exception());
         host.finishStop();
     }
-    if (host.stopReason()) return stoppedResult();
+    if (const auto& stop = host.stopReason()) return detail::stoppedRunResult(*stop, host.hooks_);
     return result;
 }
 Result Desktop::setTitle(std::u16string title) {

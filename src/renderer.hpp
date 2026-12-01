@@ -24,6 +24,7 @@ struct RendererTestHooks {
         openGLDebugCallback,
         stopCleanup,
         followFocus,
+        stopResultCopy,
     };
     std::optional<InternalErrorSite> internalErrorOnce;
     bool failPostAllocationOnce = false;

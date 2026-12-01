@@ -33,6 +33,12 @@ void checkStop(const RunResult& result, const Ui& ui, StopReasonKind kind = Stop
           result.stop->message == reason->message, "Return the first stop reason from run");
 }
 
+void checkStopWithoutText(const RunResult& result) {
+    check(result.status == Status::failed && !result.failure && !result.startup && result.stop &&
+          result.stop->kind == StopReasonKind::internalError && result.stop->where.empty() && result.stop->message.empty(),
+          "A failed stop reason copy preserves the status and kind");
+}
+
 std::unique_ptr<Desktop> open(Ui& ui, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig config,
                               detail::RendererTestHooks* hooks = nullptr) {
 #ifdef _WIN32
@@ -65,12 +71,15 @@ void internalHostFailure(DesktopConfig config, bool workerPost) {
     unsigned stopEvents = 0;
     bool diagnosticOnOwnerWithWindow = false;
     bool queuedWorkRan = false;
+    RunResult reentrantResult;
     const auto owner = std::this_thread::get_id();
     std::unique_ptr<Desktop> desktop;
     config.onDiagnostic = [&](const RenderDiagnostic& event) {
         if (event.kind != DiagnosticKind::uiStopped) return;
         ++stopEvents;
         diagnosticOnOwnerWithWindow = std::this_thread::get_id() == owner && desktop->nativeWindow();
+        hooks.internalErrorOnce = detail::RendererTestHooks::InternalErrorSite::stopResultCopy;
+        reentrantResult = desktop->run();
     };
     desktop = open(ui, [label] { return layout::component(label); }, scroll, config, &hooks);
     if (workerPost) {
@@ -98,11 +107,14 @@ void internalHostFailure(DesktopConfig config, bool workerPost) {
     }
 #endif
     const auto run = desktop->run();
+    check(stopEvents == 1 && diagnosticOnOwnerWithWindow && !desktop->nativeWindow() && !queuedWorkRan,
+          "The owner reports the stop before teardown and skips queued work");
+    checkStopWithoutText(reentrantResult);
+    hooks.internalErrorOnce = detail::RendererTestHooks::InternalErrorSite::stopResultCopy;
+    checkStopWithoutText(desktop->run());
     checkStop(run, ui, StopReasonKind::internalError,
               workerPost ? "Desktop::post" : "DesktopHost::followFocus",
               workerPost ? "" : "Injected focus synchronization failure");
-    check(stopEvents == 1 && diagnosticOnOwnerWithWindow && !desktop->nativeWindow() && !queuedWorkRan,
-          "The owner reports the stop before teardown and skips queued work");
 }
 
 void stoppedDesktopAdmission(DesktopConfig config) {

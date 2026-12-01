@@ -4,6 +4,7 @@
 #include "linux_accessibility.hpp"
 #include "desktop_linux_test.hpp"
 #include "desktop_paint.hpp"
+#include "desktop_run_result.hpp"
 #include "diagnostic_queue.hpp"
 #include "pointer_routing.hpp"
 #include "renderer.hpp"
@@ -843,9 +844,8 @@ LinuxAtlasStats LinuxDesktopTest::atlasStats(const Desktop& desktop) {
 RunResult Desktop::run() {
     auto& host = *impl_;
     if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, {}, {}};
-    auto stoppedResult = [&]() noexcept -> RunResult { return {Status::failed, {}, {}, host.ui.stopReason()}; };
     if (host.running || !host.window) {
-        if (host.ui.stopReason()) return stoppedResult();
+        if (const auto& stop = host.ui.stopReason()) return stoppedRunResult(*stop, host.hooks);
         return {host.running ? Status::busy : Status::notFound, {}, {}};
     }
     host.running = true;
@@ -938,13 +938,13 @@ RunResult Desktop::run() {
         if (host.ui.stopReason()) std::terminate();
         access(host.ui).stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
     }
-    if (host.ui.stopReason()) {
+    if (const auto& stop = host.ui.stopReason()) {
         try {
             host.release();
         } catch (...) {
             std::terminate();
         }
-        return stoppedResult();
+        return stoppedRunResult(*stop, host.hooks);
     }
     return result;
 }
