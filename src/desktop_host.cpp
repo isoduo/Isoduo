@@ -246,7 +246,22 @@ void DesktopHost::configureFont(std::u16string_view family) {
 }
 DesktopHost::~DesktopHost() { release(); }
 Result DesktopHost::post(std::function<void()> work) {
-    if (!work) return {Status::invalidValue, u"No work to post"};
+    if (!work) {
+        const bool onOwner = std::this_thread::get_id() == owner_;
+        if (onOwner && window_ && !quit_ && !stopReason()) {
+            auto& state = access(ui_);
+            return UiState::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
+        }
+        const bool deliverToOwner = !onOwner && !diagnostics_.delivering();
+        writeDesktopUsageDiagnostic(emptyPostDiagnostic);
+        if (deliverToOwner) {
+            std::lock_guard lock(postMutex_);
+            if (postWindow_ && (rejectedPosts_ != 0 || PostMessageW(postWindow_, postedWorkMessage_, 0, 0))) {
+                ++rejectedPosts_;
+            }
+        }
+        return {Status::invalidValue, emptyPostMessage};
+    }
     std::lock_guard lock(postMutex_);
     if (!postWindow_) return {Status::notFound, u"Desktop window is closed"};
     posted_.push_back(std::move(work));
@@ -259,9 +274,15 @@ Result DesktopHost::post(std::function<void()> work) {
 }
 void DesktopHost::runPosted() {
     std::vector<std::function<void()>> work;
+    std::size_t rejected;
     {
         std::lock_guard lock(postMutex_);
         work.swap(posted_);
+        rejected = std::exchange(rejectedPosts_, 0);
+    }
+    for (; rejected != 0 && !quit_ && window_ && !stopReason(); --rejected) {
+        // The worker already wrote the debug message.
+        access(ui_).rejectUsage("Desktop::post", emptyPostMessage, {}, false);
     }
     for (auto& item : work) {
         if (quit_ || !window_ || stopReason()) break;
@@ -316,6 +337,7 @@ void DesktopHost::release() {
     {
         std::lock_guard lock(postMutex_);
         postWindow_ = nullptr;
+        rejectedPosts_ = 0;
         discarded.swap(posted_);
     }
     if (uia_) { uia_->close(); uia_.reset(); }
@@ -1207,12 +1229,22 @@ RunResult Desktop::run() {
     if (failure) return {Status::rendererFailed,failure,{}};
     return {result ? Status::failed : Status::ok,{}, {}};
 }
-Result Desktop::setTitle(std::u16string title) {
-    if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (!validSingleLine(title, title.size())) return {Status::invalidValue, u"Invalid title"};
-    if (!SetWindowTextW(impl_->host->window(), detail::wide(title).c_str())) return {Status::failed, u"Unable to set window title"};
+Result detail::DesktopHost::setTitle(std::u16string title) {
+    if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
+    if (!validSingleLine(title, title.size())) {
+        if (!window_ || quit_ || stopReason()) {
+            writeDesktopUsageDiagnostic("Isoduo usageError Desktop::setTitle: Title must be valid single-line text\n");
+            return {Status::invalidValue, u"Title must be valid single-line text"};
+        }
+        auto& state = access(ui_);
+        return UiState::publicOperation(&state, [&] {
+            return state.rejectUsage("Desktop::setTitle", u"Title must be valid single-line text");
+        });
+    }
+    if (!SetWindowTextW(window_, detail::wide(title).c_str())) return {Status::failed, u"Unable to set window title"};
     return {};
 }
+Result Desktop::setTitle(std::u16string title) { return impl_->host->setTitle(std::move(title)); }
 Result Desktop::close() {
     if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, u"Operation requires the UI thread"};
     impl_->host->requestQuit(); return {};

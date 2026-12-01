@@ -82,6 +82,10 @@ public:
     // Desktop alive while it posts. On Windows the work runs from the window procedure, so it can also run inside
     // a nested native message loop on the desktop thread, such as a modal dialog the application shows; on Linux
     // it runs only from run()'s own loop.
+    // Empty work returns invalidValue even after close. For a call from another
+    // thread, debug output is immediate. A live host records and delivers the
+    // diagnostic when its owner pumps, unless the receiver is already handling
+    // a diagnostic. Closing or destroying the host can discard pending delivery.
     Result post(std::function<void()> work);
     bool rendererFailed() const;
     RendererCapabilities capabilities() const;

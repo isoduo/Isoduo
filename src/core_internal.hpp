@@ -278,7 +278,8 @@ public:
     }
     const Component* find(std::string_view id) const;
     Result validateCreationId(std::string_view id) const;
-    Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {});
+    Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {},
+                       bool writeDebugOutput = true);
     void onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback);
     void seedTestControls(std::vector<Component> controls);
     std::map<Id, std::string, std::less<>> overlayIds;
@@ -726,7 +727,8 @@ private:
         }(static_cast<ConfirmField*>(nullptr));
     }
     // The write paths the checkbox, radio group, dropdown and slider share (a text field adds history and composition).
-    template <class Connection> static Result connectFieldWrite(Connection& field, std::function<Result(const typename Connection::Change&)> write, bool immediate);
+    template <class Connection> Result connectFieldWrite(const Id& id, Connection& field,
+        std::function<Result(const typename Connection::Change&)> write, bool immediate);
     template <class Handle> Result confirmField(const Handle& handle);
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
     // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new

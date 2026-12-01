@@ -101,6 +101,7 @@ public:
     void onCloseRequest(std::function<CloseDecision()> callback) { closeCallback_ = std::move(callback); }
     // Any thread: queues work for the window's thread (Desktop::post).
     Result post(std::function<void()> work);
+    Result setTitle(std::u16string title);
     RendererCapabilities capabilities() const { return renderer_ ? renderer_->capabilities() : capabilities_; }
     std::vector<std::wstring>& imeLog() { return imeLog_; }
     std::vector<std::wstring>& trace() { return trace_; }  // verification mode: input messages as handled
@@ -159,9 +160,10 @@ private:
     enum class Drag { none, text, thumb, slider } drag_ = Drag::none;
     std::optional<ThumbGrab> thumbGrab_;
     static constexpr UINT postedWorkMessage_ = WM_APP + 47;  // Desktop::post wakes the window thread
-    std::mutex postMutex_;                      // guards postWindow_ and posted_
+    std::mutex postMutex_;                      // guards postWindow_, posted_ and rejectedPosts_
     HWND postWindow_ = nullptr;                 // set while the host accepts posted work
     std::vector<std::function<void()>> posted_;
+    std::size_t rejectedPosts_ = 0;
     void runPosted();
     char16_t pendingHigh_ = 0;
     bool swallowLeft_ = false, swallowRight_ = false;  // a press that only closed a menu: its release is dropped too

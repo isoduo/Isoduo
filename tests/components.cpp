@@ -1030,6 +1030,29 @@ void sliderRejectsInvalidRanges() {
     check(missingRange, "A slider without a range cannot be created through the untyped constructor");
 }
 
+void sliderRequestAndApplicationRejectionHaveDistinctDiagnostics() {
+    Ui ui;
+    auto slider = *ui.addSlider({.id = "level"}, {0, 10, 1});
+    check(bool(slider.connectSource({[] { return 5; }, test::ignoreNotifications})), "Connect a slider at 5");
+    int writes = 0;
+    int changes = 0;
+    check(bool(slider.connectImmediate([&](const Change<SliderHandle>&) {
+        ++writes;
+        return Result{Status::invalidValue, u"Application rejected the value"};
+    })), "Connect an application write that rejects the edit");
+    check(bool(ui.onChange([&] { ++changes; })), "Observe UI changes");
+    const auto before = ui.diagnostics().size();
+    check(slider.setValue(11).status == Status::invalidValue, "Reject a value outside the configured range");
+    check(*slider.draft() == 5 && writes == 0 && changes == 0, "Keep the value without writing or notifying");
+    check(ui.diagnostics().size() == before + 1 &&
+          ui.diagnostics().back().find("usageError SliderHandle::setValue") != std::string::npos,
+          "Record one usage diagnostic for the slider request");
+    const auto application = slider.setValue(6);
+    check(application.status == Status::invalidValue && application.message == u"Application rejected the value" && writes == 1,
+          "Preserve the application's own validation result");
+    check(ui.diagnostics().size() == before + 1, "The application rejection adds no usage diagnostic");
+}
+
 void progressSourceIsReadOnlyAndDisconnects() {
     int source = -10;
     std::function<void()> changed;
@@ -1725,6 +1748,7 @@ int main() {
         {"G10 numeric source and conflict lifecycle", sliderSourceConflictAndInvalidUpdates},
         {"N04 non-divisible steps and keys", sliderNonDivisibleRangeAndKeyboard},
         {"N04 invalid slider ranges", sliderRejectsInvalidRanges},
+        {"slider request and application rejection have distinct diagnostics", sliderRequestAndApplicationRejectionHaveDistinctDiagnostics},
         {"C07 numeric draft and confirmation", sliderConnectedDraftIsConfirmedAsANumber},
         {"Semantic field writes request a frame", semanticFieldWritesRequestAFrameWithoutSourceNotifications},
         {"G04 selection operations reflect write admission", unconnectedSelectionControlsDoNotAdvertiseWrites},
