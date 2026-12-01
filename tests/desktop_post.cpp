@@ -208,12 +208,12 @@ void drawingUsageDiagnosticDeliveryFollowsTheDraw() {
     };
     auto created = Desktop::create(ui, webAppearance(), [&] { return node; }, scroll, config);
     check(bool(created.desktop), "Open a native window with a drawing area");
-    const auto before = ui.diagnostics().size();
+    auto& desktop = *created.desktop;
     const std::u16string malformed{static_cast<char16_t>(0xd800)};
     const DipRect valid{0, 0, 10, 10}, invalid{0, 0, -1, 10};
     bool statusesMatch = false;
     int clipCalls = 0;
-    check(bool(area.onDraw([&](const DrawingEnvironment& env) {
+    auto draw = [&](const DrawingEnvironment& env) {
         drawing = true;
         const auto callback = [&](const DrawingEnvironment&) {
             ++clipCalls;
@@ -234,10 +234,20 @@ void drawingUsageDiagnosticDeliveryFollowsTheDraw() {
                         declined.message == u"Application rejected the clip";
         drawing = false;
         return env.fillRect(valid, {});
-    })), "Register a draw with invalid requests followed by a valid rectangle");
+    };
 
     test::FakeMeasure metrics;
-    auto frame = arrange(node, ui, webAppearance(), metrics, 100, 40, 1, scroll);
+    Frame frame;
+    Result registered{Status::failed, {}};
+    std::size_t before = 0;
+    // Win32 keeps the window hidden until run(), and a hidden window skips drawing.
+    check(bool(desktop.post([&] {
+        before = ui.diagnostics().size();
+        registered = area.onDraw(draw);
+        frame = arrange(node, ui, webAppearance(), metrics, 100, 40, 1, scroll);
+        desktop.close();
+    })), "Post the draw after the host shows the window");
+    check(desktop.run().status == Status::ok && registered, "Run with a registered draw callback");
     const auto content = test::requireValue(area.content());
     check(bool(frame.result) && statusesMatch && clipCalls == 1 &&
           content.commands == std::vector<DrawingCommand>{
