@@ -3,6 +3,7 @@
 // B01-B03 arrangement through the public layout seam with a deterministic fake text backend.
 #include "check.hpp"
 #include "fake_measure.hpp"
+#include <limits>
 using namespace isoduo;
 using test::check;
 using test::FakeMeasure;
@@ -94,6 +95,18 @@ void frameInputDistinguishesMissUsageAndInternalFailure() {
           frame.scrollTo(*ui, scroll, 0).status == Status::failed &&
           frame.hwheel(*ui, 5, 5, 1).status == Status::failed &&
           frame.selectTo(*ui, {}, 5, 5).status == Status::failed, "Frame operations report an existing UI stop");
+}
+
+void thumbPositionRoundsAndClamps() {
+    ScrollRegion region;
+    region.track = {5, 5, 20, 20};
+    region.thumb = {5, 5, 10, 10};
+    region.maximum = 45;
+    check(region.offsetForThumb(12) == 32, "A vertical thumb rounds half of a unit up");
+    check(region.offsetForThumb(std::numeric_limits<int>::min()) == 0, "Vertical thumb clamps a distant position");
+    region.horizontal = true;
+    check(region.offsetForThumb(12) == 13, "A horizontal thumb uses the same rounding in the opposite direction");
+    check(region.offsetForThumb(std::numeric_limits<int>::max()) == 0, "Horizontal thumb clamps a distant position");
 }
 
 void layoutRejectsInvalidScrollHeight() {
@@ -684,6 +697,7 @@ void longDropdownViewport() {
 }
 int main() {
     const test::Case cases[] = {{"frame input failure contracts", frameInputDistinguishesMissUsageAndInternalFailure},
+        {"thumb position rounding", thumbPositionRoundsAndClamps},
         {"modal long dropdown", modalLongDropdown}, {"long dropdown viewport", longDropdownViewport},
         {"multiple dialog layout", multipleDialogLayout},
         {"Appearance controls component words and geometry", appearanceControlsComponentWordsAndGeometry},

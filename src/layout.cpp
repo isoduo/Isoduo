@@ -516,8 +516,8 @@ int Placement::caretY(unsigned textOffset) const {
 int ScrollRegion::offsetForThumb(int thumbPosition) const {
     const double travel = horizontal ? double(track.w) - thumb.w : double(track.h) - thumb.h;
     if (maximum <= 0 || travel <= 0) return 0;
-    const double fraction = (double(thumbPosition) - (horizontal ? track.x : track.y)) / travel;
-    const int offset = static_cast<int>(std::lround(std::clamp(fraction, 0.0, 1.0) * maximum));
+    const double delta = double(thumbPosition) - (horizontal ? track.x : track.y);
+    const int offset = static_cast<int>(std::lround(std::clamp(delta * maximum / travel, 0.0, double(maximum))));
     // Horizontal text starts at the right end.
     return horizontal ? maximum - offset : offset;
 }

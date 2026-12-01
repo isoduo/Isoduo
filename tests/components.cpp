@@ -217,7 +217,8 @@ void clipboardCallbackExceptionStopsOnlyItsUi() {
         check(result.status == Status::failed, "The operation reports the clipboard exception");
         const auto& stop = ui->stopReason();
         check(stop && stop->kind == StopReasonKind::applicationException &&
-              stop->where == (cut ? "Clipboard::writeRich" : "Clipboard::readRich"),
+              stop->where == (cut ? "Clipboard::writeRich" : "Clipboard::readRich") &&
+              stop->message == (cut ? "custom clipboard write" : ""),
               "The UI attributes the stop to the application callback");
         check(field.draft().status == Status::failed, "The stopped UI rejects later public queries");
         check(writes == 0, "A thrown clipboard operation never writes a change to the model");
