@@ -130,9 +130,11 @@ void stoppedDesktopAdmission(DesktopConfig config) {
         {
             std::jthread worker([&] { workerPost = desktop->post([&] { ranWork = true; }).status; });
         }
-        check(workerPost == Status::failed && desktop->post([&] { ranWork = true; }).status == Status::failed,
+        check(workerPost == Status::failed && desktop->post([&] { ranWork = true; }).status == Status::failed &&
+              desktop->post({}).status == Status::failed,
               "A stopped desktop refuses to queue work from either thread");
         check(desktop->setTitle(u"Stopped").status == Status::failed &&
+              desktop->setTitle(u"Invalid\ntitle").status == Status::failed &&
               desktop->close().status == Status::failed && desktop->rebuildRenderer().status == Status::failed,
               "A stopped desktop refuses title changes, close requests and renderer rebuilds");
     };
@@ -207,10 +209,16 @@ void stopIsIsolated(DesktopConfig config) {
     check(result.status == Status::ok && !result.stop && !healthyUi.stopReason(), "The healthy desktop runs and closes normally");
     check(input == Status::ok && actions == 1 && drewResponse && queuedClose,
           "The healthy desktop processes input and draws its response after the peer stops");
-    check(healthy->post([] {}).status == Status::notFound && healthy->run().status == Status::notFound &&
-          healthy->setTitle(u"Closed").status == Status::notFound && healthy->close().status == Status::notFound &&
-          healthy->rebuildRenderer().status == Status::notFound,
-          "An ordinarily closed desktop reports a missing window");
+    check(healthy->post([] {}).status == Status::notFound && healthy->post({}).status == Status::invalidValue &&
+          healthy->run().status == Status::notFound && healthy->close().status == Status::ok &&
+          healthy->rebuildRenderer().status == Status::notFound, "Ordinary closure preserves desktop results");
+#ifdef _WIN32
+    check(healthy->setTitle(u"Closed").status == Status::failed &&
+          healthy->setTitle(u"Invalid\ntitle").status == Status::invalidValue, "Windows preserves closed title results");
+#else
+    check(healthy->setTitle(u"Closed").status == Status::notFound &&
+          healthy->setTitle(u"Invalid\ntitle").status == Status::notFound, "Linux preserves closed title results");
+#endif
 }
 }
 

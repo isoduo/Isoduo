@@ -250,9 +250,10 @@ Result DesktopHost::post(std::function<void()> work) try {
     std::vector<std::function<void()>> discarded;
     std::lock_guard lock(postMutex_);
     if (stopAdmission_->load(std::memory_order_acquire) || postFailure_) return {Status::failed, {}};
-    if (postClosing_ || !postWindow_) return {Status::notFound, u"Desktop window is closed"};
+    const bool closed = postClosing_ || !postWindow_;
     try {
         if (!work) return {Status::invalidValue, u"No work to post"};
+        if (closed) return {Status::notFound, u"Desktop window is closed"};
         if (hooks_ && std::exchange(hooks_->failPostAllocationOnce, false)) throw std::bad_alloc();
         posted_.push_back(std::move(work));
         // One wake-up message serves everything queued before it is handled.
@@ -264,8 +265,10 @@ Result DesktopHost::post(std::function<void()> work) try {
     } catch (...) {
         // Reserve the mailbox before unlocking. The owner handles it before
         // dispatching more work, even if a full native queue defeats this wake-up.
-        postFailure_ = std::current_exception();
-        PostMessageW(postWindow_, postedWorkMessage_, 0, 0);
+        if (!closed) {
+            postFailure_ = std::current_exception();
+            PostMessageW(postWindow_, postedWorkMessage_, 0, 0);
+        }
         return {Status::failed, {}};
     }
 } catch (...) {
@@ -389,7 +392,6 @@ int DesktopHost::run() {
         if (result <= 0) break;
         dispatch(msg);
     }
-    checkPostFailure(true);
     if (claim_.status() == Status::ok) finishStop();
     return result < 0 || failed_ ? 1 : quit_ ? 0 : static_cast<int>(msg.wParam);
 }
@@ -1264,7 +1266,6 @@ Result Desktop::setTitle(std::u16string title) {
     auto& host = *impl_->host;
     return detail::UiState::publicOperation(&detail::access(host.ui_), [&]() -> Result {
         if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, u"Operation requires the UI thread"};
-        if (!host.window()) return {Status::notFound, u"Desktop window is closed"};
         if (!validSingleLine(title, title.size())) return {Status::invalidValue, u"Invalid title"};
         if (!SetWindowTextW(host.window(), detail::wide(title).c_str())) return {Status::failed, u"Unable to set window title"};
         return {};
@@ -1274,7 +1275,6 @@ Result Desktop::close() {
     auto& host = *impl_->host;
     return detail::UiState::publicOperation(&detail::access(host.ui_), [&]() -> Result {
         if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, u"Operation requires the UI thread"};
-        if (!host.window()) return {Status::notFound, u"Desktop window is closed"};
         host.requestQuit();
         return {};
     });

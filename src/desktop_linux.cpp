@@ -242,16 +242,19 @@ struct Desktop::Impl {
     Result post(std::function<void()> work) try {
         std::lock_guard lock(postMutex);
         if (stopAdmission->load(std::memory_order_acquire) || postFailure) return {Status::failed, {}};
-        if (!accepting || !preferences) return {Status::notFound, u"Desktop window is closed"};
+        const bool closed = !accepting || !preferences;
         try {
             if (!work) return {Status::invalidValue, u"No work to post"};
+            if (closed) return {Status::notFound, u"Desktop window is closed"};
             if (hooks && std::exchange(hooks->failPostAllocationOnce, false)) throw std::bad_alloc();
             posted.push_back(std::move(work));
             preferences->wake();
             return {};
         } catch (...) {
-            postFailure = std::current_exception();
-            preferences->wake();
+            if (!closed) {
+                postFailure = std::current_exception();
+                preferences->wake();
+            }
             return {Status::failed, {}};
         }
     } catch (...) {
@@ -922,7 +925,7 @@ RunResult Desktop::run() {
                     host.dragText(host.textDragPoint.first, host.textDragPoint.second);
             }
         }
-        host.checkPostFailure(true);
+        host.checkPostFailure();
         if (!host.ui.stopReason()) {
             if (pollFailed) result.status = Status::failed;
             else {
@@ -960,7 +963,6 @@ Result Desktop::post(std::function<void()> work) { return impl_->post(std::move(
 Result Desktop::close() {
     return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
         if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
-        if (!impl_->window) return {Status::notFound, u"Desktop window is closed"};
         if (impl_->attached && !impl_->failure) impl_->finishIme();
         impl_->closing = true;
         return {};
