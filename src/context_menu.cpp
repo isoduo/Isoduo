@@ -207,7 +207,10 @@ Result detail::UiState::menuExecute(std::string_view itemId) {
     if (builtin) return menuRunBuiltin(target, itemId);
     if (!action) return {};
     try { return action(MenuContext{layoutHandle(target), std::move(item)}); }
-    catch (...) { stopped_ = true; return {Status::failed, u"Menu item invocation failed and the UI stopped"}; }
+    catch (...) {
+        stop("menuExecute: item action", std::current_exception());
+        return {Status::failed, u"Menu item invocation failed and the UI stopped"};
+    }
 }
 Result detail::UiState::menuRunBuiltin(const Id& target, std::string_view command) {
     const auto* control = find(target);

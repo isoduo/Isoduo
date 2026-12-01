@@ -117,6 +117,11 @@ detail::UiState::OperationScope::~OperationScope() {
         }
     }
 }
+// Stop reporting will use the call site and exception at this boundary.
+void detail::UiState::stop(std::string_view, std::exception_ptr) noexcept {
+    stopped_ = true;
+}
+
 // The write paths the checkbox, radio group, dropdown and slider share (#94); the text field uses connectFieldWrite too.
 template <class Connection>
 Result detail::UiState::connectFieldWrite(Connection& field, std::function<Result(const typename Connection::Change&)> write, bool immediate) {
@@ -132,12 +137,18 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
     installed = std::move(source);
     if (previous) {
         // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
-        try { previous(); } catch (...) { stopped_ = true; return {Status::failed, u"Unsubscription failed"}; }
+        try { previous(); } catch (...) {
+            stop("replaceSource: unsubscribe", std::current_exception());
+            return {Status::failed, u"Unsubscription failed"};
+        }
     }
     return {};
 }
 template <class Read> Result detail::UiState::readInstalledSource(Read&& read) {
-    try { read(); } catch (...) { stopped_ = true; return {Status::failed, u"Source read failed"}; }
+    try { read(); } catch (...) {
+        stop("readInstalledSource", std::current_exception());
+        return {Status::failed, u"Source read failed"};
+    }
     return {};
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
@@ -148,7 +159,12 @@ template <class Handle> Result detail::UiState::confirmField(const Handle& handl
     typename std::decay_t<decltype(f)>::Change change{handle, f.value, f.origin}; f.submitting = true; invoking_ = true;
     Result result;
     try { result = f.confirmed(change); }
-    catch (...) { f.submitting = false; invoking_ = false; stopped_ = true; return {Status::failed, u"Modification failed"}; }
+    catch (...) {
+        f.submitting = false;
+        invoking_ = false;
+        stop("confirmField: write", std::current_exception());
+        return {Status::failed, u"Modification failed"};
+    }
     f.submitting = false; invoking_ = false;
     if (result) { f.origin = change.value; setError(handle.id_, u""); }
     else { setError(handle.id_, result.message); focus(handle.id_); }
@@ -160,7 +176,11 @@ template <class FieldType> Result detail::UiState::writeImmediately(const Id& id
     if (!field.immediate || field.submitting) return notify();
     field.submitting = true;
     Result result;
-    try { result = field.immediate(change); } catch (...) { field.submitting = false; stopped_ = true; return {Status::failed, u"Modification failed"}; }
+    try { result = field.immediate(change); } catch (...) {
+        field.submitting = false;
+        stop("writeImmediately", std::current_exception());
+        return {Status::failed, u"Modification failed"};
+    }
     field.submitting = false;
     if (result) { field.origin = change.value; setError(id, u""); }
     else setError(id, result.message);
@@ -181,7 +201,10 @@ void detail::UiState::commitRemovals() {
         if (composing_ == id) compositionCancel();
         blurCallbacks_.erase(id);
         if (focus_ == id) {
-            try { moveFocus({}); } catch (...) { stopped_ = true; focus_.clear(); }
+            try { moveFocus({}); } catch (...) {
+                stop("commitRemovals: move focus", std::current_exception());
+                focus_.clear();
+            }
         }
         if (menu_ && menu_->target == id) closeMenu();
         menuAttachments_.erase(id);
@@ -220,7 +243,7 @@ void detail::UiState::commitRemovals() {
     }
     committingRemovals_ = false;
     if (invalidate_) {
-        try { invalidate_(); } catch (...) { stopped_ = true; }
+        try { invalidate_(); } catch (...) { stop("commitRemovals: invalidate", std::current_exception()); }
     }
     if (!pendingRemovals_.empty() && operationDepth_ == 0) commitRemovals();
 }
@@ -804,7 +827,11 @@ Result ListHandle::select(OptionValue value) const {
         if (origin == value) { f.cursor = value; if (ui_->invalidate_) ui_->invalidate_(); return {}; }
         f.writing = true; Result r;
         try { r = f.immediate(Change<ListHandle>{*this, value, std::move(origin)}); }
-        catch (...) { f.writing = false; ui_->stopped_ = true; return {Status::failed, u"Modification failed"}; }
+        catch (...) {
+            f.writing = false;
+            ui_->stop("ListHandle::select: write", std::current_exception());
+            return {Status::failed, u"Modification failed"};
+        }
         f.writing = false;
         if (r) { f.cursor = value; if (ui_->invalidate_) ui_->invalidate_(); auto n = ui_->notify(); if (!n) return n; } return r;
     });
@@ -840,7 +867,11 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
             if (!f.immediate) return {Status::invalidValue, u"Cannot clear selection without a write connection"};
             f.writing = true; Result result;
             try { result = f.immediate(Change<ListHandle>{*this, std::nullopt, selected}); }
-            catch (...) { f.writing = false; ui_->stopped_ = true; return {Status::failed, u"Modification failed"}; }
+            catch (...) {
+                f.writing = false;
+                ui_->stop("ListHandle::setItems: write", std::current_exception());
+                return {Status::failed, u"Modification failed"};
+            }
             f.writing = false; if (!result) return result;
         }
         if (f.cursor && !exists(*f.cursor)) {
@@ -1344,7 +1375,10 @@ Result detail::UiState::effectiveMotionChanged(MotionPreference previous) {
     if (auto callback = motionChanged_) {
         OperationScope scope(this);
         try { (*callback)(current); }
-        catch (...) { stopped_ = true; return {Status::failed, u"Motion preference notification failed"}; }
+        catch (...) {
+            stop("effectiveMotionChanged: notify", std::current_exception());
+            return {Status::failed, u"Motion preference notification failed"};
+        }
     }
     return {};
 }
@@ -1415,7 +1449,7 @@ Result detail::UiState::dispatchFrames() {
                 diagnosticMessages.push_back(message);
                 outputDiagnostic(message);
             }
-        } catch (...) { stopped_ = true; }
+        } catch (...) { stop("dispatchFrames: frame callback", std::current_exception()); }
         if (stopped_) break;
     }
     dispatchingFrames_ = false;
@@ -1855,7 +1889,10 @@ Result detail::UiState::settleDialog(const Id& id, bool confirmed) {
     if (!target || !focusable(*target)) target = find(dialog.fallback);
     if (target && focusable(*target)) moveFocus(target->id); else moveFocus({});
     try { dialog.result(confirmed); }
-    catch (...) { stopped_ = true; return {Status::failed, u"Dialog result failed"}; }
+    catch (...) {
+        stop("settleDialog: result callback", std::current_exception());
+        return {Status::failed, u"Dialog result failed"};
+    }
     if (invalidate_) invalidate_();
     return {};
 }
@@ -1898,7 +1935,10 @@ Result detail::UiState::activateTab(const Id& id, OptionValue page) {
     refreshTooltips();
     if (t.changed) {
         try { t.changed(old, page); }
-        catch (...) { stopped_ = true; return {Status::failed, u"Page change notification failed"}; }
+        catch (...) {
+            stop("activateTab: notify", std::current_exception());
+            return {Status::failed, u"Page change notification failed"};
+        }
     }
     if (invalidate_) invalidate_();
     return {};
@@ -2694,7 +2734,10 @@ Result detail::UiState::bindText(std::string_view id, std::function<std::u16stri
     }
     bound.read = std::move(provider);
     if (auto disconnect = std::exchange(bound.disconnect, {})) {
-        try { disconnect(); } catch (...) { stopped_ = true; return {Status::failed, u"Unsubscription failed"}; }
+        try { disconnect(); } catch (...) {
+            stop("bindText: unsubscribe", std::current_exception());
+            return {Status::failed, u"Unsubscription failed"};
+        }
     }
     return {};
 }
@@ -2954,7 +2997,7 @@ Result detail::UiState::submitField(std::string_view id, Field& field,
     catch (...) {
         field.submitting = false;
         if (command) invoking_ = false;
-        stopped_ = true;
+        stop("submitField: write", std::current_exception());
         return {Status::failed, u"Modification failed"};
     }
     if (command) invoking_ = false;
@@ -2977,7 +3020,11 @@ Result detail::UiState::notify() {
     OperationScope operation(this);
     dispatching_ = true;
     try { if (changed_) changed_(); }
-    catch (...) { stopped_ = true; dispatching_ = false; return {Status::failed, u"Data update failed and the UI stopped"}; }
+    catch (...) {
+        stop("notify: data update", std::current_exception());
+        dispatching_ = false;
+        return {Status::failed, u"Data update failed and the UI stopped"};
+    }
     dispatching_ = false;
     return {};
 }
@@ -3311,7 +3358,12 @@ Result detail::UiState::invoke(std::string_view id) {
     invoking_ = true;
     executing_ = id;
     try { auto result = it->second(); invoking_ = false; executing_.clear(); return result; }
-    catch (...) { stopped_ = true; invoking_ = false; executing_.clear(); return {Status::failed, u"Action failed and the UI stopped"}; }
+    catch (...) {
+        stop("invoke: action", std::current_exception());
+        invoking_ = false;
+        executing_.clear();
+        return {Status::failed, u"Action failed and the UI stopped"};
+    }
 }
 void detail::UiState::bind(Id id, Action action) {
     OperationScope operation(this);
@@ -3377,7 +3429,11 @@ Result detail::UiState::moveFocus(Id next) {
             }
             if (focusMoved_) focusMoved_(from, to);
         }
-        catch (...) { stopped_ = true; result = {Status::failed, u"Focus notification failed and the UI stopped"}; break; }
+        catch (...) {
+            stop("moveFocus: notify", std::current_exception());
+            result = {Status::failed, u"Focus notification failed and the UI stopped"};
+            break;
+        }
     }
     pendingFocus_.clear();
     notifyingFocus_ = false;
@@ -4226,7 +4282,7 @@ void SemanticTree::dispatchEvents() {
             // Keep callbacks alive through unsubscription without copying their state.
             auto subscribers = u.semanticSubscribers_;
             for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
-                try { (*callback)(event); } catch (...) { u.stopped_ = true; }
+                try { (*callback)(event); } catch (...) { u.stop("SemanticTree::dispatchEvents: subscriber", std::current_exception()); }
             }
         }
         u.commitRemovals();

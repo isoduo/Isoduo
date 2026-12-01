@@ -9,6 +9,7 @@
 #include "word_break.hpp"
 #include <array>
 #include <atomic>
+#include <exception>
 #include <map>
 #include <set>
 #include <thread>
@@ -804,6 +805,7 @@ private:
     // A subscription ends on replacement, at the component's removal safe point, or with ~UiState.
     struct TextProvider { std::function<std::u16string()> read; std::function<void()> disconnect; };
     std::map<Id, TextProvider, std::less<>> providers_;
+    void stop(std::string_view where, std::exception_ptr exception) noexcept;
     bool modal_ = false, stopped_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };
 // Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.

@@ -23,7 +23,9 @@ struct UiState::Internals {
     template <class Map> static void retire(UiState& ui, Map& fields, const Id& id) {
         auto entry = fields.extract(id);
         if (!entry.empty() && entry.mapped().disconnect) {
-            try { entry.mapped().disconnect(); } catch (...) { ui.stopped_ = true; }
+            try { entry.mapped().disconnect(); } catch (...) {
+                ui.stop("Internals::retire: unsubscribe", std::current_exception());
+            }
         }
     }
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
