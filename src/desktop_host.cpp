@@ -140,7 +140,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         if (hooks_ && !hooks_->startupResourceError.empty()) throw std::runtime_error(hooks_->startupResourceError);
         if (options.platformAccessibilityEnabled) uia_ = std::make_unique<UiaBridge>(ui_, window_, [this]() -> const Frame& {
             RECT client{}; GetClientRect(window_, &client);
-            if (client.right > 0 && client.bottom > 0) frame_ = arrange(client.right, client.bottom, scale());
+            if (client.right > 0 && client.bottom > 0) updateLayout(client.right, client.bottom, scale());
             return frame_;
         }, hooks_);
         inputContext_ = ImmGetContext(window_);
@@ -174,7 +174,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
             RECT client{}; GetClientRect(window_, &client);
             if (client.right <= 0 || client.bottom <= 0) return;
             reveal_ = detail::access(ui_).focused();
-            frame_ = arrange(client.right, client.bottom, scale());
+            updateLayout(client.right, client.bottom, scale());
             reveal_.clear();
             syncIme();
         });
@@ -420,6 +420,18 @@ Frame DesktopHost::arrange(int width, int height, float scale) {
     atlasScale_ = scale;
     return arrangePage(width, height, scale, scroll_, reveal_);
 }
+void DesktopHost::updateLayout(int width, int height, float scale) {
+    auto candidate = arrange(width, height, scale);
+    if (candidate.result.status == Status::invalidValue) {
+        // A rejected layout leaves the previous geometry in use. Removed instances can no longer be painted or hit.
+        auto retired = [this](const auto& entry) { return claim_.state().retiredComponent(entry.component); };
+        std::erase_if(frame_.items, retired);
+        std::erase_if(frame_.overlays, retired);
+        std::erase_if(frame_.regions, retired);
+        return;
+    }
+    frame_ = std::move(candidate);
+}
 Frame DesktopHost::arrangePage(int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
     if (stopReason()) return {};
     std::optional<layout::Node> page;
@@ -445,13 +457,13 @@ void DesktopHost::paint() {
     const auto dispatched = std::exchange(pendingPaintTime_, {});
     detail::UiState::HostFrame clock(state, dispatched);
     refreshVisibility();
-    frame_ = arrange(r.right, r.bottom, s);
+    updateLayout(r.right, r.bottom, s);
     if (stopReason()) return;
     if (!dispatched && state.framesReady()) {
         const auto revision = layoutRevision_;
         state.dispatchFrames();
         if (!window_ || rendererFailure_ || stopReason()) return;
-        if (revision != layoutRevision_) frame_ = arrange(r.right, r.bottom, s);
+        if (revision != layoutRevision_) updateLayout(r.right, r.bottom, s);
         if (stopReason()) return;
     }
     auto afterLayout=std::chrono::steady_clock::now();
@@ -646,7 +658,7 @@ void DesktopHost::followComposition() {
 }
 void DesktopHost::relayout() {
     RECT r{};
-    if (window_ && !painting_ && GetClientRect(window_, &r) && r.right > 0 && r.bottom > 0) frame_ = arrange(r.right, r.bottom, scale());
+    if (window_ && !painting_ && GetClientRect(window_, &r) && r.right > 0 && r.bottom > 0) updateLayout(r.right, r.bottom, scale());
 }
 void DesktopHost::dragText(int x, int y) {
     const auto& id = detail::access(ui_).focused();
