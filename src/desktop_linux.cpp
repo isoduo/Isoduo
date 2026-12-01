@@ -17,6 +17,7 @@
 #include <exception>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <thread>
 #include <vector>
@@ -763,57 +764,66 @@ RunResult Desktop::run() {
         Impl& host;
         ~RunScope() { host.release(); host.running = false; }
     } run{host};
-    if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
-        host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title, host.closing);
-    while (!host.closing && !host.ui.stopReason()) {
-        if (host.frameReady()) {
-            host.paint();
-            if (host.ui.stopReason()) break;
-            if (host.failure && host.config.onRendererFailed) {
-                const auto error = *host.failure;
-                try {
-                    host.config.onRendererFailed(*this, error);
-                } catch (...) {
-                    host.claim.stop("onRendererFailed", std::current_exception());
+    try {
+        if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
+            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title, host.closing);
+        while (!host.closing && !host.ui.stopReason()) {
+            if (host.frameReady()) {
+                host.paint();
+                if (host.ui.stopReason()) break;
+                if (host.failure && host.config.onRendererFailed) {
+                    const auto error = *host.failure;
+                    try {
+                        host.config.onRendererFailed(*this, error);
+                    } catch (...) {
+                        host.claim.stop("onRendererFailed", std::current_exception());
+                    }
                 }
             }
-        }
-        if (host.ui.stopReason()) break;
-        host.diagnostics.drain([&host] { return host.ui.stopReason().has_value(); });
-        if (host.ui.stopReason()) break;
-        host.ui.semantics().dispatchEvents();
-        if (host.ui.stopReason()) break;
-        if (host.accessibility) host.accessibility->flushLayout();
-        if (host.closing) break;
-        host.syncIme();
-        const bool polled = host.window->poll(host.frameReady() ? 0 : host.delay());
-        if (host.ui.stopReason()) break;
-        if (!polled) return {Status::failed, {}, {}};
-        if (host.layoutGeometry != host.window->geometry()) {
-            if (host.renderer) host.renderer->resized();
-            host.invalidateFrame();
-        }
-        auto events = std::exchange(host.window->events, {});
-        for (auto& event : events) {
             if (host.ui.stopReason()) break;
-            host.dispatch(event, *this);
-            if (host.closing || host.ui.stopReason()) break;
-            if (host.dirty && !host.failure) host.arrangeIfNeeded();
+            host.diagnostics.drain([&host] { return host.ui.stopReason().has_value(); });
             if (host.ui.stopReason()) break;
-            host.syncIme(event.kind != NativeEvent::Kind::imeEdit);
+            host.ui.semantics().dispatchEvents();
+            if (host.ui.stopReason()) break;
+            if (host.accessibility) host.accessibility->flushLayout();
+            if (host.closing) break;
+            host.syncIme();
+            const bool polled = host.window->poll(host.frameReady() ? 0 : host.delay());
+            if (host.ui.stopReason()) break;
+            if (!polled) return {Status::failed, {}, {}};
+            if (host.layoutGeometry != host.window->geometry()) {
+                if (host.renderer) host.renderer->resized();
+                host.invalidateFrame();
+            }
+            auto events = std::exchange(host.window->events, {});
+            for (auto& event : events) {
+                if (host.ui.stopReason()) break;
+                if (host.hooks && host.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::linuxEventDispatch) {
+                    host.hooks->internalErrorOnce.reset();
+                    throw std::runtime_error("Injected Linux event dispatch failure");
+                }
+                host.dispatch(event, *this);
+                if (host.closing || host.ui.stopReason()) break;
+                if (host.dirty && !host.failure) host.arrangeIfNeeded();
+                if (host.ui.stopReason()) break;
+                host.syncIme(event.kind != NativeEvent::Kind::imeEdit);
+            }
+            if (host.ui.stopReason()) break;
+            if (!host.closing) host.runPosted();
+            if (host.ui.stopReason()) break;
+            if (!host.closing && host.preferences->changed()) host.refreshPreferences();
+            if (host.ui.stopReason()) break;
+            if (!host.failure && !host.closing) {
+                auto& state = access(host.ui);
+                const auto deadline = state.tooltipDeadline();
+                if (deadline && *deadline <= nowMs()) state.refreshTooltips();
+                if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
+                    host.dragText(host.textDragPoint.first, host.textDragPoint.second);
+            }
         }
-        if (host.ui.stopReason()) break;
-        if (!host.closing) host.runPosted();
-        if (host.ui.stopReason()) break;
-        if (!host.closing && host.preferences->changed()) host.refreshPreferences();
-        if (host.ui.stopReason()) break;
-        if (!host.failure && !host.closing) {
-            auto& state = access(host.ui);
-            const auto deadline = state.tooltipDeadline();
-            if (deadline && *deadline <= nowMs()) state.refreshTooltips();
-            if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
-                host.dragText(host.textDragPoint.first, host.textDragPoint.second);
-        }
+        if (!host.ui.stopReason()) host.window->handoffClipboard();
+    } catch (...) {
+        host.claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
     }
     if (const auto& stop = host.ui.stopReason()) {
         // Report while the window is live. RunScope releases the host before returning.
@@ -827,7 +837,6 @@ RunResult Desktop::run() {
         host.diagnostics.notifyStop(std::move(event));
         return {Status::failed, {}, {}, stop};
     }
-    host.window->handoffClipboard();
     if (host.failure) return {Status::rendererFailed, host.failure, {}};
     return {};
 }

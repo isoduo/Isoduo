@@ -38,14 +38,15 @@ void checkStartup(const CreateResult& result) {
     }
     check(result.status == Status::ok && !!result.desktop, "Native desktop opens");
 }
-enum class StopScenario { command, page, post, close, renderer, firstCause };
+enum class StopScenario { command, page, post, close, renderer, firstCause, eventDispatch };
 
-// Failure reporting spec, cases 2-1, 2-2 and 2-5.
+// Failure reporting spec, cases 2-1, 2-2, 2-5 and 3-2.
 int uiStop(DesktopConfig config, StopScenario scenario) {
     Ui ui;
     ScrollState scroll;
     const auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
     const bool invokesCommand = scenario == StopScenario::command || scenario == StopScenario::firstCause;
+    const bool dispatchError = scenario == StopScenario::eventDispatch;
     constexpr auto commandMessage = "posted button command failed";
     if (invokesCommand)
         check(bool(button.bind([=]() -> Result { throw std::runtime_error(commandMessage); })), "Bind the throwing command");
@@ -59,6 +60,10 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     case StopScenario::post: where = "post"; message = "posted work failed"; break;
     case StopScenario::close: where = "onCloseRequested"; break;
     case StopScenario::renderer: where = "onRendererFailed"; message = "renderer handler failed"; break;
+    case StopScenario::eventDispatch:
+        where = "Linux event dispatch";
+        message = "Injected Linux event dispatch failure";
+        break;
     }
 
     Desktop* desktop = nullptr;
@@ -93,8 +98,11 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
 
     bool pageCalled = false;
     RendererTestHooks hooks;
-    if (config.renderBackend == RenderBackendKind::vulkan) hooks.submitResultAtFrame = {1, VK_ERROR_DEVICE_LOST};
-    else hooks.resetAtFrame = 1;
+    if (dispatchError) hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::linuxEventDispatch;
+    if (scenario == StopScenario::renderer) {
+        if (config.renderBackend == RenderBackendKind::vulkan) hooks.submitResultAtFrame = {1, VK_ERROR_DEVICE_LOST};
+        else hooks.resetAtFrame = 1;
+    }
     auto created = LinuxDesktopTest::create(ui, webAppearance(), [&] {
         pageCalled = true;
         if (scenario == StopScenario::page) {
@@ -102,7 +110,7 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
             throw std::runtime_error(message);
         }
         return layout::component(button);
-    }, scroll, config, scenario == StopScenario::renderer ? &hooks : nullptr);
+    }, scroll, config, dispatchError || scenario == StopScenario::renderer ? &hooks : nullptr);
     if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
         (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
          created.failure->kind == StartupFailureKind::contextVersion)) return 77;
@@ -125,7 +133,7 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     }
     if (scenario == StopScenario::post)
         check(bool(desktop->post([&] { throw std::runtime_error(message); })), "Post throwing work");
-    if (scenario == StopScenario::close) LinuxDesktopTest::queueCloseRequest(*desktop);
+    if (scenario == StopScenario::close || dispatchError) LinuxDesktopTest::queueCloseRequest(*desktop);
     if (scenario != StopScenario::page && scenario != StopScenario::renderer)
         check(bool(desktop->post(fallbackClose)), "Post fallback close");
     const auto result = desktop->run();
@@ -141,15 +149,17 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::notFound,
           "The stop closes the window and detaches the host before returning");
     const auto& reason = ui.stopReason();
-    check(reason && reason->kind == StopReasonKind::applicationException &&
-          reason->where == where && reason->message == message, "The UI records the first throwing callback");
+    const auto kind = dispatchError ? StopReasonKind::internalError : StopReasonKind::applicationException;
+    const auto* code = dispatchError ? "internalError" : "applicationException";
+    check(reason && reason->kind == kind && reason->where == where && reason->message == message,
+          "The UI records the first stop reason");
     check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
           result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
     const auto& event = stops.front();
     check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
-          event.code == "applicationException" && event.operationId == reason->where &&
+          event.code == code && event.operationId == reason->where &&
           event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
-    const auto diagnostic = "Isoduo uiStopped [applicationException] " + reason->where;
+    const auto diagnostic = std::string("Isoduo uiStopped [") + code + "] " + reason->where;
     check(ui.diagnostics().size() == diagnosticsBefore + 1 &&
           ui.diagnostics().back() == (message.empty() ? diagnostic : diagnostic + ": " + message),
           "The same stop is recorded in the core diagnostics");
@@ -443,7 +453,7 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
                      "<faults|close|program|wrapper|low-version|locale|configured-locale"
                      "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
-                     "|renderer-exception|first-cause-exception} --render-backend {opengl|vulkan}>\n";
+                     "|renderer-exception|first-cause-exception|event-dispatch-error} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -467,6 +477,7 @@ int main(int argc, char** argv) {
             if (mode == "close-exception") return uiStop(config, StopScenario::close);
             if (mode == "renderer-exception") return uiStop(config, StopScenario::renderer);
             if (mode == "first-cause-exception") return uiStop(config, StopScenario::firstCause);
+            if (mode == "event-dispatch-error") return uiStop(config, StopScenario::eventDispatch);
             check(mode == "frames", "Unknown renderer verification mode");
             applicationFrames(config);
             return 0;
