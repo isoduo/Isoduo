@@ -119,6 +119,25 @@ void outOfRangeValuesAreInvalidAndChangeNothing() {
     exercise(field, "A text field starts with the defaults");
 }
 
+void rejectedLineSpacingIsDiagnosed() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto caption = test::requireValue(ui.addLabel({.id = "caption", .lineSpacing = 1.5}));
+    auto field = test::requireValue(ui.addTextField({.id = "field", .lineSpacing = 2.0}));
+    int changes = 0;
+    check(bool(ui.onChange([&] { ++changes; })), "Observe UI changes");
+    auto reject = [&](const auto& handle, double original) {
+        const auto before = ui.diagnostics().size();
+        check(handle.setLineSpacing(0.9).status == Status::invalidValue, "Reject a line spacing below 1.0");
+        check(test::requireValue(handle.lineSpacing()) == original && changes == 0, "Keep the line spacing without notifying");
+        check(ui.diagnostics().size() == before + 1 &&
+              ui.diagnostics().back().find("usageError setLineSpacing") != std::string::npos,
+              "Record one usage diagnostic for the setter");
+    };
+    reject(caption, 1.5);
+    reject(field, 2.0);
+}
+
 void aScrollableLabelStepsOneActualRow() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto handle = test::requireValue(ui.addLabel(label("l", u"1\n2\n3\n4\n5\n6\n7\n8\n9\n10", TextAlign::left, 1.5)));
@@ -528,6 +547,7 @@ int main() {
     const test::Case cases[] = {
         {"a label aligns each line inside its own width", aLabelAlignsEachLineInsideItsOwnWidth},
         {"line spacing multiplies the font line height", lineSpacingMultipliesTheFontLineHeightAndCentersTheGlyphs},
+        {"rejected line spacing is diagnosed", rejectedLineSpacingIsDiagnosed},
         {"paragraph spacing adds space only after an LF", paragraphSpacingAddsSpaceOnlyAfterALineFeed},
         {"out-of-range values are invalid and change nothing", outOfRangeValuesAreInvalidAndChangeNothing},
         {"a scrollable label steps one actual row", aScrollableLabelStepsOneActualRow},

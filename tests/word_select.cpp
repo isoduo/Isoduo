@@ -422,6 +422,20 @@ void theSemanticLayerReadsSelectsAndQueriesLikeTheTypedHandle() {
     check(tree.textUnit("t", TextUnitKind::word, 26).status == Status::invalidValue && tree.wordStop("t", 26, true).status == Status::invalidValue, "Queries agree on a bad offset");
 }
 
+void typedTextUnitSelectionDiagnosesInvalidOffsets() {
+    Field f(mixed, false, WordSegmentation::dictionary);
+    const auto previous = f.selection();
+    const auto diagnostics = f.ui.diagnostics().size();
+    check(f.handle.selectWord(26).status == Status::invalidValue &&
+          f.handle.selectParagraph(26).status == Status::invalidValue &&
+          f.handle.doubleClick(26).status == Status::invalidValue &&
+          f.handle.tripleClick(26).status == Status::invalidValue, "Reject four invalid typed offsets");
+    check(f.selection() == previous, "Keep the original selection");
+    check(f.ui.semantics().perform({"t"}, Verb::tripleClick, 26).status == Status::invalidValue,
+          "Semantic offset admission keeps the same status");
+    check(f.ui.diagnostics().size() == diagnostics + 4, "Only the four typed requests add diagnostics");
+}
+
 void theSemanticLayerReportsADictionaryFallbackAndTheSameAdmission() {
     struct FieldFailure final : detail::WordBreaker {
         bool boundaries(std::u16string_view text, std::vector<unsigned>&) const override {
@@ -681,6 +695,7 @@ int main(int argc, char** argv) {
 #endif
         {"read_only_fields_select_but_disabled_ones_do_nothing", readOnlyFieldsSelectButDisabledOnesDoNothing},
         {"composing_refuses_word_selection_like_a_single_click_does", composingRefusesWordSelectionLikeASingleClickDoes},
+        {"typed text unit selection diagnoses invalid offsets", typedTextUnitSelectionDiagnosesInvalidOffsets},
         {"keyboard_moves_by_the_same_word_stops", keyboardMovesByTheSameWordStops},
         {"a_line_feed_is_a_stop_in_a_multi_line_field", aLineFeedIsAStopInAMultiLineField},
         {"ctrl_backspace_and_delete_remove_exactly_up_to_the_stop", ctrlBackspaceAndDeleteRemoveExactlyUpToTheStop},

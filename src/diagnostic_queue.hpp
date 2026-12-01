@@ -17,6 +17,7 @@ public:
     // The core has already recorded and written this to debug output. The host
     // delivers it synchronously, even when the pending renderer queue is full.
     void notifyCore(RenderDiagnostic event);
+    bool delivering() const { return dispatching_.load(); }
     void notifyStop(RenderDiagnostic event) { notifyCore(std::move(event)); }
     using Output = std::function<void(const std::wstring&)>;
     void setOutput(Output output) { output_ = std::move(output); }
@@ -31,5 +32,8 @@ private:
     std::size_t omitted_ = 0;
     std::atomic<bool> dispatching_ = false;
 };
+inline constexpr auto emptyPostMessage = u"No work to post";
+inline constexpr auto emptyPostDiagnostic = "Isoduo usageError Desktop::post: No work to post\n";
+void writeDesktopUsageDiagnostic(const char* message);
 void enqueueFontDiagnostics(DiagnosticQueue& queue, long catalogError, const FontResolution& resolution);
 }

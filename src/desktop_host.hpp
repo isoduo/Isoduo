@@ -164,6 +164,7 @@ private:
     std::mutex postMutex_;                      // guards admission, work and failure handoff
     HWND postWindow_ = nullptr;                 // cleared before destroying the native window
     std::vector<std::function<void()>> posted_;
+    std::size_t rejectedPosts_ = 0;
     std::exception_ptr postFailure_;
     bool postClosing_ = false;
     void checkPostFailure(bool closeAdmission = false);

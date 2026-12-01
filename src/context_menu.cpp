@@ -76,8 +76,12 @@ Query<ContextMenuHandle> detail::UiState::attachMenu(const Id& target, std::vect
     if (auto r = configurationAccess(target); !r) return {r.status, r.message, std::nullopt};
     if (!componentType(find(target)->kind).acceptsContextMenu())
         return {Status::notSupported, u"Component does not support context menus", {}};
-    if (menuAttachments_.contains(target)) return {Status::invalidValue, u"Component already has a context menu", std::nullopt};
-    if (auto r = validateMenuItems(items); !r) return {r.status, r.message, std::nullopt};
+    auto reject = [&](std::u16string message) -> Query<ContextMenuHandle> {
+        auto result = rejectUsage("Ui::addContextMenu", std::move(message), target);
+        return {result.status, std::move(result.message), std::nullopt};
+    };
+    if (menuAttachments_.contains(target)) return reject(u"Component already has a context menu");
+    if (auto r = validateMenuItems(items); !r) return reject(std::move(r.message));
     menuAttachments_.emplace(target, MenuAttachment{mode, std::move(items)});
     return {Status::ok, {}, ContextMenuHandle(this, lifetime_, target)};
 }
@@ -371,7 +375,8 @@ Result ContextMenuHandle::setItems(std::vector<MenuItem> items) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         detail::UiState::MenuAttachment* menu;
         if (auto r = ui_->menuAttachment(id_, menu); !r) return r;
-        if (auto r = ui_->validateMenuItems(items); !r) return r;
+        if (auto r = ui_->validateMenuItems(items); !r)
+            return ui_->rejectUsage("ContextMenuHandle::setItems", std::move(r.message), id_);
         menu->items = std::move(items);
         ui_->menuItemsChanged(id_);
         return {};
@@ -388,7 +393,8 @@ Result ContextMenuHandle::addItem(MenuItem item, std::string before) const {
             if (position == items.end()) return {Status::notFound, u"Menu item not found"};
         }
         items.insert(position, std::move(item));
-        if (auto r = ui_->validateMenuItems(items); !r) return r;
+        if (auto r = ui_->validateMenuItems(items); !r)
+            return ui_->rejectUsage("ContextMenuHandle::addItem", std::move(r.message), id_);
         menu->items = std::move(items);
         ui_->menuItemsChanged(id_);
         return {};
@@ -410,7 +416,8 @@ Result ContextMenuHandle::updateItem(MenuItem item) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         detail::UiState::MenuAttachment* menu;
         if (auto r = ui_->menuAttachment(id_, menu); !r) return r;
-        if (item.separator) return {Status::invalidValue, u"Separators have no ID and cannot be updated"};
+        if (item.separator)
+            return ui_->rejectUsage("ContextMenuHandle::updateItem", u"Separators have no ID and cannot be updated", id_);
         auto& items = menu->items;
         auto found = std::find_if(items.begin(), items.end(), [&](const auto& i) { return !i.separator && i.id == item.id; });
         if (found == items.end()) return {Status::notFound, u"Menu item not found"};

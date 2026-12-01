@@ -142,6 +142,7 @@ struct Desktop::Impl {
     std::mutex postMutex;
     std::vector<std::function<void()>> posted;
     std::exception_ptr postFailure;
+    std::size_t rejectedPosts = 0;
     bool accepting = true;
     Id spaceTextTarget;
     bool focused = false, attached = false, dirty = true, closing = false, running = false;
@@ -234,6 +235,7 @@ struct Desktop::Impl {
         std::vector<std::function<void()>> discarded;
         {
             std::lock_guard lock(postMutex);
+            rejectedPosts = 0;
             discarded.swap(posted);
             postFailure = {};
             preferences.reset();
@@ -241,11 +243,25 @@ struct Desktop::Impl {
         if (!ui.stopReason()) diagnostics.drain();
     }
     Result post(std::function<void()> work) try {
-        std::lock_guard lock(postMutex);
+        std::unique_lock lock(postMutex);
         if (stopAdmission->load(std::memory_order_acquire) || postFailure) return {Status::failed, {}};
         const bool closed = !accepting || !preferences;
         try {
-            if (!work) return {Status::invalidValue, u"No work to post"};
+            if (!work) {
+                Result rejected{Status::invalidValue, emptyPostMessage};
+                const bool onOwner = std::this_thread::get_id() == owner;
+                if (!onOwner && !closed && !diagnostics.delivering()) {
+                    ++rejectedPosts;
+                    preferences->wake();
+                }
+                lock.unlock();
+                if (onOwner && !closed && !closing) {
+                    auto& state = access(ui);
+                    return UiState::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
+                }
+                writeDesktopUsageDiagnostic(emptyPostDiagnostic);
+                return rejected;
+            }
             if (closed) return {Status::notFound, u"Desktop window is closed"};
             if (hooks && std::exchange(hooks->failPostAllocationOnce, false)) throw std::bad_alloc();
             posted.push_back(std::move(work));
@@ -292,10 +308,17 @@ struct Desktop::Impl {
         std::terminate();
     }
     void runPosted() {
+        checkPostFailure();
         std::vector<std::function<void()>> work;
+        std::size_t rejected;
         {
             std::lock_guard lock(postMutex);
             work.swap(posted);
+            rejected = std::exchange(rejectedPosts, 0);
+        }
+        for (; rejected != 0 && !closing && !ui.stopReason(); --rejected) {
+            // The worker already wrote the debug message.
+            claim.state().rejectUsage("Desktop::post", emptyPostMessage, {}, false);
         }
         for (auto& item : work) {
             checkPostFailure();
@@ -949,10 +972,16 @@ RunResult Desktop::run() {
     return result;
 }
 Result Desktop::setTitle(std::u16string title) {
+    if (impl_->stopAdmission->load(std::memory_order_acquire)) return {Status::failed, {}};
     return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
         if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
         if (!impl_->window) return {Status::notFound, u"Desktop window is closed"};
-        if (!validSingleLine(title, title.size())) return {Status::invalidValue, u"Invalid title"};
+        if (!validSingleLine(title, title.size())) {
+            constexpr auto message = u"Title must be valid single-line text";
+            if (!impl_->closing) return access(impl_->ui).rejectUsage("Desktop::setTitle", message);
+            writeDesktopUsageDiagnostic("Isoduo usageError Desktop::setTitle: Title must be valid single-line text\n");
+            return {Status::invalidValue, message};
+        }
         impl_->window->title(utf8FromUtf16(title));
         if (impl_->accessibility) impl_->accessibility->title(title);
         impl_->config.title = std::move(title);
