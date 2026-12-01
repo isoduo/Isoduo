@@ -462,7 +462,7 @@ Result Ui::closeContextMenu() {
 }
 Query<bool> detail::UiState::menuOpenQuery() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
-    if (stopped_) return {Status::failed, u"UI is stopped", std::nullopt};
+    if (stopped()) return {Status::failed, u"UI is stopped", std::nullopt};
     return {Status::ok, {}, menu_.has_value()};
 }
 Query<bool> Ui::contextMenuOpen() const { return state_->menuOpenQuery(); }

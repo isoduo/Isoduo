@@ -117,9 +117,22 @@ detail::UiState::OperationScope::~OperationScope() {
         }
     }
 }
-// Stop reporting will use the call site and exception at this boundary.
-void detail::UiState::stop(std::string_view, std::exception_ptr) noexcept {
-    stopped_ = true;
+void detail::UiState::stop(std::string_view where, std::exception_ptr exception) noexcept {
+    stop(StopReasonKind::applicationException, where, exception);
+}
+
+void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
+    if (stopped()) return;
+    stopReason_.emplace(StopReason{kind, std::string(where), {}});
+    if (!exception) return;
+    try {
+        std::rethrow_exception(exception);
+    } catch (const std::exception& error) {
+        stopReason_->message = error.what();
+    } catch (...) {
+        // The stop reason already records the kind and call site.
+        return;
+    }
 }
 
 // The write paths the checkbox, radio group, dropdown and slider share (#94); the text field uses connectFieldWrite too.
@@ -243,7 +256,9 @@ void detail::UiState::commitRemovals() {
     }
     committingRemovals_ = false;
     if (invalidate_) {
-        try { invalidate_(); } catch (...) { stop("commitRemovals: invalidate", std::current_exception()); }
+        try { invalidate_(); } catch (...) {
+            stop(StopReasonKind::internalError, "commitRemovals: invalidate", std::current_exception());
+        }
     }
     if (!pendingRemovals_.empty() && operationDepth_ == 0) commitRemovals();
 }
@@ -263,7 +278,7 @@ void detail::UiState::setSystemKeyboardCues(bool enabled) {
 }
 Result detail::UiState::setPresentation(const PresentationSettings& settings) {
     if (auto access = mutationAccess(); !access) return access;
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     if (settings.textSize < minTextSize || settings.textSize > maxTextSize ||
         (settings.density != Density::standard && settings.density != Density::compact) ||
         (settings.hover != Hover::on && settings.hover != Hover::off) ||
@@ -312,7 +327,7 @@ Palette detail::UiState::effectivePalette(const Appearance& appearance, const Th
 }
 Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrides) {
     if (auto access = mutationAccess(); !access) return access;
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     std::u16string problems;
     auto reject = [&](const std::string& text) { problems += (problems.empty() ? u"" : u"; ") + ascii16(text); };
     std::vector<std::pair<const Appearance*, ThemeVariant>> affected;
@@ -472,7 +487,7 @@ void detail::UiState::arrangeDrawing(const Placement& placement, const Appearanc
         outputDiagnostic(message);
     }
 #endif
-    if (!area.draw || stopped_ || rendererFailed_) return;
+    if (!area.draw || stopped() || rendererFailed_) return;
     DipSize size{bounds.w / scale, bounds.h / scale};
     if (area.scale != scale || area.content.size != size) area.content.pending = true;
     auto visible = intersect(bounds, placement.clip);
@@ -1415,7 +1430,7 @@ bool detail::UiState::hasFrameRequests() const {
     return std::any_of(drawings_.begin(), drawings_.end(), [](const auto& entry) { return entry.second.request != 0; });
 }
 bool detail::UiState::framesReady() const {
-    if (stopped_ || windowHidden_ || rendererFailed_) return false;
+    if (stopped() || windowHidden_ || rendererFailed_) return false;
     return std::any_of(drawings_.begin(), drawings_.end(), [&](const auto& entry) {
         return (entry.second.admitted || entry.second.request) && semanticBounds_.contains(entry.first);
     });
@@ -1450,15 +1465,15 @@ Result detail::UiState::dispatchFrames() {
                 outputDiagnostic(message);
             }
         } catch (...) { stop("dispatchFrames: frame callback", std::current_exception()); }
-        if (stopped_) break;
+        if (stopped()) break;
     }
     dispatchingFrames_ = false;
-    return stopped_ ? Result{Status::failed, u"Frame callback stopped UI"} : Result{};
+    return stopped() ? Result{Status::failed, u"Frame callback stopped UI"} : Result{};
 }
 Result detail::UiState::simulateFrame(FrameClock::duration advance) {
     if (auto r = mutationAccess(); !r) return r;
     if (dispatchingFrames_) return {Status::busy, u"Frame in progress"};
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     if (hostClaimed_.test()) return {Status::notSupported, u"Desktop supplies frames"};
     if (advance < FrameClock::duration::zero() || advance > FrameClock::time_point::max() - frameTime_)
         return {Status::invalidValue, u"Invalid frame advance"};
@@ -1472,7 +1487,7 @@ bool detail::UiState::animationRunning() const {
 }
 Query<bool> detail::UiState::animating() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
-    if (stopped_) return {Status::failed, u"UI is stopped", std::nullopt};
+    if (stopped()) return {Status::failed, u"UI is stopped", std::nullopt};
     return {Status::ok, {}, animationRunning() || framesReady()};
 }
 Query<ComponentSnapshot> SliderHandle::describe() const {
@@ -1776,7 +1791,7 @@ bool detail::UiState::hoverDrawn(std::string_view id, const OptionValue* item) c
 }
 Query<std::optional<HoverTarget>> detail::UiState::hoverQuery() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
-    if (stopped_) return {Status::failed, u"UI is stopped", std::nullopt};
+    if (stopped()) return {Status::failed, u"UI is stopped", std::nullopt};
     return {Status::ok, {}, hoverTarget()};
 }
 Result detail::UiState::simulateHover(std::string_view id, const std::optional<OptionValue>& item) {
@@ -1802,7 +1817,7 @@ Result detail::UiState::simulateHover(std::string_view id, const std::optional<O
 Result detail::UiState::clearSimulatedHover() {
     OperationScope operation(this);
     if (auto access = mutationAccess(); !access) return access;
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     if (!hoverSimulated_) return {};
     hoverSimulated_ = false;
     hoverSet(std::nullopt);
@@ -1846,7 +1861,7 @@ DialogHandle detail::UiState::addDialog(std::string id, std::vector<ComponentHan
 Result detail::UiState::openDialog(const Id& id, const ComponentHandle* opener) {
     OperationScope operation(this);
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     auto it = dialogs_.find(id);
     if (it == dialogs_.end()) return {Status::notFound, u"Dialog not found"};
     if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
@@ -1874,7 +1889,7 @@ Result detail::UiState::openDialog(const Id& id, const ComponentHandle* opener) 
 Result detail::UiState::settleDialog(const Id& id, bool confirmed) {
     OperationScope operation(this);
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     auto it = dialogs_.find(id);
     if (it == dialogs_.end()) return {Status::notFound, u"Dialog not found"};
     if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
@@ -2247,7 +2262,7 @@ Result TextFieldHandle::cut() const {
 }
 Result detail::UiState::configurationAccess(std::string_view id, bool readOnly) const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     if (!find(id) || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
     if (rendererFailed_ && !readOnly) return {Status::rendererFailed, u"Renderer failed"};
     return {};
@@ -2751,7 +2766,7 @@ EditSession* detail::UiState::edit(std::string_view id) {
 }
 Result detail::UiState::available(std::string_view id, bool ignoreRendererFailure) const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     auto control = find(id);
     if (!control || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
     if (rendererFailed_ && !ignoreRendererFailure) return {Status::rendererFailed, u"Renderer failed"};
@@ -3501,7 +3516,7 @@ Result detail::UiState::addShortcut(Shortcut chord, ButtonHandle target, Compone
 Result detail::UiState::keyDown(KeyPress key) {
     OperationScope operation(this);
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
     // A key that uses the keyboard shows the focus indicator. A modifier on its own does not (code review 2026-11-12,
     // item 2): Ctrl chords, a lone Alt, and the F10 that only closes an open menu all leave the state alone.
@@ -3840,11 +3855,12 @@ Result detail::UiState::mutationAccess() const {
 }
 Result detail::UiState::creationAccess() const {
     if (auto access = mutationAccess(); !access) return access;
-    if (stopped_) return {Status::failed, u"UI is stopped"};
+    if (stopped()) return {Status::failed, u"UI is stopped"};
     if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
     return {};
 }
 const std::vector<std::string>& Ui::diagnostics() const { return state_->diagnosticMessages; }
+const std::optional<StopReason>& Ui::stopReason() const noexcept { return state_->stopReason(); }
 // Every Ui::add_x: one component of `kind`, the same checks in the same order, then `create` (the matching
 // UiState::add_x). `extra` is a check of the type's own parameters (the slider's range), made after the shared ones.
 template <class Handle, class Create>
@@ -4032,7 +4048,7 @@ std::string detail::UiState::semanticPage(std::string_view id) const {
 Query<NodeSnapshot> SemanticTree::get(const NodeRef& ref) const {
     auto& u = *state_;
     if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped_) return {Status::failed, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
     if (auto menu = u.menuNode(ref)) return *menu;
     auto c = u.find(ref.id);
     if (!c) {
@@ -4093,7 +4109,7 @@ Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const Comp
 Query<std::vector<NodeRef>> SemanticTree::children(const NodeRef& parent) const {
     auto& u = *state_;
     if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped_) return {Status::failed, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
     if (auto menu = u.menuChildren(parent)) return {Status::ok, {}, *menu};
     std::vector<NodeRef> result;
     if (parent.id.empty() && !parent.item) {
@@ -4122,7 +4138,7 @@ Query<bool> SemanticTree::animating() const { return state_->animating(); }
 Query<Palette> SemanticTree::effectivePalette() const {
     auto& u = *state_;
     if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped_) return {Status::failed, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
     if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
     return {Status::ok, {}, u.effectivePalette(*u.boundAppearance())};
 }
@@ -4136,7 +4152,7 @@ Result SemanticTree::clearSimulatedHover() { return state_->clearSimulatedHover(
 Query<Color> SemanticTree::textColor(const NodeRef& ref, std::string_view name) const {
     auto& u = *state_;
     if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-    if (u.stopped_) return {Status::failed, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
     if (ref.item || !u.find(ref.id) || u.removalPending(ref.id)) return {Status::notFound, {}, {}};
     if (!u.isRich(ref.id)) return {Status::notSupported, u"Not a rich text field", {}};
     if (auto named = u.namedColor(ref.id, name)) return {Status::ok, {}, *named};

@@ -14,6 +14,7 @@ static_assert(!std::is_constructible_v<isoduo::SemanticTree, isoduo::detail::UiS
 #include <chrono>
 #include <cstdio>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <variant>
@@ -410,8 +411,125 @@ void drawingBars() {
     }
 }
 
+void semanticCommandStopsUi() {
+    using namespace isoduo;
+    Ui ui;
+    auto button = ui.addButton({.id = "throwing"}).value.value();
+    expect(bool(button.bind([]() -> Result { throw std::runtime_error("x"); })), "bind throwing command");
+    // #145 Q5, Q15 / #206 1-6.
+    expect(!ui.stopReason(), "a running UI has no stop reason");
+    expect(ui.semantics().perform({"throwing"}, Verb::invoke).status == Status::failed,
+           "the semantic command reports its failure");
+    const std::optional<StopReason>& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "x",
+           "the first application exception has a call site and message");
+    expect(button.invoke().status == Status::failed && ui.addLabel({.id = "later"}).status == Status::failed,
+           "the stopped UI refuses subsequent operations");
+}
+
+// #145 Q15 / #206 1-7.
+void nonStandardExceptionStopsUi() {
+    using namespace isoduo;
+    Ui ui;
+    auto button = ui.addButton({.id = "throwing"}).value.value();
+    expect(bool(button.bind([]() -> Result { throw 7; })), "bind command throwing a non-standard exception");
+    expect(ui.semantics().perform({"throwing"}, Verb::invoke).status == Status::failed,
+           "the non-standard exception fails the command");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message.empty(),
+           "the non-standard exception has a call site and an empty message");
+    expect(button.invoke().status == Status::failed, "the stopped UI refuses another invocation");
+}
+
+// #145 Q5 / #206 1-8.
+void sourceReadStopsUi() {
+    using namespace isoduo;
+    Ui ui;
+    auto checkbox = ui.addCheckbox({.id = "check"}).value.value();
+    auto result = checkbox.connectSource({
+        []() -> bool { throw std::runtime_error("source read"); },
+        [](std::function<void()>) -> std::function<void()> { return [] {}; },
+    });
+    expect(result.status == Status::failed, "reading the installed source fails the connection");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "source read",
+           "the source read is reported as the stop reason");
+}
+
+// #145 Q5 / #206 1-8.
+void valueChangeNotificationStopsUi() {
+    using namespace isoduo;
+    Ui ui;
+    auto field = ui.addTextField({.id = "field"}).value.value();
+    expect(bool(field.connectSource({
+        [] { return std::u16string{}; },
+        [](std::function<void()>) -> std::function<void()> { return [] {}; },
+    })), "connect the text source");
+    expect(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "enable editing the field");
+    expect(bool(ui.onChange([] { throw std::runtime_error("value change"); })), "bind throwing change notification");
+    expect(field.setValue(u"updated").status == Status::failed, "the value change reports the notification failure");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "value change",
+           "the value change notification is reported as the stop reason");
+}
+
+// #145 Q5 / #206 1-9.
+void drawingExceptionStaysLocal() {
+    using namespace isoduo;
+    Ui ui;
+    auto area = ui.addDrawingArea({.id = "chart"}).value.value();
+    expect(bool(area.onDraw([](const DrawingEnvironment& env) -> Result {
+        env.fillRect({0, 0, 10, 10}, env.palette().accent);
+        throw std::runtime_error("drawing failed");
+    })), "bind throwing drawing function");
+    Monospace measure;
+    ScrollState scroll;
+    auto diagnosticCount = ui.diagnostics().size();
+    arrange(layout::drawingArea(area, 20), ui, materialAppearance(), measure, 100, 40, 1.f, scroll);
+    auto content = area.content();
+    expect(content && content->status == DrawingStatus::failed && content->commands.empty(),
+           "the failing drawing area is blank");
+    expect(ui.diagnostics().size() == diagnosticCount + 1 &&
+               ui.diagnostics().back().find("chart") != std::string::npos,
+           "the drawing area failure emits a diagnostic");
+    expect(!ui.stopReason() && bool(ui.addButton({.id = "still-running"})), "the drawing failure leaves the UI running");
+}
+
+// #206 1-10, first-reason retention from the #145 follow-up specification.
+void laterExceptionKeepsFirstStopReason() {
+    using namespace isoduo;
+    Ui ui;
+    auto button = ui.addButton({.id = "throwing"}).value.value();
+    expect(bool(button.bind([]() -> Result { throw std::runtime_error("first"); })), "bind first failure");
+    bool subscriberRan = false;
+    auto& tree = ui.semantics();
+    auto subscription = tree.subscribe([&](const SemanticEvent&) {
+        subscriberRan = true;
+        throw std::runtime_error("second");
+    });
+    expect(bool(button.focus()), "queue a semantic notification before the stop");
+    expect(tree.perform({"throwing"}, Verb::invoke).status == Status::failed, "the first failure stops the UI");
+    auto first = ui.stopReason();
+    tree.dispatchEvents();
+    expect(subscriberRan, "the queued notification throws after the first stop");
+    const auto& reason = ui.stopReason();
+    expect(first && first->message == "first" && reason &&
+               reason->kind == first->kind && reason->where == first->where && reason->message == first->message,
+           "the later exception leaves the original stop reason intact");
+}
+
 int main() {
     drawingBars();
+    semanticCommandStopsUi();
+    nonStandardExceptionStopsUi();
+    sourceReadStopsUi();
+    valueChangeNotificationStopsUi();
+    drawingExceptionStaysLocal();
+    laterExceptionKeepsFirstStopReason();
     using namespace isoduo;
     Profile profile;
     std::function<void()> changed;

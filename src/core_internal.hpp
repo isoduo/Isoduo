@@ -414,7 +414,8 @@ public:
     // The color of a name for the current theme variant, nullopt for an empty or unknown name.
     std::optional<Color> namedColor(std::string_view id, std::string_view name) const;
     bool modal() const { return modal_; }
-    bool stopped() const { return stopped_; }
+    bool stopped() const noexcept { return stopReason_.has_value(); }
+    const std::optional<StopReason>& stopReason() const noexcept { return stopReason_; }
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
@@ -806,7 +807,9 @@ private:
     struct TextProvider { std::function<std::u16string()> read; std::function<void()> disconnect; };
     std::map<Id, TextProvider, std::less<>> providers_;
     void stop(std::string_view where, std::exception_ptr exception) noexcept;
-    bool modal_ = false, stopped_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
+    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
+    std::optional<StopReason> stopReason_;
+    bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };
 // Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.
 class HostClaim {

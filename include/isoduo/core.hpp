@@ -21,6 +21,13 @@ enum class ComponentKind { textField, button, label, checkbox, radioGroup, slide
 // What a label says about its target. Association is by logical ID, never by position or appearance.
 enum class LabelKind { plain, name, description, error };
 enum class Status { ok, notFound, disabled, readOnly, blockedByModal, busy, invalidValue, wrongThread, failed, notSupported, emptyHistory, hidden, rendererFailed };
+// A framework error or an application exception that stopped the UI environment.
+enum class StopReasonKind { internalError, applicationException };
+struct StopReason {
+    StopReasonKind kind;
+    std::string where;    // Human-readable call site. Wording may change.
+    std::string message;  // std::exception::what(), or empty for other exceptions.
+};
 struct Result {
     Status status = Status::ok;
     std::u16string message;
@@ -856,6 +863,9 @@ public:
     ~Ui();
     Ui(const Ui&) = delete;
     Ui& operator=(const Ui&) = delete;
+    // On the UI thread, inspect the first stop reason, including in a Ui without a window.
+    // Empty until the UI stops. The returned reference belongs to this Ui.
+    const std::optional<StopReason>& stopReason() const noexcept;
     Query<TextFieldHandle> addTextField(ComponentConfig config);
     Query<ButtonHandle> addButton(ComponentConfig config);
     Query<LabelHandle> addLabel(ComponentConfig config);
