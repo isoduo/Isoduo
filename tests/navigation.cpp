@@ -39,9 +39,12 @@ void exercise() {
           ui.semantics().perform({"locked", OptionValue{"x"}}, Verb::select).status == Status::disabled,
           "disabled item precedes read-only list");
     detail::access(ui).rendererFailed(true);
-    check(lockedList.focus({"missing"}).status == Status::notFound &&
-          ui.semantics().perform({"locked", OptionValue{"missing"}}, Verb::focus).status == Status::notFound,
-          "missing item precedes renderer failure");
+    const auto diagnostics = ui.diagnostics().size();
+    check(lockedList.focus({"missing"}).status == Status::invalidValue && ui.diagnostics().size() == diagnostics + 1,
+          "A typed focus request reports an unknown item before renderer failure");
+    check(ui.semantics().perform({"locked", OptionValue{"missing"}}, Verb::focus).status == Status::notFound &&
+          ui.diagnostics().size() == diagnostics + 1,
+          "A missing semantic item precedes renderer failure and does not report usage");
     detail::access(ui).rendererFailed(false);
     check(bool(field.focus()), "focus page member");
     bool blurred = false;
