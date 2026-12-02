@@ -1109,10 +1109,15 @@ void sliderSourceConnectionPreconditionsPreserveTheExistingConnection() {
     auto uiOwner = test::createUi();
     auto& ui = *uiOwner;
     auto slider = test::requireValue(ui.addSlider({.id = "level"}, {0, 10, 2}));
-    check(bool(slider.connectSource({[&] { return model; }, [&](std::function<void()> callback) {
-        refresh = std::move(callback);
-        return [&] { ++disconnects; refresh = {}; };
-    }})), "Connect a working source");
+    auto disconnect = [&] { ++disconnects; refresh = {}; };
+    Source<int> workingSource{
+        [&] { return model; },
+        [&](std::function<void()> callback) -> std::function<void()> {
+            refresh = std::move(callback);
+            return disconnect;
+        },
+    };
+    check(bool(slider.connectSource(std::move(workingSource))), "Connect a working source");
 
     int writes = 0;
     int changes = 0;
