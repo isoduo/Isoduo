@@ -156,9 +156,9 @@ void imageSemantics() {
     test::check(bool(ui.simulateHover(area)) && ui.addContextMenu(area, {}).status == Status::notSupported,
                 "hover accepted and menu refused");
     bool renamed = false;
-    auto listener = ui.semantics().subscribe([&](const SemanticEvent& event) {
+    auto listener = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.ref.id == "plot" && event.property == "name") renamed = true;
-    });
+    }));
     label.connectSource([] { return std::u16string(u"Revised"); });
     ui.semantics().dispatchEvents();
     test::check(renamed && test::requireValue(area.describe()).name == u"Revised", "associated label changes the image name and emits an event");

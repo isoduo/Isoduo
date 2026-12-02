@@ -86,12 +86,12 @@ int main(int argc, char** argv) {
         ++writes;
         return ConfirmationResult{};
     }) || !ui.addShortcut({.letter = u'S', .ctrl = true}, apply)) return 1;
-    auto events = ui.semantics().subscribe([&](const SemanticEvent& event) {
+    auto events = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::menuOpened) std::cout << "Menu opened " << event.ref.id << std::endl;
         if (event.kind == SemanticEventKind::menuClosed) std::cout << "Menu closed " << event.ref.id << std::endl;
         if (event.ref.id == "slider" && event.kind == SemanticEventKind::propertyChanged && event.property == "numericValue")
             std::cout << "Slider transition " << *slider.draft().value << ' ' << *ui.animating().value << std::endl;
-    });
+    }));
     auto page = [&] {
         using namespace layout;
         return layout::scroll(column({component(action), component(disabled), component(field),

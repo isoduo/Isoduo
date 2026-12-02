@@ -136,9 +136,9 @@ void exercise() {
     auto rapidButton = rapidUi.addButton({.id="member"}).value.value();
     auto rapidDialog = rapidUi.addDialog("rapid", {rapidButton}, rapidButton, rapidBackground, [](bool) {}).value.value();
     std::vector<bool> visibilityChanges;
-    auto observer = rapidUi.semantics().subscribe([&](const SemanticEvent& event) {
+    auto observer = test::requireValue(rapidUi.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.ref.id == "rapid" && event.property == "hidden" && event.hidden) visibilityChanges.push_back(*event.hidden);
-    });
+    }));
     check(bool(rapidDialog.open()) && bool(rapidDialog.settle(false)), "rapid dialog transitions succeed");
     rapidUi.semantics().dispatchEvents();
     check(visibilityChanges == std::vector<bool>{false, true}, "queued dialog events retain each visibility transition");

@@ -22,7 +22,7 @@ struct CreationProbe {
     CreationProbe() {
         auto label = ui.addLabel({.id = "observed"}).value.value();
         test::check(bool(label.connectSource([this] { ++reads; return u"Observed"; })), "connect an observable read callback");
-        subscription = ui.semantics().subscribe([this](const auto&) { ++events; });
+        subscription = test::requireValue(ui.semantics().subscribe([this](const auto&) { ++events; }));
         test::check(bool(ui.onChange([this] { ++changes; })), "observe changes");
     }
 

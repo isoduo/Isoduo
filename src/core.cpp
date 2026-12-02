@@ -946,7 +946,7 @@ Result ListHandle::focus(OptionValue value) const {
         if (auto result = ui_->configurationAccess(id_, true); !result) return result;
         auto& list = ui_->lists_.at(id_);
         auto item = std::find_if(list.items.begin(), list.items.end(), [&](const auto& row) { return row.value == value; });
-        if (item == list.items.end()) return {Status::notFound, {}};
+        if (item == list.items.end()) return ui_->rejectUsage("ListHandle::focus", u"Unknown item", id_);
         if (auto result = ui_->availableOption(id_, value); !result) return result;
         if (!item->enabled) return {Status::disabled, {}};
         if (auto result = ui_->focus(id_); !result) return result;
@@ -1079,16 +1079,20 @@ Result RadioGroupHandle::confirm() const {
     });
 }
 Result RadioGroupHandle::select(OptionValue value) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectOption(id_, std::move(value)); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectOption(id_, std::move(value), "RadioGroupHandle::select"); });
 }
-Result detail::UiState::selectOption(const Id& id, OptionValue value) {
+Result detail::UiState::selectOption(const Id& id, OptionValue value, std::string_view usageOperation) {
     OperationScope operation(this);
     if (auto r = availableOption(id, value); !r) return r;
     auto& field = radios_.at(id);
     auto it = std::find_if(field.options.begin(), field.options.end(), [&](const auto& o) { return o.value == value; });
-    if (it == field.options.end()) return {Status::invalidValue, u"Unknown option"};
+    if (it == field.options.end())
+        return usageOperation.empty() ? Result{Status::invalidValue, u"Unknown option"}
+                                      : rejectUsage(usageOperation, u"Unknown option", id);
     if (!it->enabled) return {Status::disabled, u"Option is disabled"};
-    if (!field.writable()) return {Status::invalidValue, u"Connect an explicit write timing before editing"};
+    if (!field.writable())
+        return usageOperation.empty() ? Result{Status::invalidValue, u"Connect an explicit write timing before editing"}
+                                      : rejectUsage(usageOperation, u"Connect an explicit write timing before editing", id);
     if (dispatching_) return {Status::busy, u"Operation is already executing"};
     if (field.value == value) return {};
     if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
@@ -1153,7 +1157,7 @@ Result DropdownHandle::focus(OptionValue value) const {
         if (auto r = ui_->availableOption(id_, value); !r) return r;
         auto& f = ui_->dropdowns_.at(id_);
         const auto item = std::find_if(f.options.begin(), f.options.end(), [&](const auto& option) { return option.value == value; });
-        if (item == f.options.end()) return {Status::notFound, {}};
+        if (item == f.options.end()) return ui_->rejectUsage("DropdownHandle::focus", u"Unknown option", id_);
         if (!item->enabled) return {Status::disabled, {}};
         if (!ui_->popupOpen(id_)) return {Status::invalidValue, u"The dropdown is closed"};
         if (auto r = ui_->focus(id_); !r) return r;
@@ -1243,16 +1247,20 @@ Result DropdownHandle::useLatest() const {
     });
 }
 Result DropdownHandle::select(OptionValue value) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectDropdown(id_, std::move(value)); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->selectDropdown(id_, std::move(value), "DropdownHandle::select"); });
 }
-Result detail::UiState::selectDropdown(const Id& id, OptionValue value) {
+Result detail::UiState::selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation) {
     OperationScope operation(this);
     if (auto r = availableOption(id, value); !r) return r;
     auto& f = dropdowns_.at(id);
     auto it = std::find_if(f.options.begin(), f.options.end(), [&](const auto& o) { return o.value == value; });
-    if (it == f.options.end()) return {Status::invalidValue, u"Unknown option"};
+    if (it == f.options.end())
+        return usageOperation.empty() ? Result{Status::invalidValue, u"Unknown option"}
+                                      : rejectUsage(usageOperation, u"Unknown option", id);
     if (!it->enabled) return {Status::disabled, u"Option is disabled"};
-    if (!f.writable()) return {Status::invalidValue, u"Connect an explicit write timing before editing"};
+    if (!f.writable())
+        return usageOperation.empty() ? Result{Status::invalidValue, u"Connect an explicit write timing before editing"}
+                                      : rejectUsage(usageOperation, u"Connect an explicit write timing before editing", id);
     if (dispatching_) return {Status::busy, u"Operation is already executing"};
     if (f.value == value) return {};
     if (f.value == f.sourceValue && !f.submitting) f.origin = f.sourceValue;
@@ -2066,16 +2074,18 @@ Query<bool> DialogHandle::isOpen() const {
         return {Status::ok, {}, ui_->modal_ && ui_->activeDialog_ == id_};
     }, detail::UiState::uiGone);
 }
-Result detail::UiState::activateTab(const Id& id, OptionValue page) {
+Result detail::UiState::activateTab(const Id& id, OptionValue page, std::string_view usageOperation) {
     OperationScope operation(this);
     if (auto r = availableOption(id, page); !r) return r;
     auto& t = tabs_.at(id);
     if (t.switching) return {Status::busy, u"Page change is already in progress"};
+    auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
+    if (it == t.pages.end())
+        return usageOperation.empty() ? Result{Status::invalidValue, u"Unknown page"}
+                                      : rejectUsage(usageOperation, u"Unknown page", id);
+    if (!it->enabled) return {Status::disabled, u"Page is disabled"};
     t.switching = true;
     struct SwitchingGuard { bool& flag; ~SwitchingGuard() { flag = false; } } guard{t.switching};
-    auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
-    if (it == t.pages.end()) return {Status::invalidValue, u"Unknown page"};
-    if (!it->enabled) return {Status::disabled, u"Page is disabled"};
     auto next = static_cast<std::size_t>(it - t.pages.begin());
     if (next == t.active) { t.candidate = next; return {}; }
     // Finish an edit while its page is still admitted.
@@ -2105,11 +2115,13 @@ Result detail::UiState::focusError(const Id& id) {
     }
     return focus(id);
 }
-Result detail::UiState::focusPage(const Id& id, OptionValue page) {
+Result detail::UiState::focusPage(const Id& id, OptionValue page, std::string_view usageOperation) {
     if (auto r = availableOption(id, page); !r) return r;
     auto& t = tabs_.at(id);
     const auto target = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& item) { return item.value == page; });
-    if (target == t.pages.end()) return {Status::notFound, {}};
+    if (target == t.pages.end())
+        return usageOperation.empty() ? Result{Status::notFound, {}}
+                                      : rejectUsage(usageOperation, u"Unknown page", id);
     if (!target->enabled) return {Status::disabled, {}};
     const auto index = static_cast<std::size_t>(target - t.pages.begin());
     if (auto r = focus(id); !r) return r;
@@ -2162,7 +2174,7 @@ Query<OptionValue> detail::UiState::activePage(const Id& id) const {
     return {Status::ok, {}, t.pages[t.active].value};
 }
 Result TabsHandle::activate(OptionValue page) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page)); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page), "TabsHandle::activate"); });
 }
 Result TabsHandle::addMember(OptionValue page, ComponentHandle component) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
@@ -2171,7 +2183,7 @@ Result TabsHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
 }
 Result TabsHandle::focus(OptionValue page) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page)); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page), "TabsHandle::focus"); });
 }
 Result TabsHandle::enablePage(OptionValue page, bool enabled) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
@@ -2186,7 +2198,7 @@ Query<OptionValue> TabsHandle::active() const {
     return detail::UiState::operate(*this, [&]() -> Query<OptionValue> { return ui_->activePage(id_); });
 }
 Result NavigationListHandle::select(OptionValue page) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page)); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page), "NavigationListHandle::select"); });
 }
 Result NavigationListHandle::addMember(OptionValue page, ComponentHandle component) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
@@ -2195,7 +2207,7 @@ Result NavigationListHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
 }
 Result NavigationListHandle::focus(OptionValue page) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page)); });
+    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page), "NavigationListHandle::focus"); });
 }
 Result NavigationListHandle::enablePage(OptionValue page, bool enabled) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
@@ -2293,7 +2305,7 @@ Result detail::UiState::removeComponent(const Id& id) {
     if (auto r = configurationAccess(id); !r) return r;
     if (dialogMember(id) || std::any_of(dialogs_.begin(), dialogs_.end(), [&](const auto& entry) {
         return entry.second.initial == id || entry.second.fallback == id || entry.second.nameLabel == id;
-    })) return {Status::invalidValue, u"Dialog references must remain alive"};
+    })) return rejectUsage("removeComponent", u"Dialog references must remain alive", id);
     pendingRemovals_.push_back(id);
     return {};
 }
@@ -4666,14 +4678,24 @@ void detail::UiState::semanticDiff() {
     semanticPending_.insert(semanticPending_.end(), std::make_move_iterator(changes.begin()), std::make_move_iterator(changes.end()));
     if (wasEmpty && !semanticPending_.empty() && semanticSchedule_) semanticSchedule_();
 }
-Subscription SemanticTree::subscribe(std::function<void(const SemanticEvent&)> callback) {
-    return detail::UiState::publicOperation(state_, [&]() -> Subscription {
-        if (std::this_thread::get_id() != state_->owner_ || state_->drawing_ || !callback) return Subscription{};
-        auto id = ++state_->nextSemanticSubscriber_;
-        std::weak_ptr<void> lifetime = state_->lifetime_; auto state = state_;
-        auto remove = Subscription([state, lifetime, id] { if (!lifetime.expired()) state->semanticSubscribers_.erase(id); });
-        state_->semanticSubscribers_.emplace(id, std::make_shared<std::function<void(const SemanticEvent&)>>(std::move(callback)));
-        return remove;
+Query<Subscription> SemanticTree::subscribe(std::function<void(const SemanticEvent&)> callback) {
+    return detail::UiState::publicOperation(state_, [&]() -> Query<Subscription> {
+        if (auto access = state_->mutationAccess(); !access)
+            return {access.status, std::move(access.message), {}};
+        if (!callback) {
+            auto rejected = state_->rejectUsage("SemanticTree::subscribe", u"A subscriber callback is required");
+            return {rejected.status, std::move(rejected.message), {}};
+        }
+        const auto id = state_->nextSemanticSubscriber_ + 1;
+        std::weak_ptr<void> lifetime = state_->lifetime_;
+        auto* state = state_;
+        auto entry = std::make_shared<std::function<void(const SemanticEvent&)>>(std::move(callback));
+        auto subscription = Subscription([state, lifetime, id] {
+            if (!lifetime.expired()) state->semanticSubscribers_.erase(id);
+        });
+        state_->semanticSubscribers_.emplace(id, std::move(entry));
+        state_->nextSemanticSubscriber_ = id;
+        return {Status::ok, {}, std::move(subscription)};
     });
 }
 void SemanticTree::dispatchEvents() {

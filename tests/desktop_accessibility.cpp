@@ -20,7 +20,7 @@ void configuration() {
     test::check(SendMessageW(disabledHost.window(), WM_GETOBJECT, 0, UiaRootObjectId) == 0, "disabled host exposes no Isoduo provider");
     test::check(SendMessageW(enabledHost.window(), WM_GETOBJECT, 0, UiaRootObjectId) != 0, "default host still exposes its provider");
     int events = 0; bool focus = false, property = false, structure = false;
-    auto subscription = disabledForm.ui.semantics().subscribe([&](const SemanticEvent& e) { ++events; focus |= e.kind == SemanticEventKind::focusChanged; property |= e.kind == SemanticEventKind::propertyChanged; structure |= e.kind == SemanticEventKind::structureChanged; });
+    auto subscription = test::requireValue(disabledForm.ui.semantics().subscribe([&](const SemanticEvent& e) { ++events; focus |= e.kind == SemanticEventKind::focusChanged; property |= e.kind == SemanticEventKind::propertyChanged; structure |= e.kind == SemanticEventKind::structureChanged; }));
     test::check(bool(disabledForm.handles.name.setValue(u"disabled host remains operational")), "handle works");
     test::check(bool(disabledForm.ui.semantics().perform({"form.name"}, Verb::focus)), "semantic focus works");
     auto added = disabledForm.ui.addLabel({.id = "acceptance.dynamic", .label = u"Dynamic"});

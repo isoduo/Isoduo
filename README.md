@@ -147,6 +147,8 @@ auto description = name.describe();
 `Ui::create()` returns an owning `std::unique_ptr<Ui>` in a query. Keep the owner alive while using the environment.
 It returns `Status::failed` if creation cannot complete. Use `Query::get()` to access a value. It returns a null pointer
 for failure or an absent value. Check `Result::status` for operations that return only a status and message.
+`SemanticTree::subscribe()` returns a `Query<Subscription>`. Check the query before moving out the
+subscription, and keep the subscription alive while receiving events.
 Drafts and field history are separate from applied application data. See the consumer example for the complete connection setup.
 
 Layout trees still compose with `layout::column({…})` and the other builders. Check a standalone

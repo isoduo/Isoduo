@@ -662,7 +662,7 @@ void hoverIsInvisibleToTheSemanticTreeAndItsEvents() {
     };
     auto before = snapshot();
     int events = 0;
-    auto subscription = tree.subscribe([&](const SemanticEvent&) { ++events; });
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
     tree.dispatchEvents();
     events = 0;
     move(page, frame, middleOf(frame, "save")); move(page, frame, itemMiddle(frame, "list", 1)); move(page, frame, middleOf(frame, "slider"));

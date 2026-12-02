@@ -197,7 +197,9 @@ struct LinuxAccessibility::Impl {
             this, nullptr, nullptr);
         if (!subtree || !cache) return;
         refreshTree(false);
-        subscription = ui.semantics().subscribe([this](const SemanticEvent& event) { observe(event); });
+        auto observed = ui.semantics().subscribe([this](const SemanticEvent& event) { observe(event); });
+        if (!observed) return;
+        subscription = std::move(*observed.get());
         // Registry discovery may set Application.Id on this same connection.
         g_dbus_connection_call(bus.get(), atspi::registry, atspi::applicationPath, "org.a11y.atspi.Socket",
             "Embed", g_variant_new("(@(so))", reference(app)), nullptr, G_DBUS_CALL_FLAGS_NONE, 2000,

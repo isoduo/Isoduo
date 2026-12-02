@@ -189,8 +189,8 @@ public:
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
     NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
-    Result activateTab(const Id& id, OptionValue page);
-    Result focusPage(const Id& id, OptionValue page);
+    Result activateTab(const Id& id, OptionValue page, std::string_view usageOperation = {});
+    Result focusPage(const Id& id, OptionValue page, std::string_view usageOperation = {});
     Result addPageMember(const Id& id, OptionValue page, ComponentHandle member);
     Result enablePage(const Id& id, const OptionValue& page, bool enabled);
     Result onPageChange(const Id& id, std::function<void(OptionValue, OptionValue)> callback);
@@ -761,7 +761,7 @@ private:
     Id activeDialog_;
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
-    Result selectDropdown(const Id& id, OptionValue value);
+    Result selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void dropdownSourceChanged(const Id& id);
     struct NumericField : FieldConnection<Change<SliderHandle>> {
         SliderRange range;
@@ -820,7 +820,7 @@ private:
     std::map<Id, DrawingAreaState, std::less<>> drawings_;
     std::map<Id, ProgressField, std::less<>> progresses_;
     void numericSourceChanged(const Id& id);
-    Result selectOption(const Id& id, OptionValue value);
+    Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void optionSourceChanged(const Id& id);
     Result toggleCheckbox(const Id& id);
     void boolSourceChanged(const Id& id);

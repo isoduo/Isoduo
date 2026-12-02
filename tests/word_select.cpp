@@ -485,7 +485,7 @@ void theSemanticLayerAnnouncesASegmentationChange() {
     Field f(u"aa bb");
     auto& tree = f.ui.semantics();
     std::vector<SemanticEvent> seen;
-    auto subscription = tree.subscribe([&](const SemanticEvent& e) { seen.push_back(e); });
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& e) { seen.push_back(e); }));
     f.handle.setWordSegmentation(WordSegmentation::scriptRun);
     tree.dispatchEvents();
     check(std::any_of(seen.begin(), seen.end(), [](const SemanticEvent& e) { return e.kind == SemanticEventKind::propertyChanged && e.property == "wordSegmentation"; }),

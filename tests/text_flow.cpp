@@ -375,7 +375,7 @@ void theSemanticLayerReadsAndWritesTheThreePropertiesLikeTheHandles() {
     check(tree.perform({"b"}, Verb::setTextAlign, TextAlign::center).status == Status::notSupported, "A button refuses the verb");
 
     std::vector<std::string> changed;
-    auto subscription = tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); });
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); }));
     check(bool(tree.perform({"l"}, Verb::setTextAlign, TextAlign::left)) && test::requireValue(handle.textAlign()) == TextAlign::left, "Semantic alignment reaches the typed read");
     check(bool(tree.perform({"l"}, Verb::setLineSpacing, 1.0)) && test::requireValue(handle.lineSpacing()) == 1.0, "Semantic line spacing reaches the typed read");
     check(bool(tree.perform({"l"}, Verb::setParagraphSpacing, 0)) && test::requireValue(handle.paragraphSpacing()) == 0, "Semantic paragraph spacing reaches the typed read");

@@ -240,11 +240,11 @@ void semanticRendererFailure() {
 void semanticNotifications() {
     editForm::Form form(ids, true); auto& tree = form.ui.semantics();
     std::vector<SemanticEvent> events; bool inside = false, recursed = false, changed = false;
-    auto subscription = tree.subscribe([&](const SemanticEvent& event) {
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& event) {
         recursed |= inside; inside = true; events.push_back(event);
         if (!changed && event.kind == SemanticEventKind::textChanged) { changed = true; tree.perform({ids.apply}, Verb::focus); }
         inside = false;
-    });
+    }));
     check(bool(tree.perform({ids.name}, Verb::setValue, std::u16string(u"new name"))), "semantic change accepted");
     check(events.empty(), "notifications wait until operation returns");
     int scheduled = 0;
@@ -341,8 +341,8 @@ void semanticFocusDriver() {
 void semanticSubscriberExceptionBoundary() {
     editForm::Form form(ids, true); auto& tree = form.ui.semantics();
     bool notifiedAfterStop = false;
-    auto first = tree.subscribe([](const SemanticEvent&) { throw std::runtime_error("subscriber failure"); });
-    auto second = tree.subscribe([&](const SemanticEvent&) { notifiedAfterStop = form.ui.stopReason().has_value(); });
+    auto first = test::requireValue(tree.subscribe([](const SemanticEvent&) { throw std::runtime_error("subscriber failure"); }));
+    auto second = test::requireValue(tree.subscribe([&](const SemanticEvent&) { notifiedAfterStop = form.ui.stopReason().has_value(); }));
     check(bool(tree.perform({ids.apply}, Verb::focus)), "focus before subscriber failure");
     tree.dispatchEvents();
     const auto& reason = form.ui.stopReason();
@@ -354,7 +354,7 @@ void semanticSubscriberExceptionBoundary() {
 void semanticRemovalNotification() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto button = ui.addButton({.id = "removable", .label = u"Removable"}).value.value();
     button.focus(); std::vector<SemanticEvent> events;
-    auto subscription = ui.semantics().subscribe([&](const auto& event) { events.push_back(event); });
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const auto& event) { events.push_back(event); }));
     check(bool(button.remove()), "remove focused component");
     ui.semantics().dispatchEvents();
     check(std::any_of(events.begin(), events.end(), [](const auto& event) {

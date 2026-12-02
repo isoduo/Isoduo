@@ -152,7 +152,7 @@ void aPropertyChangeIsAnnounced() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = verticalLabel(ui, "label", u"設定", WritingMode::horizontal);
     std::vector<std::string> changed;
-    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); });
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); }));
     label.setWritingMode(WritingMode::vertical);
     ui.semantics().dispatchEvents();
     check(std::find(changed.begin(), changed.end(), "writingMode") != changed.end(), "Changing the writing mode raises property_changed");

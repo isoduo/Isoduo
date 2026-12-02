@@ -4,6 +4,7 @@
 #include "desktop_paint.hpp"
 #include "renderer.hpp"
 #include "check.hpp"
+#include "stop_checks.hpp"
 #include "core_internal.hpp"
 #include "perf.hpp"
 #include <ctime>
@@ -177,22 +178,8 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
         check(rendererFailedBeforeCallback, "The renderer handler receives the environmental failure");
     check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::failed,
           "The stop closes the window and detaches the host before returning");
-    const auto& reason = ui.stopReason();
-    const bool internalError = dispatchError || openGLDebug;
-    const auto kind = internalError ? StopReasonKind::internalError : StopReasonKind::applicationException;
-    const auto* code = internalError ? "internalError" : "applicationException";
-    check(reason && reason->kind == kind && reason->where == where && reason->message == message,
-          "The UI records the first stop reason");
-    check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
-          result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
-    const auto& event = stops.front();
-    check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
-          event.code == code && event.operationId == reason->where &&
-          event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
-    const auto diagnostic = std::string("Isoduo uiStopped [") + code + "] " + reason->where;
-    check(ui.diagnostics().size() == diagnosticsBefore + 1 &&
-          ui.diagnostics().back() == (message.empty() ? diagnostic : diagnostic + ": " + message),
-          "The same stop is recorded in the core diagnostics");
+    const auto kind = dispatchError || openGLDebug ? StopReasonKind::internalError : StopReasonKind::applicationException;
+    test::checkStop(ui, result, stops.front(), diagnosticsBefore, kind, message, where);
     return 0;
 }
 // Failure reporting spec, cases 2-3 and 2-4.

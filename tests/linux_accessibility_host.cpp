@@ -265,7 +265,7 @@ int runFixture(std::string mode) {
     });
     // Replacement follows the safe removal boundary in the next host dispatch.
     bool focusEvent = false, propertyEvent = false, structureEvent = false;
-    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& event) {
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::structureChanged && !replaced.describe()) {
             auto next = ui.addButton({.id = id("replaced"), .label = u"Replacement"});
             if (next) {
@@ -282,7 +282,7 @@ int runFixture(std::string mode) {
             focusEvent = propertyEvent = structureEvent = false;
             button.focus();
         }
-    });
+    }));
     if (mode == "drawing-area") {
         auto pages = test::requireValue(ui.addTabs({.id = id("pages")}, {{{"chart"}, u"Chart", true, {image}}, {{"other"}, u"Other", true, {}}}));
         close.bind([pages] { return pages.activate({"other"}); });

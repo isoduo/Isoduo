@@ -200,9 +200,9 @@ void focusEvents() {
     World w; w.arrangePage();
     auto tree = w.ui.semantics();
     std::vector<NodeRef> events;
-    auto subscription = tree.subscribe([&](const SemanticEvent& event) {
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::focusChanged) events.push_back(event.ref);
-    });
+    }));
     auto expect = [&](const char* state, NodeRef ref) {
         tree.dispatchEvents();
         check(events == std::vector<NodeRef>{ref}, (std::string(state) + "/" + ref.id + "/" +
@@ -236,9 +236,9 @@ void programmaticFocus() {
     World w; w.arrangePage();
     auto tree = w.ui.semantics();
     std::vector<NodeRef> events;
-    auto subscription = tree.subscribe([&](const SemanticEvent& event) {
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::focusChanged) events.push_back(event.ref);
-    });
+    }));
     for (const auto& subject : w.subjects) std::visit([&](auto h) {
         if constexpr (requires { h.focus(OptionValue{}); }) {
             if (subject.dropdown()) check(bool(std::get<DropdownHandle>(subject.handle).open()), "open before option focus");
@@ -253,7 +253,9 @@ void programmaticFocus() {
             check(bool(tree.perform({subject.id, OptionValue{"b"}}, Verb::focus)), (subject.id + "/b: semantic focus").c_str());
             tree.dispatchEvents();
             check(events.empty(), (subject.id + "/b: repeated focus sends no event").c_str());
-            check(h.focus({"missing"}).status == Status::notFound, (subject.id + ": unknown focus target").c_str());
+            const auto diagnostics = w.ui.diagnostics().size();
+            check(h.focus({"missing"}).status == Status::invalidValue, (subject.id + ": unknown focus target").c_str());
+            check(w.ui.diagnostics().size() == diagnostics + 1, (subject.id + ": one usage diagnostic").c_str());
         }
     }, subject.handle);
     auto dropdown = std::get<DropdownHandle>(w.subjects[2].handle);
@@ -368,7 +370,7 @@ void snapshotReadBudget() {
     list.connectImmediate([](const auto&) { return Result{}; });
     auto button = ui.addButton({.id = "button", .label = u"Button"}).value.value();
     std::vector<SemanticEvent> events;
-    auto subscription = ui.semantics().subscribe([&](const auto& event) { events.push_back(event); });
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const auto& event) { events.push_back(event); }));
     reads = 0;
     check(bool(button.focus()), "focus with an observed large option collection");
     // Capturing a semantic event must not re-read the whole collection for every option.

@@ -108,7 +108,7 @@ void allEightKindsCanBeRemoved() {
         }, handle);
         detail::access(ui).onFocus([&](const auto& from, const auto& to) { if (from == "removed" && to.empty()) ++focusMoves; });
         std::vector<SemanticEvent> events;
-        auto subscription = ui.semantics().subscribe([&](const auto& e) { events.push_back(e); });
+        auto subscription = test::requireValue(ui.semantics().subscribe([&](const auto& e) { events.push_back(e); }));
         check(bool(describe(handle)), "The component starts alive");
         auto trigger = ui.addButton({.id = "trigger", .label = u"Remove"}).value.value();
         auto groupButton = ui.addButton({.id = "group", .label = u"Group"}).value.value();
@@ -231,7 +231,7 @@ void nameLabelsFallBackAndOrphansReassociate() {
     auto field = ui.addTextField({.id = "field", .label = u"Fallback"}).value.value();
     auto label = ui.addLabel({.id = "name", .value = u"Name", .target = "field", .labelKind = LabelKind::name}).value.value();
     std::vector<SemanticEvent> events;
-    auto subscription = ui.semantics().subscribe([&](const auto& e) { events.push_back(e); });
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const auto& e) { events.push_back(e); }));
     check(test::requireValue(field.describe()).name == u"Name", "The name label supplies the accessible name");
     auto trigger = ui.addButton({.id = "trigger", .label = u"Remove"}).value.value();
     std::u16string labelText = u"Name";
@@ -266,10 +266,12 @@ void dialogReferencesCannotBeRemoved() {
         auto name = ui.addLabel({.id = "name", .value = u"Dialog"}).value.value();
         auto dialog = ui.addDialog("dialog", {member, initial, name}, initial, fallback, [](bool) {}, name);
         check(bool(dialog), "The dialog is assembled");
+        const auto before = ui.diagnostics().size();
         check(remove(member).status == Status::invalidValue && initial.remove().status == Status::invalidValue &&
               fallback.remove().status == Status::invalidValue && name.remove().status == Status::invalidValue,
               "Members, both focus targets and the name label stay alive even while the dialog is closed");
         check(bool(dialog.value->open()) && remove(member).status == Status::invalidValue, "Open dialog membership is protected too");
+        check(ui.diagnostics().size() == before + 5, "Each rejected dialog reference removal reports one usage diagnostic");
     }
 }
 void retainedFramesRejectRemovedScrollRegions() {

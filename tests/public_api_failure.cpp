@@ -11,14 +11,19 @@
 namespace {
 thread_local int allocationsBeforeFailure = -1;
 thread_local int rejectedAllocations = 0;
+thread_local bool rejectOnce = false;
 
 class RejectAllocations {
 public:
-    explicit RejectAllocations(int allowed) {
+    explicit RejectAllocations(int allowed, bool once = false) {
         rejectedAllocations = 0;
         allocationsBeforeFailure = allowed;
+        rejectOnce = once;
     }
-    ~RejectAllocations() { allocationsBeforeFailure = -1; }
+    ~RejectAllocations() {
+        allocationsBeforeFailure = -1;
+        rejectOnce = false;
+    }
 };
 }
 
@@ -26,6 +31,7 @@ public:
 void* operator new(std::size_t bytes) {
     if (allocationsBeforeFailure == 0) {
         ++rejectedAllocations;
+        if (rejectOnce) allocationsBeforeFailure = -1;
         throw std::bad_alloc{};
     }
     if (allocationsBeforeFailure > 0) --allocationsBeforeFailure;
@@ -65,6 +71,52 @@ void queryAccessChecksStatusAndPresence() {
     check(zero.get() && *zero.get() == 0, "A successful zero is available");
     zero.status = Status::failed;
     check(zero.get() == nullptr, "An error status takes precedence over a stored value");
+}
+
+void semanticSubscriptionReportsFailure() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto& tree = ui.semantics();
+    const auto rejected = tree.subscribe({});
+    check(rejected.status == Status::invalidValue && !rejected.get(), "Empty subscriber returns an explicit usage error");
+    check(ui.diagnostics().size() == 1, "The rejected subscriber reports one usage diagnostic");
+    int deliveries = 0;
+    auto subscribed = tree.subscribe([&](const SemanticEvent&) { ++deliveries; });
+    check(subscribed.get() != nullptr, "A successful subscriber has an owned subscription");
+    check(bool(subscribed.get()->reset()), "The subscription can be explicitly disconnected");
+    std::function<void(const SemanticEvent&)> callback = [&](const SemanticEvent&) { ++deliveries; };
+    const auto failed = [&] {
+        RejectAllocations reject(0, true);
+        return tree.subscribe(std::move(callback));
+    }();
+    check(rejectedAllocations > 0 && failed.status == Status::failed && !failed.get(),
+          "An allocation failure returns a failed subscription query");
+    check(ui.stopReason() && ui.stopReason()->kind == StopReasonKind::internalError,
+          "The owning UI records the internal subscription failure");
+    tree.dispatchEvents();
+    check(deliveries == 0, "Failed and disconnected subscriptions do not receive events");
+}
+
+void typedSelectionReportsStaleOptions() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const std::vector<OptionItem> options{{{"first"}, u"First"}};
+    const std::vector<TabPage> pages{{{"first"}, u"First"}};
+    auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, options));
+    auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, options));
+    auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
+    auto navigation = test::requireValue(ui.addNavigationList({.id = "navigation"}, pages, {"first"}));
+    int changed = 0;
+    check(bool(ui.onChange([&] { ++changed; })), "Install the state notification");
+    const auto before = ui.diagnostics().size();
+    check(radio.select({"missing"}).status == Status::invalidValue, "Reject an unknown typed radio option");
+    check(dropdown.select({"missing"}).status == Status::invalidValue, "Reject an unknown typed dropdown option");
+    check(tabs.activate({"missing"}).status == Status::invalidValue, "Reject an unknown typed tab page");
+    check(navigation.focus({"missing"}).status == Status::invalidValue, "Reject an unknown typed navigation page");
+    check(ui.diagnostics().size() == before + 4 && changed == 0,
+          "Each rejected argument reports one diagnostic without notifying a state change");
+    check(test::requireValue(tabs.active()) == OptionValue{"first"} &&
+          test::requireValue(navigation.selected()) == OptionValue{"first"}, "The current pages remain unchanged");
 }
 
 void explicitDisconnectionContainsCallbackFailure() {
@@ -401,6 +453,8 @@ int main() {
     const test::Case cases[] = {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
         {"Checked query access", queryAccessChecksStatusAndPresence},
+        {"Checked semantic subscription", semanticSubscriptionReportsFailure},
+        {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
         {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
         {"Paste allocation failure", pasteContainsAllocationFailure},
         {"Visible composition allocation failure", compositionContainsAllocationFailure},

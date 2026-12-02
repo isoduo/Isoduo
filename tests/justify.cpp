@@ -425,7 +425,7 @@ void theJustificationMethodIsReadableAndSettableEverywhere() {
     check(std::find(buttonNode.verbs.begin(), buttonNode.verbs.end(), Verb::setJustifyMethod) == buttonNode.verbs.end(), "A button is not offered it");
     check(tree.perform({"b"}, Verb::setJustifyMethod, JustifyMethod::spaces).status == Status::notSupported, "A button refuses it");
     std::vector<std::string> changed;
-    auto subscription = tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); });
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged) changed.push_back(e.property); }));
     check(bool(tree.perform({"l"}, Verb::setJustifyMethod, JustifyMethod::perCharacter)) && test::requireValue(name.justifyMethod()) == JustifyMethod::perCharacter, "The semantic write reaches the typed read");
     check(bool(field.setJustifyMethod(JustifyMethod::spaces)) && test::requireValue(tree.get({"t"})).justifyMethod == JustifyMethod::spaces, "And the typed write reaches the semantic read");
     tree.dispatchEvents();

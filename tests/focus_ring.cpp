@@ -571,7 +571,7 @@ void neverLeavesTheSemanticLayerAndTheFocusTooltipAlone() {
     check(bool(ui.setPresentation(settings)), "never accepted");
     auto& state = detail::access(ui);
     std::vector<SemanticEvent> events;
-    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { events.push_back(e); });
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& e) { events.push_back(e); }));
     state.tooltipTime(0); state.windowActive(true);
     check(bool(first.focus()), "first takes focus");
     state.keyDown({Key::tab});

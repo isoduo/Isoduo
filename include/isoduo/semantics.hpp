@@ -95,7 +95,8 @@ public:
     Result perform(const NodeRef& ref, Verb verb, Argument argument = {});
     // Callbacks run on the UI thread. The desktop host dispatches queued notifications;
     // core-only hosts call dispatchEvents() at their own safe event-loop boundary.
-    Subscription subscribe(std::function<void(const SemanticEvent&)> callback);
+    // Failed registration has no subscription. An empty callback is a usage error.
+    Query<Subscription> subscribe(std::function<void(const SemanticEvent&)> callback);
     void dispatchEvents();
 private:
     friend class Ui;

@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "stop_checks.hpp"
 #include "desktop_host.hpp"
 #include "core_internal.hpp"
 #include "edit_form.hpp"
@@ -31,23 +32,9 @@ struct StopObservation {
     void verify(const Ui& ui, const Desktop& desktop, const RunResult& result,
                 std::size_t diagnosticsBefore, std::string_view message, std::string_view where = {},
                 StopReasonKind kind = StopReasonKind::applicationException) const {
-        check(result.status == Status::failed, "The desktop reports the UI stop");
         check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
         check(!IsWindow(window) && !desktop.nativeWindow(), "The stop closes the window before returning");
-        const auto& reason = ui.stopReason();
-        check(reason && reason->kind == kind && !reason->where.empty() &&
-              (where.empty() || reason->where == where) && reason->message == message, "The UI records the kind and origin of the failure");
-        check(result.stop && result.stop->kind == reason->kind && result.stop->where == reason->where &&
-              result.stop->message == reason->message && !result.failure && !result.startup, "The run returns the same stop reason");
-        const auto& event = stops.front();
-        const auto* code = kind == StopReasonKind::internalError ? "internalError" : "applicationException";
-        check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
-              event.code == code && event.operationId == reason->where &&
-              event.nativeMessage == reason->message, "The diagnostic identifies the UI and stop reason");
-        std::string diagnostic = std::string("Isoduo uiStopped [") + code + "] " + reason->where;
-        if (!message.empty()) diagnostic += ": " + reason->message;
-        check(ui.diagnostics().size() == diagnosticsBefore + 1 && ui.diagnostics().back() == diagnostic,
-              "The same stop is recorded in the core diagnostics");
+        test::checkStop(ui, result, stops.front(), diagnosticsBefore, kind, message, where);
     }
 };
 

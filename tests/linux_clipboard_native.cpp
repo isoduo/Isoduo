@@ -47,11 +47,11 @@ int main(int argc, char** argv) {
             std::cout << " span " << span.start << ' ' << span.length << ' ' << span.bold << span.italic << span.underline << ' ' << span.color;
         std::cout << std::endl;
     };
-    auto events = ui.semantics().subscribe([&](const SemanticEvent& event) {
+    auto events = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.ref.id == "clipboard" && (event.kind == SemanticEventKind::textChanged ||
             (event.kind == SemanticEventKind::propertyChanged && event.property == "styles"))) log();
         if (event.kind == SemanticEventKind::menuOpened) std::cout << "Menu opened" << std::endl;
-    });
+    }));
     DesktopConfig desktop{.title = u"Isoduo Clipboard", .width = 480, .height = 320};
     desktop.onDiagnostic = [](const RenderDiagnostic& event) {
         if (event.code == "clipboard.transfer_failed")

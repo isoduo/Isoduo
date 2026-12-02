@@ -424,7 +424,7 @@ void everyWayOfClosingAnnouncesMenuClosed() {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
         core(ui).windowActive(true);
         std::vector<SemanticEventKind> kinds;
-        auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { kinds.push_back(e.kind); });
+        auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& e) { kinds.push_back(e.kind); }));
         auto count = [&](SemanticEventKind kind) { return std::count(kinds.begin(), kinds.end(), kind); };
         for (int round = 1; round <= 2; ++round) {  // the second opening is announced like the first
             field.handle.focus();
@@ -450,7 +450,7 @@ void removingTheComponentAnnouncesMenuClosed() {
     auto button = ui.addButton({.id = "b"}).value.value();
     ui.addContextMenu(button, {command("go", u"執行(G)", u'G')});
     std::vector<SemanticEventKind> kinds;
-    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { kinds.push_back(e.kind); });
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& e) { kinds.push_back(e.kind); }));
     check(bool(ui.openContextMenu(button)), "open the button's menu");
     ui.semantics().dispatchEvents();
     check(std::count(kinds.begin(), kinds.end(), SemanticEventKind::menuOpened) == 1, "opening is announced");
@@ -730,7 +730,7 @@ void semanticEventsAnnounceOpeningFocusAndClosing() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto field = addField(ui, "note", u"hello");
     field.handle.focus();
     std::vector<std::pair<SemanticEventKind, NodeRef>> events;
-    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& e) { events.push_back({e.kind, e.ref}); });
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& e) { events.push_back({e.kind, e.ref}); }));
     auto has = [&](SemanticEventKind kind, const NodeRef& ref) {
         return std::any_of(events.begin(), events.end(), [&](const auto& e) { return e.first == kind && e.second == ref; });
     };
@@ -762,12 +762,12 @@ void rapidMenuTransitionsReachOneSubscriberInOrder() {
     std::vector<std::pair<SemanticEventKind, int>> transitions;
     std::vector<std::uint64_t> instances;
     bool onOwnerThread = true;
-    auto subscription = tree.subscribe([&, menuId = test::requireValue(menuNodeId("note")), sequence = 0](const SemanticEvent& event) mutable {
+    auto subscription = test::requireValue(tree.subscribe([&, menuId = test::requireValue(menuNodeId("note")), sequence = 0](const SemanticEvent& event) mutable {
         if (event.ref.id != menuId || (event.kind != SemanticEventKind::menuOpened && event.kind != SemanticEventKind::menuClosed)) return;
         onOwnerThread &= std::this_thread::get_id() == owner;
         transitions.emplace_back(event.kind, ++sequence);
         instances.push_back(event.instance.value_or(0));
-    });
+    }));
     for (int round = 0; round < 2; ++round) {
         check(bool(ui.openContextMenu(field.handle)), "open the context menu");
         check(bool(press(ui, Key::escape)), "close the context menu with Escape");
@@ -794,10 +794,10 @@ void queuedTextEventsRetainBothEdits() {
     tree.dispatchEvents();
     const auto revision = test::requireValue(tree.get({"note"})).textRevision;
     std::vector<SemanticTextChange> edits;
-    auto subscription = tree.subscribe([&](const SemanticEvent& event) {
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::textChanged && event.ref.id == "note" && event.textChange)
             edits.push_back(*event.textChange);
-    });
+    }));
     check(bool(field.handle.setValue(changed)) && bool(field.handle.setValue(original)), "replace and restore text");
     check(edits.empty(), "text events are queued");
     tree.dispatchEvents();
@@ -813,10 +813,10 @@ void queuedTextEventsIdentifyOriginalFields() {
     auto& tree = ui.semantics();
     const auto first = test::requireValue(tree.get({"note"})).instance;
     std::vector<std::optional<std::uint64_t>> instances;
-    auto subscription = tree.subscribe([&](const SemanticEvent& event) {
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::textChanged && event.ref.id == "note")
             instances.push_back(event.instance);
-    });
+    }));
     check(bool(original.handle.setValue(u"Old edit")), "queue an edit to the original field");
     check(bool(original.handle.remove()), "remove the original field");
     auto replacement = addField(ui, "note", u"New");

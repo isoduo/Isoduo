@@ -1287,9 +1287,8 @@ void UiaBridge::Impl::observe() {
     if (observing) return;
     // Each semantic observer snapshots the tree around operations, so install
     // this one only once a client has requested the window's UIA root.
-    observing = true;
     std::weak_ptr<Impl> weak = shared_from_this();
-    subscription = ui->semantics().subscribe([weak](const SemanticEvent& event) {
+    auto observed = ui->semantics().subscribe([weak](const SemanticEvent& event) {
         auto ctx = weak.lock(); if (!ctx || !ctx->alive) return;
         if (event.kind == SemanticEventKind::structureChanged) {
             for (auto p : ctx->providers) if (!p->root() && p->valid && FAILED(p->check())) {
@@ -1426,6 +1425,10 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
     });
+    if (auto* active = observed.get()) {
+        subscription = std::move(*active);
+        observing = true;
+    }
 }
 UiaBridge::UiaBridge(Ui& ui, HWND hwnd, std::function<const Frame&()> frame, RendererTestHooks* hooks)
     : impl_(std::make_shared<Impl>(ui, hwnd, std::move(frame), hooks)) {

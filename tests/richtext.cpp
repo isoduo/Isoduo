@@ -663,7 +663,7 @@ void styleChangesRaiseAPropertyEventAndColorsResolveForTheTheme() {
     field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}});
     auto& tree = ui.semantics();
     std::vector<std::string> properties;
-    auto subscription = tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged && e.ref.id == "note") properties.push_back(e.property); });
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged && e.ref.id == "note") properties.push_back(e.property); }));
     field.setStyle(0, 1, {.bold = true});
     tree.dispatchEvents();
     check(std::find(properties.begin(), properties.end(), "styles") != properties.end() && std::find(properties.begin(), properties.end(), "value") == properties.end(),

@@ -533,9 +533,9 @@ void semanticDispatchRespectsTerminalStop() {
     expect(bool(button.bind([]() -> Result { throw std::runtime_error("first"); })), "bind first failure");
     bool subscriberRan = false;
     auto& tree = ui.semantics();
-    auto subscription = tree.subscribe([&](const SemanticEvent&) {
+    auto subscription = example::requireValue(tree.subscribe([&](const SemanticEvent&) {
         subscriberRan = true;
-    });
+    }));
     expect(bool(button.focus()), "queue a semantic notification while running");
     expect(!subscriberRan, "the notification waits for dispatch");
     tree.dispatchEvents();
@@ -559,10 +559,10 @@ void failingSemanticSubscriberEndsDispatch() {
     auto button = example::requireValue(ui.addButton({.id = "focus-target"}));
     unsigned calls = 0;
     auto& tree = ui.semantics();
-    auto subscription = tree.subscribe([&](const SemanticEvent&) {
+    auto subscription = example::requireValue(tree.subscribe([&](const SemanticEvent&) {
         ++calls;
         throw std::runtime_error("subscriber failed");
-    });
+    }));
     expect(bool(button.focus()) && bool(ui.addLabel({.id = "second-event"})), "queue multiple semantic notifications");
     tree.dispatchEvents();
     expect(calls == 1 && ui.stopReason() && ui.stopReason()->message == "subscriber failed",
