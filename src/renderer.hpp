@@ -35,6 +35,7 @@ struct RendererTestHooks {
     };
     std::optional<InternalErrorSite> internalErrorOnce;
     bool failPostAllocationOnce = false;
+    bool failRejectedPostWakeOnce = false;
     bool nonStandardInternalError = false;
     bool loseVulkanDeviceOnTeardown = false;
     static void injectInternalError(RendererTestHooks* hooks, InternalErrorSite site) {

@@ -2833,19 +2833,19 @@ Query<RichText> TextFieldHandle::richValue() const {
     return detail::UiState::operate(*this, [&]() -> Query<RichText> { return ui_->richValue(id_); });
 }
 Result TextFieldHandle::setStyle(unsigned begin, unsigned end, StyleChange change) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setStyle(id_, begin, end, change); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->setStyle(id_, begin, end, change, "TextFieldHandle::setStyle"); });
 }
 Result TextFieldHandle::toggleStyle(StyleAttribute attribute) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->toggleStyle(id_, attribute); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->toggleStyle(id_, attribute, "TextFieldHandle::toggleStyle"); });
 }
 Result TextFieldHandle::applyStyle(StyleChange change) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->applyStyle(id_, change); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->applyStyle(id_, change, "TextFieldHandle::applyStyle"); });
 }
 Query<TextStyle> TextFieldHandle::typingStyle() const {
     return detail::UiState::operate(*this, [&]() -> Query<TextStyle> { return ui_->typingStyle(id_); });
 }
 Result TextFieldHandle::setTypingStyle(TextStyle style) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setTypingStyle(id_, std::move(style)); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->setTypingStyle(id_, std::move(style), "TextFieldHandle::setTypingStyle"); });
 }
 Result TextFieldHandle::setColors(std::vector<NamedColor> colors) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setColors(id_, std::move(colors)); });
@@ -3303,15 +3303,17 @@ Query<RichText> detail::UiState::richValue(std::string_view id) const {
     if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
     return {Status::ok, {}, RichText{it->second.session.text, it->second.spans}};
 }
-Result detail::UiState::setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change) {
+Result detail::UiState::setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change,
+                                 std::string_view usageOperation) {
     Field* field = nullptr;
     OperationScope operation(this, true);
     if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto result = richWritable(id, field); !result) return result;
+        if (auto result = richWritable(id, field, usageOperation); !result) return result;
         const auto& text = field->session.text;
         auto boundary = [&](unsigned pos) { return pos <= text.size() && !(pos > 0 && pos < text.size() && text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff); };
         if (begin > end || !boundary(begin) || !boundary(end))
-            return rejectUsage("TextFieldHandle::setStyle", u"begin and end must form a valid UTF-16 text range", id);
+            return rejectUsage(usageOperation.empty() ? "TextFieldHandle::setStyle" : usageOperation,
+                               u"begin and end must form a valid UTF-16 text range", id);
         return {};
     }); !result) return result;
     return commitStyle(id, *field, detail::applyStyleChange(field->spans, begin, end, change));
@@ -3323,34 +3325,38 @@ Query<TextStyle> detail::UiState::typingStyle(std::string_view id) const {
     const auto& session = it->second.session;
     return {Status::ok, {}, insertionStyle(it->second, session.begin(), session.end())};
 }
-Result detail::UiState::setTypingStyle(std::string_view id, TextStyle style) {
-    OperationScope operation(this);
+Result detail::UiState::setTypingStyle(std::string_view id, TextStyle style, std::string_view usageOperation) {
+    OperationScope operation(this, !usageOperation.empty());
     Field* field = nullptr;
-    if (auto result = richWritable(id, field); !result) return result;
+    if (auto result = operation.beginValidated(id, [&] { return richWritable(id, field, usageOperation); }); !result)
+        return result;
     field->typing = std::move(style);
     field->typingMoves = field->session.selectionChanges;
     if (invalidate_) invalidate_();
     return {};
 }
-Result detail::UiState::applyStyle(std::string_view id, const StyleChange& change) {
-    OperationScope operation(this);
+Result detail::UiState::applyStyle(std::string_view id, const StyleChange& change, std::string_view usageOperation) {
+    OperationScope operation(this, !usageOperation.empty());
     Field* field = nullptr;
-    if (auto result = richWritable(id, field); !result) return result;
+    if (auto result = operation.beginValidated(id, [&] { return richWritable(id, field, usageOperation); }); !result)
+        return result;
     const auto& session = field->session;
-    if (session.begin() != session.end()) return setStyle(id, session.begin(), session.end(), change);
-    return setTypingStyle(id, detail::changed(insertionStyle(*field, session.begin(), session.end()), change));
+    if (session.begin() != session.end()) return setStyle(id, session.begin(), session.end(), change, usageOperation);
+    return setTypingStyle(id, detail::changed(insertionStyle(*field, session.begin(), session.end()), change), usageOperation);
 }
-Result detail::UiState::toggleStyle(std::string_view id, StyleAttribute attribute) {
-    OperationScope operation(this);
+Result detail::UiState::toggleStyle(std::string_view id, StyleAttribute attribute, std::string_view usageOperation) {
+    OperationScope operation(this, !usageOperation.empty());
     Field* field = nullptr;
-    if (auto result = richWritable(id, field); !result) return result;
+    if (auto result = operation.beginValidated(id, [&] { return richWritable(id, field, usageOperation); }); !result)
+        return result;
     const auto& session = field->session;
     auto flip = [&](bool on) { StyleChange change; (attribute == StyleAttribute::bold ? change.bold : attribute == StyleAttribute::italic ? change.italic : change.underline) = on; return change; };
     if (session.begin() != session.end())
-        return setStyle(id, session.begin(), session.end(), flip(!detail::allHave(field->spans, session.text, session.begin(), session.end(), attribute)));
+        return setStyle(id, session.begin(), session.end(),
+                        flip(!detail::allHave(field->spans, session.text, session.begin(), session.end(), attribute)), usageOperation);
     auto current = insertionStyle(*field, session.begin(), session.end());
     bool on = attribute == StyleAttribute::bold ? current.bold : attribute == StyleAttribute::italic ? current.italic : current.underline;
-    return setTypingStyle(id, detail::changed(current, flip(!on)));
+    return setTypingStyle(id, detail::changed(current, flip(!on)), usageOperation);
 }
 Result detail::UiState::setColors(std::string_view id, std::vector<NamedColor> colors) {
     OperationScope operation(this, true);
@@ -3494,7 +3500,7 @@ Result detail::UiState::paste(std::string_view id, std::u16string_view text, std
     std::optional<std::u16string> insertion;
     std::u16string next;
     if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = writable(id, field); !access) return access;
+        if (auto access = writable(id, field, usageOperation); !access) return access;
         if (!insertion) insertion = normalizePaste(text, find(id)->multiline ? u'\n' : u' ');
         const auto& session = field->session;
         next = session.text;

@@ -135,7 +135,17 @@ void internalHostFailure(DesktopConfig config, bool workerPost) {
     RunResult reentrantResult;
     const auto owner = std::this_thread::get_id();
     std::unique_ptr<Desktop> desktop;
+#ifdef _WIN32
+    unsigned rejectedPostEvents = 0;
+    bool rejectedPostOnOwner = false;
+#endif
     config.onDiagnostic = [&](const RenderDiagnostic& event) {
+#ifdef _WIN32
+        if (event.kind == DiagnosticKind::usageError && event.operationId == "Desktop::post") {
+            ++rejectedPostEvents;
+            rejectedPostOnOwner = std::this_thread::get_id() == owner;
+        }
+#endif
         if (event.kind != DiagnosticKind::uiStopped) return;
         ++stopEvents;
         diagnosticOnOwnerWithWindow = std::this_thread::get_id() == owner && desktop->nativeWindow();
@@ -148,6 +158,22 @@ void internalHostFailure(DesktopConfig config, bool workerPost) {
           ui.diagnostics().back().find("Desktop::rebuildRenderer") != std::string::npos,
           "Reject rebuilding a healthy renderer with one usage diagnostic");
     if (workerPost) {
+#ifdef _WIN32
+        hooks.failRejectedPostWakeOnce = true;
+        Status rejected = Status::ok;
+        {
+            std::jthread worker([&] { rejected = desktop->post({}).status; });
+        }
+        check(rejected == Status::invalidValue && !hooks.failRejectedPostWakeOnce && rejectedPostEvents == 0,
+              "A failed wake preserves the rejected worker post without delivering on the worker");
+        auto& host = detail::DesktopHost::fromDesktop(*desktop);
+        MSG message{};
+        message.hwnd = host.window();
+        message.message = WM_NULL;
+        host.dispatch(message);
+        check(rejectedPostEvents == 1 && rejectedPostOnOwner,
+              "The next native message delivers the rejected post diagnostic once on the owner");
+#endif
         check(bool(desktop->post([&] { queuedWorkRan = true; desktop->close(); })), "Queue work before the allocation failure");
         hooks.failPostAllocationOnce = true;
         Status posted = Status::ok;

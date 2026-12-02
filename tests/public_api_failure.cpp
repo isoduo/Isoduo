@@ -138,6 +138,7 @@ void rejectedOperationsSkipSemanticCapture() {
     const auto fallback = test::requireValue(ui.addButton({.id = "fallback"}));
     const auto checkbox = test::requireValue(ui.addCheckbox({.id = "check"}));
     const auto unwiredText = test::requireValue(ui.addTextField({.id = "unwired"}));
+    const auto unwiredRich = test::requireValue(ui.addTextField({.id = "unwired-rich", .multiline = true, .rich = true}));
     const auto progress = test::requireValue(ui.addProgress({.id = "progress"}));
     const auto drawing = test::requireValue(ui.addDrawingArea({.id = "drawing"}));
     MenuItem command;
@@ -218,6 +219,11 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return unwiredText.resetToSource(); }, "Unwired text reset rejects without sampling sources");
     reject([&] { return unwiredText.useLatest(); }, "Unwired text reload rejects without sampling sources");
     reject([&] { return unwiredText.setValue(u"Draft"); }, "Unwired text edit rejects without sampling sources");
+    reject([&] { return unwiredText.paste(u"Draft"); }, "Unwired paste rejects without sampling sources");
+    reject([&] { return unwiredRich.setStyle(0, 0, {}); }, "Unwired range styling rejects without sampling sources");
+    reject([&] { return unwiredRich.applyStyle({}); }, "Unwired selection styling rejects without sampling sources");
+    reject([&] { return unwiredRich.toggleStyle(StyleAttribute::bold); }, "Unwired style toggle rejects without sampling sources");
+    reject([&] { return unwiredRich.setTypingStyle({}); }, "Unwired typing style rejects without sampling sources");
     reject([&] { return progress.connectSource({}); }, "Malformed progress source rejects without sampling sources");
     reject([&] { return drawing.requestFrame(); }, "Unregistered frame request rejects without sampling sources");
     reject([&] { return ui.addShortcut({.letter = u'S', .ctrl = true}, fallback); }, "Duplicate shortcut rejects without sampling sources");

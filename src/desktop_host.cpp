@@ -286,7 +286,8 @@ Result DesktopHost::post(std::function<void()> work) try {
             Result rejected{Status::invalidValue, emptyPostMessage};
             const bool onOwner = std::this_thread::get_id() == owner_;
             if (!onOwner && !closed && !diagnostics_.delivering()) {
-                if (rejectedPosts_++ == 0) PostMessageW(postWindow_, postedWorkMessage_, 0, 0);
+                if (rejectedPosts_++ == 0 && !(hooks_ && std::exchange(hooks_->failRejectedPostWakeOnce, false)))
+                    PostMessageW(postWindow_, postedWorkMessage_, 0, 0);
             }
             lock.unlock();
             if (onOwner && !closed && !quit_) {

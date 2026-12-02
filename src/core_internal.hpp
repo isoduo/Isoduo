@@ -539,11 +539,11 @@ public:
     // layer, Ctrl+B/I/U and any menu: they all run these same functions.
     Result setRichValue(std::string_view id, RichText value);
     Query<RichText> richValue(std::string_view id) const;
-    Result setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change);
-    Result toggleStyle(std::string_view id, StyleAttribute attribute);  // selection, or the typing style at a caret
-    Result applyStyle(std::string_view id, const StyleChange& change);  // selection, or the typing style at a caret
+    Result setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change, std::string_view usageOperation = {});
+    Result toggleStyle(std::string_view id, StyleAttribute attribute, std::string_view usageOperation = {});
+    Result applyStyle(std::string_view id, const StyleChange& change, std::string_view usageOperation = {});
     Query<TextStyle> typingStyle(std::string_view id) const;
-    Result setTypingStyle(std::string_view id, TextStyle style);
+    Result setTypingStyle(std::string_view id, TextStyle style, std::string_view usageOperation = {});
     Result setColors(std::string_view id, std::vector<NamedColor> colors);
     Query<std::vector<NamedColor>> colors(std::string_view id) const;
     // The committed spans of a rich field (null for others) and the spans of the visible text, which an
