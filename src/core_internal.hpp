@@ -93,13 +93,37 @@ public:
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
-        explicit OperationScope(UiState* state);
+        explicit OperationScope(UiState* state, bool deferCapture = false);
         ~OperationScope() noexcept(false);
         OperationScope(const OperationScope&) = delete;
         OperationScope& operator=(const OperationScope&) = delete;
+
+        // Snapshot readers can reenter the UI. Check the same component and
+        // its current preconditions again after an outermost capture.
+        template <class Validate>
+        Result beginValidated(std::string_view id, Validate&& validate) {
+            auto result = validate();
+            if (!result || !state_ || active_) return result;
+            std::weak_ptr<void> lifetime;
+            if (willCapture()) {
+                const auto component = state_->componentLifetimes_.find(id);
+                if (component == state_->componentLifetimes_.end()) return {Status::notFound, std::u16string(componentGone)};
+                lifetime = component->second;
+            }
+            if (!enter()) return result;
+            if (state_->stopped()) return {Status::failed, u"UI is stopped"};
+            const auto current = state_->componentLifetimes_.find(id);
+            if (current == state_->componentLifetimes_.end() ||
+                lifetime.owner_before(current->second) || current->second.owner_before(lifetime))
+                return {Status::notFound, std::u16string(componentGone)};
+            return validate();
+        }
     private:
+        bool willCapture() const;
+        bool enter();
         UiState* state_;
         int uncaught_;
+        bool active_ = false;
     };
     // The notFound texts of a handle whose lifetime has ended. Each operation keeps the text it has always given (#94
     // decision 7): component handles, context menus and most others say componentGone, dialogs and tooltips uiGone,
@@ -148,10 +172,22 @@ public:
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operate(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
                      std::source_location site = std::source_location::current()) {
+        return operateHandle(handle, std::forward<Body>(body), gone, site, true);
+    }
+    // The body owns the operation scope and starts capture after validation.
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
+    static R operateUnscoped(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
+                             std::source_location site = std::source_location::current()) {
+        return operateHandle(handle, std::forward<Body>(body), gone, site, false);
+    }
+private:
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
+    static R operateHandle(const Handle& handle, Body&& body, std::u16string_view gone,
+                           std::source_location site, bool capture) {
         const bool alive = !handle.lifetime_.expired();
         auto* state = alive ? handle.ui_ : nullptr;
         return publicOperation(state, [&]() -> R {
-            OperationScope operation(state);
+            OperationScope operation(capture ? state : nullptr);
             if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
                 R answer{};
                 answer.status = Status::failed;
@@ -172,6 +208,7 @@ public:
             return body();
         }, site);
     }
+public:
     explicit UiState(std::vector<Component> controls);
     ~UiState();
     // Called only by Ui::add_x (through addComponent in core.cpp), which builds `control` with the matching kind (#96).
@@ -593,6 +630,7 @@ private:
     friend class ::isoduo::TooltipHandle;
     std::function<void(RenderDiagnostic)> usageDiagnostic_;
     std::vector<RenderDiagnostic> drawingUsageDiagnostics_;
+    Result textPositionAccess(std::string_view id, unsigned offset, std::string_view usageOperation);
     Result invalidTextOffset(std::string_view id, std::string_view usageOperation);
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
@@ -900,12 +938,14 @@ private:
     bool notifyingFocus_ = false;
     Result writable(std::string_view id, Field*& field);
     Result richWritable(std::string_view id, Field*& field);
-    Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion,
-                            std::string_view usageOperation = {});
+    Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
-                         const std::vector<StyleSpan>* insertedSpans, std::string_view usageOperation = {},
-                         std::optional<Selection> undoSelection = {});
+                        const std::vector<StyleSpan>* insertedSpans);
+    Result validateTextValue(std::string_view id, std::u16string_view value, std::string_view usageOperation);
+    Result commitReplacement(std::string_view id, Field& field, unsigned first, unsigned last, unsigned length,
+                             std::u16string next, const std::vector<StyleSpan>* insertedSpans,
+                             std::optional<Selection> undoSelection = {});
     Result commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans);
     TextStyle insertionStyle(const Field& field, unsigned first, unsigned last) const;
     bool sourceMatches(const Field& field) const { return field.session.text == field.sourceValue && field.spans == field.sourceSpans; }

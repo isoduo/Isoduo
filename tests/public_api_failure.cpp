@@ -119,6 +119,113 @@ void typedSelectionReportsStaleOptions() {
           test::requireValue(navigation.selected()) == OptionValue{"first"}, "The current pages remain unchanged");
 }
 
+void rejectedOperationsSkipSemanticCapture() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const std::vector<OptionItem> options{{{"first"}, u"First"}};
+    const std::vector<TabPage> pages{{{"first"}, u"First", true, {}}, {{"second"}, u"Second", true, {}}};
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, options));
+    const auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, options));
+    const auto list = test::requireValue(ui.addList({.id = "list"}, options));
+    const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
+    const auto navigation = test::requireValue(ui.addNavigationList({.id = "navigation"}, pages, {"first"}));
+    const auto slider = test::requireValue(ui.addSlider({.id = "level"}, {0, 10, 2}));
+    const auto text = test::requireValue(ui.addTextField({.id = "text", .value = u"A\U0001f600", .maxLength = 4}));
+    const auto rich = test::requireValue(ui.addTextField({.id = "rich", .multiline = true, .rich = true}));
+    const auto label = test::requireValue(ui.addLabel({.id = "name"}));
+    const auto initial = test::requireValue(ui.addButton({.id = "initial"}));
+    const auto fallback = test::requireValue(ui.addButton({.id = "fallback"}));
+    test::requireValue(ui.addDialog("dialog", {initial, label}, initial, fallback, [](bool) {}, label));
+
+    int sourceReads = 0;
+    check(bool(list.connectSource({[&] { ++sourceReads; return std::optional{OptionValue{"first"}}; },
+                                   test::ignoreNotifications})), "Connect an unrelated list reader");
+    check(bool(text.connectSource({[] { return std::u16string(u"A\U0001f600"); }, test::ignoreNotifications})) &&
+          bool(text.connectConfirmed([](const auto&) { return Result{}; })), "Connect a writable text field");
+    check(bool(rich.connectRichSource({[] { return RichText{u"Rich", {}}; }, test::ignoreNotifications})) &&
+          bool(rich.connectRichConfirmed([](const auto&) { return Result{}; })), "Connect a writable rich text field");
+    int changes = 0;
+    int events = 0;
+    check(bool(ui.onChange([&] { ++changes; })), "Observe operation notifications");
+    auto tree = ui.semantics();
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+    auto reject = [&](auto request, const char* expectation) {
+        const auto before = ui.diagnostics().size();
+        sourceReads = 0;
+        check(request().status == Status::invalidValue, expectation);
+        check(sourceReads == 0, expectation);
+        check(ui.diagnostics().size() == before + 1, expectation);
+    };
+    reject([&] { return dropdown.select({"missing"}); }, "Unknown dropdown option rejects without sampling sources");
+    reject([&] { return dropdown.select({"first"}); }, "Unwired dropdown selection rejects without sampling sources");
+    reject([&] { return dropdown.focus({"missing"}); }, "Unknown dropdown focus rejects without sampling sources");
+    reject([&] { return radio.select({"missing"}); }, "Unknown radio option rejects without sampling sources");
+    reject([&] { return radio.select({"first"}); }, "Unwired radio selection rejects without sampling sources");
+    reject([&] { return list.focus({"missing"}); }, "Unknown list focus rejects without sampling sources");
+    reject([&] { return tabs.activate({"missing"}); }, "Unknown tab activation rejects without sampling sources");
+    reject([&] { return tabs.focus({"missing"}); }, "Unknown tab focus rejects without sampling sources");
+    reject([&] { return navigation.select({"missing"}); }, "Unknown navigation selection rejects without sampling sources");
+    reject([&] { return navigation.focus({"missing"}); }, "Unknown navigation focus rejects without sampling sources");
+    reject([&] { return fallback.remove(); }, "Removing a live dialog reference rejects without sampling sources");
+    reject([&] { return slider.setValue(11); }, "An out-of-range slider request rejects without sampling sources");
+    reject([&] { return slider.connectSource({{}, test::ignoreNotifications}); },
+           "A missing slider reader rejects without sampling sources");
+    reject([&] { return slider.connectSource({[] { return 4; }, {}}); },
+           "A missing slider subscription rejects without sampling sources");
+    reject([&] { return slider.connectImmediate({}); }, "An empty slider write rejects without sampling sources");
+    reject([&] { return slider.connectConfirmed({}); }, "An empty confirmed slider write rejects without sampling sources");
+    int candidateReads = 0;
+    int candidateSubscriptions = 0;
+    reject([&] { return slider.connectSource({[&] { ++candidateReads; return 3; },
+        [&](std::function<void()>) { ++candidateSubscriptions; return [] {}; }}); },
+        "An invalid initial slider value rejects without sampling unrelated sources");
+    check(candidateReads == 1 && candidateSubscriptions == 0, "Only the candidate slider value is read");
+    reject([&] { return label.setLineSpacing(0.5); }, "Invalid label line spacing rejects without sampling sources");
+    reject([&] { return text.setLineSpacing(0.5); }, "Invalid field line spacing rejects without sampling sources");
+    reject([&] { return text.setValue(u"Too long"); }, "Invalid replacement text rejects without sampling sources");
+    reject([&] { return text.paste(u"Too long"); }, "Invalid pasted text rejects without sampling sources");
+    reject([&] { return rich.setStyle(0, 5, {}); }, "An invalid style range rejects without sampling sources");
+    reject([&] { return text.select(2, 2); }, "An offset within a surrogate pair rejects without sampling sources");
+    reject([&] { return text.wordAt(4); }, "An invalid word lookup rejects without sampling sources");
+    reject([&] { return text.paragraphAt(4); }, "An invalid paragraph lookup rejects without sampling sources");
+    reject([&] { return text.nextWordStop(4); }, "An invalid forward word offset rejects without sampling sources");
+    reject([&] { return text.previousWordStop(4); }, "An invalid backward word offset rejects without sampling sources");
+    reject([&] { return text.selectWord(4); }, "An invalid word selection rejects without sampling sources");
+    reject([&] { return text.selectParagraph(4); }, "An invalid paragraph selection rejects without sampling sources");
+    reject([&] { return text.doubleClick(4); }, "An invalid double-click rejects without sampling sources");
+    reject([&] { return text.tripleClick(4); }, "An invalid triple-click rejects without sampling sources");
+    tree.dispatchEvents();
+    check(changes == 0 && events == 0, "Rejected requests emit no operation notifications");
+    check(tree.perform({"dropdown", OptionValue{"missing"}}, Verb::select).status == Status::notFound,
+          "A stale semantic option remains not found");
+    sourceReads = 0;
+    check(bool(tabs.activate({"second"})), "A valid page activation succeeds");
+    tree.dispatchEvents();
+    check(sourceReads > 0 && events > 0, "Accepted operations still capture and publish semantic changes");
+}
+
+void validatedOperationRechecksTargetAfterCapture() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const std::vector<OptionItem> options{{{"first"}, u"First"}};
+    const auto list = test::requireValue(ui.addList({.id = "list"}, options));
+    const auto label = test::requireValue(ui.addLabel({.id = "replaceable"}));
+    bool replace = false;
+    std::optional<LabelHandle> replacement;
+    check(bool(list.connectSource({[&] {
+        if (std::exchange(replace, false)) {
+            if (label.remove()) replacement = test::requireValue(ui.addLabel({.id = "replaceable"}));
+        }
+        return std::optional{OptionValue{"first"}};
+    }, test::ignoreNotifications})), "Connect a reader that can replace the target during capture");
+    auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    replace = true;
+    check(label.setLineSpacing(2).status == Status::notFound && replacement,
+          "An admitted operation detects when a snapshot reader retires its target");
+    check(test::requireValue(replacement->lineSpacing()) == 1.0,
+          "The operation leaves the replacement's line spacing alone");
+}
+
 void explicitDisconnectionContainsCallbackFailure() {
     int calls = 0;
     Subscription subscription([&] {
@@ -455,6 +562,8 @@ int main() {
         {"Checked query access", queryAccessChecksStatusAndPresence},
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
+        {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
+        {"Validated operation rechecks the target after capture", validatedOperationRechecksTargetAfterCapture},
         {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
         {"Paste allocation failure", pasteContainsAllocationFailure},
         {"Visible composition allocation failure", compositionContainsAllocationFailure},
