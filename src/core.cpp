@@ -70,6 +70,12 @@ bool validRichOption(const detail::Component& control) {
     const auto* type = detail::findComponentType(control.kind);
     return !control.rich || (type && type->supportsRichText() && control.multiline);
 }
+bool validOptionIds(const std::vector<OptionItem>& items) {
+    std::set<std::string_view> ids;
+    return std::all_of(items.begin(), items.end(), [&](const auto& item) {
+        return !item.value.id.empty() && ids.insert(item.value.id).second;
+    });
+}
 }
 bool detail::validTextControl(const Component& control) {
     return validValue(control, control.value) && validVisibleLines(control) && validRichOption(control);
@@ -191,7 +197,7 @@ template <class Connection>
 Result detail::UiState::connectFieldWrite(const Id& id, Connection& field,
         std::function<Result(const typename Connection::Change&)> write, bool immediate) {
     OperationScope operation(this, true);
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
         if (!field.acceptsWrite(immediate) || !write)
             return rejectUsage(immediate ? "connectImmediate" : "connectConfirmed",
                 u"Provide a write callback for an ungrouped connected source", id);
@@ -666,10 +672,13 @@ Result DrawingAreaHandle::onFrame(std::function<Result(const FrameInfo&)> callba
     });
 }
 Result DrawingAreaHandle::requestFrame() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return r;
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!ui_->drawings_.at(id_).frame) return ui_->rejectUsage("DrawingAreaHandle::requestFrame", u"No frame callback registered", id_);
+            return {};
+        }, true); !result) return result;
         auto& area = ui_->drawings_.at(id_);
-        if (!area.frame) return ui_->rejectUsage("DrawingAreaHandle::requestFrame", u"No frame callback registered", id_);
         if (!area.request) {
             area.request = ++ui_->nextRequest_;
             if (ui_->scheduleFrames) ui_->scheduleFrames();
@@ -740,10 +749,13 @@ ProgressHandle detail::UiState::addProgress(Component control) {
     return ProgressHandle(this, componentLifetime(id), id);
 }
 Result ProgressHandle::connectSource(Source<int> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("ProgressHandle::connectSource", u"A numeric source requires read and subscribe", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!source.read || !source.subscribe)
+                return ui_->rejectUsage("ProgressHandle::connectSource", u"A numeric source requires read and subscribe", id_);
+            return {};
+        }); !result) return result;
         auto& field = ui_->progresses_.at(id_);
         auto weak = lifetime_; auto state = ui_;
         auto id = id_;
@@ -819,10 +831,13 @@ Result CheckboxHandle::enable(bool enabled) const {
     });
 }
 Result CheckboxHandle::connectSource(Source<bool> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("CheckboxHandle::connectSource", u"A boolean source requires read and subscribe", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!source.read || !source.subscribe)
+                return ui_->rejectUsage("CheckboxHandle::connectSource", u"A boolean source requires read and subscribe", id_);
+            return {};
+        }); !result) return result;
         auto& field = ui_->bools_.at(id_);
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->boolSourceChanged(id); };
@@ -847,13 +862,13 @@ void detail::UiState::boolSourceChanged(const Id& id) {
     if (invalidate_) invalidate_();
 }
 Result CheckboxHandle::connectImmediate(std::function<Result(const Change<CheckboxHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         return ui_->connectFieldWrite(id_, ui_->bools_.at(id_), std::move(write), true);
     });
 }
 Result CheckboxHandle::connectConfirmed(std::function<Result(const Change<CheckboxHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         return ui_->connectFieldWrite(id_, ui_->bools_.at(id_), std::move(write), false);
     });
@@ -887,10 +902,7 @@ Query<bool> CheckboxHandle::draft() const {
 RadioGroupHandle detail::UiState::addRadioGroup(Component control, std::vector<OptionItem> options) {
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid radio group");
-    std::set<std::string> ids;
-    for (const auto& option : options)
-        if (option.value.id.empty() || !ids.insert(option.value.id).second)
-            throw std::invalid_argument("items must have distinct nonempty IDs");
+    if (!validOptionIds(options)) throw std::invalid_argument("items must have distinct nonempty IDs");
     OperationScope operation(this);
     auto id = control.id;
     controls_.push_back(std::move(control));
@@ -899,20 +911,20 @@ RadioGroupHandle detail::UiState::addRadioGroup(Component control, std::vector<O
 }
 ListHandle detail::UiState::addList(Component control, std::vector<OptionItem> items) {
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid list");
-    std::set<std::string> ids;
-    for (const auto& item : items)
-        if (item.value.id.empty() || !ids.insert(item.value.id).second)
-            throw std::invalid_argument("items must have distinct nonempty IDs");
+    if (!validOptionIds(items)) throw std::invalid_argument("items must have distinct nonempty IDs");
     OperationScope operation(this);
     auto id = control.id; controls_.push_back(std::move(control));
     ListField field; field.items = std::move(items); lists_.emplace(id, std::move(field));
     return ListHandle(this, componentLifetime(id), id);
 }
 Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("ListHandle::connectSource", u"An option source requires read and subscribe", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!source.read || !source.subscribe)
+                return ui_->rejectUsage("ListHandle::connectSource", u"An option source requires read and subscribe", id_);
+            return {};
+        }); !result) return result;
         auto& f = ui_->lists_.at(id_); auto weak = lifetime_; auto* state = ui_;
         auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id) && state->invalidate_) state->invalidate_(); };
@@ -920,11 +932,14 @@ Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) cons
     });
 }
 Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!ui_->lists_.at(id_).source.read || !write)
+                return ui_->rejectUsage("ListHandle::connectImmediate", u"A connected source and a write callback are required", id_);
+            return {};
+        }); !result) return result;
         auto& f = ui_->lists_.at(id_);
-        if (!f.source.read || !write)
-            return ui_->rejectUsage("ListHandle::connectImmediate", u"A connected source and a write callback are required", id_);
         f.immediate = std::move(write); return {};
     });
 }
@@ -974,15 +989,16 @@ Result ListHandle::focus(OptionValue value) const {
     }, detail::UiState::goneWithoutText);
 }
 Result ListHandle::setItems(std::vector<OptionItem> items) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        std::set<std::string> ids;
-        for (const auto& item : items)
-            if (item.value.id.empty() || !ids.insert(item.value.id).second)
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!validOptionIds(items))
                 return ui_->rejectUsage("ListHandle::setItems", u"Items require distinct nonempty IDs", id_);
-        if (ui_->dispatching_) return {Status::busy, u"Operation is already executing"};
+            if (ui_->dispatching_ || ui_->lists_.at(id_).writing)
+                return {Status::busy, u"Operation is already executing"};
+            return {};
+        }); !result) return result;
         auto& f = ui_->lists_.at(id_);
-        if (f.writing) return {Status::busy, u"Operation is already executing"};
         auto exists = [&](const OptionValue& value) {
             return std::any_of(items.begin(), items.end(), [&](const auto& item) { return item.enabled && item.value == value; });
         };
@@ -1044,19 +1060,29 @@ Result RadioGroupHandle::enable(bool enabled) const {
     });
 }
 Result RadioGroupHandle::enableOption(OptionValue value, bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        auto& options = ui_->radios_.at(id_).options;
-        auto it = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.value == value; });
-        if (it == options.end()) return ui_->rejectUsage("RadioGroupHandle::enableOption", u"Unknown option", id_);
-        it->enabled = enabled; if (ui_->invalidate_) ui_->invalidate_(); return {};
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        OptionItem* option = nullptr;
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            auto& options = ui_->radios_.at(id_).options;
+            auto it = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.value == value; });
+            if (it == options.end()) return ui_->rejectUsage("RadioGroupHandle::enableOption", u"Unknown option", id_);
+            option = &*it;
+            return {};
+        }); !result) return result;
+        option->enabled = enabled;
+        if (ui_->invalidate_) ui_->invalidate_();
+        return {};
     });
 }
 Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("RadioGroupHandle::connectSource", u"An option source requires read and subscribe", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!source.read || !source.subscribe)
+                return ui_->rejectUsage("RadioGroupHandle::connectSource", u"An option source requires read and subscribe", id_);
+            return {};
+        }); !result) return result;
         auto& field = ui_->radios_.at(id_);
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->optionSourceChanged(id); };
@@ -1078,13 +1104,13 @@ void detail::UiState::optionSourceChanged(const Id& id) {
     if (invalidate_) invalidate_();
 }
 Result RadioGroupHandle::connectImmediate(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         return ui_->connectFieldWrite(id_, ui_->radios_.at(id_), std::move(write), true);
     });
 }
 Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         return ui_->connectFieldWrite(id_, ui_->radios_.at(id_), std::move(write), false);
     });
@@ -1132,10 +1158,7 @@ Query<std::optional<OptionValue>> RadioGroupHandle::draft() const {
 }
 DropdownHandle detail::UiState::addDropdown(Component control, std::vector<OptionItem> options) {
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid dropdown");
-    std::set<std::string> ids;
-    for (const auto& option : options)
-        if (option.value.id.empty() || !ids.insert(option.value.id).second)
-            throw std::invalid_argument("items must have distinct nonempty IDs");
+    if (!validOptionIds(options)) throw std::invalid_argument("items must have distinct nonempty IDs");
     OperationScope operation(this);
     auto id = control.id; controls_.push_back(std::move(control));
     DropdownField field; field.options = std::move(options); dropdowns_.emplace(id, std::move(field));
@@ -1199,13 +1222,14 @@ Result DropdownHandle::enable(bool enabled) const {
     });
 }
 Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (ui_->dispatching_) return {Status::busy, u"Operation is already executing"};
-        std::set<std::string> ids;
-        for (const auto& option : options)
-            if (option.value.id.empty() || !ids.insert(option.value.id).second)
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (ui_->dispatching_) return {Status::busy, u"Operation is already executing"};
+            if (!validOptionIds(options))
                 return ui_->rejectUsage("DropdownHandle::setItems", u"Items require distinct nonempty IDs", id_);
+            return {};
+        }); !result) return result;
         auto& f = ui_->dropdowns_.at(id_); f.options = std::move(options);
         auto valid = [&](const std::optional<OptionValue>& value) {
             return value && std::any_of(f.options.begin(), f.options.end(), [&](const auto& o) { return o.enabled && o.value == *value; });
@@ -1217,10 +1241,13 @@ Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
     });
 }
 Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("DropdownHandle::connectSource", u"An option source requires read and subscribe", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!source.read || !source.subscribe)
+                return ui_->rejectUsage("DropdownHandle::connectSource", u"An option source requires read and subscribe", id_);
+            return {};
+        }); !result) return result;
         auto& f = ui_->dropdowns_.at(id_);
         auto weak = lifetime_; auto state = ui_; auto id = id_;
         auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->dropdownSourceChanged(id); };
@@ -1245,13 +1272,13 @@ void detail::UiState::dropdownSourceChanged(const Id& id) {
     if (invalidate_) invalidate_();
 }
 Result DropdownHandle::connectImmediate(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         return ui_->connectFieldWrite(id_, ui_->dropdowns_.at(id_), std::move(write), true);
     });
 }
 Result DropdownHandle::connectConfirmed(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         return ui_->connectFieldWrite(id_, ui_->dropdowns_.at(id_), std::move(write), false);
     });
@@ -2183,17 +2210,22 @@ Result detail::UiState::focusPage(const Id& id, OptionValue page, std::string_vi
     return {};
 }
 Result detail::UiState::addPageMember(const Id& id, OptionValue page, ComponentHandle component) {
-    OperationScope operation(this);
-    if (auto r = configurationAccess(id); !r) return r;
-    auto member = layoutId(component);
-    if (!member || !find(*member) || removalPending(*member) || pageMembers_.contains(*member) ||
-        dialogMember(*member))
-        return rejectUsage("addMember", u"The member must be live in this UI and belong to no page or dialog", id);
+    OperationScope operation(this, true);
+    std::optional<Id> member;
+    std::size_t index = 0;
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        member = layoutId(component);
+        if (!member || !find(*member) || removalPending(*member) || pageMembers_.contains(*member) ||
+            dialogMember(*member))
+            return rejectUsage("addMember", u"The member must be live in this UI and belong to no page or dialog", id);
+        const auto& pages = tabs_.at(id).pages;
+        auto it = std::find_if(pages.begin(), pages.end(), [&](const auto& p) { return p.value == page; });
+        if (it == pages.end()) return rejectUsage("addMember", u"Unknown page", id);
+        index = static_cast<std::size_t>(it - pages.begin());
+        return {};
+    }); !result) return result;
     auto& t = tabs_.at(id);
-    auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
-    if (it == t.pages.end()) return rejectUsage("addMember", u"Unknown page", id);
-    auto index = static_cast<std::size_t>(it - t.pages.begin());
-    it->members.push_back(std::move(component));
+    t.pages[index].members.push_back(std::move(component));
     pageMembers_.emplace(*member, std::make_pair(id, index));
     if (invalidate_) invalidate_();
     return {};
@@ -2201,13 +2233,18 @@ Result detail::UiState::addPageMember(const Id& id, OptionValue page, ComponentH
 // Tabs and a navigation list are one component inside (#94): both handles run these operations, and differ only in the
 // names of activate / select and active / selected.
 Result detail::UiState::enablePage(const Id& id, const OptionValue& page, bool enabled) {
-    if (auto r = configurationAccess(id); !r) return r;
+    OperationScope operation(this, true);
+    std::size_t index = 0;
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        const auto& t = tabs_.at(id);
+        auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
+        if (it == t.pages.end()) return rejectUsage("enablePage", u"Unknown page", id);
+        index = static_cast<std::size_t>(it - t.pages.begin());
+        if (!enabled && index == t.active) return rejectUsage("enablePage", u"Active page cannot be disabled", id);
+        return {};
+    }); !result) return result;
     auto& t = tabs_.at(id);
-    auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
-    if (it == t.pages.end()) return rejectUsage("enablePage", u"Unknown page", id);
-    auto index = static_cast<std::size_t>(it - t.pages.begin());
-    if (!enabled && index == t.active) return rejectUsage("enablePage", u"Active page cannot be disabled", id);
-    it->enabled = enabled;
+    t.pages[index].enabled = enabled;
     if (!enabled && index == t.candidate) t.candidate = t.active;
     if (invalidate_) invalidate_();
     return {};
@@ -2226,7 +2263,7 @@ Result TabsHandle::activate(OptionValue page) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page), "TabsHandle::activate"); });
 }
 Result TabsHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
 }
 Result TabsHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -2235,7 +2272,7 @@ Result TabsHandle::focus(OptionValue page) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page), "TabsHandle::focus"); });
 }
 Result TabsHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
 }
 Result TabsHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->onPageChange(id_, std::move(callback)); });
@@ -2250,7 +2287,7 @@ Result NavigationListHandle::select(OptionValue page) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page), "NavigationListHandle::select"); });
 }
 Result NavigationListHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
 }
 Result NavigationListHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -2259,7 +2296,7 @@ Result NavigationListHandle::focus(OptionValue page) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page), "NavigationListHandle::focus"); });
 }
 Result NavigationListHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
 }
 Result NavigationListHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->onPageChange(id_, std::move(callback)); });
@@ -2271,16 +2308,24 @@ Query<OptionValue> NavigationListHandle::selected() const {
     return detail::UiState::operate(*this, [&]() -> Query<OptionValue> { return ui_->activePage(id_); });
 }
 Result LabelHandle::connectSource(std::function<std::u16string()> read) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (!read) return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires a reader", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!read)
+                return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires a reader", id_);
+            return {};
+        }); !result) return result;
         return ui_->bindText(id_, std::move(read));
     });
 }
 Result LabelHandle::connectSource(Source<std::u16string> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (!source.read || !source.subscribe) return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires read and subscribe", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!source.read || !source.subscribe)
+                return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires read and subscribe", id_);
+            return {};
+        }); !result) return result;
         return ui_->bindText(id_, std::move(source.read), std::move(source.subscribe));
     });
 }
@@ -2292,10 +2337,13 @@ Result detail::UiState::writingSupport(const Component& control) {
     return {};
 }
 Result LabelHandle::setWritingMode(WritingMode mode) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (mode != WritingMode::horizontal && mode != WritingMode::vertical)
-            return ui_->rejectUsage("LabelHandle::setWritingMode", u"Unknown writing mode", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (mode != WritingMode::horizontal && mode != WritingMode::vertical)
+                return ui_->rejectUsage("LabelHandle::setWritingMode", u"Unknown writing mode", id_);
+            return {};
+        }); !result) return result;
         ui_->setLabelWriting(id_, mode, std::nullopt);
         return {};
     });
@@ -2307,10 +2355,13 @@ Query<WritingMode> LabelHandle::writingMode() const {
     });
 }
 Result LabelHandle::setVerticalDigits(int digits) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (digits < 0 || digits > maxVerticalDigits)
-            return ui_->rejectUsage("LabelHandle::setVerticalDigits", u"verticalDigits must be between 0 and 3", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (digits < 0 || digits > maxVerticalDigits)
+                return ui_->rejectUsage("LabelHandle::setVerticalDigits", u"verticalDigits must be between 0 and 3", id_);
+            return {};
+        }); !result) return result;
         ui_->setLabelWriting(id_, std::nullopt, digits);
         return {};
     });
@@ -2334,10 +2385,13 @@ Result ButtonHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
 }
 Result ButtonHandle::bind(std::function<Result()> action) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (!action) return ui_->rejectUsage("ButtonHandle::bind", u"An action is required", id_);
-        if (ui_->confirmationButtons_.contains(id_)) return ui_->rejectUsage("ButtonHandle::bind", u"Confirmation action cannot be rebound", id_);
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!action) return ui_->rejectUsage("ButtonHandle::bind", u"An action is required", id_);
+            if (ui_->confirmationButtons_.contains(id_)) return ui_->rejectUsage("ButtonHandle::bind", u"Confirmation action cannot be rebound", id_);
+            return {};
+        }); !result) return result;
         if (auto failure = std::exchange(ui_->buttonBindFailure_, nullptr)) failure();
         ui_->bind(id_, std::move(action));
         return {};
@@ -2494,21 +2548,26 @@ static void adoptWritten(FieldState& f, const ConfirmFieldChange& written) {
 Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<ConfirmField> fields,
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit) {
     if (auto access = mutationAccess(); !access) return access;
-    OperationScope operation(this);
-    if (button.ui_ != this || button.lifetime_.expired() || !submit || fields.empty())
-        return rejectUsage("Ui::connectConfirmation", u"Provide a live button from this UI, at least one field and a submit callback");
-    if (auto r = configurationAccess(button.id_); !r) return r;
-    if (actions_.contains(button.id_)) return rejectUsage("Ui::connectConfirmation", u"Confirmation button already has an action", button.id_);
+    OperationScope operation(this, true);
     std::set<Id> members;
-    for (const auto& member : fields) {
-        bool valid = std::visit([&](const auto& h) {
-            if (h.ui_ != this || h.lifetime_.expired() || removalPending(h.id_) || !members.insert(h.id_).second) return false;
-            auto& state = fieldsOf<std::decay_t<decltype(h)>>();
-            auto it = state.find(h.id_);
-            return it != state.end() && it->second.joinable();
-        }, member);
-        if (!valid) return rejectUsage("Ui::connectConfirmation", u"Confirmation fields must be distinct, connected and ungrouped", button.id_);
-    }
+    if (auto result = operation.beginValidated(button.id_, [&]() -> Result {
+        if (button.ui_ != this || button.lifetime_.expired() || !submit || fields.empty())
+            return rejectUsage("Ui::connectConfirmation", u"Provide a live button from this UI, at least one field and a submit callback");
+        if (auto r = configurationAccess(button.id_); !r) return r;
+        if (actions_.contains(button.id_))
+            return rejectUsage("Ui::connectConfirmation", u"Confirmation button already has an action", button.id_);
+        members.clear();
+        for (const auto& member : fields) {
+            bool valid = std::visit([&](const auto& h) {
+                if (h.ui_ != this || h.lifetime_.expired() || removalPending(h.id_) || !members.insert(h.id_).second) return false;
+                auto& state = fieldsOf<std::decay_t<decltype(h)>>();
+                auto it = state.find(h.id_);
+                return it != state.end() && it->second.joinable();
+            }, member);
+            if (!valid) return rejectUsage("Ui::connectConfirmation", u"Confirmation fields must be distinct, connected and ungrouped", button.id_);
+        }
+        return {};
+    }); !result) return result;
     for (const auto& member : fields) std::visit([&](const auto& h) { fieldsOf<std::decay_t<decltype(h)>>().at(h.id_).confirmationMember = true; }, member);
     confirmationButtons_.insert(button.id_);
     confirmationMembers_[button.id_] = {members.begin(), members.end()};
@@ -2554,26 +2613,25 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
     return {};
 }
 Result TextFieldHandle::connectImmediate(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (ui_->isRich(id_)) return {Status::notSupported, u"A rich field connects with connect_rich_immediate"};
         return ui_->connectWrite(id_, std::move(write), true);
     });
 }
 Result TextFieldHandle::connectConfirmed(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (ui_->isRich(id_)) return {Status::notSupported, u"A rich field connects with connect_rich_confirmed"};
         return ui_->connectWrite(id_, std::move(write), false);
     });
 }
 Result TextFieldHandle::connectRichImmediate(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->connectRichWrite(id_, std::move(write), true); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->connectRichWrite(id_, std::move(write), true); });
 }
 Result TextFieldHandle::connectRichConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->connectRichWrite(id_, std::move(write), false); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->connectRichWrite(id_, std::move(write), false); });
 }
 // The shared write path hands over a plain Change<TextFieldHandle>; a rich write reads the field's spans at that moment.
 Result detail::UiState::connectRichWrite(const Id& id, std::function<Result(const Change<TextFieldHandle, RichText>&)> write, bool immediate) {
-    OperationScope operation(this);
     if (auto result = configurationAccess(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
@@ -2585,7 +2643,6 @@ Result detail::UiState::connectRichWrite(const Id& id, std::function<Result(cons
     }, immediate);
 }
 Result detail::UiState::connectWrite(const Id& id, std::function<Result(const Change<TextFieldHandle>&)> write, bool immediate) {
-    OperationScope operation(this);
     if (auto result = configurationAccess(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::invalidValue, u"Write needs an ungrouped connected source"};
@@ -2606,30 +2663,30 @@ Result detail::UiState::confirm(const Id& id) {
     return submitField(id, field, field.confirmed, true);
 }
 Result TextFieldHandle::connectSource(Source<std::u16string> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (ui_->isRich(id_)) return {Status::notSupported, u"A rich field connects with connect_rich_source"};
         return ui_->connectSource(id_, std::move(source));
     });
 }
 Result TextFieldHandle::connectRichSource(Source<RichText> source) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
         if (!ui_->isRich(id_)) return {Status::notSupported, u"Not a rich text field"};
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("TextFieldHandle::connectRichSource", u"A rich text source requires read and subscribe", id_);
         return ui_->connectSource(id_, std::move(source));
     });
 }
 Result detail::UiState::connectSource(const Id& id, TextFieldSource source) {
-    OperationScope operation(this);
-    if (auto result = configurationAccess(id); !result) return result;
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::notFound, u"Component no longer exists"};
-    if (!std::visit([](const auto& s) { return s.read && s.subscribe; }, source))
+    OperationScope operation(this, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        if (!edits_.contains(id)) return {Status::notFound, u"Component no longer exists"};
+        if (std::visit([](const auto& s) { return s.read && s.subscribe; }, source)) return {};
+        if (std::holds_alternative<Source<RichText>>(source))
+            return rejectUsage("TextFieldHandle::connectRichSource", u"A rich text source requires read and subscribe", id);
         return rejectUsage("TextFieldHandle::connectSource", u"A text source requires read and subscribe", id);
+    }); !result) return result;
     auto weak = std::weak_ptr<void>(componentLifetimes_.at(id));
     auto changed = [weak, this, id] { if (!weak.expired() && !removalPending(id)) sourceChanged(id); };
-    auto& field = it->second;
+    auto& field = edits_.at(id);
     if (auto r = replaceSource(field.source, field.disconnect, std::move(source),
                                 [&](const TextFieldSource& next) { return std::visit([&](const auto& s) { return s.subscribe(changed); }, next); }); !r)
         return r;
@@ -2694,7 +2751,7 @@ Result TextFieldHandle::setValue(std::u16string value) const {
     });
 }
 Result TextFieldHandle::setRichValue(RichText value) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setRichValue(id_, std::move(value)); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setRichValue(id_, std::move(value)); });
 }
 Query<RichText> TextFieldHandle::richValue() const {
     return detail::UiState::operate(*this, [&]() -> Query<RichText> { return ui_->richValue(id_); });
@@ -2715,7 +2772,7 @@ Result TextFieldHandle::setTypingStyle(TextStyle style) const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->setTypingStyle(id_, std::move(style)); });
 }
 Result TextFieldHandle::setColors(std::vector<NamedColor> colors) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setColors(id_, std::move(colors)); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setColors(id_, std::move(colors)); });
 }
 Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
     return detail::UiState::operate(*this, [&]() -> Query<std::vector<NamedColor>> { return ui_->colors(id_); });
@@ -2724,7 +2781,7 @@ Query<ComponentSnapshot> TextFieldHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 Result TextFieldHandle::setVisibleLines(unsigned lines) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setVisibleLines(id_, lines); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setVisibleLines(id_, lines); });
 }
 Query<unsigned> TextFieldHandle::visibleLines() const {
     return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
@@ -2741,7 +2798,7 @@ Query<unsigned> TextFieldHandle::scrollLine() const {
     return detail::UiState::operate(*this, [&]() -> Query<unsigned> { return ui_->scrollLine(id_); });
 }
 Result TextFieldHandle::setWordSegmentation(WordSegmentation mode) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setWordSegmentation(id_, mode); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setWordSegmentation(id_, mode); });
 }
 Query<WordSegmentation> TextFieldHandle::wordSegmentation() const {
     return detail::UiState::operate(*this, [&]() -> Query<WordSegmentation> { return ui_->wordSegmentation(id_); });
@@ -2790,12 +2847,15 @@ Result TextFieldHandle::tripleClick(unsigned offset) const {
     });
 }
 Result detail::UiState::setVisibleLines(std::string_view id, unsigned lines) {
-    OperationScope operation(this);
-    if (auto r = configurationAccess(id); !r) return r;
+    OperationScope operation(this, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        const auto* control = find(id);
+        if (!control->multiline) return {Status::notSupported, u"Not a multi-line field"};
+        if (lines < 1 || lines > maxVisibleLines)
+            return rejectUsage("setVisibleLines", u"visibleLines must be between 1 and 1000", id);
+        return {};
+    }); !result) return result;
     auto* control = const_cast<Component*>(find(id));
-    if (!control->multiline) return {Status::notSupported, u"Not a multi-line field"};
-    if (lines < 1 || lines > maxVisibleLines)
-        return rejectUsage("setVisibleLines", u"visibleLines must be between 1 and 1000", id);
     control->visibleLines = lines;
     auto& m = edits_.find(id)->second.multi;
     if (m.placed) {  // keep the position valid for the new page size until the next arrange settles it
@@ -2808,23 +2868,29 @@ Result detail::UiState::setVisibleLines(std::string_view id, unsigned lines) {
 }
 // Text flow (#80): owner configuration shared by the typed handles and the semantic verbs.
 Result detail::UiState::setTextAlign(std::string_view id, TextAlign align) {
-    OperationScope operation(this);
-    if (auto r = configurationAccess(id); !r) return r;
+    OperationScope operation(this, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        const auto* control = find(id);
+        if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields align their text"};
+        if (!validTextAlign(align)) return rejectUsage("setTextAlign", u"Unknown text alignment", id);
+        if (!admitsTextAlign(control->kind, align)) return rejectUsage("setTextAlign", u"Only a label can distribute its text", id);
+        return {};
+    }); !result) return result;
     auto* control = const_cast<Component*>(find(id));
-    if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields align their text"};
-    if (!validTextAlign(align)) return rejectUsage("setTextAlign", u"Unknown text alignment", id);
-    if (!admitsTextAlign(control->kind, align)) return rejectUsage("setTextAlign", u"Only a label can distribute its text", id);
     control->textAlign = align;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
     return {};
 }
 Result detail::UiState::setJustifyMethod(std::string_view id, JustifyMethod method) {
-    OperationScope operation(this);
-    if (auto r = configurationAccess(id); !r) return r;
+    OperationScope operation(this, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        const auto* control = find(id);
+        if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields justify their text"};
+        if (!validJustifyMethod(method)) return rejectUsage("setJustifyMethod", u"Unknown justification method", id);
+        return {};
+    }); !result) return result;
     auto* control = const_cast<Component*>(find(id));
-    if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields justify their text"};
-    if (!validJustifyMethod(method)) return rejectUsage("setJustifyMethod", u"Unknown justification method", id);
     control->justifyMethod = method;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
@@ -2847,11 +2913,14 @@ Result detail::UiState::setLineSpacing(std::string_view id, double multiple) {
     return {};
 }
 Result detail::UiState::setParagraphSpacing(std::string_view id, int dip) {
-    OperationScope operation(this);
-    if (auto r = configurationAccess(id); !r) return r;
+    OperationScope operation(this, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        const auto* control = find(id);
+        if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields have paragraph spacing"};
+        if (!validParagraphSpacing(dip)) return rejectUsage("setParagraphSpacing", u"Paragraph spacing is 0 to 48 DIP", id);
+        return {};
+    }); !result) return result;
     auto* control = const_cast<Component*>(find(id));
-    if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields have paragraph spacing"};
-    if (!validParagraphSpacing(dip)) return rejectUsage("setParagraphSpacing", u"Paragraph spacing is 0 to 48 DIP", id);
     control->paragraphSpacing = dip;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
@@ -2860,11 +2929,11 @@ Result detail::UiState::setParagraphSpacing(std::string_view id, int dip) {
 // Text flow (#80, #84): one implementation for the text field and the label (#94). The setters run the UiState operations
 // above, the getters read the handle's own description; both handles declare the same eight operations.
 Result TextFieldHandle::setTextAlign(TextAlign align) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setTextAlign(id_, align); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setTextAlign(id_, align); });
 }
 Query<TextAlign> TextFieldHandle::textAlign() const { return semanticProperty(describe(), &ComponentSnapshot::textAlign); }
 Result TextFieldHandle::setJustifyMethod(JustifyMethod method) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setJustifyMethod(id_, method); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setJustifyMethod(id_, method); });
 }
 Query<JustifyMethod> TextFieldHandle::justifyMethod() const { return semanticProperty(describe(), &ComponentSnapshot::justifyMethod); }
 Result TextFieldHandle::setLineSpacing(double multiple) const {
@@ -2872,15 +2941,15 @@ Result TextFieldHandle::setLineSpacing(double multiple) const {
 }
 Query<double> TextFieldHandle::lineSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::lineSpacing); }
 Result TextFieldHandle::setParagraphSpacing(int dip) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
 }
 Query<int> TextFieldHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
 Result LabelHandle::setTextAlign(TextAlign align) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setTextAlign(id_, align); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setTextAlign(id_, align); });
 }
 Query<TextAlign> LabelHandle::textAlign() const { return semanticProperty(describe(), &ComponentSnapshot::textAlign); }
 Result LabelHandle::setJustifyMethod(JustifyMethod method) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setJustifyMethod(id_, method); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setJustifyMethod(id_, method); });
 }
 Query<JustifyMethod> LabelHandle::justifyMethod() const { return semanticProperty(describe(), &ComponentSnapshot::justifyMethod); }
 Result LabelHandle::setLineSpacing(double multiple) const {
@@ -2888,7 +2957,7 @@ Result LabelHandle::setLineSpacing(double multiple) const {
 }
 Query<double> LabelHandle::lineSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::lineSpacing); }
 Result LabelHandle::setParagraphSpacing(int dip) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
 }
 Query<int> LabelHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
 Result detail::UiState::setScrollLine(std::string_view id, unsigned first, bool reportUsage) {
@@ -3138,11 +3207,16 @@ Result detail::UiState::commitStyle(std::string_view id, Field& field, std::vect
     return finishEdit(id, field);
 }
 Result detail::UiState::setRichValue(std::string_view id, RichText value) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
     Field* field = nullptr;
-    if (auto result = richWritable(id, field); !result) return result;
-    auto normal = normalizeRichValue(std::move(value), find(id)->maxLength);
-    if (!normal) return rejectUsage("TextFieldHandle::setRichValue", std::move(normal.message), id);
+    Query<RichText> normal;
+    if (auto result = operation.beginValidated(id, [&]() -> Result {
+        if (auto access = richWritable(id, field); !access) return access;
+        // The length limit belongs to the component, whose identity is checked after capture.
+        if (!normal.get()) normal = normalizeRichValue(std::move(value), find(id)->maxLength);
+        if (!normal) return rejectUsage("TextFieldHandle::setRichValue", std::move(normal.message), id);
+        return {};
+    }); !result) return result;
     field->session.select(0, static_cast<unsigned>(field->session.text.size()));
     return replaceRange(id, *field, 0, static_cast<unsigned>(field->session.text.size()), normal.get()->text, &normal.get()->spans);
 }
@@ -3202,14 +3276,17 @@ Result detail::UiState::toggleStyle(std::string_view id, StyleAttribute attribut
     return setTypingStyle(id, detail::changed(current, flip(!on)));
 }
 Result detail::UiState::setColors(std::string_view id, std::vector<NamedColor> colors) {
-    OperationScope operation(this);
-    if (auto r = configurationAccess(id); !r) return r;
+    OperationScope operation(this, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        auto it = edits_.find(id);
+        if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
+        std::set<std::string> names;
+        for (const auto& color : colors)
+            if (color.name.empty() || !names.insert(color.name).second)
+                return rejectUsage("TextFieldHandle::setColors", u"Color names must be nonempty and distinct", id);
+        return {};
+    }); !result) return result;
     auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
-    std::set<std::string> names;
-    for (const auto& color : colors)
-        if (color.name.empty() || !names.insert(color.name).second)
-            return rejectUsage("TextFieldHandle::setColors", u"Color names must be nonempty and distinct", id);
     it->second.colors = std::move(colors);
     if (invalidate_) invalidate_();
     return {};
@@ -3540,12 +3617,15 @@ Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned ca
 }
 // ---- Words, paragraphs and multi-click (#83) --------------------------------------------------
 Result detail::UiState::setWordSegmentation(std::string_view id, WordSegmentation mode) {
-    OperationScope operation(this);
-    if (auto r = configurationAccess(id); !r) return r;
+    OperationScope operation(this, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        auto it = edits_.find(id);
+        if (it == edits_.end()) return {Status::notSupported, u"Not a text field"};
+        if (mode != WordSegmentation::dictionary && mode != WordSegmentation::perCharacter && mode != WordSegmentation::scriptRun)
+            return rejectUsage("setWordSegmentation", u"Unknown word segmentation", id);
+        return {};
+    }); !result) return result;
     auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::notSupported, u"Not a text field"};
-    if (mode != WordSegmentation::dictionary && mode != WordSegmentation::perCharacter && mode != WordSegmentation::scriptRun)
-        return rejectUsage("setWordSegmentation", u"Unknown word segmentation", id);
     it->second.segmentation = mode;
     it->second.drag = {};
     return {};
@@ -3824,19 +3904,23 @@ Result detail::UiState::focus(std::string_view id) {
 }
 Result detail::UiState::addShortcut(Shortcut chord, ButtonHandle target, ComponentHandle scope) {
     if (auto access = mutationAccess(); !access) return access;
-    OperationScope operation(this);
-    auto targetId = layoutId(target);
-    auto scopeId = layoutId(scope);
-    if (!targetId || !find(*targetId) || (!std::holds_alternative<std::monostate>(scope) && (!scopeId || !find(*scopeId))) ||
-        chord.key == Key::tab || chord.key == Key::escape || (chord.key == Key::other && !chord.letter))
-        return rejectUsage("Ui::addShortcut", u"Provide a valid target, scope and key chord");
-    if (auto r = configurationAccess(*targetId); !r) return r;
-    if (chord.letter && !chord.ctrl) return rejectUsage("Ui::addShortcut", u"Letter shortcuts require Ctrl", *targetId);
-    Id scopeName = scopeId.value_or(Id{});
-    for (const auto& entry : shortcuts_)
-        if (entry.scope == scopeName && entry.chord.key == chord.key && entry.chord.letter == chord.letter && entry.chord.ctrl == chord.ctrl && entry.chord.shift == chord.shift)
-            return rejectUsage("Ui::addShortcut", u"Duplicate shortcut", *targetId);
-    shortcuts_.push_back({chord, *targetId, std::move(scopeName)});
+    OperationScope operation(this, true);
+    Id scopeName;
+    if (auto result = operation.beginValidated(target.id_, [&]() -> Result {
+        auto targetId = layoutId(target);
+        auto scopeId = layoutId(scope);
+        if (!targetId || !find(*targetId) || (!std::holds_alternative<std::monostate>(scope) && (!scopeId || !find(*scopeId))) ||
+            chord.key == Key::tab || chord.key == Key::escape || (chord.key == Key::other && !chord.letter))
+            return rejectUsage("Ui::addShortcut", u"Provide a valid target, scope and key chord");
+        if (auto r = configurationAccess(*targetId); !r) return r;
+        if (chord.letter && !chord.ctrl) return rejectUsage("Ui::addShortcut", u"Letter shortcuts require Ctrl", *targetId);
+        scopeName = scopeId.value_or(Id{});
+        for (const auto& entry : shortcuts_)
+            if (entry.scope == scopeName && entry.chord.key == chord.key && entry.chord.letter == chord.letter && entry.chord.ctrl == chord.ctrl && entry.chord.shift == chord.shift)
+                return rejectUsage("Ui::addShortcut", u"Duplicate shortcut", *targetId);
+        return {};
+    }); !result) return result;
+    shortcuts_.push_back({chord, target.id_, std::move(scopeName)});
     return {};
 }
 Result detail::UiState::keyDown(KeyPress key) {

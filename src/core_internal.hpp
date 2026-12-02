@@ -118,6 +118,15 @@ public:
                 return {Status::notFound, std::u16string(componentGone)};
             return validate();
         }
+
+        template <class Validate>
+        Result beginConfigured(std::string_view id, Validate&& validate, bool readOnly = false) {
+            if (!state_) return {Status::wrongThread, u"Operation requires the UI thread"};
+            return beginValidated(id, [&] {
+                if (auto access = state_->configurationAccess(id, readOnly); !access) return access;
+                return validate();
+            });
+        }
     private:
         bool willCapture() const;
         bool enter();

@@ -131,11 +131,22 @@ void rejectedOperationsSkipSemanticCapture() {
     const auto navigation = test::requireValue(ui.addNavigationList({.id = "navigation"}, pages, {"first"}));
     const auto slider = test::requireValue(ui.addSlider({.id = "level"}, {0, 10, 2}));
     const auto text = test::requireValue(ui.addTextField({.id = "text", .value = u"A\U0001f600", .maxLength = 4}));
-    const auto rich = test::requireValue(ui.addTextField({.id = "rich", .multiline = true, .rich = true}));
+    const auto rich = test::requireValue(ui.addTextField({.id = "rich", .maxLength = 4, .multiline = true, .rich = true}));
     const auto label = test::requireValue(ui.addLabel({.id = "name"}));
     const auto initial = test::requireValue(ui.addButton({.id = "initial"}));
     const auto fallback = test::requireValue(ui.addButton({.id = "fallback"}));
+    const auto checkbox = test::requireValue(ui.addCheckbox({.id = "check"}));
+    const auto progress = test::requireValue(ui.addProgress({.id = "progress"}));
+    const auto drawing = test::requireValue(ui.addDrawingArea({.id = "drawing"}));
+    MenuItem command;
+    command.id = "command";
+    command.label = u"Command";
+    const std::vector<MenuItem> commands{command};
+    MenuItem reservedCommand;
+    reservedCommand.id = "isoduo.cut";
+    const auto menu = test::requireValue(ui.addContextMenu(text, commands));
     test::requireValue(ui.addDialog("dialog", {initial, label}, initial, fallback, [](bool) {}, label));
+    check(bool(ui.addShortcut({.letter = u'S', .ctrl = true}, fallback)), "Register a valid shortcut");
 
     int sourceReads = 0;
     check(bool(list.connectSource({[&] { ++sourceReads; return std::optional{OptionValue{"first"}}; },
@@ -159,14 +170,39 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return dropdown.select({"missing"}); }, "Unknown dropdown option rejects without sampling sources");
     reject([&] { return dropdown.select({"first"}); }, "Unwired dropdown selection rejects without sampling sources");
     reject([&] { return dropdown.focus({"missing"}); }, "Unknown dropdown focus rejects without sampling sources");
+    reject([&] { return dropdown.setItems({{{""}, u"Invalid"}}); }, "Malformed dropdown items reject without sampling sources");
+    reject([&] { return dropdown.connectSource({}); }, "Malformed dropdown source rejects without sampling sources");
+    reject([&] { return dropdown.connectConfirmed({}); }, "Missing dropdown write rejects without sampling sources");
     reject([&] { return radio.select({"missing"}); }, "Unknown radio option rejects without sampling sources");
     reject([&] { return radio.select({"first"}); }, "Unwired radio selection rejects without sampling sources");
+    reject([&] { return radio.enableOption({"missing"}, false); }, "Unknown radio option configuration rejects without sampling sources");
+    reject([&] { return radio.connectSource({}); }, "Malformed radio source rejects without sampling sources");
+    reject([&] { return radio.connectImmediate({}); }, "Missing radio write rejects without sampling sources");
     reject([&] { return list.focus({"missing"}); }, "Unknown list focus rejects without sampling sources");
+    reject([&] { return list.setItems({options.front(), options.front()}); }, "Duplicate list items reject without sampling sources");
+    reject([&] { return list.connectSource({}); }, "Malformed list source rejects without sampling sources");
+    reject([&] { return list.connectImmediate({}); }, "Missing list write rejects without sampling sources");
     reject([&] { return tabs.activate({"missing"}); }, "Unknown tab activation rejects without sampling sources");
     reject([&] { return tabs.focus({"missing"}); }, "Unknown tab focus rejects without sampling sources");
+    reject([&] { return tabs.enablePage({"missing"}, false); }, "Unknown tab page rejects without sampling sources");
+    reject([&] { return tabs.addMember({"missing"}, fallback); }, "Adding to an unknown page rejects without sampling sources");
+    reject([&] { return tabs.addMember({"second"}, initial); }, "Adding a dialog member rejects without sampling sources");
     reject([&] { return navigation.select({"missing"}); }, "Unknown navigation selection rejects without sampling sources");
     reject([&] { return navigation.focus({"missing"}); }, "Unknown navigation focus rejects without sampling sources");
+    reject([&] { return navigation.enablePage({"first"}, false); }, "Disabling the active page rejects without sampling sources");
     reject([&] { return fallback.remove(); }, "Removing a live dialog reference rejects without sampling sources");
+    reject([&] { return fallback.bind({}); }, "Missing button action rejects without sampling sources");
+    reject([&] { return checkbox.connectSource({}); }, "Malformed checkbox source rejects without sampling sources");
+    reject([&] { return checkbox.connectImmediate({}); }, "Missing checkbox write rejects without sampling sources");
+    reject([&] { return progress.connectSource({}); }, "Malformed progress source rejects without sampling sources");
+    reject([&] { return drawing.requestFrame(); }, "Unregistered frame request rejects without sampling sources");
+    reject([&] { return ui.addShortcut({.letter = u'S', .ctrl = true}, fallback); }, "Duplicate shortcut rejects without sampling sources");
+    reject([&] { return ui.connectConfirmation(fallback, {}, {}); }, "Malformed confirmation rejects without sampling sources");
+    reject([&] { return ui.addContextMenu(initial, {reservedCommand}); }, "Reserved menu item rejects without sampling sources");
+    reject([&] { return ui.addContextMenu(text, {}); }, "Duplicate menu attachment rejects without sampling sources");
+    reject([&] { return menu.setItems({commands.front(), commands.front()}); }, "Duplicate menu items reject without sampling sources");
+    reject([&] { return menu.addItem(commands.front()); }, "Inserting a duplicate menu item rejects without sampling sources");
+    reject([&] { return menu.updateItem(MenuItem::divider()); }, "Updating a menu separator rejects without sampling sources");
     reject([&] { return slider.setValue(11); }, "An out-of-range slider request rejects without sampling sources");
     reject([&] { return slider.connectSource({{}, test::ignoreNotifications}); },
            "A missing slider reader rejects without sampling sources");
@@ -180,10 +216,25 @@ void rejectedOperationsSkipSemanticCapture() {
         [&](std::function<void()>) { ++candidateSubscriptions; return [] {}; }}); },
         "An invalid initial slider value rejects without sampling unrelated sources");
     check(candidateReads == 1 && candidateSubscriptions == 0, "Only the candidate slider value is read");
+    reject([&] { return label.connectSource(std::function<std::u16string()>{}); }, "Missing label reader rejects without sampling sources");
+    reject([&] { return label.connectSource(Source<std::u16string>{}); }, "Malformed label source rejects without sampling sources");
+    reject([&] { return label.setWritingMode(static_cast<WritingMode>(-1)); }, "Unknown writing mode rejects without sampling sources");
+    reject([&] { return label.setVerticalDigits(4); }, "Invalid vertical digits reject without sampling sources");
     reject([&] { return label.setLineSpacing(0.5); }, "Invalid label line spacing rejects without sampling sources");
+    reject([&] { return label.setParagraphSpacing(49); }, "Invalid paragraph spacing rejects without sampling sources");
+    reject([&] { return label.setJustifyMethod(static_cast<JustifyMethod>(-1)); }, "Unknown justification rejects without sampling sources");
     reject([&] { return text.setLineSpacing(0.5); }, "Invalid field line spacing rejects without sampling sources");
+    reject([&] { return text.setTextAlign(TextAlign::distribute); }, "Unsupported text alignment rejects without sampling sources");
+    reject([&] { return text.setWordSegmentation(static_cast<WordSegmentation>(-1)); }, "Unknown segmentation rejects without sampling sources");
+    reject([&] { return text.connectSource({}); }, "Malformed text source rejects without sampling sources");
+    reject([&] { return text.connectImmediate({}); }, "Missing text write rejects without sampling sources");
     reject([&] { return text.setValue(u"Too long"); }, "Invalid replacement text rejects without sampling sources");
     reject([&] { return text.paste(u"Too long"); }, "Invalid pasted text rejects without sampling sources");
+    reject([&] { return rich.connectRichSource({}); }, "Malformed rich text source rejects without sampling sources");
+    reject([&] { return rich.connectRichImmediate({}); }, "Missing rich text write rejects without sampling sources");
+    reject([&] { return rich.setVisibleLines(0); }, "Invalid visible line count rejects without sampling sources");
+    reject([&] { return rich.setRichValue({u"Too long", {}}); }, "Oversized rich text rejects without sampling sources");
+    reject([&] { return rich.setColors({{"same", {}, {}}, {"same", {}, {}}}); }, "Duplicate color names reject without sampling sources");
     reject([&] { return rich.setStyle(0, 5, {}); }, "An invalid style range rejects without sampling sources");
     reject([&] { return text.select(2, 2); }, "An offset within a surrogate pair rejects without sampling sources");
     reject([&] { return text.wordAt(4); }, "An invalid word lookup rejects without sampling sources");
@@ -194,6 +245,9 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return text.selectParagraph(4); }, "An invalid paragraph selection rejects without sampling sources");
     reject([&] { return text.doubleClick(4); }, "An invalid double-click rejects without sampling sources");
     reject([&] { return text.tripleClick(4); }, "An invalid triple-click rejects without sampling sources");
+    auto presentation = ui.presentation();
+    presentation.density = static_cast<Density>(-1);
+    reject([&] { return ui.setPresentation(presentation); }, "Invalid presentation rejects without sampling sources");
     tree.dispatchEvents();
     check(changes == 0 && events == 0, "Rejected requests emit no operation notifications");
     check(tree.perform({"dropdown", OptionValue{"missing"}}, Verb::select).status == Status::notFound,
@@ -202,6 +256,11 @@ void rejectedOperationsSkipSemanticCapture() {
     check(bool(tabs.activate({"second"})), "A valid page activation succeeds");
     tree.dispatchEvents();
     check(sourceReads > 0 && events > 0, "Accepted operations still capture and publish semantic changes");
+    const int eventsAfterActivation = events;
+    sourceReads = 0;
+    check(bool(rich.setRichValue({u"New", {}})), "A valid rich replacement succeeds");
+    tree.dispatchEvents();
+    check(sourceReads > 0 && events > eventsAfterActivation, "A rich replacement still captures and publishes its semantic changes");
 }
 
 void validatedOperationRechecksTargetAfterCapture() {
@@ -209,13 +268,18 @@ void validatedOperationRechecksTargetAfterCapture() {
     auto& ui = *owner;
     const std::vector<OptionItem> options{{{"first"}, u"First"}};
     const auto list = test::requireValue(ui.addList({.id = "list"}, options));
+    const std::vector<TabPage> pages{{{"first"}, u"First", true, {}}, {{"second"}, u"Second", true, {}}};
+    const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
     const auto label = test::requireValue(ui.addLabel({.id = "replaceable"}));
     bool replace = false;
+    bool activate = false;
+    Result activation;
     std::optional<LabelHandle> replacement;
     check(bool(list.connectSource({[&] {
         if (std::exchange(replace, false)) {
             if (label.remove()) replacement = test::requireValue(ui.addLabel({.id = "replaceable"}));
         }
+        if (std::exchange(activate, false)) activation = tabs.activate({"second"});
         return std::optional{OptionValue{"first"}};
     }, test::ignoreNotifications})), "Connect a reader that can replace the target during capture");
     auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
@@ -224,6 +288,11 @@ void validatedOperationRechecksTargetAfterCapture() {
           "An admitted operation detects when a snapshot reader retires its target");
     check(test::requireValue(replacement->lineSpacing()) == 1.0,
           "The operation leaves the replacement's line spacing alone");
+    activate = true;
+    check(tabs.enablePage({"second"}, false).status == Status::invalidValue && activation,
+          "Disabling a tab rechecks the active page after snapshot readers run");
+    check(bool(tabs.activate({"first"})) && bool(tabs.activate({"second"})),
+          "The rejected request leaves the newly active page enabled");
 }
 
 void explicitDisconnectionContainsCallbackFailure() {
