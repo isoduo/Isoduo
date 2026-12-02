@@ -1028,7 +1028,7 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
                 int width, int height, float scale) {
     auto view = state.menuView();
     if (!view) return;
-    const auto look = detail::AppearanceCalls(appearance).componentPresentation(state.presentation().density);
+    const auto look = detail::AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
     auto d = [&](int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); };
     const Placement* target = detail::findPlacement(frame, view->target);
     const int pixels = target && target->textSize ? target->textSize : static_cast<int>(std::lround(state.presentation().textSize * scale));
@@ -1135,7 +1135,7 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         Placement popup; popup.id = source.id; popup.kind = source.kind; popup.popup = true; popup.dropdownPanel = true;
         popup.component = source.component;
         popup.textSize = source.textSize; popup.clip = window;
-        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).gap * scale)));
+        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)));
         int h = std::min(height, row * std::max(1, std::min(10, static_cast<int>(s->items.size()))));
         int w = std::min(width, source.bounds.w);
         int x = std::clamp(source.bounds.x, 0, std::max(0, width - w));
@@ -1145,7 +1145,7 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         if (h > belowSpace && h > above) h = std::max(belowSpace, above);
         int y = h <= belowSpace ? below : above - h;
         popup.bounds = {x, y, w, h};
-        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).noOptions});
+        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).noOptions});
         auto& state = detail::access(ui).dropdownScroll(source.id);
         int extent = row * static_cast<int>(s->items.size());
         int maximum = std::max(0, extent - h);
@@ -1167,7 +1167,7 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         for (std::size_t i = first; i < last; ++i) {
             Rect r{x, y + static_cast<int>(i) * row - state.offset, w - bar, row};
             popup.options.push_back(r);
-            popup.lines.push_back({{r.x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(detail::AppearanceCalls(appearance).componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
+            popup.lines.push_back({{r.x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
         }
         if (maximum) {
             ScrollRegion region; region.state=&state; region.viewport=region.clip=popup.bounds;
@@ -1239,7 +1239,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
         }
         if (auto error = firstLayoutError(root, state); !error.empty())
             return state.rejectUsage("arrange", std::u16string(error));
-        detail::LayoutMeasure metrics(measure, true);
+        detail::LayoutMeasure metrics(measure, &state);
         frame = arrangeFrame(root, ui, appearance, metrics, width, height, scale, scroll, reveal);
         state.deliverDrawingUsageDiagnostics();
         return {};

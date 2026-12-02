@@ -51,8 +51,8 @@ struct UiState::Internals {
     static Result deleteSelection(UiState& ui, std::string_view id) { return ui.deleteSelection(id); }
 };
 Palette ComponentPaint::palette() const { return ui.effectivePalette(appearance); }
-ComponentPresentation ComponentPaint::presentation() const { return AppearanceCalls(appearance).componentPresentation(ui.presentation().density); }
-ComponentPresentation ComponentLayout::presentation() const { return AppearanceCalls(appearance).componentPresentation(ui.presentation().density); }
+ComponentPresentation ComponentPaint::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
+ComponentPresentation ComponentLayout::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
 // The width a line of text keeps when it starts at `textX` instead of at its natural `gap` (a ring pushes text inward) and `trailing`
 // pixels stay free on the right.
 static int roomAfter(int width, int trailing, int textX, int gap) { return std::max(0, width - trailing - (textX - gap)); }
@@ -143,7 +143,7 @@ std::u16string commandTitle(const ComponentLayout& c) {
 int scaled(float scale, int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); }
 // A command's side padding never falls below the focus ring's thickness, so the ring cannot reach the title.
 int commandPadding(const ComponentLayout& c) {
-    return std::max(AppearanceCalls(c.appearance).buttonPadding(c.scale, c.ui.presentation().density), focusRingWidth(c.ui, c.appearance, c.scale));
+    return std::max(AppearanceCalls(c.appearance, c.ui).buttonPadding(c.scale, c.ui.presentation().density), focusRingWidth(c.ui, c.appearance, c.scale));
 }
 int commandWidth(const ComponentLayout& c) {
     return static_cast<int>(std::ceil(c.measure.measure(commandTitle(c), c.placement.textSize).width)) + 2 * commandPadding(c);
@@ -151,7 +151,7 @@ int commandWidth(const ComponentLayout& c) {
 // The height of a button-like box around `content` pixels of title and indicator: the appearance's height, never
 // less than the content plus a ring's thickness above and below it.
 int commandHeight(const UiState& ui, const Appearance& appearance, float scale, int textHeight, int content) {
-    return std::max(AppearanceCalls(appearance).buttonHeight(textHeight, scale, ui.presentation().density), content + 2 * focusRingWidth(ui, appearance, scale));
+    return std::max(AppearanceCalls(appearance, ui).buttonHeight(textHeight, scale, ui.presentation().density), content + 2 * focusRingWidth(ui, appearance, scale));
 }
 // The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
 Rect commandBox(const ComponentPaint& c, int indicator) {
@@ -411,7 +411,7 @@ public:
     }
     void paint(ComponentPaint& c) const override {
         if (c.focusVisible) {  // a scrolling text: the ring frames its viewport, the text slides under the band, never over it
-            const auto shape = c.focusRing(c.placement.clip, scaled(c.scale, AppearanceCalls(c.appearance).radius()), c.backdrop(), c.semantics.invalid);
+            const auto shape = c.focusRing(c.placement.clip, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
             c.clip(shape.inner);
         }
         if (c.placement.vertical) paintVertical(c, c.palette().text);
@@ -612,7 +612,7 @@ public:
         if (!control.enabled) name += c.presentation().disabledSuffix;
         int caption = p.captionSize = std::max(1, p.textSize * 7 / 8);
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        auto probe = AppearanceCalls(c.appearance).arrangeTextField(c.width, {line, line, line, line}, c.scale, c.ui.presentation().density);
+        auto probe = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {line, line, line, line}, c.scale, c.ui.presentation().density);
         keepRingRoom(probe, ring);
         auto label = block(c.measure, name, caption, probe.label.w);
         auto descriptionText = semantics.description;
@@ -625,7 +625,7 @@ public:
         const int row = textRow(line, control.lineSpacing);
         // A fixed number of lines: every row, plus room for a paragraph gap between each pair of them.
         const int editorHeight = control.multiline ? row * static_cast<int>(control.visibleLines) + paragraphGap(control, c.scale) * static_cast<int>(control.visibleLines - 1) : row;
-        p.textField = AppearanceCalls(c.appearance).arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, c.ui.presentation().density);
+        p.textField = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, c.ui.presentation().density);
         keepRingRoom(p.textField, ring);
         auto anchor = [](std::vector<Line>& lines, Rect at) { for (auto& l : lines) { l.bounds.x += at.x; l.bounds.y += at.y; } };
         anchor(label, p.textField.label); anchor(description, p.textField.description); anchor(error, p.textField.error);
@@ -785,7 +785,7 @@ public:
         auto d = [&](int value) { return scaled(c.scale, value); };
         auto surface = offset(f.surface, item.bounds), editor = offset(f.editor, item.bounds);
         bool focused = semantics.focused, enabled = semantics.enabled, cue = c.focusVisible;
-        const int radius = d(AppearanceCalls(c.appearance).radius()), thin = d(c.presentation().thin);
+        const int radius = d(AppearanceCalls(c.appearance, c.ui).radius()), thin = d(c.presentation().thin);
         const Color fill = enabled ? p.surface : p.background;
         // The edge identifies the field: outline when usable, the light divider color when disabled, error when invalid.
         const Color edge = semantics.invalid ? p.error : enabled ? p.outline : p.border;
@@ -859,7 +859,7 @@ public:
         auto p = c.palette();
         auto d = [&](int value) { return scaled(c.scale, value); };
         bool focused = c.focusVisible, enabled = c.semantics.enabled;
-        const int radius = d(AppearanceCalls(c.appearance).radius());
+        const int radius = d(AppearanceCalls(c.appearance, c.ui).radius());
         const Color fill = enabled ? p.surface : p.background;
         const Rect box = commandBox(c, indicatorPx(c.ui, c.appearance, c.scale));
         const auto shape = focused ? c.focusRing(box, radius, fill, c.semantics.invalid)
@@ -980,7 +980,7 @@ public:
     void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
 protected:
     int indicatorPx(const UiState& ui, const Appearance& appearance, float scale) const override {
-        return scaled(scale, AppearanceCalls(appearance).componentPresentation(ui.presentation().density).indicator);
+        return scaled(scale, AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density).indicator);
     }
 };
 class RadioGroup final : public ComponentType {
@@ -1056,7 +1056,7 @@ public:
             int x = r.x + std::max(scaled(c.scale, c.presentation().gapSmall), focusRingWidth(c.ui, c.appearance, c.scale)), y = r.y + (r.h - size) / 2;
             Rect shown = r; int shownRadius = 0;  // what hover covers: the row, or what the ring leaves of it
             if (framed == i) {
-                const auto shape = c.focusRing(r, scaled(c.scale, AppearanceCalls(c.appearance).radius()), c.backdrop(), c.semantics.invalid);
+                const auto shape = c.focusRing(r, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
                 shown = shape.inner; shownRadius = shape.innerRadius;
             }
             if (c.hovered(option.value)) c.hover(shown, shownRadius);
@@ -1217,7 +1217,7 @@ public:
             // The ring frames the candidate row; the selected row keeps its selection color inside it.
             Rect shown = row; int shownRadius = 0;
             if (c.focusVisible && c.semantics.candidate == item.value) {
-                const auto shape = c.focusRing(row, scaled(c.scale, AppearanceCalls(c.appearance).radius()), c.backdrop(), c.semantics.invalid);
+                const auto shape = c.focusRing(row, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
                 shown = shape.inner; shownRadius = shape.innerRadius;
             }
             if (item.selected) marked(c, PaintRole::selection, [&] { if (shownRadius > 0) c.rounded(shown, shownRadius, palette.selection); else c.fill(shown, palette.selection); });
@@ -1305,7 +1305,7 @@ public:
         // The box (and its ring) frames the name, the value row and any error text: all of it keeps a ring's thickness
         // from the edge, focused or not.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        int line = c.measure.lineHeight(p.textSize), row = std::max(AppearanceCalls(c.appearance).buttonHeight(line, c.scale, c.ui.presentation().density), line + 2 * ring);
+        int line = c.measure.lineHeight(p.textSize), row = std::max(AppearanceCalls(c.appearance, c.ui).buttonHeight(line, c.scale, c.ui.presentation().density), line + 2 * ring);
         p.lines.push_back({{ring, ring, std::max(0, c.width - 2 * ring), line}, s.name + (s.enabled ? u"" : c.presentation().disabledSuffix)});
         const int valueX = std::max(scaled(c.scale, c.presentation().gap), ring);
         p.lines.push_back({{valueX, ring + line + (row - line) / 2, roomAfter(c.width, scaled(c.scale, c.presentation().bodySpacing), valueX, scaled(c.scale, c.presentation().gap)), line}, s.value.empty() ? c.presentation().noSelection : s.value});
@@ -1333,7 +1333,7 @@ public:
             }
             return;
         }
-        const int radius = scaled(c.scale, AppearanceCalls(c.appearance).radius());
+        const int radius = scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius());
         const auto shape = c.focusVisible ? c.focusRing(bounds, radius, palette.surface, c.semantics.invalid)
             : c.frame(bounds, radius, scaled(c.scale, c.presentation().inset), c.semantics.invalid ? palette.error : c.semantics.enabled ? palette.outline : palette.border, palette.surface,
                       c.semantics.invalid ? PaintRole::errorIndicator : PaintRole::content);
@@ -1431,7 +1431,7 @@ public:
         // The ring frames the title and the track, so both keep a ring's thickness from its edge; the track also leaves room
         // for the enlarged thumb at its ends. All of it is reserved whether or not the slider is focused.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        const int thumb = scaled(c.scale, AppearanceCalls(c.appearance).componentPresentation().bodySpacing);
+        const int thumb = scaled(c.scale, AppearanceCalls(c.appearance, c.ui).componentPresentation().bodySpacing);
         int line = c.measure.lineHeight(p.textSize), trackHeight = scaled(c.scale, c.presentation().sliderHeight);
         const int pad = std::max(scaled(c.scale, c.presentation().sliderPad), ring + (thumb + 1) / 2);
         auto title = semantics.name + u": " + semantics.value + (semantics.enabled ? u"" : c.presentation().disabledSuffix);
@@ -1449,7 +1449,7 @@ public:
         if (c.focusVisible) {  // the ring frames the title and the track; error text stays outside it
             const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
             c.focusRing({item.bounds.x, item.bounds.y, item.bounds.w, item.sliderTrack.y + item.sliderTrack.h + ring - item.bounds.y},
-                         scaled(c.scale, AppearanceCalls(c.appearance).radius()), c.backdrop(), c.semantics.invalid);
+                         scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
         }
         paintLines(c, item.lines, item.textSize, c.semantics.enabled ? palette.text : palette.muted);
         paintErrors(c, item.errorLines, item.textSize, palette.error);
@@ -1465,7 +1465,7 @@ public:
             // tick, and a value change from the user's own input slides it to the new tick (#75).
             if (const auto animated = c.ui.sliderAnimatedRatio(item.id)) x = track.x + static_cast<int>(std::lround(track.w * *animated));
             else if (const auto held = c.ui.sliderHeldX(item.id)) x = std::clamp(*held, track.x, track.x + track.w);
-            int size = scaled(c.scale, c.focusVisible ? AppearanceCalls(c.appearance).componentPresentation().bodySpacing : AppearanceCalls(c.appearance).componentPresentation().rowPadding);
+            int size = scaled(c.scale, c.focusVisible ? AppearanceCalls(c.appearance, c.ui).componentPresentation().bodySpacing : AppearanceCalls(c.appearance, c.ui).componentPresentation().rowPadding);
             Rect thumb{x - size / 2, track.y + (track.h - size) / 2, size, size};
             c.rounded(thumb, size / 2, c.semantics.enabled ? palette.accent : palette.muted);
             if (c.hovered()) c.hover(thumb, size / 2);  // anywhere on the slider marks the thumb
@@ -1615,7 +1615,7 @@ public:
         // A tab is tall enough for its ring, and its label starts a ring's thickness from the edge, focused or not.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
         const int lineHeight = c.measure.lineHeight(c.placement.textSize);
-        int height = std::max(AppearanceCalls(c.appearance).buttonHeight(lineHeight, c.scale, c.ui.presentation().density), lineHeight + 2 * ring);
+        int height = std::max(AppearanceCalls(c.appearance, c.ui).buttonHeight(lineHeight, c.scale, c.ui.presentation().density), lineHeight + 2 * ring);
         c.placement.labelLines = block(c.measure, semantics.name, c.placement.textSize, c.width);
         int top = heightOf(c.placement.labelLines);
         if (top) top += scaled(c.scale, c.presentation().gapSmall);
@@ -1647,7 +1647,7 @@ public:
             const Color tabFill = option.selected ? palette.selection : palette.surface;
             ComponentPaint::RingShape shape{rect, 0, 0};
             const bool framed = c.focusVisible && c.semantics.candidate && *c.semantics.candidate == option.value;
-            if (framed) shape = c.focusRing(rect, scaled(c.scale, AppearanceCalls(c.appearance).radius()), tabFill, c.semantics.invalid);
+            if (framed) shape = c.focusRing(rect, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), tabFill, c.semantics.invalid);
             marked(c, option.selected ? PaintRole::selection : PaintRole::content, [&] { if (framed) c.rounded(shape.inner, shape.innerRadius, tabFill); else c.fill(rect, tabFill); });
             if (c.hovered(option.value)) c.hover(shape.inner, shape.innerRadius);
             if (option.selected) {
@@ -1708,7 +1708,7 @@ public:
     void arrange(ComponentLayout& c) const override {
         auto semantic = *c.ui.describe(c.control.id);
         int line = c.measure.lineHeight(c.placement.textSize);
-        bool material = AppearanceCalls(c.appearance).name() == "Material-inspired";
+        bool material = AppearanceCalls(c.appearance, c.ui).name() == "Material-inspired";
         int padding = material ? 32 : 16;
         if (c.ui.presentation().density == Density::compact) padding /= 2;
         int height = std::max({scaled(c.scale, 24), line + scaled(c.scale, padding), line + 2 * focusRingWidth(c.ui, c.appearance, c.scale)});
@@ -1723,7 +1723,7 @@ public:
     }
     void paint(ComponentPaint& c) const override {
         auto palette = c.palette();
-        bool material = AppearanceCalls(c.appearance).name() == "Material-inspired";
+        bool material = AppearanceCalls(c.appearance, c.ui).name() == "Material-inspired";
         c.fill(c.placement.bounds, material ? palette.surface : palette.panel);
         if (!material) c.fill({c.placement.bounds.x+c.placement.bounds.w-scaled(c.scale,1), c.placement.bounds.y, scaled(c.scale,1), c.placement.bounds.h}, palette.border);
         for (std::size_t i=0; i<c.placement.options.size(); ++i) {
@@ -1796,7 +1796,7 @@ std::map<ComponentKind, const ComponentType*>& testTypes() {
 }
 int focusRingWidth(const UiState& ui, const Appearance& appearance, float scale) {
     const auto& settings = ui.presentation();
-    return scaled(scale, settings.focusRingWidth.value_or(AppearanceCalls(appearance).componentPresentation(settings.density).focus));
+    return scaled(scale, settings.focusRingWidth.value_or(AppearanceCalls(appearance, ui).componentPresentation(settings.density).focus));
 }
 int ComponentPaint::ringRadius(int own) const {
     const auto& radius = ui.presentation().focusRingRadius;

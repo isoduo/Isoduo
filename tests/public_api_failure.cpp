@@ -403,7 +403,7 @@ void paletteInspectionDoesNotAllocate() {
           "Contrast inspection distinguishes a failed inspection from a passing palette");
 }
 
-struct ThrowingAppearance final : Appearance {
+struct ThrowingAppearance : Appearance {
     std::string_view onName() const override { return "throwing appearance"; }
     Palette onPalette() const override { throw std::runtime_error("palette callback failed"); }
     int onRadius() const override { return 0; }
@@ -476,6 +476,46 @@ void arrangeClassifiesCustomAppearance() {
     const auto result = ui->effectivePalette(appearance, ThemeVariant::light());
     check(result.status == Status::failed && !result.get() && stop->where == "Appearance::arrangeTextField",
           "A stopped UI preserves the first appearance failure");
+}
+
+void nestedPaletteFailureStaysWithItsUi() {
+    struct NestedAppearance final : ThrowingAppearance {
+        Ui& otherUi;
+        ComponentPresentation presentation;
+        mutable bool innerFailed = false;
+
+        explicit NestedAppearance(Ui& other) : otherUi(other) {
+            presentation.noOptions.assign(128, u'x');
+        }
+        const ComponentPresentation* onComponentPresentation() const override {
+            const ThrowingAppearance inner;
+            innerFailed = otherUi.effectivePalette(inner, ThemeVariant::light()).status == Status::failed;
+            // Returning the pointer succeeds. The framework then copies the fallback presentation.
+            allocationsBeforeFailure = 0;
+            rejectOnce = true;
+            return &presentation;
+        }
+    };
+
+    auto inner = test::createUi();
+    auto outer = test::createUi();
+    NestedAppearance appearance(*inner);
+    const auto field = test::requireValue(outer->addTextField({.id = "field"}));
+    const auto page = layout::component(field);
+    EmptyMeasure measure;
+    ScrollState scroll;
+    const auto frame = [&] {
+        RejectAllocations reject(-1);
+        return arrange(page, *outer, appearance, measure, 100, 100, 1.f, scroll);
+    }();
+    const auto& innerStop = inner->stopReason();
+    check(appearance.innerFailed && innerStop && innerStop->kind == StopReasonKind::applicationException &&
+          innerStop->where == "Appearance::palette" && innerStop->message == "palette callback failed",
+          "The nested palette query stops its own UI with the original reason");
+    const auto& outerStop = outer->stopReason();
+    check(rejectedAllocations == 1 && frame.result.status == Status::failed && frame.items.empty() &&
+          outerStop && outerStop->kind == StopReasonKind::internalError,
+          "The framework copy failure stops the outer UI with its own classification");
 }
 
 void frameFindDoesNotCopyTheHandle() {
@@ -620,8 +660,8 @@ void arrangeClassifiesCustomMeasurement() {
     auto frame = arrange(layout::component(*label.get()), ui, webAppearance(), measure, 100, 100, 1.f, scroll);
     check(frame.result.status == Status::failed && frame.items.empty(), "Measurement failure returns an empty frame");
     const auto& stop = ui.stopReason();
-    check(stop && stop->kind == StopReasonKind::applicationException && stop->where.starts_with("TextMeasure::"),
-          "The UI attributes the failure to the custom measurement callback");
+    check(stop && stop->kind == StopReasonKind::applicationException && stop->where == "TextMeasure::lineHeight" &&
+          stop->message.empty(), "The nonstandard measurement exception records its original site and no message");
 }
 }
 
@@ -642,6 +682,7 @@ int main() {
         {"Nonallocating palette inspection", paletteInspectionDoesNotAllocate},
         {"Standalone appearance callback failure", appearanceDirectlyContainsCallbackFailure},
         {"Custom appearance failure during arrange", arrangeClassifiesCustomAppearance},
+        {"Nested palette failure stays with its UI", nestedPaletteFailureStaysWithItsUi},
 #ifdef ISODUO_TEST_FONT_CATALOG
         {"Font catalog and resolution allocation failure", fontQueriesContainAllocationFailure},
 #endif

@@ -492,8 +492,16 @@ struct Desktop::Impl {
             const auto [width, height, scale] = layoutGeometry;
             prepareAtlas(scale);
             RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::displayList);
-            RecordingCanvas canvas(width, height, access(ui).effectivePalette(appearance).background);
-            paintDesktop(canvas, frame, scale, focused, ui, appearance, text, measure);
+            std::optional<RecordingCanvas> recording;
+            try {
+                recording.emplace(width, height, state.effectivePalette(appearance).background);
+                paintDesktop(*recording, frame, scale, focused, ui, appearance, text, measure);
+            } catch (...) {
+                // A failed application callback has already recorded the first stop reason.
+                claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
+                return;
+            }
+            const auto& canvas = *recording;
             if (closing || ui.stopReason()) return;
             window->requestFrame();
             if (measureFrame) {
@@ -512,8 +520,6 @@ struct Desktop::Impl {
             }
             if (!ui.stopReason() && observeFrame) observeFrame(frame, layoutGeometry);
             if (!ui.stopReason() && observePaint) observePaint(frame, canvas.list);
-        } catch (const ApplicationCallbackException& error) {
-            claim.stop(error.where, error.exception);
         } catch (const DeferredFrame&) {
             if (ui.stopReason()) return;
             dirty = true;

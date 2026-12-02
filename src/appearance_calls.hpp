@@ -1,12 +1,9 @@
 #pragma once
 #include "isoduo/appearance.hpp"
-#include <exception>
 
 namespace isoduo::detail {
-struct ApplicationCallbackException {
-    const char* where;
-    std::exception_ptr exception;
-};
+class UiState;
+void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
 
 inline bool isBuiltinAppearance(const Appearance& appearance) noexcept {
     for (auto entry = builtinAppearances; entry; entry = entry->next)
@@ -14,10 +11,9 @@ inline bool isBuiltinAppearance(const Appearance& appearance) noexcept {
     return false;
 }
 
-// Keep application exceptions identifiable until the owning UI or host boundary.
 class AppearanceCalls {
 public:
-    explicit AppearanceCalls(const Appearance& appearance) noexcept : appearance_(appearance) {}
+    AppearanceCalls(const Appearance& appearance, const UiState& ui) noexcept : appearance_(appearance), ui_(ui) {}
 
     std::string_view name() const { return call("Appearance::name", [&] { return appearance_.onName(); }); }
     bool supports(const ThemeVariant& variant) const {
@@ -50,10 +46,11 @@ private:
     template<class Body> std::invoke_result_t<Body&> call(const char* where, Body&& body) const {
         try { return body(); }
         catch (...) {
-            if (isBuiltinAppearance(appearance_)) throw;
-            throw ApplicationCallbackException{where, std::current_exception()};
+            if (!isBuiltinAppearance(appearance_)) stopApplicationCallback(ui_, where);
+            throw;
         }
     }
     const Appearance& appearance_;
+    const UiState& ui_;
 };
 }

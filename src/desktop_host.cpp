@@ -551,7 +551,7 @@ Frame DesktopHost::arrangePage(int width, int height, float scale, ScrollState& 
     if (stopReason()) return {};
     return isoduo::arrange(*page, ui_, appearance_, measure_, width, height, scale, scroll, reveal);
 }
-void DesktopHost::paint() try {
+void DesktopHost::paint() {
     if (rendererFailure_ || painting_ || (renderBackend_==RenderBackendKind::vulkan && IsIconic(window_))) return;
     struct Guard { bool& flag; explicit Guard(bool& f):flag(f){flag=true;} ~Guard(){flag=false;} } guard(painting_);
     auto start=std::chrono::steady_clock::now();
@@ -629,8 +629,6 @@ void DesktopHost::paint() try {
     transitionScheduled_ = state.animationRunning();
     scheduleAnimation();
     PostMessageW(window_,WM_APP+43,0,0);
-} catch (const ApplicationCallbackException& error) {
-    claim_.stop(error.where, error.exception);
 }
 Frame DesktopHost::layout(int width, int height, float s, ScrollState& scroll, std::string_view reveal) {
     auto frame = arrangePage(width, height, s, scroll, reveal);

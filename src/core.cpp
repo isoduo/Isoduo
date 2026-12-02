@@ -167,6 +167,12 @@ void detail::UiState::stop(std::string_view where, std::exception_ptr exception)
     stop(StopReasonKind::applicationException, where, exception);
 }
 
+void detail::stopApplicationCallback(const UiState& ui, const char* where) noexcept {
+    // Record the origin at the callback while the original exception is being handled.
+    if (std::this_thread::get_id() == ui.owner_)
+        const_cast<UiState&>(ui).stop(where, std::current_exception());
+}
+
 void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept try {
     if (stopped()) return;
     stopAdmission_->store(true, std::memory_order_release);
@@ -373,7 +379,7 @@ Palette applyOverrides(Palette palette, const std::vector<PaletteOverride>& over
 std::u16string ascii16(const std::string& text) { return std::u16string(text.begin(), text.end()); }
 }
 Palette detail::UiState::effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const {
-    const AppearanceCalls calls(appearance);
+    const AppearanceCalls calls(appearance, *this);
     auto palette = calls.palette(variant);
     if (isBuiltinAppearance(appearance) && !paletteOverrides_.empty())
         palette = applyOverrides(palette, paletteOverrides_, calls.name(), variant);
@@ -382,7 +388,7 @@ Palette detail::UiState::effectivePalette(const Appearance& appearance, const Th
 }
 Query<Palette> detail::UiState::queryPalette(const Appearance& appearance, const ThemeVariant& variant) {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, {}, {}};
-    if (!AppearanceCalls(appearance).supports(variant)) return {Status::invalidValue, u"Appearance does not support this theme variant", {}};
+    if (!AppearanceCalls(appearance, *this).supports(variant)) return {Status::invalidValue, u"Appearance does not support this theme variant", {}};
     return {Status::ok, {}, effectivePalette(appearance, variant)};
 }
 Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrides) {
@@ -395,7 +401,7 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
         const auto& entry = overrides[i];
         const auto* appearance = builtinAppearance(entry.appearance);
         if (!appearance) { reject("unknown appearance \"" + entry.appearance + "\""); continue; }
-        const AppearanceCalls calls(*appearance);
+        const AppearanceCalls calls(*appearance, *this);
         if (!calls.supports(entry.variant)) { reject(entry.appearance + " does not support theme variant \"" + entry.variant.name + "\""); continue; }
         Palette scratch = calls.palette(entry.variant);
         if (!setPaletteValue(scratch, entry.role, entry.value)) { reject("invalid palette value for role \"" + entry.role + "\" of " + entry.appearance + " / " + entry.variant.name); continue; }
@@ -408,7 +414,7 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
     }
     if (problems.empty()) {
         for (const auto& [appearance, variant] : affected) {
-            const AppearanceCalls calls(*appearance);
+            const AppearanceCalls calls(*appearance, *this);
             const auto name = calls.name();
             auto failures = detail::paletteContrastFailures(applyOverrides(calls.palette(variant), overrides, name, variant));
             for (const auto& failure : failures) {

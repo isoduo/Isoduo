@@ -34,11 +34,9 @@ struct DrawingTextLayout {
     FontStyle face{};
     float width = 0;
 };
-// Internal layout calls preserve the origin of a throw until the owning public operation handles it.
 class LayoutMeasure {
 public:
-    explicit LayoutMeasure(TextMeasure& measure, bool trackOrigin = false) noexcept
-        : measure_(measure), trackOrigin_(trackOrigin) {}
+    explicit LayoutMeasure(TextMeasure& measure, UiState* ui = nullptr) noexcept : measure_(measure), ui_(ui) {}
     TextRun measure(std::u16string_view text, int pixels) {
         return invoke("TextMeasure::measure", [&] { return measure_.measureText(text, pixels); });
     }
@@ -53,15 +51,16 @@ public:
     }
 private:
     template<class Body> std::invoke_result_t<Body&> invoke(const char* where, Body&& body) {
-        if (!trackOrigin_ || measure_.framework_) return body();
+        if (!ui_ || measure_.framework_) return body();
         try {
             return body();
         } catch (...) {
-            throw ApplicationCallbackException{where, std::current_exception()};
+            stopApplicationCallback(*ui_, where);
+            throw;
         }
     }
     TextMeasure& measure_;
-    bool trackOrigin_;
+    UiState* ui_;
 };
 std::vector<std::u16string> wrapStyled(LayoutMeasure&, std::u16string_view, int pixels, int width, FontStyle);
 std::vector<WrappedLine> wrapMarked(LayoutMeasure&, std::u16string_view, int pixels, int width);
@@ -79,6 +78,7 @@ struct Component : ComponentConfig {
 bool validTextControl(const Component& control);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
+    friend void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
     friend class HostClaim;
     friend class DesktopHost;
     friend class isoduo::Desktop;
@@ -170,9 +170,6 @@ public:
                     if (hasStopped() && result.status != Status::failed) return failed();
                 return result;
             }
-        } catch (const ApplicationCallbackException& failure) {
-            if (owner) state->stop(failure.where, failure.exception);
-            return failed();
         } catch (...) {
             if (owner) state->stop(StopReasonKind::internalError, site.function_name(), std::current_exception());
             return failed();
