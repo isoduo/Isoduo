@@ -10,6 +10,7 @@ struct Swapchain {
 };
 class SurfaceRenderer final : public Renderer {
     Drawing d_;
+    bool teardownPrepared_ = false;
     VkQueue presentQueue_{};
     std::function<std::remove_pointer_t<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>> getCaps_ =
         d_.session.function<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>("vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -189,21 +190,14 @@ class SurfaceRenderer final : public Renderer {
         d_.running = true;
     }
     ~SurfaceRenderer() override {
+        if (!teardownPrepared_) d_.api.deviceWaitIdle(d_.device);
+    }
+    void prepareTeardown() override {
+        if (std::exchange(teardownPrepared_, true)) return;
         auto result = d_.api.deviceWaitIdle(d_.device);
         if (d_.hooks && std::exchange(d_.hooks->loseVulkanDeviceOnTeardown, false)) result = VK_ERROR_DEVICE_LOST;
-        if (result != VK_ERROR_DEVICE_LOST) return;
-        try {
-            d_.diagnostic("vkDeviceWaitIdle",VK_ERROR_DEVICE_LOST,RendererFailureKind::deviceReset);
-        } catch (...) {
-            if (stopCleanup_) std::terminate();
-            // Device-loss reporting is best effort during ordinary renderer teardown.
-            constexpr auto message = "Isoduo Vulkan: vkDeviceWaitIdle returned VK_ERROR_DEVICE_LOST during teardown\n";
-#ifdef _WIN32
-            OutputDebugStringA(message);
-#else
-            std::fputs(message, stderr);
-#endif
-        }
+        if (result == VK_ERROR_DEVICE_LOST)
+            d_.diagnostic("vkDeviceWaitIdle", VK_ERROR_DEVICE_LOST, RendererFailureKind::deviceReset);
     }
     void resized() override { dirty_ = true; }
     RendererCapabilities capabilities() const override { return d_.caps; }

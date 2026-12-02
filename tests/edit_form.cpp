@@ -342,7 +342,7 @@ void semanticSubscriberExceptionBoundary() {
     editForm::Form form(ids, true); auto& tree = form.ui.semantics();
     bool notifiedAfterStop = false;
     auto first = test::requireValue(tree.subscribe([](const SemanticEvent&) { throw std::runtime_error("subscriber failure"); }));
-    auto second = test::requireValue(tree.subscribe([&](const SemanticEvent&) { notifiedAfterStop = form.ui.stopReason().has_value(); }));
+    auto second = test::requireValue(tree.subscribe([&](const SemanticEvent&) { notifiedAfterStop = bool(form.ui.stopReason()); }));
     check(bool(tree.perform({ids.apply}, Verb::focus)), "focus before subscriber failure");
     tree.dispatchEvents();
     const auto& reason = form.ui.stopReason();

@@ -422,7 +422,7 @@ void semanticCommandStopsUi() {
     expect(!ui.stopReason(), "a running UI has no stop reason");
     expect(ui.semantics().perform({"throwing"}, Verb::invoke).status == Status::failed,
            "the semantic command reports its failure");
-    const std::optional<StopReason>& reason = ui.stopReason();
+    const auto& reason = ui.stopReason();
     expect(reason && reason->kind == StopReasonKind::applicationException &&
                !reason->where.empty() && reason->message == "x",
            "the first application exception has a call site and message");

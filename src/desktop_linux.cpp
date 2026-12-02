@@ -5,7 +5,6 @@
 #include "linux_accessibility.hpp"
 #include "desktop_linux_test.hpp"
 #include "desktop_paint.hpp"
-#include "desktop_run_result.hpp"
 #include "diagnostic_queue.hpp"
 #include "pointer_routing.hpp"
 #include "renderer.hpp"
@@ -226,13 +225,20 @@ struct Desktop::Impl {
     void release() {
         checkPostFailure(true);
         reportStop();
+        if (renderer) {
+            try { renderer->prepareTeardown(); }
+            catch (...) {
+                if (ui.stopReason()) std::terminate();
+                access(ui).stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
+                reportStop();
+            }
+        }
         accessibility.reset();
         if (attached) {
             stopIme();
             attached = false;
         }
         claim.release();
-        if (renderer && ui.stopReason()) renderer->beginStopCleanup();
         renderer.reset();
         vulkanSession.reset();
         window.reset();
@@ -884,7 +890,7 @@ RunResult Desktop::run() {
     auto& host = *impl_;
     if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, {}, {}};
     if (host.running || !host.window) {
-        if (const auto& stop = host.ui.stopReason()) return stoppedRunResult(*stop, host.hooks);
+        if (const auto& stop = host.ui.stopReason()) return {Status::failed, {}, {}, stop};
         return {host.running ? Status::busy : Status::notFound, {}, {}};
     }
     host.running = true;
@@ -915,7 +921,7 @@ RunResult Desktop::run() {
                 }
             }
             if (host.ui.stopReason()) break;
-            host.diagnostics.drain([&host] { return host.ui.stopReason().has_value(); });
+            host.diagnostics.drain([&host] { return bool(host.ui.stopReason()); });
             if (host.ui.stopReason()) break;
             host.ui.semantics().dispatchEvents();
             if (host.ui.stopReason()) break;
@@ -985,7 +991,7 @@ RunResult Desktop::run() {
         } catch (...) {
             std::terminate();
         }
-        return stoppedRunResult(*stop, host.hooks);
+        return {Status::failed, {}, {}, stop};
     }
     return result;
 }
@@ -1024,8 +1030,9 @@ Result Desktop::rebuildRenderer() {
         if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
         if (!host.window) return {Status::notFound, u"Desktop window is closed"};
         if (host.painting) return {Status::busy, u"Painting in progress"};
-        if (!host.failure) return {Status::invalidValue, u"Renderer is not failed"};
+        if (!host.failure) return access(host.ui).rejectUsage("Desktop::rebuildRenderer", u"Renderer is not failed");
         if (host.hooks) ++host.hooks->rebuildAttempts;
+        if (host.renderer) host.renderer->prepareTeardown();
         host.renderer.reset();
         try {
             RendererTestHooks::injectInternalError(host.hooks, RendererTestHooks::InternalErrorSite::rebuildRenderer);
@@ -1034,6 +1041,7 @@ Result Desktop::rebuildRenderer() {
             host.renderer->restoreAtlas(host.text.atlasPages());
             if (host.ui.stopReason()) return {Status::failed, u"UI is stopped"};
         } catch (StartupError& error) {
+            if (host.renderer) host.renderer->prepareTeardown();
             host.renderer.reset();
             return {Status::failed, std::move(error.failure.message)};
         }
@@ -1047,7 +1055,7 @@ RunResult runDesktop(Ui& ui, const Appearance& appearance, std::function<layout:
                      ScrollState& scroll, DesktopConfig config) {
     auto creation = Desktop::create(ui, appearance, std::move(page), scroll, std::move(config));
     if (!creation.desktop) {
-        if (const auto& stop = ui.stopReason()) return stoppedRunResult(*stop, nullptr);
+        if (const auto& stop = ui.stopReason()) return {Status::failed, {}, {}, stop};
         return {creation.status, {}, std::move(creation.failure)};
     }
     return creation.desktop->run();

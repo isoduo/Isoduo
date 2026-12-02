@@ -4,7 +4,7 @@
 #include "desktop_linux_test.hpp"
 #endif
 #include "renderer.hpp"
-#include "check.hpp"
+#include "stop_checks.hpp"
 #include "subprocess.hpp"
 #include "utf.hpp"
 
@@ -104,29 +104,17 @@ struct Host {
     }
 
     void verifyReason(StopReasonKind kind, std::string_view message, std::size_t hostDiagnostics) const {
-        const auto& reason = ui.stopReason();
-        check(reason && reason->kind == kind && !reason->where.empty() && reason->message == message,
-              "The UI records the exception kind, origin and message");
-        const auto* code = kind == StopReasonKind::internalError ? "internalError" : "applicationException";
-        auto diagnostic = std::string("Isoduo uiStopped [") + code + "] " + reason->where;
-        if (!message.empty()) diagnostic += ": " + reason->message;
-        check(std::ranges::count(ui.diagnostics(), diagnostic) == 1, "The UI retains one matching stop diagnostic");
+        const auto& reason = ::test::checkStopReason(ui, kind, message);
+        check(std::ranges::count(ui.diagnostics(), ::test::stopDiagnosticLine(reason)) == 1,
+              "The UI retains one matching stop diagnostic");
         check(stops.size() == hostDiagnostics, "The desktop reports each stop once while attached");
-        if (!stops.empty()) {
-            const auto& event = stops.front();
-            check(event.severity == DiagnosticSeverity::error && event.uiEnvironment == &ui &&
-                  event.code == code && event.operationId == reason->where && event.nativeMessage == reason->message,
-                  "The stop diagnostic matches the UI stop reason");
-        }
+        if (!stops.empty()) ::test::checkStopDiagnostic(stops.front(), ui, reason);
     }
 
     void verifyRun(const RunResult& result, StopReasonKind kind, std::string_view message) const {
         verifyReason(kind, message, 1);
         check(liveAtStop && !desktop->nativeWindow(), "The stop diagnostic precedes closing the live window");
-        const auto& reason = *ui.stopReason();
-        check(result.status == Status::failed && !result.startup && !result.failure && result.stop &&
-              result.stop->kind == reason.kind && result.stop->where == reason.where && result.stop->message == reason.message,
-              "Run returns the same stop reason without an environmental failure");
+        ::test::checkFailedRun(result, ui);
     }
 };
 
@@ -202,10 +190,13 @@ int vulkanTeardown(bool stop, bool failEnqueue) {
     }
     if (stop) {
         host.verifyRun(result, StopReasonKind::applicationException, "Teardown control stop");
+    } else if (failEnqueue) {
+        host.verifyRun(result, StopReasonKind::internalError, std::bad_alloc().what());
+        check(host.teardownLossDiagnostics == 0, "The stop replaces the failed teardown diagnostic");
     } else {
         check(result.status == Status::ok && !result.stop && !result.failure && !host.ui.stopReason() && !host.desktop->nativeWindow(),
               "Ordinary Vulkan teardown closes without stopping the UI");
-        check(host.teardownLossDiagnostics == (failEnqueue ? 0 : 1), "Device-loss reporting is best effort during ordinary teardown");
+        check(host.teardownLossDiagnostics == 1, "Report an environmental device loss during ordinary teardown");
     }
     check(host.rendererCallbacks == 0, "Vulkan teardown never enters renderer recovery");
     return EXIT_SUCCESS;

@@ -382,6 +382,7 @@ void focusNotificationsQueueInsteadOfRecursing() {
           "The nested move is delivered after the current notification, in order");
     detail::access(ui).onFocus([](const Id&, const Id&) { throw std::runtime_error("owner bug"); });
     check(detail::access(ui).focus("name").status == Status::failed && detail::access(ui).stopped(), "A throwing focus callback is reported, not hidden");
+    check(ui.stopReason()->kind == StopReasonKind::internalError, "The framework focus observer failure is internal");
 }
 
 void keyboardEditingObeysTheSameAdmission() {

@@ -1,4 +1,4 @@
-#include "check.hpp"
+#include "stop_checks.hpp"
 #include "isoduo/desktop.hpp"
 #include "isoduo/semantics.hpp"
 #include "renderer.hpp"
@@ -17,6 +17,7 @@ using test::check;
 namespace {
 static_assert(std::is_same_v<decltype(std::declval<const Desktop&>().capabilities()), const RendererCapabilities&>);
 static_assert(noexcept(std::declval<const Desktop&>().capabilities()));
+static_assert(std::is_nothrow_copy_constructible_v<decltype(RunResult::stop)>);
 
 constexpr auto commandError = "button command stopped the UI";
 
@@ -28,18 +29,8 @@ ButtonHandle throwingButton(Ui& ui) {
 
 void checkStop(const RunResult& result, const Ui& ui, StopReasonKind kind = StopReasonKind::applicationException,
                std::string_view where = {}, std::string_view message = commandError) {
-    const auto& reason = ui.stopReason();
-    check(reason && reason->kind == kind && !reason->where.empty() && (where.empty() || reason->where == where) &&
-          (message.empty() || reason->message == message), "Record the first stop reason on the affected UI");
-    check(result.status == Status::failed && !result.failure && !result.startup && result.stop &&
-          result.stop->kind == reason->kind && result.stop->where == reason->where &&
-          result.stop->message == reason->message, "Return the first stop reason from run");
-}
-
-void checkStopWithoutText(const RunResult& result) {
-    check(result.status == Status::failed && !result.failure && !result.startup && result.stop &&
-          result.stop->kind == StopReasonKind::internalError && result.stop->where.empty() && result.stop->message.empty(),
-          "A failed stop reason copy preserves the status and kind");
+    test::checkStopReason(ui, kind, message.empty() ? std::nullopt : std::optional{message}, where);
+    test::checkFailedRun(result, ui);
 }
 
 struct PaintAppearance final : Appearance {
@@ -148,10 +139,14 @@ void internalHostFailure(DesktopConfig config, bool workerPost) {
         if (event.kind != DiagnosticKind::uiStopped) return;
         ++stopEvents;
         diagnosticOnOwnerWithWindow = std::this_thread::get_id() == owner && desktop->nativeWindow();
-        hooks.internalErrorOnce = detail::RendererTestHooks::InternalErrorSite::stopResultCopy;
         reentrantResult = desktop->run();
     };
     desktop = open(ui, [label] { return layout::component(label); }, scroll, config, &hooks);
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    check(desktop->rebuildRenderer().status == Status::invalidValue && !desktop->rendererFailed() &&
+          ui.diagnostics().size() == diagnosticsBefore + 1 &&
+          ui.diagnostics().back().find("Desktop::rebuildRenderer") != std::string::npos,
+          "Reject rebuilding a healthy renderer with one usage diagnostic");
     if (workerPost) {
         check(bool(desktop->post([&] { queuedWorkRan = true; desktop->close(); })), "Queue work before the allocation failure");
         hooks.failPostAllocationOnce = true;
@@ -179,12 +174,15 @@ void internalHostFailure(DesktopConfig config, bool workerPost) {
     const auto run = desktop->run();
     check(stopEvents == 1 && diagnosticOnOwnerWithWindow && !desktop->nativeWindow() && !queuedWorkRan,
           "The owner reports the stop before teardown and skips queued work");
-    checkStopWithoutText(reentrantResult);
-    hooks.internalErrorOnce = detail::RendererTestHooks::InternalErrorSite::stopResultCopy;
-    checkStopWithoutText(desktop->run());
+    test::checkFailedRun(reentrantResult, ui);
+    test::checkFailedRun(desktop->run(), ui);
     checkStop(run, ui, StopReasonKind::internalError,
               workerPost ? "Desktop::post" : "DesktopHost::followFocus",
               workerPost ? "" : "Injected focus synchronization failure");
+    desktop.reset();
+    uiOwner.reset();
+    check(run.stop && !run.stop->where.empty() && !run.stop->message.empty(),
+          "The complete stop reason outlives the desktop and UI");
 }
 
 void stoppedDesktopAdmission(DesktopConfig config) {

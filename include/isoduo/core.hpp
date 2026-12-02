@@ -875,7 +875,8 @@ public:
     Ui& operator=(const Ui&) = delete;
     // On the UI thread, inspect the first stop reason, including in a Ui without a window.
     // Empty until the UI stops. The returned reference belongs to this Ui.
-    const std::optional<StopReason>& stopReason() const noexcept;
+    // Copy the shared pointer to keep the reason after destroying the Ui.
+    const std::shared_ptr<const StopReason>& stopReason() const noexcept;
     Query<TextFieldHandle> addTextField(ComponentConfig config);
     Query<ButtonHandle> addButton(ComponentConfig config);
     Query<LabelHandle> addLabel(ComponentConfig config);

@@ -127,6 +127,7 @@ void rejectedOperationsSkipSemanticCapture() {
     const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, options));
     const auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, options));
     const auto list = test::requireValue(ui.addList({.id = "list"}, options));
+    const auto chosenList = test::requireValue(ui.addList({.id = "chosen"}, options));
     const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
     const auto navigation = test::requireValue(ui.addNavigationList({.id = "navigation"}, pages, {"first"}));
     const auto slider = test::requireValue(ui.addSlider({.id = "level"}, {0, 10, 2}));
@@ -136,6 +137,7 @@ void rejectedOperationsSkipSemanticCapture() {
     const auto initial = test::requireValue(ui.addButton({.id = "initial"}));
     const auto fallback = test::requireValue(ui.addButton({.id = "fallback"}));
     const auto checkbox = test::requireValue(ui.addCheckbox({.id = "check"}));
+    const auto unwiredText = test::requireValue(ui.addTextField({.id = "unwired"}));
     const auto progress = test::requireValue(ui.addProgress({.id = "progress"}));
     const auto drawing = test::requireValue(ui.addDrawingArea({.id = "drawing"}));
     MenuItem command;
@@ -149,8 +151,11 @@ void rejectedOperationsSkipSemanticCapture() {
     check(bool(ui.addShortcut({.letter = u'S', .ctrl = true}, fallback)), "Register a valid shortcut");
 
     int sourceReads = 0;
+    int chosenReads = 0;
     check(bool(list.connectSource({[&] { ++sourceReads; return std::optional{OptionValue{"first"}}; },
                                    test::ignoreNotifications})), "Connect an unrelated list reader");
+    check(bool(chosenList.connectSource({[&] { ++chosenReads; return std::optional{OptionValue{"first"}}; },
+                                         test::ignoreNotifications})), "Connect a selected list without a write");
     check(bool(text.connectSource({[] { return std::u16string(u"A\U0001f600"); }, test::ignoreNotifications})) &&
           bool(text.connectConfirmed([](const auto&) { return Result{}; })), "Connect a writable text field");
     check(bool(rich.connectRichSource({[] { return RichText{u"Rich", {}}; }, test::ignoreNotifications})) &&
@@ -169,6 +174,8 @@ void rejectedOperationsSkipSemanticCapture() {
     };
     reject([&] { return dropdown.select({"missing"}); }, "Unknown dropdown option rejects without sampling sources");
     reject([&] { return dropdown.select({"first"}); }, "Unwired dropdown selection rejects without sampling sources");
+    reject([&] { return dropdown.open(); }, "Unwired dropdown open rejects without sampling sources");
+    reject([&] { return dropdown.focus({"first"}); }, "Closed dropdown focus rejects without sampling sources");
     reject([&] { return dropdown.focus({"missing"}); }, "Unknown dropdown focus rejects without sampling sources");
     reject([&] { return dropdown.setItems({{{""}, u"Invalid"}}); }, "Malformed dropdown items reject without sampling sources");
     reject([&] { return dropdown.connectSource({}); }, "Malformed dropdown source rejects without sampling sources");
@@ -182,6 +189,11 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return list.select({"missing"}); }, "Unknown list selection rejects without sampling sources");
     reject([&] { return list.select({"first"}); }, "Unwired list selection rejects without sampling sources");
     reject([&] { return list.setItems({options.front(), options.front()}); }, "Duplicate list items reject without sampling sources");
+    chosenReads = 0;
+    reject([&] { return chosenList.setItems({}); }, "An unwritable list selection rejects before sampling unrelated sources");
+    check(chosenReads == 1, "List validation reads only its own current selection");
+    reject([&] { return tree.perform({"list"}, Verb::contextMenu, TextAlign::left); },
+           "Wrong semantic argument shape rejects before reading the node snapshot");
     reject([&] { return list.connectSource({}); }, "Malformed list source rejects without sampling sources");
     reject([&] { return list.connectImmediate({}); }, "Missing list write rejects without sampling sources");
     reject([&] { return tabs.activate({"missing"}); }, "Unknown tab activation rejects without sampling sources");
@@ -202,6 +214,10 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return radio.confirm(); }, "Unwired radio confirmation rejects without sampling sources");
     reject([&] { return dropdown.useLatest(); }, "Unwired dropdown reset rejects without sampling sources");
     reject([&] { return slider.setValue(4); }, "Unwired slider edit rejects without sampling sources");
+    reject([&] { return unwiredText.confirm(); }, "Unwired text confirmation rejects without sampling sources");
+    reject([&] { return unwiredText.resetToSource(); }, "Unwired text reset rejects without sampling sources");
+    reject([&] { return unwiredText.useLatest(); }, "Unwired text reload rejects without sampling sources");
+    reject([&] { return unwiredText.setValue(u"Draft"); }, "Unwired text edit rejects without sampling sources");
     reject([&] { return progress.connectSource({}); }, "Malformed progress source rejects without sampling sources");
     reject([&] { return drawing.requestFrame(); }, "Unregistered frame request rejects without sampling sources");
     reject([&] { return ui.addShortcut({.letter = u'S', .ctrl = true}, fallback); }, "Duplicate shortcut rejects without sampling sources");
@@ -673,6 +689,68 @@ void arrangeClassifiesCustomMeasurement() {
 }
 }
 
+void synchronousSourceStopEndsFieldAction(bool replacingSource) {
+    std::function<void()> changed;
+    int oldDisconnects = 0;
+    int newDisconnects = 0;
+    int notifications = 0;
+    auto ui = test::createUi();
+    const auto text = test::requireValue(ui->addTextField({.id = "source"}));
+    const auto checkbox = test::requireValue(ui->addCheckbox({.id = "field"}));
+    bool rejectRead = false;
+    check(bool(text.connectSource({[&] {
+        if (rejectRead) throw std::runtime_error("source read failed");
+        return std::u16string(u"Ready");
+    }, [&](std::function<void()> callback) {
+        changed = std::move(callback);
+        return [] {};
+    }})), "Connect the triggering source");
+    check(bool(checkbox.connectSource({[] { return false; }, [&](std::function<void()>) {
+        return [&] { ++oldDisconnects; };
+    }})), "Connect the original checkbox source");
+    check(bool(checkbox.connectConfirmed([&](const auto&) {
+        changed();
+        return Result{};
+    })), "Bind a write that fires the source notification");
+    check(bool(ui->onChange([&] { ++notifications; })), "Observe subsequent change notifications");
+    rejectRead = true;
+    const auto result = replacingSource ? checkbox.connectSource({[] { return true; }, [&](std::function<void()>) {
+        changed();
+        return [&] { ++newDisconnects; };
+    }}) : checkbox.confirm();
+    check(result.status == Status::failed && ui->stopReason() &&
+          ui->stopReason()->message == "source read failed", "Retain the first stop caused by the source notification");
+    check(notifications == 0 && oldDisconnects == 0 && newDisconnects == 0,
+          "A field action never calls another application callback after the stop");
+    ui.reset();
+    check(oldDisconnects == 1 && newDisconnects == static_cast<int>(replacingSource),
+          "Disposal disconnects the original registration and any interrupted replacement");
+}
+
+void stopDuringRetirementSkipsQueuedUnsubscribe() {
+    int laterDisconnects = 0;
+    auto ui = test::createUi();
+    const auto later = test::requireValue(ui->addCheckbox({.id = "later"}));
+    const auto first = test::requireValue(ui->addCheckbox({.id = "first"}));
+    const auto button = test::requireValue(ui->addButton({.id = "retire"}));
+    check(bool(later.connectSource({[] { return false; }, [&](std::function<void()>) {
+        return [&] { ++laterDisconnects; };
+    }})), "Install the queued unsubscribe");
+    check(bool(first.connectSource({[] { return false; }, [](std::function<void()>) {
+        return [] { throw std::runtime_error("first unsubscribe failed"); };
+    }})), "Install the throwing unsubscribe");
+    check(bool(button.bind([&] {
+        check(bool(later.remove()) && bool(first.remove()), "Queue both retirements");
+        return Result{};
+    })), "Bind the removal command");
+    const auto result = ui->semantics().perform({"retire"}, Verb::invoke);
+    check(result.status == Status::failed && ui->stopReason() &&
+          ui->stopReason()->message == "first unsubscribe failed", "The first unsubscribe stops the UI");
+    check(laterDisconnects == 0, "A pending unsubscribe does not run after the stop");
+    ui.reset();
+    check(laterDisconnects == 1, "Disposal still releases the pending registration");
+}
+
 int main() {
     const test::Case cases[] = {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
@@ -680,6 +758,9 @@ int main() {
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
+        {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
+        {"Source stop ends synchronous replacement", [] { synchronousSourceStopEndsFieldAction(true); }},
+        {"Source stop ends queued retirements", stopDuringRetirementSkipsQueuedUnsubscribe},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

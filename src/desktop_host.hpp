@@ -82,7 +82,7 @@ public:
     double inputPresentMs() const { return inputPresentMs_; }
     int frames() const { return frames_; }
     bool failed() const { return failed_; }
-    const std::optional<StopReason>& stopReason() const noexcept { return ui_.stopReason(); }
+    const std::shared_ptr<const StopReason>& stopReason() const noexcept { return ui_.stopReason(); }
     bool rendererFailed() const { return rendererFailure_.has_value(); }
     const std::optional<RendererFailure>& rendererFailure() const { return rendererFailure_; }
     void onRendererFailure(std::function<void(const RendererFailure&)> callback) { failureCallback_ = std::move(callback); }
@@ -168,6 +168,7 @@ private:
     std::exception_ptr postFailure_;
     bool postClosing_ = false;
     void checkPostFailure(bool closeAdmission = false);
+    void reportRejectedPosts();
     void runPosted();
     char16_t pendingHigh_ = 0;
     bool swallowLeft_ = false, swallowRight_ = false;  // a press that only closed a menu: its release is dropped too

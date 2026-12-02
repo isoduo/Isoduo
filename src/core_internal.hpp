@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <exception>
+#include <list>
 #include <map>
 #include <set>
 #include <source_location>
@@ -318,12 +319,12 @@ public:
     std::optional<double> sliderAnimatedRatio(std::string_view id) const;
     // Pointer x the thumb is drawn at while the pointer holds it (a drag, or any press with motion off).
     std::optional<int> sliderHeldX(std::string_view id) const;
-    Result resetToSource(const Id& id);
-    Result useLatest(const Id& id);
+    Result resetToSource(const Id& id, std::string_view usageOperation = {});
+    Result useLatest(const Id& id, std::string_view usageOperation = {});
     Result connectWrite(const Id& id, std::function<Result(const Change<TextFieldHandle>&)> write, bool immediate);
     Result connectRichWrite(const Id& id, std::function<Result(const Change<TextFieldHandle, RichText>&)> write, bool immediate);
     bool isRich(std::string_view id) const;
-    Result confirm(const Id& id);
+    Result confirm(const Id& id, std::string_view usageOperation = {});
     ComponentHandle layoutHandle(std::string_view id);
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
     bool retiredComponent(const ComponentHandle& handle) const;
@@ -388,7 +389,7 @@ public:
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value) const;
 
-    void bind(Id id, Action action);
+    void bind(Id id, Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
     void onChange(std::function<void()> callback) { changed_ = std::move(callback); }
     // Host requests a new frame when a source notification changes the view.
     Result setPresentation(const PresentationSettings& settings);
@@ -552,14 +553,16 @@ public:
     // The color of a name for the current theme variant, nullopt for an empty or unknown name.
     std::optional<Color> namedColor(std::string_view id, std::string_view name) const;
     bool modal() const { return modal_; }
-    bool stopped() const noexcept { return stopReason_.has_value(); }
+    bool stopped() const noexcept { return bool(stopReason_); }
     std::shared_ptr<const std::atomic<bool>> stopAdmission() const noexcept { return stopAdmission_; }
-    const std::optional<StopReason>& stopReason() const noexcept { return stopReason_; }
+    const std::shared_ptr<const StopReason>& stopReason() const noexcept { return stopReason_; }
     template <class T>
     std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
         if (stopped()) return std::nullopt;
         try {
-            return read();
+            auto value = read();
+            if (stopped()) return std::nullopt;
+            return value;
         } catch (...) {
             // Read-only queries may detect a failure on the same, live UI-thread-owned state.
             const_cast<UiState&>(*this).stop(where, std::current_exception());
@@ -843,6 +846,7 @@ private:
     // cancelled and the new source installed. A notification the subscribe fires before returning sees the old source.
     template <class Installed, class Subscribe>
     Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe);
+    std::list<std::function<void()>> deferredDisconnects_;
     std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
                                              void (UiState::*changed)(const Id&) = nullptr);
     struct ProgressField { Source<int> source; std::function<void()> disconnect; };
@@ -872,7 +876,8 @@ private:
     void optionSourceChanged(const Id& id);
     Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
     void boolSourceChanged(const Id& id);
-    std::map<Id, Action, std::less<>> actions_;
+    struct BoundAction { Action callback; StopReasonKind failureKind; };
+    std::map<Id, BoundAction, std::less<>> actions_;
     std::set<Id, std::less<>> confirmationButtons_;
     std::map<Id, std::shared_ptr<void>, std::less<>> componentLifetimes_;
     std::shared_ptr<void> componentLifetime(const Id& id) {
@@ -946,8 +951,8 @@ private:
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;
-    Result writable(std::string_view id, Field*& field);
-    Result richWritable(std::string_view id, Field*& field);
+    Result writable(std::string_view id, Field*& field, std::string_view usageOperation = {});
+    Result richWritable(std::string_view id, Field*& field, std::string_view usageOperation = {});
     Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
@@ -987,7 +992,7 @@ private:
     void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
     // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.
     std::shared_ptr<std::atomic<bool>> stopAdmission_ = std::make_shared<std::atomic<bool>>(false);
-    std::optional<StopReason> stopReason_;
+    std::shared_ptr<const StopReason> stopReason_;
     void (*buttonBindFailure_)() = nullptr;
     bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };

@@ -3,7 +3,6 @@
 #include "core_internal.hpp"
 #include "component_type.hpp"
 #include "desktop_host.hpp"
-#include "desktop_run_result.hpp"
 #include "renderer_vulkan.hpp"
 #include "pointer_routing.hpp"
 #include "uia_provider.hpp"
@@ -227,10 +226,11 @@ Result DesktopHost::rebuildRenderer() {
     if (stopReason()) return {Status::failed, u"UI is stopped"};
     if (!window_) return {Status::notFound, u"Desktop window is closed"};
     if (painting_) return {Status::busy, u"Painting in progress"};
-    if (!rendererFailure_) return {Status::invalidValue, u"Renderer is not failed"};
+    if (!rendererFailure_) return access(ui_).rejectUsage("Desktop::rebuildRenderer", u"Renderer is not failed");
     if (hooks_) ++hooks_->rebuildAttempts;
-    renderer_.reset();
     try {
+        if (renderer_) renderer_->prepareTeardown();
+        renderer_.reset();
         RendererTestHooks::injectInternalError(hooks_, RendererTestHooks::InternalErrorSite::rebuildRenderer);
         renderer_ = createRenderer();
         if (stopReason()) return {Status::failed, u"UI is stopped"};
@@ -243,6 +243,7 @@ Result DesktopHost::rebuildRenderer() {
         InvalidateRect(window_, nullptr, FALSE);
         return {};
     } catch (StartupError& error) {
+        if (renderer_) renderer_->prepareTeardown();
         renderer_.reset();
         return {Status::failed, std::move(error.failure.message)};
     } catch (...) {
@@ -285,7 +286,7 @@ Result DesktopHost::post(std::function<void()> work) try {
             Result rejected{Status::invalidValue, emptyPostMessage};
             const bool onOwner = std::this_thread::get_id() == owner_;
             if (!onOwner && !closed && !diagnostics_.delivering()) {
-                if (rejectedPosts_ || PostMessageW(postWindow_, postedWorkMessage_, 0, 0)) ++rejectedPosts_;
+                if (rejectedPosts_++ == 0) PostMessageW(postWindow_, postedWorkMessage_, 0, 0);
             }
             lock.unlock();
             if (onOwner && !closed && !quit_) {
@@ -326,12 +327,10 @@ void DesktopHost::checkPostFailure(bool closeAdmission) {
     }
     if (failure) access(ui_).stop(StopReasonKind::internalError, "Desktop::post", std::move(failure));
 }
-void DesktopHost::runPosted() {
-    std::vector<std::function<void()>> work;
+void DesktopHost::reportRejectedPosts() {
     std::size_t rejected;
     {
         std::lock_guard lock(postMutex_);
-        work.swap(posted_);
         rejected = std::exchange(rejectedPosts_, 0);
     }
     for (; rejected != 0; --rejected) {
@@ -340,6 +339,14 @@ void DesktopHost::runPosted() {
         // The worker already wrote the debug message.
         access(ui_).rejectUsage("Desktop::post", emptyPostMessage, {}, false);
     }
+}
+void DesktopHost::runPosted() {
+    std::vector<std::function<void()>> work;
+    {
+        std::lock_guard lock(postMutex_);
+        work.swap(posted_);
+    }
+    reportRejectedPosts();
     for (auto& item : work) {
         checkPostFailure();
         if (quit_ || !window_ || stopReason()) break;
@@ -392,6 +399,14 @@ void DesktopHost::close() {
 }
 void DesktopHost::release() {
     if (claim_.status() != Status::ok) return;
+    if (renderer_) {
+        try { renderer_->prepareTeardown(); }
+        catch (...) {
+            if (stopReason()) std::terminate();
+            claim_.stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
+            return reportStopAndRelease();
+        }
+    }
     std::vector<std::function<void()>> discarded;
     {
         std::lock_guard lock(postMutex_);
@@ -415,7 +430,6 @@ void DesktopHost::release() {
     if (!window_) { claim_.release(); return; }
     ImmAssociateContext(window_, inputContext_);
     SetWindowLongPtrW(window_, GWLP_USERDATA, 0);
-    if (renderer_ && stopReason()) renderer_->beginStopCleanup();
     renderer_.reset();
     vulkanSession_.reset();
     DestroyWindow(window_);
@@ -447,6 +461,10 @@ void DesktopHost::dispatch(MSG& message) try {
     TranslateMessage(&message);
     DispatchMessageW(&message);
     if (!finishStop() && window_) {
+        // A full native queue can reject our wake-up, but an already queued
+        // message still gives the owner a chance to publish the diagnostic.
+        reportRejectedPosts();
+        if (finishStop() || !window_) return;
         if (hooks_ && hooks_->internalErrorOnce == RendererTestHooks::InternalErrorSite::followFocus) {
             hooks_->internalErrorOnce.reset();
             throw std::runtime_error("Injected focus synchronization failure");
@@ -518,7 +536,7 @@ void DesktopHost::pump() {
         dispatch(msg);
         if (stopReason()) return;
     }
-    diagnostics_.drain([this] { return stopReason().has_value(); });
+    diagnostics_.drain([this] { return bool(stopReason()); });
     finishStop();
 }
 
@@ -848,7 +866,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_APP+43:
-        diagnostics_.drain([this] { return stopReason().has_value(); }); return 0;
+        diagnostics_.drain([this] { return bool(stopReason()); }); return 0;
     case postedWorkMessage_:
         if (hooks_ && hooks_->internalErrorOnce == RendererTestHooks::InternalErrorSite::windowProcedure) {
             hooks_->internalErrorOnce.reset();
@@ -1285,7 +1303,7 @@ RunResult Desktop::run() {
     if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, {}, {}};
     auto& host = *impl_->host;
     if (impl_->running || !host.window()) {
-        if (const auto& stop = host.stopReason()) return detail::stoppedRunResult(*stop, host.hooks_);
+        if (const auto& stop = host.stopReason()) return {Status::failed, {}, {}, stop};
         return {impl_->running ? Status::busy : Status::notFound, {}, {}};
     }
     impl_->running = true;
@@ -1311,7 +1329,7 @@ RunResult Desktop::run() {
         detail::access(host.ui_).stop(StopReasonKind::internalError, "Desktop::run", std::current_exception());
         host.finishStop();
     }
-    if (const auto& stop = host.stopReason()) return detail::stoppedRunResult(*stop, host.hooks_);
+    if (const auto& stop = host.stopReason()) return {Status::failed, {}, {}, stop};
     return result;
 }
 Result Desktop::setTitle(std::u16string title) {
@@ -1349,7 +1367,7 @@ const RendererCapabilities& Desktop::capabilities() const noexcept { return impl
 RunResult runDesktop(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig config) {
     auto creation=Desktop::create(ui,appearance,std::move(page),scroll,std::move(config));
     if (!creation.desktop) {
-        if (const auto& stop = ui.stopReason()) return detail::stoppedRunResult(*stop, nullptr);
+        if (const auto& stop = ui.stopReason()) return {Status::failed, {}, {}, stop};
         return {creation.status, {}, std::move(creation.failure)};
     }
     return creation.desktop->run();

@@ -40,10 +40,22 @@ HRESULT statusHr(Status s) {
 }
 class Provider;
 IUnknown* makeSelectionProvider(Provider*);
+// Error reporting and the event worker must be able to acquire their locks
+// without throwing through a thread entry point or a COM boundary.
+class UiaMutex {
+public:
+    UiaMutex() = default;
+    UiaMutex(const UiaMutex&) = delete;
+    UiaMutex& operator=(const UiaMutex&) = delete;
+    void lock() noexcept { AcquireSRWLockExclusive(&lock_); }
+    void unlock() noexcept { ReleaseSRWLockExclusive(&lock_); }
+private:
+    SRWLOCK lock_ = SRWLOCK_INIT;
+};
 // UIA can reenter the provider, so raise outside the UI thread. One draining
 // worker preserves semantic event order without blocking host shutdown.
 struct EventQueue : std::enable_shared_from_this<EventQueue> {
-    std::mutex mutex;
+    UiaMutex mutex;
     std::deque<std::function<void()>> pending;
     const std::function<void(std::exception_ptr)> onError;
     bool running = false;
@@ -73,7 +85,7 @@ struct Request {
 };
 }
 struct UiaBridge::Impl : std::enable_shared_from_this<UiaBridge::Impl> {
-    Ui* ui; std::function<const Frame&()> frame; HWND hwnd; DWORD thread; std::mutex mutex; std::atomic<bool> alive = true, identityAvailable = true;
+    Ui* ui; std::function<const Frame&()> frame; HWND hwnd; DWORD thread; UiaMutex mutex; std::atomic<bool> alive = true, identityAvailable = true;
     std::deque<std::shared_ptr<Request>> queue;
     std::shared_ptr<EventQueue> events, focusEvents, structureEvents, overlayEvents, textEvents;
     std::vector<Provider*> providers;

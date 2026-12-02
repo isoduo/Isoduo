@@ -176,21 +176,21 @@ void detail::stopApplicationCallback(const UiState& ui, const char* where) noexc
 void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept try {
     if (stopped()) return;
     stopAdmission_->store(true, std::memory_order_release);
-    stopReason_.emplace(StopReason{kind, std::string(where), {}});
+    auto reason = std::make_shared<StopReason>(StopReason{kind, std::string(where), {}});
+    stopReason_ = reason;
     semanticPending_.clear();
     if (exception) {
         try {
             std::rethrow_exception(exception);
         } catch (const std::exception& error) {
-            stopReason_->message = error.what();
+            reason->message = error.what();
         } catch (...) {
             // The stop reason records the kind and call site for a non-standard exception.
-            stopReason_->message.clear();
+            reason->message.clear();
         }
     }
-    const auto& reason = *stopReason_;
-    std::string diagnostic = std::string("Isoduo uiStopped [") + stopReasonCode(reason.kind) + "] " + reason.where;
-    if (!reason.message.empty()) diagnostic += ": " + reason.message;
+    std::string diagnostic = std::string("Isoduo uiStopped [") + stopReasonCode(reason->kind) + "] " + reason->where;
+    if (!reason->message.empty()) diagnostic += ": " + reason->message;
     diagnosticMessages.push_back(diagnostic);
     outputDiagnostic(diagnostic + "\n");
 } catch (...) {
@@ -214,9 +214,14 @@ Result detail::UiState::connectFieldWrite(const Id& id, Connection& field,
 }
 template <class Installed, class Subscribe>
 Result detail::UiState::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
-    std::function<void()> subscription;
-    try { subscription = subscribe(std::as_const(source)); } catch (...) { return {Status::failed, u"Subscription failed"}; }
-    auto previous = std::exchange(disconnect, std::move(subscription));
+    // Reserve cleanup ownership before subscribe can synchronously stop the UI.
+    std::list<std::function<void()>> subscription(1);
+    try { subscription.front() = subscribe(std::as_const(source)); } catch (...) { return {Status::failed, u"Subscription failed"}; }
+    if (stopped()) {
+        if (subscription.front()) deferredDisconnects_.splice(deferredDisconnects_.end(), subscription);
+        return {Status::failed, {}};
+    }
+    auto previous = std::exchange(disconnect, std::move(subscription.front()));
     installed = std::move(source);
     if (previous) {
         // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
@@ -225,7 +230,7 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
             return {Status::failed, u"Unsubscription failed"};
         }
     }
-    return {};
+    return stopped() ? Result{Status::failed, {}} : Result{};
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
 template <class Handle> Result detail::UiState::confirmField(const Handle& handle, std::string_view operationName) {
@@ -248,6 +253,7 @@ template <class Handle> Result detail::UiState::confirmField(const Handle& handl
         return {Status::failed, u"Modification failed"};
     }
     f.submitting = false; invoking_ = false;
+    if (stopped()) return {Status::failed, {}};
     if (result) { f.origin = change.value; setError(handle.id_, u""); }
     else { setError(handle.id_, result.message); focus(handle.id_); }
     auto notification = notify(); return notification ? result : notification;
@@ -302,6 +308,7 @@ template <class FieldType> Result detail::UiState::writeImmediately(const Id& id
         return {Status::failed, u"Modification failed"};
     }
     field.submitting = false;
+    if (stopped()) return {Status::failed, {}};
     if (result) { field.origin = change.value; setError(id, u""); }
     else setError(id, result.message);
     auto notification = notify(); return notification ? result : notification;
@@ -310,9 +317,14 @@ bool detail::UiState::removalPending(std::string_view id) const {
     return retiring_ == id || std::find(pendingRemovals_.begin(), pendingRemovals_.end(), id) != pendingRemovals_.end();
 }
 void detail::UiState::commitRemovals() {
-    if (pendingRemovals_.empty()) return;
+    if (pendingRemovals_.empty() || stopped()) return;
     committingRemovals_ = true;
-    while (!pendingRemovals_.empty()) {
+    struct Reset {
+        bool& committing;
+        Id& retiring;
+        ~Reset() { committing = false; retiring.clear(); }
+    } reset{committingRemovals_, retiring_};
+    while (!stopped() && !pendingRemovals_.empty()) {
         auto id = std::move(pendingRemovals_.back());
         pendingRemovals_.pop_back();
         if (!find(id)) continue;
@@ -321,10 +333,8 @@ void detail::UiState::commitRemovals() {
         if (composing_ == id) compositionCancel();
         blurCallbacks_.erase(id);
         if (focus_ == id) {
-            try { moveFocus({}); } catch (...) {
-                stop(StopReasonKind::internalError, "commitRemovals: move focus", std::current_exception());
-                focus_.clear();
-            }
+            moveFocus({});
+            if (stopped()) return;
         }
         if (menu_ && menu_->target == id) closeMenu();
         menuAttachments_.erase(id);
@@ -362,12 +372,8 @@ void detail::UiState::commitRemovals() {
         retiring_.clear();
     }
     committingRemovals_ = false;
-    if (invalidate_) {
-        try { invalidate_(); } catch (...) {
-            stop(StopReasonKind::internalError, "commitRemovals: invalidate", std::current_exception());
-        }
-    }
-    if (!pendingRemovals_.empty() && operationDepth_ == 0) commitRemovals();
+    if (!stopped() && invalidate_) invalidate_();
+    if (!stopped() && !pendingRemovals_.empty() && operationDepth_ == 0) commitRemovals();
 }
 void detail::UiState::focusCuesChanged() {
     refreshTooltips();
@@ -497,6 +503,7 @@ bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) co
 detail::UiState::~UiState() {
     lifetime_.reset();
     componentLifetimes_.clear();
+    for (auto& disconnect : deferredDisconnects_) disconnect();
     for (auto& [id, field] : edits_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : bools_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : radios_) if (field.disconnect) field.disconnect();
@@ -856,7 +863,7 @@ CheckboxHandle detail::UiState::addCheckbox(Component control) {
     Id id = control.id;
     controls_.push_back(std::move(control));
     bools_.emplace(id, BoolField{});
-    bind(id, [this, id] { return toggleCheckbox(id); });
+    bind(id, [this, id] { return toggleCheckbox(id); }, StopReasonKind::internalError);
     return CheckboxHandle(this, componentLifetime(id), id);
 }
 Result CheckboxHandle::toggle() const {
@@ -1024,6 +1031,7 @@ Result detail::UiState::selectListItem(const ListHandle& handle, OptionValue val
             return {Status::failed, u"Modification failed"};
         }
         f.writing = false;
+        if (ui.stopped()) return {Status::failed, {}};
         if (r) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); auto n = ui.notify(); if (!n) return n; } return r;
     });
 }
@@ -1049,26 +1057,40 @@ Result ListHandle::focus(OptionValue value) const {
 }
 Result ListHandle::setItems(std::vector<OptionItem> items) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        auto exists = [&](const OptionValue& value) {
+            return std::any_of(items.begin(), items.end(), [&](const auto& item) { return item.enabled && item.value == value; });
+        };
+        std::optional<OptionValue> selected;
+        auto readSelection = [&]() -> Result {
+            selected.reset();
+            const auto read = ui_->lists_.at(id_).source.read;
+            if (!read) return {};
+            auto result = ui_->readSource(read, "ListHandle::setItems: read");
+            if (!result) return {Status::failed, {}};
+            if (lifetime_.expired()) return {Status::notFound, std::u16string(detail::UiState::componentGone)};
+            if (auto access = ui_->configurationAccess(id_); !access) return access;
+            selected = std::move(*result);
+            return {};
+        };
+        bool sampled = false;
         detail::UiState::OperationScope operation(ui_, true);
         if (auto result = operation.beginConfigured(id_, [&]() -> Result {
             if (!validOptionIds(items))
                 return ui_->rejectUsage("ListHandle::setItems", u"Items require distinct nonempty IDs", id_);
             if (ui_->dispatching_ || ui_->lists_.at(id_).writing)
                 return {Status::busy, u"Operation is already executing"};
+            sampled = !ui_->lists_.at(id_).immediate;
+            if (sampled) {
+                if (auto selection = readSelection(); !selection) return selection;
+                if (selected && !exists(*selected) && !ui_->lists_.at(id_).immediate)
+                    return ui_->rejectUsage("ListHandle::setItems", u"Cannot clear selection without a write connection", id_);
+            }
             return {};
         }); !result) return result;
+        if (!sampled) if (auto selection = readSelection(); !selection) return selection;
         auto& f = ui_->lists_.at(id_);
-        auto exists = [&](const OptionValue& value) {
-            return std::any_of(items.begin(), items.end(), [&](const auto& item) { return item.enabled && item.value == value; });
-        };
-        std::optional<OptionValue> selected;
-        if (f.source.read) {
-            auto read = ui_->readSource(f.source.read, "ListHandle::setItems: read");
-            if (!read) return {Status::failed, {}};
-            selected = std::move(*read);
-        }
         if (selected && !exists(*selected)) {
-            if (!f.immediate) return {Status::invalidValue, u"Cannot clear selection without a write connection"};
+            if (!f.immediate) return ui_->rejectUsage("ListHandle::setItems", u"Cannot clear selection without a write connection", id_);
             Change<ListHandle> change{*this, std::nullopt, selected};
             f.writing = true; Result result;
             try { result = f.immediate(change); }
@@ -1077,7 +1099,9 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
                 ui_->stop("ListHandle::setItems: write", std::current_exception());
                 return {Status::failed, u"Modification failed"};
             }
-            f.writing = false; if (!result) return result;
+            f.writing = false;
+            if (ui_->stopped()) return {Status::failed, {}};
+            if (!result) return result;
         }
         if (f.cursor && !exists(*f.cursor)) {
             auto old = std::find_if(f.items.begin(), f.items.end(), [&](const auto& item) { return item.value == *f.cursor; });
@@ -1223,10 +1247,15 @@ void detail::UiState::closePopup() {
     if (invalidate_) invalidate_();
 }
 Result DropdownHandle::open() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
+    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginValidated(id_, [&]() -> Result {
+            if (auto access = ui_->available(id_); !access) return access;
+            if (!ui_->dropdowns_.at(id_).writable())
+                return ui_->rejectUsage("DropdownHandle::open", u"Connect an explicit write timing before editing", id_);
+            return {};
+        }); !result) return result;
         auto& f = ui_->dropdowns_.at(id_);
-        if (!f.writable()) return {Status::invalidValue, u"Connect an explicit write timing before editing"};
         if (auto r = ui_->focus(id_); !r) return r;
         ui_->closePopup(); ui_->popupSource_ = id_;
         auto current = std::find_if(f.options.begin(), f.options.end(), [&](const auto& o) { return o.enabled && f.value && o.value == *f.value; });
@@ -1256,7 +1285,7 @@ Result DropdownHandle::focus(OptionValue value) const {
             const auto item = std::find_if(f.options.begin(), f.options.end(), [&](const auto& option) { return option.value == value; });
             if (item == f.options.end()) return ui_->rejectUsage("DropdownHandle::focus", u"Unknown option", id_);
             if (!item->enabled) return {Status::disabled, {}};
-            if (!ui_->popupOpen(id_)) return {Status::invalidValue, u"The dropdown is closed"};
+            if (!ui_->popupOpen(id_)) return ui_->rejectUsage("DropdownHandle::focus", u"The dropdown is closed", id_);
             return {};
         }); !result) return result;
         auto& f = ui_->dropdowns_.at(id_);
@@ -1761,7 +1790,8 @@ TabsHandle detail::UiState::addTabs(Component control, std::vector<TabPage> page
     for (std::size_t i = 0; i < pages.size(); ++i)
         for (const auto& handle : pages[i].members) pageMembers_.emplace(*layoutId(handle), std::make_pair(id, i));
     tabs_.emplace(id, TabsState{std::move(pages), 0, 0, false, {}});
-    bind(id, [this, id] { auto& t = tabs_.at(id); return activateTab(id, t.pages[t.candidate].value); });
+    bind(id, [this, id] { auto& t = tabs_.at(id); return activateTab(id, t.pages[t.candidate].value); },
+         StopReasonKind::internalError);
     return TabsHandle(this, componentLifetime(id), id);
 }
 NavigationListHandle detail::UiState::addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial) {
@@ -2518,14 +2548,18 @@ Result TextFieldHandle::readOnly(bool isReadOnly) const {
     });
 }
 Result TextFieldHandle::resetToSource() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->resetToSource(id_); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->resetToSource(id_, "TextFieldHandle::resetToSource"); });
 }
-Result detail::UiState::resetToSource(const Id& id) {
-    OperationScope operation(this);
-    if (auto result = configurationAccess(id); !result) return result;
+Result detail::UiState::resetToSource(const Id& id, std::string_view usageOperation) {
+    OperationScope operation(this, !usageOperation.empty());
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        const auto it = edits_.find(id);
+        constexpr auto message = u"Text source is not connected";
+        if (it == edits_.end() || !it->second.connected)
+            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
+        return {};
+    }); !result) return result;
     auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.connected)
-        return {Status::invalidValue, u"Text source is not connected"};
     replaceRich(id, RichText{it->second.sourceValue, it->second.sourceSpans});
     it->second.origin = it->second.sourceValue;
     it->second.originSpans = it->second.sourceSpans;
@@ -2627,8 +2661,9 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         for (std::size_t i = 0; i < remaining.size(); ++i) std::visit([&](const auto& h) {
             auto& f = fieldsOf<std::decay_t<decltype(h)>>().at(h.id_);
             f.submitting = false;
-            if (outcome.result) { adoptWritten(f, changes[i]); setError(h.id_, u""); }
+            if (!stopped() && outcome.result) { adoptWritten(f, changes[i]); setError(h.id_, u""); }
         }, remaining[i]);
+        if (stopped()) return Result{Status::failed, {}};
         if (!outcome.result) {
             std::optional<std::size_t> first;
             for (const auto& error : outcome.errors) {
@@ -2642,7 +2677,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
             if (first) std::visit([&](const auto& h) { focusError(h.id_); }, remaining[*first]);
         }
         auto notification = notify(); return notification ? outcome.result : notification;
-    });
+    }, StopReasonKind::internalError);
     return {};
 }
 Result TextFieldHandle::connectImmediate(std::function<Result(const Change<TextFieldHandle>&)> write) const {
@@ -2682,17 +2717,21 @@ Result detail::UiState::connectWrite(const Id& id, std::function<Result(const Ch
     return connectFieldWrite(id, it->second, std::move(write), immediate);
 }
 Result TextFieldHandle::confirm() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->confirm(id_); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirm(id_, "TextFieldHandle::confirm"); });
 }
-Result detail::UiState::confirm(const Id& id) {
-    OperationScope operation(this);
-    if (auto result = available(id); !result) return result;
-    auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.confirmed)
-        return {Status::invalidValue, u"No confirmed write is connected"};
-    auto& field = it->second;
-    if (field.submitting || field.session.composing || dispatching_ || invoking_)
-        return {Status::busy, u"Operation is already executing"};
+Result detail::UiState::confirm(const Id& id, std::string_view usageOperation) {
+    OperationScope operation(this, !usageOperation.empty());
+    if (auto result = operation.beginValidated(id, [&]() -> Result {
+        if (auto access = available(id); !access) return access;
+        const auto it = edits_.find(id);
+        constexpr auto message = u"No confirmed write is connected";
+        if (it == edits_.end() || !it->second.confirmed)
+            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
+        if (it->second.submitting || it->second.session.composing || dispatching_ || invoking_)
+            return {Status::busy, u"Operation is already executing"};
+        return {};
+    }); !result) return result;
+    auto& field = edits_.at(id);
     return submitField(id, field, field.confirmed, true);
 }
 Result TextFieldHandle::connectSource(Source<std::u16string> source) const {
@@ -2757,13 +2796,18 @@ void detail::UiState::sourceChanged(const Id& id) {
 }
 Query<bool> TextFieldHandle::sourceConflict() const { return semanticProperty(describe(), &ComponentSnapshot::sourceConflict); }
 Result TextFieldHandle::useLatest() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->useLatest(id_); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatest(id_, "TextFieldHandle::useLatest"); });
 }
-Result detail::UiState::useLatest(const Id& id) {
-    OperationScope operation(this);
-    if (auto result = configurationAccess(id); !result) return result;
+Result detail::UiState::useLatest(const Id& id, std::string_view usageOperation) {
+    OperationScope operation(this, !usageOperation.empty());
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        const auto it = edits_.find(id);
+        constexpr auto message = u"Text source is not connected";
+        if (it == edits_.end() || !it->second.connected)
+            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
+        return {};
+    }); !result) return result;
     auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.connected) return {Status::invalidValue, u"Text source is not connected"};
     auto latest = it->second.sourceValue;
     auto latestSpans = it->second.sourceSpans;
     const bool wasSubmitting = it->second.submitting;
@@ -3135,7 +3179,7 @@ Result detail::UiState::setValue(std::string_view id, std::u16string value, std:
     OperationScope operation(this, !usageOperation.empty());
     Field* field = nullptr;
     if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = writable(id, field); !access) return access;
+        if (auto access = writable(id, field, usageOperation); !access) return access;
         if (field->session.text == value && field->spans.empty()) return {};
         return validateTextValue(id, value, usageOperation);
     }); !result) return result;
@@ -3147,13 +3191,15 @@ Result detail::UiState::setValue(std::string_view id, std::u16string value, std:
     const auto length = static_cast<unsigned>(value.size());
     return commitReplacement(id, *field, 0, end, length, std::move(value), field->rich ? &unstyled : nullptr, Selection{0, end});
 }
-Result detail::UiState::writable(std::string_view id, Field*& field) {
+Result detail::UiState::writable(std::string_view id, Field*& field, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::invalidValue, u"Component is not a text field"};
     if (find(id)->readOnly) return {Status::readOnly, u"Field is read-only"};
-    if (!it->second.writable())
-        return {Status::invalidValue, u"Connect an explicit write timing before editing"};
+    if (!it->second.writable()) {
+        constexpr auto message = u"Connect an explicit write timing before editing";
+        return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
+    }
     if (it->second.session.composing || dispatching_) return {Status::busy, u"An operation is already in progress"};
     field = &it->second;
     return {};
@@ -3218,10 +3264,10 @@ bool detail::UiState::isRich(std::string_view id) const {
     auto it = edits_.find(id);
     return it != edits_.end() && it->second.rich;
 }
-Result detail::UiState::richWritable(std::string_view id, Field*& field) {
+Result detail::UiState::richWritable(std::string_view id, Field*& field, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
     if (!isRich(id)) return {Status::notSupported, u"Not a rich text field"};
-    return writable(id, field);
+    return writable(id, field, usageOperation);
 }
 Result detail::UiState::commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans) {
     OperationScope operation(this);
@@ -3242,7 +3288,7 @@ Result detail::UiState::setRichValue(std::string_view id, RichText value) {
     Field* field = nullptr;
     Query<RichText> normal;
     if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = richWritable(id, field); !access) return access;
+        if (auto access = richWritable(id, field, "TextFieldHandle::setRichValue"); !access) return access;
         // The length limit belongs to the component, whose identity is checked after capture.
         if (!normal.get()) normal = normalizeRichValue(std::move(value), find(id)->maxLength);
         if (!normal) return rejectUsage("TextFieldHandle::setRichValue", std::move(normal.message), id);
@@ -3385,6 +3431,7 @@ Result detail::UiState::submitField(std::string_view id, Field& field,
     }
     if (command) invoking_ = false;
     field.submitting = false;
+    if (stopped()) return {Status::failed, {}};
     if (result) { field.origin = change.value; field.originSpans = field.spans; setError(id, u""); }
     else { setError(id, result.message); if (command) focus(id); }
     auto notification = notify();
@@ -3400,7 +3447,9 @@ Result detail::UiState::undo(std::string_view id) {
 Result detail::UiState::redo(std::string_view id) {
     OperationScope operation(this); return travel(id, true); }
 Result detail::UiState::notify() {
+    if (stopped()) return {Status::failed, {}};
     OperationScope operation(this);
+    if (stopped()) return {Status::failed, {}};
     dispatching_ = true;
     try { if (changed_) changed_(); }
     catch (...) {
@@ -3409,7 +3458,7 @@ Result detail::UiState::notify() {
         return {Status::failed, u"Data update failed and the UI stopped"};
     }
     dispatching_ = false;
-    return {};
+    return stopped() ? Result{Status::failed, {}} : Result{};
 }
 Result detail::UiState::textInput(std::u16string_view text) {
     OperationScope operation(this);
@@ -3797,7 +3846,7 @@ Result detail::UiState::invoke(std::string_view id) {
         if (field.session.composing) return {Status::busy, u"Finish text composition first"};
     auto it = actions_.find(id);
     if (it == actions_.end()) return {Status::notSupported, u"Component does not support this action"};
-    const auto kind = confirmationButtons_.contains(id) ? StopReasonKind::internalError : StopReasonKind::applicationException;
+    const auto kind = it->second.failureKind;
     executing_ = id;
     invoking_ = true;
     struct Reset {
@@ -3805,16 +3854,16 @@ Result detail::UiState::invoke(std::string_view id) {
         Id& executing;
         ~Reset() { invoking = false; executing.clear(); }
     } reset{invoking_, executing_};
-    try { return it->second(); }
+    try { return it->second.callback(); }
     catch (...) {
         stop(kind, "invoke: action", std::current_exception());
         return {Status::failed, u"Action failed and the UI stopped"};
     }
 }
-void detail::UiState::bind(Id id, Action action) {
+void detail::UiState::bind(Id id, Action action, StopReasonKind failureKind) {
     OperationScope operation(this);
     if (!find(id) || !action) throw std::invalid_argument("Action requires a known ID and a callback");
-    actions_.insert_or_assign(std::move(id), std::move(action));
+    actions_.insert_or_assign(std::move(id), BoundAction{std::move(action), failureKind});
 }
 Result detail::UiState::focusable(const Component& control) const {
     if (auto result = available(control.id); !result) return result;
@@ -3871,25 +3920,23 @@ Result detail::UiState::moveFocus(Id next) {
     pendingFocus_.emplace_back(std::move(previous), focus_);
     if (notifyingFocus_) return {};
     notifyingFocus_ = true;
-    Result result;
-    for (std::size_t i = 0; i < pendingFocus_.size(); ++i) {
+    struct Reset {
+        UiState& state;
+        ~Reset() { state.pendingFocus_.clear(); state.notifyingFocus_ = false; }
+    } reset{*this};
+    for (std::size_t i = 0; !stopped() && i < pendingFocus_.size(); ++i) {
         auto [from, to] = pendingFocus_[i];
-        try {
-            if (auto it = blurCallbacks_.find(from); it != blurCallbacks_.end() && !removalPending(from)) {
-                auto callback = it->second;
-                callback();
+        if (auto it = blurCallbacks_.find(from); it != blurCallbacks_.end() && !removalPending(from)) {
+            auto callback = it->second;
+            try { callback(); }
+            catch (...) {
+                stop("moveFocus: notify", std::current_exception());
+                return {Status::failed, u"Focus notification failed and the UI stopped"};
             }
-            if (focusMoved_) focusMoved_(from, to);
         }
-        catch (...) {
-            stop("moveFocus: notify", std::current_exception());
-            result = {Status::failed, u"Focus notification failed and the UI stopped"};
-            break;
-        }
+        if (!stopped() && focusMoved_) publicOperation(this, [&] { focusMoved_(from, to); });
     }
-    pendingFocus_.clear();
-    notifyingFocus_ = false;
-    return result;
+    return stopped() ? Result{Status::failed, {}} : Result{};
 }
 Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret) {
     OperationScope operation(this);
@@ -4344,7 +4391,7 @@ Result detail::UiState::creationAccess() const {
     return {};
 }
 const std::vector<std::string>& Ui::diagnostics() const { return state_->diagnosticMessages; }
-const std::optional<StopReason>& Ui::stopReason() const noexcept { return state_->stopReason(); }
+const std::shared_ptr<const StopReason>& Ui::stopReason() const noexcept { return state_->stopReason(); }
 template <class Handle>
 static Query<Handle> rejectCreation(detail::UiState& state, std::string_view operation, std::string_view id, std::u16string message) {
     auto failure = state.rejectUsage(operation, std::move(message), id);
@@ -4920,9 +4967,53 @@ void SemanticTree::dispatchEvents() {
         if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();
     });
 }
+namespace {
+bool matchesSemanticArgument(const detail::Component& control, Verb verb, const Argument& argument) {
+    const bool text = control.kind == ComponentKind::textField;
+    const bool label = control.kind == ComponentKind::label;
+    const auto* number = std::get_if<int>(&argument);
+    switch (verb) {
+    case Verb::contextMenu:
+        return std::holds_alternative<std::monostate>(argument) ||
+               std::holds_alternative<MenuPosition>(argument) || std::holds_alternative<OptionValue>(argument);
+    case Verb::setValue:
+        if (text) return std::holds_alternative<std::u16string>(argument) || std::holds_alternative<RichText>(argument);
+        return control.kind != ComponentKind::slider || number;
+    case Verb::select:
+        if (text) return std::holds_alternative<Selection>(argument);
+        return !std::holds_alternative<OptionValue>(argument) || !detail::componentType(control.kind).itemRole();
+    case Verb::paste: return !text || std::holds_alternative<std::u16string>(argument);
+    case Verb::setStyle: return !text || std::holds_alternative<StyleEdit>(argument);
+    case Verb::setTypingStyle: return !text || std::holds_alternative<TextStyle>(argument);
+    case Verb::setWordSegmentation: return !text || std::holds_alternative<WordSegmentation>(argument);
+    case Verb::selectWord:
+    case Verb::selectParagraph:
+    case Verb::doubleClick:
+    case Verb::tripleClick: return !text || (number && *number >= 0);
+    case Verb::scroll: return !text || !control.multiline || (number && *number >= 0);
+    case Verb::setWritingMode: return !label || std::holds_alternative<WritingMode>(argument);
+    case Verb::setVerticalDigits: return !label || number;
+    case Verb::setTextAlign: return !supportsTextFlow(control.kind) || std::holds_alternative<TextAlign>(argument);
+    case Verb::setJustifyMethod: return !supportsTextFlow(control.kind) || std::holds_alternative<JustifyMethod>(argument);
+    case Verb::setLineSpacing: return !supportsTextFlow(control.kind) || std::holds_alternative<double>(argument);
+    case Verb::setParagraphSpacing: return !supportsTextFlow(control.kind) || number;
+    default: return true;
+    }
+}
+}
+
 Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
     return detail::UiState::publicOperation(state_, [&]() -> Result {
         if (auto access = state_->mutationAccess(); !access) return access;
+        auto rejectArgument = [&](bool readOnly) -> Result {
+            if (auto result = state_->available(ref.id); !result) return result;
+            if ((verb == Verb::setValue || verb == Verb::paste) && readOnly) return {Status::readOnly, {}};
+            if (state_->textComposing(ref.id)) return {Status::busy, {}};
+            return state_->rejectUsage("SemanticTree::perform", u"The argument does not match this semantic action", ref.id);
+        };
+        if (!ref.item && !state_->removalPending(ref.id))
+            if (const auto* control = state_->find(ref.id); control && !matchesSemanticArgument(*control, verb, argument))
+                return rejectArgument(control->readOnly);
         auto node = get(ref);
         if (!node) return {node.status, node.message};
         if (state_->rendererFailed_) return {Status::rendererFailed, {}};
@@ -4937,12 +5028,7 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
             if (node.get()->role == Role::dialog || node.get()->role == Role::tooltip) return {Status::notSupported, {}};
             return state_->simulateHover(ref.id, ref.item);
         }
-        auto invalidArgument = [&]() -> Result {
-            if (auto result = state_->available(ref.id); !result) return result;
-            if ((verb == Verb::setValue || verb == Verb::paste) && node.get()->readOnly) return {Status::readOnly, {}};
-            if (state_->textComposing(ref.id)) return {Status::busy, {}};
-            return {Status::invalidValue, {}};
-        };
+        auto invalidArgument = [&] { return rejectArgument(node.get()->readOnly); };
         if (verb == Verb::contextMenu) {
             std::optional<MenuPosition> at; std::optional<OptionValue> item = ref.item;
             if (auto position = std::get_if<MenuPosition>(&argument)) at = *position;

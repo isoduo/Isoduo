@@ -26,7 +26,6 @@ struct RendererTestHooks {
         openGLDebugCallback,
         stopCleanup,
         followFocus,
-        stopResultCopy,
         startupBeforeWindow,
         startupRenderer,
         rebuildRenderer,
@@ -109,10 +108,11 @@ public:
     virtual RendererCapabilities capabilities() const;
     virtual void restoreAtlas(const std::vector<const AtlasPage*>& pages);
     virtual void resized() {}
-    void beginStopCleanup() noexcept { stopCleanup_ = true; }
+    // Run reporting at the host boundary, where a failure can still stop the UI.
+    // A subsequent call must be a no-op.
+    virtual void prepareTeardown() {}
 protected:
     Renderer();
-    bool stopCleanup_ = false;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

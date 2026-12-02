@@ -378,7 +378,9 @@ selection preserved.
 A stopped `Ui` retains its first `stopReason()` and discards queued semantic
 notifications and posted work. The desktop delivers the stop diagnostic while
 the window is live, then closes it and returns `Status::failed` with the reason
-in `RunResult::stop`. The stopped `Ui` rejects new desktop hosts and subsequent
+in `RunResult::stop`. Both the result and the `Ui` share ownership of the same
+immutable reason. The result's reason remains available after the `Ui` is
+destroyed. The stopped `Ui` rejects new desktop hosts and subsequent
 operations with `Status::failed`. Create a new `Ui` to start again.
 
 Use `Frame::hit` as a checked query. A successful value borrows a placement from the
@@ -406,11 +408,28 @@ an invalid page. The stop tests check owner-thread diagnostics, teardown and
 post admission. The layout tests check the initially blank page and retained
 hit testing and painting until the page supplies a valid layout.
 
+Run the callback and platform boundary cases from the same native sessions.
+The application callback cases check page construction, posted work, close
+requests and renderer failure. The dedicated native cases exercise window
+event dispatch, accessibility and OpenGL debug callbacks. These tests inject
+failures at their named boundaries. The settings demo supports ordinary
+input and accessibility.
+
+```sh
+# Windows
+ctest --test-dir <build-dir> --output-on-failure -R "^(desktop_(application_exception_|window_procedure_error_|uia_worker_error_|opengl_debug_error_)|uia_provider_error$)"
+# GNOME Wayland and Xfce/X11
+ctest --test-dir <build-dir> --output-on-failure -R "^desktop_(application_exception_|event_dispatch_error_|opengl_debug_error_|atspi_handler_failure$)"
+```
+
 Run `layout`, `components`, `diagnostics` and `serialized_contract` for the
 frame input, clipboard callback and export contracts. Run `clipboard_contract`
-and `host_native` on Windows and the native clipboard and desktop input tests on
-Wayland and X11. The settings demo exercises ordinary input and export but cannot
-inject clipboard callback exceptions or simulate a failing output stream.
+and `host_native` on Windows. On Wayland and X11, start
+`<build-dir>/isoduo_linux_desktop_input` and use Ctrl+G to sample state
+after native input. Start `<build-dir>/isoduo_linux_clipboard_native plain`
+alongside a clipboard peer and check the recorded text after copying and
+pasting. The demo exercises ordinary input and export. The core tests also
+cover throwing clipboard callbacks and a failing output stream.
 
 The settings demo includes navigation, persistence, history, diagnostics and accessibility support; see its [README](examples/settings_demo/README.md).
 
