@@ -199,9 +199,9 @@ void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exc
 }
 
 // The write paths the checkbox, radio group, dropdown and slider share (#94); the text field uses connectFieldWrite too.
-template <class Connection>
+template <class Connection, class Write>
 Result detail::UiState::connectFieldWrite(const Id& id, Connection& field,
-        std::function<Result(const typename Connection::Change&)> write, bool immediate) {
+        Write write, bool immediate) {
     OperationScope operation(this, true);
     if (auto result = operation.beginConfigured(id, [&]() -> Result {
         if (!field.acceptsWrite(immediate) || !write)
@@ -978,9 +978,23 @@ Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) cons
             return {};
         }); !result) return result;
         auto& f = ui_->lists_.at(id_);
-        auto changed = ui_->sourceNotification(lifetime_, id_);
-        return ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); });
+        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::listSourceChanged);
+        if (auto result = ui_->replaceSource(f.source, f.disconnect, std::move(source),
+                                            [&](const auto& s) { return s.subscribe(changed); }); !result)
+            return result;
+        if (!ui_->removalPending(id_)) ui_->listSourceChanged(id_);
+        return ui_->stopped() ? Result{Status::failed, {}} : Result{};
     });
+}
+
+void detail::UiState::listSourceChanged(const Id& id) {
+    const std::weak_ptr<void> lifetime = componentLifetimes_.at(id);
+    const auto read = lists_.at(id).source.read;
+    if (!read) return;
+    auto selected = readSource(read, "ListHandle::source: read");
+    if (!selected || lifetime.expired() || removalPending(id)) return;
+    lists_.at(id).notifiedSelection = std::move(*selected);
+    if (invalidate_) invalidate_();
 }
 Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
@@ -1060,37 +1074,29 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
         auto exists = [&](const OptionValue& value) {
             return std::any_of(items.begin(), items.end(), [&](const auto& item) { return item.enabled && item.value == value; });
         };
+        detail::UiState::OperationScope operation(ui_, true);
+        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
+            if (!validOptionIds(items))
+                return ui_->rejectUsage("ListHandle::setItems", u"Items require distinct nonempty IDs", id_);
+            const auto& field = ui_->lists_.at(id_);
+            if (ui_->dispatching_ || field.writing)
+                return {Status::busy, u"Operation is already executing"};
+            if (!field.immediate && field.notifiedSelection && !exists(*field.notifiedSelection))
+                return ui_->rejectUsage("ListHandle::setItems", u"Cannot clear selection without a write connection", id_);
+            return {};
+        }); !result) return result;
+        auto& f = ui_->lists_.at(id_);
         std::optional<OptionValue> selected;
-        auto readSelection = [&]() -> Result {
-            selected.reset();
-            const auto read = ui_->lists_.at(id_).source.read;
-            if (!read) return {};
+        if (f.immediate && f.source.read) {
+            // A write still reports the live selection immediately before it runs.
+            const auto read = f.source.read;
             auto result = ui_->readSource(read, "ListHandle::setItems: read");
             if (!result) return {Status::failed, {}};
             if (lifetime_.expired()) return {Status::notFound, std::u16string(detail::UiState::componentGone)};
             if (auto access = ui_->configurationAccess(id_); !access) return access;
             selected = std::move(*result);
-            return {};
-        };
-        bool sampled = false;
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!validOptionIds(items))
-                return ui_->rejectUsage("ListHandle::setItems", u"Items require distinct nonempty IDs", id_);
-            if (ui_->dispatching_ || ui_->lists_.at(id_).writing)
-                return {Status::busy, u"Operation is already executing"};
-            sampled = !ui_->lists_.at(id_).immediate;
-            if (sampled) {
-                if (auto selection = readSelection(); !selection) return selection;
-                if (selected && !exists(*selected) && !ui_->lists_.at(id_).immediate)
-                    return ui_->rejectUsage("ListHandle::setItems", u"Cannot clear selection without a write connection", id_);
-            }
-            return {};
-        }); !result) return result;
-        if (!sampled) if (auto selection = readSelection(); !selection) return selection;
-        auto& f = ui_->lists_.at(id_);
+        }
         if (selected && !exists(*selected)) {
-            if (!f.immediate) return ui_->rejectUsage("ListHandle::setItems", u"Cannot clear selection without a write connection", id_);
             Change<ListHandle> change{*this, std::nullopt, selected};
             f.writing = true; Result result;
             try { result = f.immediate(change); }
@@ -2698,23 +2704,19 @@ Result TextFieldHandle::connectRichImmediate(std::function<Result(const Change<T
 Result TextFieldHandle::connectRichConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->connectRichWrite(id_, std::move(write), false); });
 }
-// The shared write path hands over a plain Change<TextFieldHandle>; a rich write reads the field's spans at that moment.
 Result detail::UiState::connectRichWrite(const Id& id, std::function<Result(const Change<TextFieldHandle, RichText>&)> write, bool immediate) {
     if (auto result = configurationAccess(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
     if (!write) return rejectUsage(immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed",
                                    u"A write callback is required", id);
-    return connectWrite(id, [this, write = std::move(write)](const Change<TextFieldHandle>& change) {
-        auto& field = edits_.at(change.field.id_);
-        return write(Change<TextFieldHandle, RichText>{change.field, RichText{change.value, field.spans}, RichText{change.origin, field.originSpans}});
-    }, immediate);
+    return connectFieldWrite(id, it->second, TextWrite{std::move(write)}, immediate);
 }
 Result detail::UiState::connectWrite(const Id& id, std::function<Result(const Change<TextFieldHandle>&)> write, bool immediate) {
     if (auto result = configurationAccess(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::invalidValue, u"Write needs an ungrouped connected source"};
-    return connectFieldWrite(id, it->second, std::move(write), immediate);
+    return connectFieldWrite(id, it->second, TextWrite{std::move(write)}, immediate);
 }
 Result TextFieldHandle::confirm() const {
     return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirm(id_, "TextFieldHandle::confirm"); });
@@ -3422,13 +3424,20 @@ Result detail::UiState::travel(std::string_view id, bool forward) {
     session.select(snapshot.selection.anchor, snapshot.selection.caret);
     return finishEdit(id, *field);
 }
-Result detail::UiState::submitField(std::string_view id, Field& field,
-        const std::function<Result(const Change<TextFieldHandle>&)>& write, bool command) {
+Result detail::UiState::submitField(std::string_view id, Field& field, const TextWrite& write, bool command) {
     auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetimes_.at(Id(id)), Id(id)), field.session.text, field.origin};
+    const auto* rich = std::get_if<RichTextWrite>(&write.callback);
+    std::optional<Change<TextFieldHandle, RichText>> richChange;
+    if (rich) {
+        richChange.emplace(Change<TextFieldHandle, RichText>{
+            std::move(change.field), RichText{std::move(change.value), field.spans},
+            RichText{std::move(change.origin), field.originSpans}});
+    }
+    const auto* plain = std::get_if<PlainTextWrite>(&write.callback);
     field.submitting = true;
     if (command) invoking_ = true;
     Result result;
-    try { result = write(change); }
+    try { result = rich ? (*rich)(*richChange) : (*plain)(change); }
     catch (...) {
         field.submitting = false;
         if (command) invoking_ = false;
@@ -3438,7 +3447,11 @@ Result detail::UiState::submitField(std::string_view id, Field& field,
     if (command) invoking_ = false;
     field.submitting = false;
     if (stopped()) return {Status::failed, {}};
-    if (result) { field.origin = change.value; field.originSpans = field.spans; setError(id, u""); }
+    if (result) {
+        field.origin = rich ? std::move(richChange->value.text) : std::move(change.value);
+        field.originSpans = field.spans;
+        setError(id, u"");
+    }
     else { setError(id, result.message); if (command) focus(id); }
     auto notification = notify();
     return notification ? result : notification;

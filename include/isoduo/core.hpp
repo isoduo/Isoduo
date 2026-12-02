@@ -756,6 +756,7 @@ public:
     // Owner configuration: permanently remove this component; existing handles become invalid.
     Result remove() const;
     Result select(OptionValue value) const;
+    // With no write callback, replacement may not drop the selection last received from the source.
     Result setItems(std::vector<OptionItem> items) const;
     Result focus() const;
     Result focus(OptionValue value) const;

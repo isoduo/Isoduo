@@ -662,12 +662,12 @@ private:
     // The data connection of every field that writes back to the application (#94): text field, checkbox, radio group,
     // dropdown and slider. One copy of the state and of the rules on it; the public connect_*, confirm, useLatest and
     // draft keep their names and parameters. Change is the field's public change record (Change<TextFieldHandle>, Change<CheckboxHandle>, ...).
-    template <class ChangeType> struct FieldConnection {
+    template <class ChangeType, class Write = std::function<Result(const ChangeType&)>> struct FieldConnection {
         using Change = ChangeType;
         bool connected = false;            // the source has delivered a valid value
         bool submitting = false;           // a write of this field is running
         bool confirmationMember = false;  // a confirmation group's button writes it
-        std::function<Result(const Change&)> immediate, confirmed;
+        Write immediate, confirmed;
         std::function<void()> disconnect;
         // How the value gets written: an immediate or a confirmed write, or a confirmation group.
         bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
@@ -680,7 +680,15 @@ private:
         // Whether the field may join a confirmation group: a source and no write timing yet.
         bool joinable() const { return connected && !hasWriteTiming(); }
     };
-    struct Field : FieldConnection<Change<TextFieldHandle>> {
+    using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
+    using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
+    struct TextWrite {
+        std::variant<PlainTextWrite, RichTextWrite> callback;
+        explicit operator bool() const {
+            return std::visit([](const auto& write) { return bool(write); }, callback);
+        }
+    };
+    struct Field : FieldConnection<Change<TextFieldHandle>, TextWrite> {
         EditSession session;
         std::vector<Snapshot> past, future;  // field history; never shared between fields
         float offset = 0;
@@ -743,6 +751,7 @@ private:
         std::vector<OptionItem> items;
         Source<std::optional<OptionValue>> source;
         std::optional<OptionValue> cursor;
+        std::optional<OptionValue> notifiedSelection;
         bool writing = false;
         std::function<Result(const Change<ListHandle>&)> immediate;
         std::function<void()> disconnect;
@@ -835,8 +844,8 @@ private:
         }(static_cast<ConfirmField*>(nullptr));
     }
     // The write paths the checkbox, radio group, dropdown and slider share (a text field adds history and composition).
-    template <class Connection> Result connectFieldWrite(const Id& id, Connection& field,
-        std::function<Result(const typename Connection::Change&)> write, bool immediate);
+    template <class Connection, class Write> Result connectFieldWrite(const Id& id, Connection& field,
+        Write write, bool immediate);
     template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);
     template <class Handle> Result useLatestField(const Handle& handle, std::string_view operationName);
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
@@ -874,6 +883,7 @@ private:
     void numericSourceChanged(const Id& id);
     Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void optionSourceChanged(const Id& id);
+    void listSourceChanged(const Id& id);
     Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
     void boolSourceChanged(const Id& id);
     struct BoundAction { Action callback; StopReasonKind failureKind; };
@@ -965,8 +975,7 @@ private:
     TextStyle insertionStyle(const Field& field, unsigned first, unsigned last) const;
     bool sourceMatches(const Field& field) const { return field.session.text == field.sourceValue && field.spans == field.sourceSpans; }
     Result finishEdit(std::string_view id, Field& field);
-    Result submitField(std::string_view id, Field& field,
-                        const std::function<Result(const Change<TextFieldHandle>&)>& write, bool command);
+    Result submitField(std::string_view id, Field& field, const TextWrite& write, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out

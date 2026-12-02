@@ -192,7 +192,7 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return list.setItems({options.front(), options.front()}); }, "Duplicate list items reject without sampling sources");
     chosenReads = 0;
     reject([&] { return chosenList.setItems({}); }, "An unwritable list selection rejects before sampling unrelated sources");
-    check(chosenReads == 1, "List validation reads only its own current selection");
+    check(chosenReads == 0, "List validation uses the selection already received from the source");
     reject([&] { return tree.perform({"list"}, Verb::contextMenu, TextAlign::left); },
            "Wrong semantic argument shape rejects before reading the node snapshot");
     reject([&] { return list.connectSource({}); }, "Malformed list source rejects without sampling sources");
@@ -769,6 +769,49 @@ void stopDuringRetirementSkipsQueuedUnsubscribe() {
     check(laterDisconnects == 1, "Disposal still releases the pending registration");
 }
 
+void richWritePreparationIsInternal() {
+    for (int allowed = 0; allowed < 4; ++allowed) {
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addTextField({.id = "rich", .multiline = true, .rich = true}));
+        const RichText document{std::u16string(120, u'a'), {{.start = 0, .length = 20, .bold = true}}};
+        auto read = [&] { return document; };
+        check(bool(field.connectRichSource({read, test::ignoreNotifications})), "Connect the rich document");
+        bool called = false;
+        check(bool(field.connectRichConfirmed([&](const auto&) { called = true; return Result{}; })),
+              "Connect the confirmed rich write");
+        const auto result = [&] {
+            RejectAllocations reject(allowed, true);
+            return field.confirm();
+        }();
+        check(rejectedAllocations == 1 && !called && result.status == Status::failed,
+              "Inject a failure while preparing the write, before applying it");
+        check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+              "Rich write preparation failures are framework errors");
+    }
+}
+
+void listPreflightUsesNotifiedSelection() {
+    int reads = 0;
+    std::function<void()> changed;
+    std::optional<OptionValue> selection{OptionValue{"first"}};
+    auto ui = test::createUi();
+    const auto list = test::requireValue(ui->addList({.id = "list"}, {{{"first"}, u"First"}}));
+    auto read = [&] { ++reads; return selection; };
+    auto subscribe = [&](std::function<void()> callback) {
+        changed = std::move(callback);
+        return test::ignoreNotifications({});
+    };
+    Source<std::optional<OptionValue>> source{read, subscribe};
+    check(bool(list.connectSource(std::move(source))), "Connect the initial selection");
+    reads = 0;
+    check(list.setItems({}).status == Status::invalidValue && reads == 0,
+          "Reject dropping the connected selection without reading it again");
+    selection.reset();
+    changed();
+    check(reads == 1, "A source notification refreshes the selection used by validation");
+    check(bool(list.setItems({})) && reads == 1, "Allow replacing unselected items using the refreshed selection");
+}
+
 int main() {
     const test::Case cases[] = {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
@@ -776,6 +819,8 @@ int main() {
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
+        {"Rich write preparation is internal", richWritePreparationIsInternal},
+        {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
         {"Source stop ends synchronous replacement", [] { synchronousSourceStopEndsFieldAction(true); }},
         {"Source stop ends queued retirements", stopDuringRetirementSkipsQueuedUnsubscribe},
