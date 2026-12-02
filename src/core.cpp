@@ -228,10 +228,16 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
     return {};
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
-template <class Handle> Result detail::UiState::confirmField(const Handle& handle) {
+template <class Handle> Result detail::UiState::confirmField(const Handle& handle, std::string_view operationName) {
+    OperationScope operation(this, true);
+    if (auto result = operation.beginValidated(handle.id_, [&]() -> Result {
+        if (auto access = available(handle.id_); !access) return access;
+        const auto& field = fieldsOf<Handle>().at(handle.id_);
+        if (!field.confirmed) return rejectUsage(operationName, u"No confirmed write is connected", handle.id_);
+        if (field.submitting || dispatching_ || invoking_) return {Status::busy, u"Operation is already executing"};
+        return {};
+    }); !result) return result;
     auto& f = fieldsOf<Handle>().at(handle.id_);
-    if (!f.confirmed) return {Status::invalidValue, u"No confirmed write is connected"};
-    if (f.submitting || dispatching_ || invoking_) return {Status::busy, u"Operation is already executing"};
     typename std::decay_t<decltype(f)>::Change change{handle, f.value, f.origin}; f.submitting = true; invoking_ = true;
     Result result;
     try { result = f.confirmed(change); }
@@ -245,6 +251,44 @@ template <class Handle> Result detail::UiState::confirmField(const Handle& handl
     if (result) { f.origin = change.value; setError(handle.id_, u""); }
     else { setError(handle.id_, result.message); focus(handle.id_); }
     auto notification = notify(); return notification ? result : notification;
+}
+
+template <class Handle>
+Result detail::UiState::useLatestField(const Handle& handle, std::string_view operationName) {
+    const auto& id = handle.id_;
+    OperationScope operation(this, true);
+    if (auto result = operation.beginValidated(id, [&]() -> Result {
+        if (auto access = available(id); !access) return access;
+        if (!fieldsOf<Handle>().at(id).connected) return rejectUsage(operationName, u"Source is not connected", id);
+        return {};
+    }); !result) return result;
+    auto& field = fieldsOf<Handle>().at(id);
+    if constexpr (std::is_same_v<Handle, DropdownHandle>) {
+        const auto enabled = std::find_if(field.options.begin(), field.options.end(), [&](const auto& option) {
+            return field.sourceValue && option.enabled && option.value == *field.sourceValue;
+        });
+        field.value = enabled == field.options.end() ? std::nullopt : field.sourceValue;
+        field.origin = field.sourceValue;
+        if (invalidate_) invalidate_();
+    } else {
+        if constexpr (std::is_same_v<Handle, SliderHandle>)
+            if (field.value != field.sourceValue) sliderLand(id);
+        field.value = field.origin = field.sourceValue;
+    }
+    setError(id, u"");
+    return notify();
+}
+
+std::function<void()> detail::UiState::sourceNotification(
+    std::weak_ptr<void> lifetime, Id id, void (UiState::*changed)(const Id&)) {
+    return [this, owner = owner_, lifetime = std::move(lifetime), id = std::move(id), changed] {
+        if (std::this_thread::get_id() != owner || lifetime.expired() || stopped()) return;
+        publicOperation(this, [&] {
+            if (removalPending(id)) return;
+            if (changed) (this->*changed)(id);
+            else if (invalidate_) invalidate_();
+        });
+    };
 }
 // An edit of the value: an immediate write runs now (unless one is already running); otherwise the change is only announced.
 template <class FieldType> Result detail::UiState::writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change) {
@@ -763,9 +807,7 @@ Result ProgressHandle::connectSource(Source<int> source) const {
             return {};
         }); !result) return result;
         auto& field = ui_->progresses_.at(id_);
-        auto weak = lifetime_; auto state = ui_;
-        auto id = id_;
-        auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id) && state->invalidate_) state->invalidate_(); };
+        auto changed = ui_->sourceNotification(lifetime_, id_);
         if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         if (ui_->invalidate_) ui_->invalidate_();
         return {};
@@ -818,14 +860,10 @@ CheckboxHandle detail::UiState::addCheckbox(Component control) {
     return CheckboxHandle(this, componentLifetime(id), id);
 }
 Result CheckboxHandle::toggle() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->toggleCheckbox(id_); });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->toggleCheckbox(id_, "CheckboxHandle::toggle"); });
 }
 Result CheckboxHandle::useLatest() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        auto& f = ui_->bools_.at(id_); if (!f.connected) return {Status::invalidValue, u"Source is not connected"};
-        f.value = f.origin = f.sourceValue; ui_->setError(id_, u""); return ui_->notify();
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "CheckboxHandle::useLatest"); });
 }
 Result CheckboxHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -845,8 +883,7 @@ Result CheckboxHandle::connectSource(Source<bool> source) const {
             return {};
         }); !result) return result;
         auto& field = ui_->bools_.at(id_);
-        auto weak = lifetime_; auto state = ui_; auto id = id_;
-        auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->boolSourceChanged(id); };
+        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::boolSourceChanged);
         if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         field.connected = false;
         ui_->boolSourceChanged(id_);
@@ -880,17 +917,19 @@ Result CheckboxHandle::connectConfirmed(std::function<Result(const Change<Checkb
     });
 }
 Result CheckboxHandle::confirm() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        return ui_->confirmField(*this);
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "CheckboxHandle::confirm"); });
 }
-Result detail::UiState::toggleCheckbox(const Id& id) {
-    OperationScope operation(this);
-    if (auto r = available(id); !r) return r;
+Result detail::UiState::toggleCheckbox(const Id& id, std::string_view usageOperation) {
+    OperationScope operation(this, !usageOperation.empty());
+    if (auto result = operation.beginValidated(id, [&]() -> Result {
+        if (auto access = available(id); !access) return access;
+        constexpr auto message = u"Connect an explicit write timing before editing";
+        if (!bools_.at(id).writable())
+            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
+        if (dispatching_) return {Status::busy, u"Operation is already executing"};
+        return {};
+    }); !result) return result;
     auto& field = bools_.at(id);
-    if (!field.writable()) return {Status::invalidValue, u"Connect an explicit write timing before editing"};
-    if (dispatching_) return {Status::busy, u"Operation is already executing"};
     if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
     field.value = !field.value;
     Change<CheckboxHandle> change{CheckboxHandle(this, componentLifetimes_.at(id), id), field.value, field.origin};
@@ -931,9 +970,8 @@ Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) cons
                 return ui_->rejectUsage("ListHandle::connectSource", u"An option source requires read and subscribe", id_);
             return {};
         }); !result) return result;
-        auto& f = ui_->lists_.at(id_); auto weak = lifetime_; auto* state = ui_;
-        auto id = id_;
-        auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id) && state->invalidate_) state->invalidate_(); };
+        auto& f = ui_->lists_.at(id_);
+        auto changed = ui_->sourceNotification(lifetime_, id_);
         return ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); });
     });
 }
@@ -1065,11 +1103,7 @@ Query<ComponentSnapshot> ListHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 Result RadioGroupHandle::useLatest() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        auto& f = ui_->radios_.at(id_); if (!f.connected) return {Status::invalidValue, u"Source is not connected"};
-        f.value = f.origin = f.sourceValue; ui_->setError(id_, u""); return ui_->notify();
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "RadioGroupHandle::useLatest"); });
 }
 Result RadioGroupHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -1105,8 +1139,7 @@ Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source
             return {};
         }); !result) return result;
         auto& field = ui_->radios_.at(id_);
-        auto weak = lifetime_; auto state = ui_; auto id = id_;
-        auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->optionSourceChanged(id); };
+        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::optionSourceChanged);
         if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         field.connected = false;
         ui_->optionSourceChanged(id_);
@@ -1137,10 +1170,7 @@ Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<Radi
     });
 }
 Result RadioGroupHandle::confirm() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        return ui_->confirmField(*this);
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "RadioGroupHandle::confirm"); });
 }
 Result RadioGroupHandle::select(OptionValue value) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->selectOption(id_, std::move(value), "RadioGroupHandle::select"); });
@@ -1270,8 +1300,7 @@ Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) 
             return {};
         }); !result) return result;
         auto& f = ui_->dropdowns_.at(id_);
-        auto weak = lifetime_; auto state = ui_; auto id = id_;
-        auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->dropdownSourceChanged(id); };
+        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::dropdownSourceChanged);
         if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         f.connected = false;
         ui_->dropdownSourceChanged(id_);
@@ -1305,20 +1334,10 @@ Result DropdownHandle::connectConfirmed(std::function<Result(const Change<Dropdo
     });
 }
 Result DropdownHandle::confirm() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        return ui_->confirmField(*this);
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "DropdownHandle::confirm"); });
 }
 Result DropdownHandle::useLatest() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        auto& f = ui_->dropdowns_.at(id_); if (!f.connected) return {Status::invalidValue, u"Source is not connected"};
-        auto it = std::find_if(f.options.begin(), f.options.end(), [&](const auto& o) { return f.sourceValue && o.enabled && o.value == *f.sourceValue; });
-        f.value = it == f.options.end() ? std::nullopt : f.sourceValue; f.origin = f.sourceValue;
-        if (ui_->invalidate_) ui_->invalidate_();
-        ui_->setError(id_, u""); return ui_->notify();
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "DropdownHandle::useLatest"); });
 }
 Result DropdownHandle::select(OptionValue value) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->selectDropdown(id_, std::move(value), "DropdownHandle::select"); });
@@ -1383,6 +1402,9 @@ Result SliderHandle::setValue(int value) const {
             const auto range = ui_->numerics_.at(id_).range;
             if (value < range.minimum || value > range.maximum)
                 return ui_->rejectUsage("SliderHandle::setValue", u"Value is outside the slider range", id_);
+            if (ui_->find(id_)->readOnly) return {Status::readOnly, u"Component is read only"};
+            if (!ui_->numerics_.at(id_).writable())
+                return ui_->rejectUsage("SliderHandle::setValue", u"Connect an explicit write timing before editing", id_);
             return {};
         }); !result) return result;
         return ui_->sliderSetValue(id_, value);
@@ -1398,13 +1420,7 @@ Result SliderHandle::enable(bool enabled) const {
     });
 }
 Result SliderHandle::useLatest() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        auto& f = ui_->numerics_.at(id_);
-        if (!f.connected) return {Status::invalidValue, u"Source is not connected"};
-        if (f.value != f.sourceValue) ui_->sliderLand(id_);
-        f.value = f.origin = f.sourceValue; ui_->setError(id_, u""); return ui_->notify();
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "SliderHandle::useLatest"); });
 }
 Result SliderHandle::connectSource(Source<int> source) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
@@ -1420,8 +1436,7 @@ Result SliderHandle::connectSource(Source<int> source) const {
         detail::UiState::OperationScope operation(ui_, true);
         if (auto r = operation.beginValidated(id_, [&] { return ui_->configurationAccess(id_); }); !r) return r;
         auto& f = ui_->numerics_.at(id_);
-        auto weak = lifetime_; auto state = ui_; auto id = id_;
-        auto changed = [weak, state, id] { if (!weak.expired() && !state->removalPending(id)) state->numericSourceChanged(id); };
+        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::numericSourceChanged);
         if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
         f.connected = false;
         ui_->numericSourceChanged(id_);
@@ -1458,10 +1473,7 @@ Result SliderHandle::connectConfirmed(std::function<Result(const Change<SliderHa
     });
 }
 Result SliderHandle::confirm() const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->available(id_); !r) return r;
-        return ui_->confirmField(*this);
-    });
+    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "SliderHandle::confirm"); });
 }
 Result detail::UiState::sliderSetValue(const Id& id, int value) {
     OperationScope operation(this);
@@ -2705,8 +2717,7 @@ Result detail::UiState::connectSource(const Id& id, TextFieldSource source) {
             return rejectUsage("TextFieldHandle::connectRichSource", u"A rich text source requires read and subscribe", id);
         return rejectUsage("TextFieldHandle::connectSource", u"A text source requires read and subscribe", id);
     }); !result) return result;
-    auto weak = std::weak_ptr<void>(componentLifetimes_.at(id));
-    auto changed = [weak, this, id] { if (!weak.expired() && !removalPending(id)) sourceChanged(id); };
+    auto changed = sourceNotification(componentLifetimes_.at(id), id, &UiState::sourceChanged);
     auto& field = edits_.at(id);
     if (auto r = replaceSource(field.source, field.disconnect, std::move(source),
                                 [&](const TextFieldSource& next) { return std::visit([&](const auto& s) { return s.subscribe(changed); }, next); }); !r)
@@ -3074,8 +3085,7 @@ Result detail::UiState::bindText(std::string_view id, std::function<std::u16stri
     auto [entry, added] = providers_.try_emplace(control->id);
     auto& bound = entry->second;
     if (subscribe) {
-        std::weak_ptr<void> weak = componentLifetimes_.at(control->id); auto* state = this; auto target = control->id;
-        auto changed = [weak, state, target] { if (!weak.expired() && !state->removalPending(target) && state->invalidate_) state->invalidate_(); };
+        auto changed = sourceNotification(componentLifetimes_.at(control->id), control->id);
         auto result = replaceSource(bound.read, bound.disconnect, std::move(provider), [&](const auto&) { return subscribe(changed); });
         if (added && !bound.read) providers_.erase(entry);  // a first binding whose subscribe threw leaves the label unbound
         return result;

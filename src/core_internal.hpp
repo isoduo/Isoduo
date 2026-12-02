@@ -834,7 +834,8 @@ private:
     // The write paths the checkbox, radio group, dropdown and slider share (a text field adds history and composition).
     template <class Connection> Result connectFieldWrite(const Id& id, Connection& field,
         std::function<Result(const typename Connection::Change&)> write, bool immediate);
-    template <class Handle> Result confirmField(const Handle& handle);
+    template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);
+    template <class Handle> Result useLatestField(const Handle& handle, std::string_view operationName);
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
     // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new
     // source's subscribe runs first, before anything changes: if it throws, `installed` and `disconnect` keep the old
@@ -842,6 +843,8 @@ private:
     // cancelled and the new source installed. A notification the subscribe fires before returning sees the old source.
     template <class Installed, class Subscribe>
     Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe);
+    std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
+                                             void (UiState::*changed)(const Id&) = nullptr);
     struct ProgressField { Source<int> source; std::function<void()> disconnect; };
     struct DrawingPrimitive {
         Rect rect, clip;
@@ -867,7 +870,7 @@ private:
     void numericSourceChanged(const Id& id);
     Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void optionSourceChanged(const Id& id);
-    Result toggleCheckbox(const Id& id);
+    Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
     void boolSourceChanged(const Id& id);
     std::map<Id, Action, std::less<>> actions_;
     std::set<Id, std::less<>> confirmationButtons_;

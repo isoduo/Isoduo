@@ -196,6 +196,12 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return fallback.bind({}); }, "Missing button action rejects without sampling sources");
     reject([&] { return checkbox.connectSource({}); }, "Malformed checkbox source rejects without sampling sources");
     reject([&] { return checkbox.connectImmediate({}); }, "Missing checkbox write rejects without sampling sources");
+    reject([&] { return checkbox.toggle(); }, "Unwired checkbox toggle rejects without sampling sources");
+    reject([&] { return checkbox.confirm(); }, "Unwired checkbox confirmation rejects without sampling sources");
+    reject([&] { return checkbox.useLatest(); }, "Unwired checkbox reset rejects without sampling sources");
+    reject([&] { return radio.confirm(); }, "Unwired radio confirmation rejects without sampling sources");
+    reject([&] { return dropdown.useLatest(); }, "Unwired dropdown reset rejects without sampling sources");
+    reject([&] { return slider.setValue(4); }, "Unwired slider edit rejects without sampling sources");
     reject([&] { return progress.connectSource({}); }, "Malformed progress source rejects without sampling sources");
     reject([&] { return drawing.requestFrame(); }, "Unregistered frame request rejects without sampling sources");
     reject([&] { return ui.addShortcut({.letter = u'S', .ctrl = true}, fallback); }, "Duplicate shortcut rejects without sampling sources");
@@ -674,6 +680,33 @@ int main() {
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
+        {"Source notification contains framework allocation failure", [] {
+            std::function<void()> changed;
+            auto ui = test::createUi();
+            const auto text = test::requireValue(ui->addTextField({.id = "text"}));
+            bool inject = false;
+            int reads = 0;
+            check(bool(text.connectSource({[&] {
+                ++reads;
+                std::u16string value(inject ? 256 : 128, u'a');
+                if (inject) allocationsBeforeFailure = 0;
+                return value;
+            }, [&](std::function<void()> notification) {
+                changed = std::move(notification);
+                return [] {};
+            }})), "Connect an application text source");
+            inject = true;
+            {
+                RejectAllocations reject(-1, true);
+                changed();
+                check(rejectedAllocations == 1, "Reject allocation during the source notification");
+            }
+            check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+                  "Framework failure during a source notification stops the UI");
+            const auto priorReads = reads;
+            changed();
+            check(reads == priorReads, "A stopped UI ignores source notifications");
+        }},
         {"Validated operation rechecks the target after capture", validatedOperationRechecksTargetAfterCapture},
         {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
         {"Paste allocation failure", pasteContainsAllocationFailure},
