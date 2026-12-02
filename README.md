@@ -661,6 +661,9 @@ for the helper exception contracts. A core-only build exercises helper faults an
 A desktop build adds font catalog faults and custom appearance repaint tests on both renderers. Run the
 desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The demos exercise successful
 appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
+With MSVC checked iterators enabled, `public_api_failure` runs the callback and
+ordinary API checks. Run the Release workflow for allocation faults, since
+checked-iterator proxy allocations can terminate inside `noexcept` STL constructors.
 
 ## Continuous integration
 

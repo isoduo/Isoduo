@@ -507,7 +507,7 @@ void valueChangeNotificationStopsUi() {
 void drawingExceptionStaysLocal() {
     using namespace isoduo;
     auto uiOwner = example::createUi(); auto& ui = *uiOwner;
-    auto area = ui.addDrawingArea({.id = "chart"}).value.value();
+    auto area = ui.addDrawingArea({.id = "chart", .label = u"Chart"}).value.value();
     expect(bool(area.onDraw([](const DrawingEnvironment& env) -> Result {
         env.fillRect({0, 0, 10, 10}, env.palette().accent);
         throw std::runtime_error("drawing failed");

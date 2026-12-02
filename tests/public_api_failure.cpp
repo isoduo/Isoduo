@@ -9,6 +9,14 @@
 #include <new>
 
 namespace {
+// MSVC's checked iterators allocate container proxies even in noexcept STL
+// constructors. Inject allocation failures in builds without those proxies.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+constexpr bool canInjectAllocationFailures = false;
+#else
+constexpr bool canInjectAllocationFailures = true;
+#endif
+
 thread_local int allocationsBeforeFailure = -1;
 thread_local int rejectedAllocations = 0;
 thread_local bool rejectOnce = false;
@@ -84,6 +92,14 @@ void semanticSubscriptionReportsFailure() {
     auto subscribed = tree.subscribe([&](const SemanticEvent&) { ++deliveries; });
     check(subscribed.get() != nullptr, "A successful subscriber has an owned subscription");
     check(bool(subscribed.get()->reset()), "The subscription can be explicitly disconnected");
+    tree.dispatchEvents();
+    check(deliveries == 0, "Disconnected subscriptions do not receive events");
+}
+
+void semanticSubscriptionContainsAllocationFailure() {
+    auto ui = test::createUi();
+    auto& tree = ui->semantics();
+    int deliveries = 0;
     std::function<void(const SemanticEvent&)> callback = [&](const SemanticEvent&) { ++deliveries; };
     const auto failed = [&] {
         RejectAllocations reject(0, true);
@@ -91,10 +107,10 @@ void semanticSubscriptionReportsFailure() {
     }();
     check(rejectedAllocations > 0 && failed.status == Status::failed && !failed.get(),
           "An allocation failure returns a failed subscription query");
-    check(ui.stopReason() && ui.stopReason()->kind == StopReasonKind::internalError,
+    check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
           "The owning UI records the internal subscription failure");
     tree.dispatchEvents();
-    check(deliveries == 0, "Failed and disconnected subscriptions do not receive events");
+    check(deliveries == 0, "Failed subscriptions do not receive events");
 }
 
 void typedSelectionReportsStaleOptions() {
@@ -425,6 +441,9 @@ void paletteInspectionDoesNotAllocate() {
         return paletteRoles();
     }();
     check(rejectedAllocations == 0 && roles.size() == 16, "All palette roles are available without allocating");
+}
+
+void paletteContrastContainsAllocationFailure() {
     const auto contrast = [] {
         RejectAllocations reject(0);
         return checkPaletteContrast(Palette{});
@@ -576,12 +595,24 @@ void clipboardDefaultsContainExceptions() {
     try {
         check(!clipboard.writeRich(u"plain", "opaque"), "A thrown plain write fails the default rich write");
         check(clipboard.read().status == Status::failed, "A thrown read returns failed");
-        RejectAllocations reject(0);
-        check(clipboard.readRich().status == Status::notSupported, "The default reports no rich payload");
+        const auto rich = [&] {
+            RejectAllocations reject(canInjectAllocationFailures ? 0 : -1);
+            return clipboard.readRich();
+        }();
+        check(rich.status == Status::notSupported, "The default reports no rich payload");
     } catch (int) {
         check(false, "A clipboard callback exception crossed the public boundary");
     }
-    check(rejectedAllocations == 0, "The absent payload path never allocates");
+    if constexpr (canInjectAllocationFailures)
+        check(rejectedAllocations == 0, "The absent payload path never allocates");
+}
+
+void visibleEditTextRejectsInvalidComposition() {
+    EditSession session;
+    session.text.assign(128, u'a');
+    session.composing = true;
+    session.selection = {0, 129};
+    check(session.visible().status == Status::invalidValue, "An out-of-range composition selection is a usage error");
 }
 
 void visibleEditTextReportsAllocationFailure() {
@@ -593,9 +624,6 @@ void visibleEditTextReportsAllocationFailure() {
     }();
     check(rejectedAllocations == 1 && visible.status == Status::failed && !visible.get(),
           "A visible-text copy reports allocation failure");
-    session.composing = true;
-    session.selection = {0, 129};
-    check(session.visible().status == Status::invalidValue, "An out-of-range composition selection is a usage error");
 }
 
 void diagnosticsAllocationFailureLeavesLogIntact() {
@@ -633,6 +661,9 @@ void standaloneMeasurementReturnsFailure() {
     check(wrap(metrics, u"abcdef", 12, 40).status == Status::failed, "Wrapping reports a callback failure");
     check(wrapMarked(metrics, u"abcdef", 12, 40).status == Status::failed, "Marked wrapping reports a callback failure");
     check(wrapLines(metrics, u"abcdef", 12, 40).status == Status::failed, "Line wrapping reports a callback failure");
+}
+
+void wrappingContainsAllocationFailure() {
     EmptyMeasure empty;
     auto result = [&] {
         RejectAllocations reject(0);
@@ -814,16 +845,30 @@ void listPreflightUsesNotifiedSelection() {
 
 int main() {
     const test::Case cases[] = {
-        {"UI allocation failure", creationReturnsFailureWithoutAllocating},
         {"Checked query access", queryAccessChecksStatusAndPresence},
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
-        {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
         {"Source stop ends synchronous replacement", [] { synchronousSourceStopEndsFieldAction(true); }},
         {"Source stop ends queued retirements", stopDuringRetirementSkipsQueuedUnsubscribe},
+        {"Validated operation rechecks the target after capture", validatedOperationRechecksTargetAfterCapture},
+        {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
+        {"Nonallocating menu hit", menuHitDoesNotAllocate},
+        {"Nonallocating palette inspection", paletteInspectionDoesNotAllocate},
+        {"Standalone appearance callback failure", appearanceDirectlyContainsCallbackFailure},
+        {"Custom appearance failure during arrange", arrangeClassifiesCustomAppearance},
+        {"Allocation-free frame lookup", frameFindDoesNotCopyTheHandle},
+        {"Clipboard default and custom callbacks", clipboardDefaultsContainExceptions},
+        {"Invalid visible composition", visibleEditTextRejectsInvalidComposition},
+        {"Standalone measurement failure", standaloneMeasurementReturnsFailure},
+        {"Custom measurement failure during arrange", arrangeClassifiesCustomMeasurement},
+    };
+    const test::Case allocationCases[] = {
+        {"UI allocation failure", creationReturnsFailureWithoutAllocating},
+        {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
+        {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();
@@ -851,27 +896,27 @@ int main() {
             changed();
             check(reads == priorReads, "A stopped UI ignores source notifications");
         }},
-        {"Validated operation rechecks the target after capture", validatedOperationRechecksTargetAfterCapture},
-        {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
         {"Paste allocation failure", pasteContainsAllocationFailure},
         {"Visible composition allocation failure", compositionContainsAllocationFailure},
         {"Rich text style allocation failure", styleContainsAllocationFailure},
         {"Menu ID allocation failure", menuIdsContainAllocationFailure},
-        {"Nonallocating menu hit", menuHitDoesNotAllocate},
-        {"Nonallocating palette inspection", paletteInspectionDoesNotAllocate},
-        {"Standalone appearance callback failure", appearanceDirectlyContainsCallbackFailure},
-        {"Custom appearance failure during arrange", arrangeClassifiesCustomAppearance},
+        {"Palette contrast allocation failure", paletteContrastContainsAllocationFailure},
         {"Nested palette failure stays with its UI", nestedPaletteFailureStaysWithItsUi},
 #ifdef ISODUO_TEST_FONT_CATALOG
         {"Font catalog and resolution allocation failure", fontQueriesContainAllocationFailure},
 #endif
-        {"Allocation-free frame lookup", frameFindDoesNotCopyTheHandle},
-        {"Clipboard default and custom callbacks", clipboardDefaultsContainExceptions},
         {"Edit session visible text failure", visibleEditTextReportsAllocationFailure},
         {"Diagnostics allocation failure", diagnosticsAllocationFailureLeavesLogIntact},
-        {"Standalone measurement failure", standaloneMeasurementReturnsFailure},
+        {"Wrapping allocation failure", wrappingContainsAllocationFailure},
         {"Layout builder allocation failure", builderFailurePropagatesThroughComposition},
-        {"Custom measurement failure during arrange", arrangeClassifiesCustomMeasurement},
     };
-    return test::run("Public API failure", cases);
+    int result = test::run("Public API failure", cases);
+    if constexpr (canInjectAllocationFailures) {
+        test::checks = 0;
+        result |= test::run("Public API allocation failure", allocationCases);
+    } else {
+        std::cout << "SKIP " << std::size(allocationCases)
+                  << " allocation fault cases: MSVC checked iterators allocate inside noexcept constructors\n";
+    }
+    return result;
 }
