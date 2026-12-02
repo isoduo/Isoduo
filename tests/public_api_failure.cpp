@@ -698,26 +698,38 @@ void synchronousSourceStopEndsFieldAction(bool replacingSource) {
     const auto text = test::requireValue(ui->addTextField({.id = "source"}));
     const auto checkbox = test::requireValue(ui->addCheckbox({.id = "field"}));
     bool rejectRead = false;
-    check(bool(text.connectSource({[&] {
+    auto readText = [&] {
         if (rejectRead) throw std::runtime_error("source read failed");
         return std::u16string(u"Ready");
-    }, [&](std::function<void()> callback) {
+    };
+    const std::function<void()> ignoreDisconnect = [] {};
+    auto subscribeText = [&](std::function<void()> callback) {
         changed = std::move(callback);
-        return [] {};
-    }})), "Connect the triggering source");
-    check(bool(checkbox.connectSource({[] { return false; }, [&](std::function<void()>) {
-        return [&] { ++oldDisconnects; };
-    }})), "Connect the original checkbox source");
+        return ignoreDisconnect;
+    };
+    Source<std::u16string> textSource{readText, subscribeText};
+    check(bool(text.connectSource(std::move(textSource))), "Connect the triggering source");
+    const std::function<void()> disconnectOriginal = [&] { ++oldDisconnects; };
+    Source<bool> original{[] { return false; }, [&](std::function<void()>) { return disconnectOriginal; }};
+    check(bool(checkbox.connectSource(std::move(original))), "Connect the original checkbox source");
     check(bool(checkbox.connectConfirmed([&](const auto&) {
         changed();
         return Result{};
     })), "Bind a write that fires the source notification");
     check(bool(ui->onChange([&] { ++notifications; })), "Observe subsequent change notifications");
     rejectRead = true;
-    const auto result = replacingSource ? checkbox.connectSource({[] { return true; }, [&](std::function<void()>) {
-        changed();
-        return [&] { ++newDisconnects; };
-    }}) : checkbox.confirm();
+    Result result;
+    if (replacingSource) {
+        const std::function<void()> disconnectReplacement = [&] { ++newDisconnects; };
+        auto subscribeReplacement = [&](std::function<void()>) {
+            changed();
+            return disconnectReplacement;
+        };
+        Source<bool> replacement{[] { return true; }, subscribeReplacement};
+        result = checkbox.connectSource(std::move(replacement));
+    } else {
+        result = checkbox.confirm();
+    }
     check(result.status == Status::failed && ui->stopReason() &&
           ui->stopReason()->message == "source read failed", "Retain the first stop caused by the source notification");
     check(notifications == 0 && oldDisconnects == 0 && newDisconnects == 0,
@@ -733,12 +745,12 @@ void stopDuringRetirementSkipsQueuedUnsubscribe() {
     const auto later = test::requireValue(ui->addCheckbox({.id = "later"}));
     const auto first = test::requireValue(ui->addCheckbox({.id = "first"}));
     const auto button = test::requireValue(ui->addButton({.id = "retire"}));
-    check(bool(later.connectSource({[] { return false; }, [&](std::function<void()>) {
-        return [&] { ++laterDisconnects; };
-    }})), "Install the queued unsubscribe");
-    check(bool(first.connectSource({[] { return false; }, [](std::function<void()>) {
-        return [] { throw std::runtime_error("first unsubscribe failed"); };
-    }})), "Install the throwing unsubscribe");
+    const std::function<void()> disconnectLater = [&] { ++laterDisconnects; };
+    const std::function<void()> disconnectFirst = [] { throw std::runtime_error("first unsubscribe failed"); };
+    Source<bool> laterSource{[] { return false; }, [&](std::function<void()>) { return disconnectLater; }};
+    Source<bool> firstSource{[] { return false; }, [&](std::function<void()>) { return disconnectFirst; }};
+    check(bool(later.connectSource(std::move(laterSource))), "Install the queued unsubscribe");
+    check(bool(first.connectSource(std::move(firstSource))), "Install the throwing unsubscribe");
     check(bool(button.bind([&] {
         check(bool(later.remove()) && bool(first.remove()), "Queue both retirements");
         return Result{};
