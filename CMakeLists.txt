@@ -33,6 +33,9 @@ function(isoduo_target target)
   target_compile_features(${target} PUBLIC cxx_std_20)
   target_include_directories(${target} PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/generated/include>" "$<INSTALL_INTERFACE:include>")
   if(MSVC)
+    # MSVC's checked-iterator proxies can allocate in noexcept STL constructors.
+    # Compile callers with the same STL ABI as the public C++ types.
+    target_compile_definitions(${target} PUBLIC "$<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CXX>>:_ITERATOR_DEBUG_LEVEL=0>")
     target_compile_options(${target} PRIVATE /utf-8 /W4)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)

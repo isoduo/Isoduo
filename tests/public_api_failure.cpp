@@ -5,18 +5,12 @@
 #ifdef ISODUO_TEST_FONT_CATALOG
 #include "isoduo/fonts.hpp"
 #endif
+#include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <new>
 
 namespace {
-// MSVC's checked iterators allocate container proxies even in noexcept STL
-// constructors. Inject allocation failures in builds without those proxies.
-#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
-constexpr bool canInjectAllocationFailures = false;
-#else
-constexpr bool canInjectAllocationFailures = true;
-#endif
-
 thread_local int allocationsBeforeFailure = -1;
 thread_local int rejectedAllocations = 0;
 thread_local bool rejectOnce = false;
@@ -596,15 +590,14 @@ void clipboardDefaultsContainExceptions() {
         check(!clipboard.writeRich(u"plain", "opaque"), "A thrown plain write fails the default rich write");
         check(clipboard.read().status == Status::failed, "A thrown read returns failed");
         const auto rich = [&] {
-            RejectAllocations reject(canInjectAllocationFailures ? 0 : -1);
+            RejectAllocations reject(0);
             return clipboard.readRich();
         }();
         check(rich.status == Status::notSupported, "The default reports no rich payload");
     } catch (int) {
         check(false, "A clipboard callback exception crossed the public boundary");
     }
-    if constexpr (canInjectAllocationFailures)
-        check(rejectedAllocations == 0, "The absent payload path never allocates");
+    check(rejectedAllocations == 0, "The absent payload path never allocates");
 }
 
 void visibleEditTextRejectsInvalidComposition() {
@@ -844,6 +837,11 @@ void listPreflightUsesNotifiedSelection() {
 }
 
 int main() {
+    std::set_terminate([] {
+        std::fprintf(stderr, "Unexpected std::terminate in public API failure tests (%d rejected allocations)\n",
+                     rejectedAllocations);
+        std::_Exit(EXIT_FAILURE);
+    });
     const test::Case cases[] = {
         {"Checked query access", queryAccessChecksStatusAndPresence},
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
@@ -910,13 +908,8 @@ int main() {
         {"Wrapping allocation failure", wrappingContainsAllocationFailure},
         {"Layout builder allocation failure", builderFailurePropagatesThroughComposition},
     };
-    int result = test::run("Public API failure", cases);
-    if constexpr (canInjectAllocationFailures) {
-        test::checks = 0;
-        result |= test::run("Public API allocation failure", allocationCases);
-    } else {
-        std::cout << "SKIP " << std::size(allocationCases)
-                  << " allocation fault cases: MSVC checked iterators allocate inside noexcept constructors\n";
-    }
+    int result = test::run("Public API allocation failure", allocationCases);
+    test::checks = 0;
+    result |= test::run("Public API failure", cases);
     return result;
 }

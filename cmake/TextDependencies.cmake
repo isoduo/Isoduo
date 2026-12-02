@@ -42,4 +42,8 @@ if(NOT hb_original STREQUAL hb_patched)
   file(WRITE "${hb_header}" "${hb_patched}")
 endif()
 add_subdirectory("${harfbuzz_SOURCE}" harfbuzz EXCLUDE_FROM_ALL)
+if(MSVC)
+  # HarfBuzz's static C++ objects link into the same binaries as Isoduo.
+  target_compile_definitions(harfbuzz PRIVATE "$<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CXX>>:_ITERATOR_DEBUG_LEVEL=0>")
+endif()
 

@@ -661,9 +661,7 @@ for the helper exception contracts. A core-only build exercises helper faults an
 A desktop build adds font catalog faults and custom appearance repaint tests on both renderers. Run the
 desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The demos exercise successful
 appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
-With MSVC checked iterators enabled, `public_api_failure` runs the callback and
-ordinary API checks. Run the Release workflow for allocation faults, since
-checked-iterator proxy allocations can terminate inside `noexcept` STL constructors.
+`public_api_failure` runs its allocation fault cases in Debug and Release.
 
 ## Continuous integration
 
@@ -718,6 +716,16 @@ cmake --build build
 ```
 
 Requirements are Windows 10 22H2 or Windows 11 23H2 or later, x64, CMake 3.25, and a C++20 or newer compiler: clang-cl or Visual Studio 2022 MSVC with a toolset at least as new as the one used to build Isoduo. The default runtime is `/MD` (`/MDd` in Debug); consumer and framework runtime settings must match. Isoduo itself builds with clang-cl and Ninja.
+
+Windows Debug builds with either compiler use `_ITERATOR_DEBUG_LEVEL=0` so that
+allocation failure can be reported even when constructing an empty result.
+The Isoduo CMake targets propagate this setting to C++ consumers. When linking
+manually, compile your code with the same setting. Rebuild existing Windows
+Debug applications and any linked C++ libraries built with checked iterators,
+including any separately built HarfBuzz. The bundled HarfBuzz is built with
+the matching setting. Install the rebuilt Debug libraries into a fresh prefix
+with the matching Release build if you use both configurations. Use the Debug
+package with the default Debug CRT. Release and Linux keep their existing settings.
 
 Request the components you use: `Core`, `AppearanceWeb`, `AppearanceMaterial`, `Desktop`, and `Diagnostics`. Each appearance and Desktop automatically imports Core. Desktop includes the Windows host, OpenGL, text, UI Automation, FreeType and HarfBuzz. Diagnostics is available in a full desktop build. Without `COMPONENTS`, only Core is imported. All public headers are installed regardless of the selected component; using a Desktop or Diagnostics API requires linking its corresponding target. Draw lists and the rendering backend are internal.
 
