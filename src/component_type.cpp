@@ -1122,7 +1122,7 @@ public:
         return {};
     }
     void menuRowChosen(UiState& ui, const std::string& id, const OptionValue& item) const override {
-        (void)std::get<ListHandle>(ui.layoutHandle(id)).select(item);
+        (void)UiState::selectListItem(std::get<ListHandle>(ui.layoutHandle(id)), item);
         auto& lists = UiState::Internals::lists(ui);
         if (auto list = lists.find(id); list != lists.end()) list->second.cursor = item;
     }
@@ -1174,7 +1174,7 @@ public:
         UiState::OperationScope operation(&c.ui);
         auto& lists = UiState::Internals::lists(c.ui);
         auto previous = lists.at(c.ref.id).cursor;
-        auto result = list.select(*c.ref.item);
+        auto result = UiState::selectListItem(list, *c.ref.item);
         if (auto it = lists.find(c.ref.id); it != lists.end()) it->second.cursor = previous;
         return result;
     }
@@ -1233,14 +1233,14 @@ public:
         auto& f = UiState::Internals::lists(ui).at(ui.focused());
         auto handle = ui.layoutHandle(ui.focused());
         auto& list = std::get<ListHandle>(handle);
-        if (key.key == Key::space) return f.cursor ? list.select(*f.cursor) : Result{};
+        if (key.key == Key::space) return f.cursor ? UiState::selectListItem(list, *f.cursor) : Result{};
         if (!arrowKey(key.key)) return {};
         int n = static_cast<int>(f.items.size());
         int current = -1;
         for (int i = 0; i < n; ++i) if (f.cursor && f.items[i].value == *f.cursor) { current = i; break; }
         int step = key.key == Key::up || key.key == Key::left || key.key == Key::end ? -1 : 1;
         int start = key.key == Key::home ? 0 : key.key == Key::end ? n - 1 : current < 0 ? (step > 0 ? 0 : n - 1) : current + step;
-        for (int i = start; i >= 0 && i < n; i += step) if (f.items[i].enabled) return list.select(f.items[i].value);
+        for (int i = start; i >= 0 && i < n; i += step) if (f.items[i].enabled) return UiState::selectListItem(list, f.items[i].value);
         return {};
     }
     void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override {
@@ -1250,7 +1250,7 @@ public:
     Result pointerUp(UiState& ui, const PointerRelease& release) const override {
         const auto& items = UiState::Internals::lists(ui).at(release.id).items;
         if (!release.pressedValue || !release.option || *release.option >= items.size() || items[*release.option].value != *release.pressedValue) return {};
-        return std::get<ListHandle>(ui.layoutHandle(release.id)).select(*release.pressedValue);
+        return UiState::selectListItem(std::get<ListHandle>(ui.layoutHandle(release.id)), *release.pressedValue);
     }
 };
 class Dropdown final : public ComponentType {

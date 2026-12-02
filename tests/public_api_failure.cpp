@@ -179,6 +179,8 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return radio.connectSource({}); }, "Malformed radio source rejects without sampling sources");
     reject([&] { return radio.connectImmediate({}); }, "Missing radio write rejects without sampling sources");
     reject([&] { return list.focus({"missing"}); }, "Unknown list focus rejects without sampling sources");
+    reject([&] { return list.select({"missing"}); }, "Unknown list selection rejects without sampling sources");
+    reject([&] { return list.select({"first"}); }, "Unwired list selection rejects without sampling sources");
     reject([&] { return list.setItems({options.front(), options.front()}); }, "Duplicate list items reject without sampling sources");
     reject([&] { return list.connectSource({}); }, "Malformed list source rejects without sampling sources");
     reject([&] { return list.connectImmediate({}); }, "Missing list write rejects without sampling sources");

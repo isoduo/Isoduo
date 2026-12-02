@@ -241,6 +241,7 @@ public:
     Query<ComponentSnapshot> handleDescribe(std::string_view id) const;
     Result focusError(const Id& id);
     ListHandle addList(Component control, std::vector<OptionItem> items);
+    static Result selectListItem(const ListHandle& handle, OptionValue value, std::string_view usageOperation = {});
     TooltipHandle addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs);
     void tooltipTime(std::uint64_t now);
     void tooltipClock(std::function<std::uint64_t()> clock) { tooltipClock_ = std::move(clock); }

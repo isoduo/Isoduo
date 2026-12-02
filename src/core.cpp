@@ -950,28 +950,43 @@ Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle
     });
 }
 Result ListHandle::select(OptionValue value) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->availableOption(id_, value); !r) return r;
-        auto& f = ui_->lists_.at(id_);
-        auto item = std::find_if(f.items.begin(), f.items.end(), [&](const auto& row) { return row.value == value; });
-        if (item == f.items.end()) return ui_->find(id_)->readOnly ? Result{Status::readOnly, u"List is read only"} : Result{Status::invalidValue, u"Invalid list item"};
-        if (!item->enabled) return {Status::disabled, u"List item is disabled"};
-        if (ui_->find(id_)->readOnly) return {Status::readOnly, u"List is read only"};
-        if (!f.source.read || !f.immediate) return {Status::invalidValue, u"Connect an immediate write"};
-        if (ui_->dispatching_ || f.writing) return {Status::busy, u"Operation is already executing"};
-        auto origin = ui_->readSource(f.source.read, "ListHandle::select: read");
+    return detail::UiState::selectListItem(*this, std::move(value), "ListHandle::select");
+}
+Result detail::UiState::selectListItem(const ListHandle& handle, OptionValue value, std::string_view usageOperation) {
+    return operateUnscoped(handle, [&]() -> Result {
+        auto& ui = *handle.ui_;
+        const auto& id = handle.id_;
+        OperationScope operation(&ui, !usageOperation.empty());
+        auto invalid = [&](std::u16string message) -> Result {
+            if (!usageOperation.empty()) return ui.rejectUsage(usageOperation, std::move(message), id);
+            return {Status::invalidValue, std::move(message)};
+        };
+        if (auto result = operation.beginValidated(id, [&]() -> Result {
+            if (auto access = ui.availableOption(id, value); !access) return access;
+            const auto& field = ui.lists_.at(id);
+            const auto item = std::find_if(field.items.begin(), field.items.end(), [&](const auto& row) { return row.value == value; });
+            const bool readOnly = ui.find(id)->readOnly;
+            if (item == field.items.end() && !readOnly) return invalid(u"Invalid list item");
+            if (item != field.items.end() && !item->enabled) return {Status::disabled, u"List item is disabled"};
+            if (readOnly) return {Status::readOnly, u"List is read only"};
+            if (!field.source.read || !field.immediate) return invalid(u"Connect an immediate write");
+            if (ui.dispatching_ || field.writing) return {Status::busy, u"Operation is already executing"};
+            return {};
+        }); !result) return result;
+        auto& f = ui.lists_.at(id);
+        auto origin = ui.readSource(f.source.read, "ListHandle::select: read");
         if (!origin) return {Status::failed, {}};
-        if (*origin == value) { f.cursor = value; if (ui_->invalidate_) ui_->invalidate_(); return {}; }
-        Change<ListHandle> change{*this, value, std::move(*origin)};
+        if (*origin == value) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); return {}; }
+        Change<ListHandle> change{handle, value, std::move(*origin)};
         f.writing = true; Result r;
         try { r = f.immediate(change); }
         catch (...) {
             f.writing = false;
-            ui_->stop("ListHandle::select: write", std::current_exception());
+            ui.stop("ListHandle::select: write", std::current_exception());
             return {Status::failed, u"Modification failed"};
         }
         f.writing = false;
-        if (r) { f.cursor = value; if (ui_->invalidate_) ui_->invalidate_(); auto n = ui_->notify(); if (!n) return n; } return r;
+        if (r) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); auto n = ui.notify(); if (!n) return n; } return r;
     });
 }
 Result ListHandle::focus(OptionValue value) const {
