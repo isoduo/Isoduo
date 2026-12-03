@@ -2106,10 +2106,13 @@ Query<bool> TooltipHandle::visible() const {
         return {Status::ok, {}, it->second.visible && (ui_->windowActive_ || ui_->rendererFailed_)};
     }, detail::UiState::uiGone);
 }
-bool detail::UiState::dialogMember(std::string_view id) const {
+std::optional<std::string_view> detail::UiState::dialogFor(std::string_view id) const {
     for (const auto& [key, dialog] : dialogs_)
-        if (std::find(dialog.members.begin(), dialog.members.end(), id) != dialog.members.end()) return true;
-    return false;
+        if (std::find(dialog.members.begin(), dialog.members.end(), id) != dialog.members.end()) return key;
+    return std::nullopt;
+}
+bool detail::UiState::dialogMember(std::string_view id) const {
+    return dialogFor(id).has_value();
 }
 DialogHandle detail::UiState::addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name) {
     auto first = layoutId(initial), backup = layoutId(fallback);

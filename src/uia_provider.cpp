@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <iterator>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -288,25 +289,36 @@ public:
             NodeRef parent; if (ref.item) parent.id=ref.id;
             else if (auto menuOwner = detail::menuOwnerId(ref.id)) parent.id=*menuOwner;  // a menu hangs under its component
             else if (!root()) {
-                auto roots = ctx->ui->semantics().children({});
-                if (roots) for (const auto& candidate : *roots.get()) {
-                    auto n = ctx->ui->semantics().get(candidate);
-                    if (!n || n.get()->role != Role::dialog) continue;
-                    auto members = ctx->ui->semantics().children(candidate);
-                    if (members && std::find(members.get()->begin(), members.get()->end(), ref) != members.get()->end()) { parent = candidate; break; }
-                }
+                if (auto dialog = access(*ctx->ui).dialogFor(ref.id)) parent.id = *dialog;
             }
-            if (direction==NavigateDirection_Parent) { if (!root()) *result=ctx->provider(parent); }
-            else if (direction==NavigateDirection_FirstChild || direction==NavigateDirection_LastChild) {
-                auto children=ctx->ui->semantics().children(ref); if (!children) return statusHr(children.status);
-                std::vector<NodeRef> visible; for (auto& child:*children.get()) { auto n=ctx->ui->semantics().get(child); if (n && !n.get()->hidden) visible.push_back(child); }
-                if (!visible.empty()) *result=ctx->provider(direction==NavigateDirection_FirstChild ? visible.front() : visible.back());
-            } else if (!root()) {
-                auto children=ctx->ui->semantics().children(parent); if (!children) return statusHr(children.status);
-                std::vector<NodeRef> visible; for (auto& child:*children.get()) { auto n=ctx->ui->semantics().get(child); if (n && !n.get()->hidden) visible.push_back(child); }
-                auto it=std::find(visible.begin(),visible.end(),ref); if (it!=visible.end()) {
-                    if (direction==NavigateDirection_NextSibling && ++it!=visible.end()) *result=ctx->provider(*it);
-                    else if (direction==NavigateDirection_PreviousSibling && it!=visible.begin()) *result=ctx->provider(*--it);
+            auto tree = ctx->ui->semantics();
+            // UIA walks trees one sibling at a time. Read snapshots only until
+            // the next exposed node is found, including offscreen options.
+            auto visible = [&](const NodeRef& child) {
+                auto node = tree.get(child);
+                return node && !node.get()->hidden;
+            };
+            auto findVisible = [&](auto first, auto last) {
+                auto found = std::find_if(first, last, visible);
+                if (found != last) *result = ctx->provider(*found);
+            };
+            if (direction == NavigateDirection_Parent) {
+                if (!root()) *result = ctx->provider(parent);
+            } else if (direction == NavigateDirection_FirstChild || direction == NavigateDirection_LastChild) {
+                auto children = tree.children(ref);
+                if (!children) return statusHr(children.status);
+                const auto& siblings = *children.get();
+                if (direction == NavigateDirection_FirstChild) findVisible(siblings.begin(), siblings.end());
+                else findVisible(siblings.rbegin(), siblings.rend());
+            } else if (!root() && visible(ref)) {
+                auto children = tree.children(parent);
+                if (!children) return statusHr(children.status);
+                const auto& siblings = *children.get();
+                auto current = std::find(siblings.begin(), siblings.end(), ref);
+                if (current != siblings.end()) {
+                    if (direction == NavigateDirection_NextSibling) findVisible(std::next(current), siblings.end());
+                    else if (direction == NavigateDirection_PreviousSibling)
+                        findVisible(std::make_reverse_iterator(current), siblings.rend());
                 }
             }
             if (*result) (*result)->AddRef(); return S_OK; }); Release();
