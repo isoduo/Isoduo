@@ -525,6 +525,10 @@ void drawingExceptionStaysLocal() {
     expect(!ui.stopReason() && bool(ui.addButton({.id = "still-running"})), "the drawing failure leaves the UI running");
 }
 
+bool sameStopReason(const isoduo::StopReason& first, const isoduo::StopReason& current) {
+    return first.kind == current.kind && first.where == current.where && first.message == current.message;
+}
+
 void semanticDispatchRespectsTerminalStop() {
     using namespace isoduo;
     auto uiOwner = example::createUi(); auto& ui = *uiOwner;
@@ -546,8 +550,7 @@ void semanticDispatchRespectsTerminalStop() {
     tree.dispatchEvents();
     expect(!subscriberRan, "the stopped UI skips queued subscribers");
     const auto& reason = ui.stopReason();
-    expect(first && first->message == "first" && reason &&
-               reason->kind == first->kind && reason->where == first->where && reason->message == first->message,
+    expect(first && first->message == "first" && reason && sameStopReason(*first, *reason),
            "dispatch leaves the original stop reason intact");
 }
 
@@ -571,8 +574,7 @@ void laterExceptionKeepsFirstStopReason() {
     expect(invocationStatus == Status::failed && first && first->message == "first",
            "the nested command stops the UI before the subscriber throws");
     const auto& reason = ui.stopReason();
-    expect(reason && reason->kind == first->kind && reason->where == first->where &&
-               reason->message == first->message,
+    expect(first && reason && sameStopReason(*first, *reason),
            "the later exception leaves the original stop reason intact");
 }
 
