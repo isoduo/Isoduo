@@ -525,7 +525,10 @@ void drawingExceptionStaysLocal() {
     expect(!ui.stopReason() && bool(ui.addButton({.id = "still-running"})), "the drawing failure leaves the UI running");
 }
 
-// #206 1-10, first-reason retention from the #145 follow-up specification.
+bool sameStopReason(const isoduo::StopReason& first, const isoduo::StopReason& current) {
+    return first.kind == current.kind && first.where == current.where && first.message == current.message;
+}
+
 void semanticDispatchRespectsTerminalStop() {
     using namespace isoduo;
     auto uiOwner = example::createUi(); auto& ui = *uiOwner;
@@ -547,9 +550,32 @@ void semanticDispatchRespectsTerminalStop() {
     tree.dispatchEvents();
     expect(!subscriberRan, "the stopped UI skips queued subscribers");
     const auto& reason = ui.stopReason();
-    expect(first && first->message == "first" && reason &&
-               reason->kind == first->kind && reason->where == first->where && reason->message == first->message,
+    expect(first && first->message == "first" && reason && sameStopReason(*first, *reason),
            "dispatch leaves the original stop reason intact");
+}
+
+// #206 1-10, first-reason retention from the #145 follow-up specification.
+void laterExceptionKeepsFirstStopReason() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi();
+    auto& ui = *uiOwner;
+    auto button = example::requireValue(ui.addButton({.id = "throwing"}));
+    expect(bool(button.bind([]() -> Result { throw std::runtime_error("first"); })), "bind first failure");
+    auto& tree = ui.semantics();
+    std::optional<StopReason> first;
+    Status invocationStatus = Status::ok;
+    auto subscription = example::requireValue(tree.subscribe([&](const SemanticEvent&) {
+        invocationStatus = tree.perform({"throwing"}, Verb::invoke).status;
+        if (const auto& reason = ui.stopReason()) first = *reason;
+        throw std::runtime_error("second");
+    }));
+    expect(bool(button.focus()), "queue a semantic notification while running");
+    tree.dispatchEvents();
+    expect(invocationStatus == Status::failed && first && first->message == "first",
+           "the nested command stops the UI before the subscriber throws");
+    const auto& reason = ui.stopReason();
+    expect(first && reason && sameStopReason(*first, *reason),
+           "the later exception leaves the original stop reason intact");
 }
 
 void failingSemanticSubscriberEndsDispatch() {
@@ -578,6 +604,7 @@ int main() try {
     valueChangeNotificationStopsUi();
     drawingExceptionStaysLocal();
     semanticDispatchRespectsTerminalStop();
+    laterExceptionKeepsFirstStopReason();
     failingSemanticSubscriberEndsDispatch();
     using namespace isoduo;
     Profile profile;
