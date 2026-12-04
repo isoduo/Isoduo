@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "desktop_host.hpp"
 #include "edit_form.hpp"
 #include "core_internal.hpp"
@@ -21,9 +22,9 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_APP + 81) return reinterpret_cast<LRESULT>(companionWindow.load());
     if (msg == WM_APP + 82) {
         auto tree = activeForm->ui.semantics();
-        if (w == 0) { auto node = tree.get({"form.name"}); return node && node->value == u"UIA baseline"; }
-        if (w == 1) { auto node = tree.get({"form.apply"}); return node && node->focused; }
-        if (w == 2) { auto node = tree.get({"form.title.pages.v03.progress"}); return node && !node->hidden; }
+        if (w == 0) { auto node = tree.get({"form.name"}); return node && test::requireValue(node).value == u"UIA baseline"; }
+        if (w == 1) { auto node = tree.get({"form.apply"}); return node && test::requireValue(node).focused; }
+        if (w == 2) { auto node = tree.get({"form.title.pages.v03.progress"}); return node && !test::requireValue(node).hidden; }
         return 0;
     }
     if (msg == WM_GETOBJECT && static_cast<LONG>(l) == UiaRootObjectId) ++rootRequests;
@@ -65,11 +66,11 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
             auto progress = tree.get({"form.title.pages.v03.progress"});
             auto dialog = activeForm->handles.dialog.isOpen();
             switch (l) {
-            case 0: return name && !name->hidden && region && !region->expanded;
-            case 1: return name && !name->hidden && region && region->expanded;
-            case 2: return item20 && !item20->hidden && !item21;
-            case 3: return progress && !progress->hidden && dialog && !*dialog;
-            case 4: return progress && !progress->hidden && dialog && *dialog;
+            case 0: return name && !test::requireValue(name).hidden && region && !test::requireValue(region).expanded;
+            case 1: return name && !test::requireValue(name).hidden && region && test::requireValue(region).expanded;
+            case 2: return item20 && !test::requireValue(item20).hidden && !item21;
+            case 3: return progress && !test::requireValue(progress).hidden && dialog && !test::requireValue(dialog);
+            case 4: return progress && !test::requireValue(progress).hidden && dialog && test::requireValue(dialog);
             default: return 0;
             }
         }
@@ -135,7 +136,7 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
         case 22: { auto r = activeForm->list->handles.list.focus({"T003"}); if (!r) return static_cast<LRESULT>(r.status); return static_cast<LRESULT>(isoduo::detail::access(activeForm->ui).keyDown({.key=isoduo::Key::down}).status); }
         case 17: { auto settings = activeForm->ui.presentation(); settings.textSize = static_cast<int>(l); return static_cast<LRESULT>(activeForm->ui.setPresentation(settings).status); }
         case 19: { const auto* item = isoduo::detail::findPlacement(activeHost->frame(), "form.name"); if (!item) return -1; POINT p{item->caretX(static_cast<unsigned>(l)), item->bounds.y + item->textField.editor.y}; ClientToScreen(window, &p); return MAKELPARAM(p.x, p.y); }
-        case 18: { auto node = activeForm->ui.semantics().get({"form.name"}); if (!node || !node->textSelection) return -1; return MAKELPARAM(node->textSelection->anchor, node->textSelection->caret); }
+        case 18: { auto node = activeForm->ui.semantics().get({"form.name"}); if (!node || !test::requireValue(node).textSelection) return -1; return MAKELPARAM(test::requireValue(node).textSelection->anchor, test::requireValue(node).textSelection->caret); }
         }
     }
     return CallWindowProcW(originalProc, window, msg, w, l);
@@ -151,7 +152,7 @@ int wmain(int argc, wchar_t** argv) {
         bool sourceBound = false;
         editForm::Form form(editForm::defaultIds(), true, [](std::u16string_view family) {
             isoduo::PresentationSettings settings; settings.fontFamily = family;
-            return isoduo::systemFontCatalog().resolve(settings);
+            return test::requireValue(test::requireValue(isoduo::systemFontCatalog())->resolve(settings));
         });
         for (int i = 0; i <= static_cast<int>(isoduo::Status::rendererFailed); ++i) {
             auto id = "fixture.status." + std::to_string(i);
@@ -159,7 +160,7 @@ int wmain(int argc, wchar_t** argv) {
             button.bind([i] { return isoduo::Result{static_cast<isoduo::Status>(i), {}}; });
         }
         form.ui.addLabel({.id = "fixture.chart.caption", .value = u"Completed and remaining progress",
-                          .target = form.handles.chart.describe()->id, .labelKind = isoduo::LabelKind::description});
+                          .target = test::requireValue(form.handles.chart.describe()).id, .labelKind = isoduo::LabelKind::description});
         auto disabled = form.ui.addButton({.id = "fixture.real_disabled", .label = u"Disabled"}).value.value();
         disabled.enable(false);
         for (bool enabled : {false, true}) {

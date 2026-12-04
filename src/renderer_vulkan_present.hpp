@@ -10,6 +10,7 @@ struct Swapchain {
 };
 class SurfaceRenderer final : public Renderer {
     Drawing d_;
+    bool teardownPrepared_ = false;
     VkQueue presentQueue_{};
     std::function<std::remove_pointer_t<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>> getCaps_ =
         d_.session.function<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>("vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -189,8 +190,14 @@ class SurfaceRenderer final : public Renderer {
         d_.running = true;
     }
     ~SurfaceRenderer() override {
-        if (d_.api.deviceWaitIdle(d_.device)==VK_ERROR_DEVICE_LOST)
-            d_.diagnostic("vkDeviceWaitIdle",VK_ERROR_DEVICE_LOST,RendererFailureKind::deviceReset);
+        if (!teardownPrepared_) d_.api.deviceWaitIdle(d_.device);
+    }
+    void prepareTeardown() override {
+        if (std::exchange(teardownPrepared_, true)) return;
+        auto result = d_.api.deviceWaitIdle(d_.device);
+        if (d_.hooks && std::exchange(d_.hooks->loseVulkanDeviceOnTeardown, false)) result = VK_ERROR_DEVICE_LOST;
+        if (result == VK_ERROR_DEVICE_LOST)
+            d_.diagnostic("vkDeviceWaitIdle", VK_ERROR_DEVICE_LOST, RendererFailureKind::deviceReset);
     }
     void resized() override { dirty_ = true; }
     RendererCapabilities capabilities() const override { return d_.caps; }
@@ -225,6 +232,7 @@ class SurfaceRenderer final : public Renderer {
     Image readBack(const DrawList &list, int width, int height) override { return readPixels(d_, list, width, height); }
     double draw(const DrawList &list, int width, int height, bool measure, bool offscreen, double *submission,
                 std::chrono::steady_clock::time_point *displayed) override {
+        RendererTestHooks::injectInternalError(d_.hooks, RendererTestHooks::InternalErrorSite::rendererDraw);
         ++frameNumber_;
         if (d_.hooks) d_.hooks->vulkanDrawAttempts = frameNumber_;
         auto start = std::chrono::steady_clock::now();

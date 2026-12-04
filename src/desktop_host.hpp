@@ -9,6 +9,7 @@
 #include "perf.hpp"
 #include "pointer_routing.hpp"
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -20,16 +21,17 @@ namespace isoduo::detail {
 class UiaBridge;
 class WindowsClipboard final : public Clipboard {
 public:
-    explicit WindowsClipboard(HWND window) : window_(window) {}
-    bool write(std::u16string_view text) override;
-    bool writeRich(std::u16string_view text, std::string_view payload) override;
-    Query<std::string> readRich() override;
-    Query<std::u16string> read() override;
+    explicit WindowsClipboard(HWND window) : Clipboard(true), window_(window) {}
 private:
+    bool writeText(std::u16string_view text) override;
+    bool writeRichText(std::u16string_view text, std::string_view payload) override;
+    Query<std::string> readRichText() override;
+    Query<std::u16string> readText() override;
     HWND window_;
 };
 
 class DesktopHost {
+    friend class isoduo::Desktop;
 public:
     static CreateResult createForTest(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig, RendererTestHooks*);
     DesktopHost(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll,
@@ -42,7 +44,7 @@ public:
     std::function<void()> onPresented;  // Native frame verification observer.
     HWND window() const { return window_; }
     void attach(HWND window) { window_ = window; }  // from WM_NCCREATE, before CreateWindowExW returns
-    int run();                              // GetMessage loop until WM_QUIT
+    int run();                              // GetMessage loop until quit or a UI stop
     void dispatch(MSG& message);            // TranslateMessage + DispatchMessage, as run() does
     void pump();                            // dispatch everything already queued
     void clientSize(int widthDip, int heightDip);
@@ -80,6 +82,7 @@ public:
     double inputPresentMs() const { return inputPresentMs_; }
     int frames() const { return frames_; }
     bool failed() const { return failed_; }
+    const std::shared_ptr<const StopReason>& stopReason() const noexcept { return ui_.stopReason(); }
     bool rendererFailed() const { return rendererFailure_.has_value(); }
     const std::optional<RendererFailure>& rendererFailure() const { return rendererFailure_; }
     void onRendererFailure(std::function<void(const RendererFailure&)> callback) { failureCallback_ = std::move(callback); }
@@ -94,21 +97,23 @@ public:
     UINT scheduledFrameInterval() const { return frameInterval_; }
     void deliverFrameTimerForTest();
     bool windowHidden() const { return hidden_; }
-    void close() { release(); }
+    void close();
     void requestQuit() { quit_ = true; }
     void onCloseRequest(std::function<CloseDecision()> callback) { closeCallback_ = std::move(callback); }
     // Any thread: queues work for the window's thread (Desktop::post).
     Result post(std::function<void()> work);
-    RendererCapabilities capabilities() const { return renderer_ ? renderer_->capabilities() : capabilities_; }
+    const RendererCapabilities& capabilities() const noexcept { return capabilities_; }
     std::vector<std::wstring>& imeLog() { return imeLog_; }
     std::vector<std::wstring>& trace() { return trace_; }  // verification mode: input messages as handled
     LRESULT message(UINT msg, WPARAM w, LPARAM l);
+    void stopFromWindowProcedure(std::exception_ptr exception) noexcept;
 
 private:
     DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                 ScrollState& scroll, const DesktopConfig& options, bool trace, bool background, RendererTestHooks* hooks);
     HostClaim claim_;
     Ui& ui_;
+    const std::shared_ptr<const std::atomic<bool>> stopAdmission_ = access(ui_).stopAdmission();
     std::unique_ptr<UiaBridge> uia_;
     const Appearance& appearance_;
     std::function<layout::Node()> page_;
@@ -139,6 +144,9 @@ private:
     bool failed_ = false;
     bool painting_ = false;
     bool quit_ = false;
+    bool waitingForMessage_ = false;
+    bool handlingMessage_ = false;
+    bool reportingStop_ = false;
     bool closingRequest_ = false;
     std::function<CloseDecision()> closeCallback_;
     std::thread::id owner_ = std::this_thread::get_id();
@@ -153,9 +161,14 @@ private:
     enum class Drag { none, text, thumb, slider } drag_ = Drag::none;
     std::optional<ThumbGrab> thumbGrab_;
     static constexpr UINT postedWorkMessage_ = WM_APP + 47;  // Desktop::post wakes the window thread
-    std::mutex postMutex_;                      // guards postWindow_ and posted_
-    HWND postWindow_ = nullptr;                 // set while the host accepts posted work
+    std::mutex postMutex_;                      // guards admission, work and failure handoff
+    HWND postWindow_ = nullptr;                 // cleared before destroying the native window
     std::vector<std::function<void()>> posted_;
+    std::size_t rejectedPosts_ = 0;
+    std::exception_ptr postFailure_;
+    bool postClosing_ = false;
+    void checkPostFailure(bool closeAdmission = false);
+    void reportRejectedPosts();
     void runPosted();
     char16_t pendingHigh_ = 0;
     bool swallowLeft_ = false, swallowRight_ = false;  // a press that only closed a menu: its release is dropped too
@@ -167,8 +180,13 @@ private:
     std::vector<PaintObservation> paintObservations_;
 
     Frame arrange(int width, int height, float scale);
+    void updateLayout(int width, int height, float scale);
+    Frame arrangePage(int width, int height, float scale, ScrollState&, std::string_view reveal);
     void configureFont(std::u16string_view family);
     void release();
+    bool finishStop();
+    void reportStopAndRelease() noexcept;
+    LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
     void failRenderer(RendererFailure failure);
     template<class Target> void draw(Target& canvas, const Frame& frame, float scale, bool windowFocused);
     void finishComposition();         // ask the IME to commit before focus moves

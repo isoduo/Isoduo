@@ -28,7 +28,11 @@ public:
                                       int fault = 0, std::string_view reveal = {});
     static void observeWait(Desktop&, std::function<void(int)>);
     static void setVisible(Desktop&, bool);
+    static void queueCloseRequest(Desktop&);
+    // Route a click through the host using drawable client coordinates.
+    static void click(Desktop&, int x, int y);
     static void observeFrames(Desktop&, std::function<void(const Frame&, const LinuxClientGeometry&)>);
+    static void observePaint(Desktop&, std::function<void(const Frame&, const DrawList&)>);
     // Opt-in native-window performance probe. The renderer timing excludes swap wait.
     static void measureFrames(Desktop&, std::chrono::milliseconds delay,
                               std::function<void(const LinuxFrameMeasurement&)>, std::function<void()> redraw);

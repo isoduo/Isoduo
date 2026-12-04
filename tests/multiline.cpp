@@ -15,8 +15,8 @@ using test::FakeMeasure;
 namespace {
 struct MemoryClipboard final : Clipboard {
     std::optional<std::u16string> content;
-    bool write(std::u16string_view text) override { content = std::u16string(text); return true; }
-    Query<std::u16string> read() override {
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); return true; }
+    Query<std::u16string> readText() override {
         if (!content) return {Status::notSupported, u"Clipboard has no text", std::nullopt};
         return {Status::ok, {}, content};
     }
@@ -29,7 +29,7 @@ TextFieldHandle connect(Ui& ui, ComponentConfig control) {
     auto model = std::make_shared<std::u16string>(control.value);
     auto query = ui.addTextField(std::move(control));
     check(bool(query), "Create the text field");
-    auto field = *query;
+    auto field = test::requireValue(query);
     check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");
     check(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect a write");
     return field;
@@ -40,7 +40,7 @@ ComponentConfig multi(std::string id, std::u16string value = {}, unsigned lines 
 std::u16string valueOf(Ui& ui, std::string_view id) { return detail::access(ui).text(id); }
 
 void multilineValuesAllowLineFeedAndRejectCarriageReturn() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(bool(ui.addTextField(multi("ok", u"a\nb"))), "A multi-line field may start with a line feed");
     check(ui.addTextField(multi("cr", u"a\rb")).status == Status::invalidValue, "A carriage return is an invalid initial value");
     check(ui.addTextField(multi("tab", u"a\tb")).status == Status::invalidValue, "Other control characters stay invalid");
@@ -53,7 +53,7 @@ void multilineValuesAllowLineFeedAndRejectCarriageReturn() {
 }
 
 void semanticAndTypedSetValueShareTheLineFeedRule() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note"));
     check(bool(field.setValue(u"one\ntwo")) && valueOf(ui, "note") == u"one\ntwo", "Typed set_value accepts a line feed");
     check(field.setValue(u"x\ry").status == Status::invalidValue && valueOf(ui, "note") == u"one\ntwo",
@@ -63,11 +63,11 @@ void semanticAndTypedSetValueShareTheLineFeedRule() {
           "Semantic set_value accepts a line feed");
     check(tree.perform({"note"}, Verb::setValue, std::u16string(u"bad\r")).status == Status::invalidValue && valueOf(ui, "note") == u"semantic\nvalue",
           "Semantic set_value rejects CR with the same status");
-    check(tree.get({"note"})->value == u"semantic\nvalue", "The semantic value includes the line feed");
+    check(test::requireValue(tree.get({"note"})).value == u"semantic\nvalue", "The semantic value includes the line feed");
 }
 
 void pasteNormalizesEveryLineBreakToOneLineFeed() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note"));
     MemoryClipboard clipboard;
     auto& host = detail::access(ui);
@@ -79,8 +79,8 @@ void pasteNormalizesEveryLineBreakToOneLineFeed() {
     check(valueOf(ui, "note").empty(), "One paste is one undo entry");
     host.keyDown(ctrl(u'Y'));
     check(valueOf(ui, "note") == u"a\nb\nc\nd", "Redo restores the paste");
-    check(pasteAsMultiLine(u"x\r\n\r\ny") == u"x\n\ny", "paste_as_multi_line counts CRLF once");
-    check(pasteAsSingleLine(u"x\r\ny") == u"x y", "paste_as_single_line is unchanged");
+    check(test::requireValue(pasteAsMultiLine(u"x\r\n\r\ny")) == u"x\n\ny", "paste_as_multi_line counts CRLF once");
+    check(test::requireValue(pasteAsSingleLine(u"x\r\ny")) == u"x y", "paste_as_single_line is unchanged");
     host.select("note", 0, 3);
     host.keyDown(ctrl(u'C'));
     const auto copied = test::copiedClipboardText(u"a\nb", test::ClipboardSeam::core);
@@ -100,7 +100,7 @@ struct DeferredClipboard final : detail::AsyncClipboard {
     Result write(std::uint64_t id, detail::ClipboardData data) override { request = id; offered = std::move(data); return {}; }
 };
 void asynchronousClipboardCarriesLineFeeds() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note", u"a\nb\nc"));
     DeferredClipboard clipboard;
     auto& host = detail::access(ui);
@@ -118,7 +118,7 @@ void asynchronousClipboardCarriesLineFeeds() {
 }
 
 void singleLinePasteStillTurnsBreaksIntoSpaces() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, {.id = "name", .value = u"x"});
     MemoryClipboard clipboard;
     auto& host = detail::access(ui);
@@ -133,7 +133,7 @@ void singleLinePasteStillTurnsBreaksIntoSpaces() {
 }
 
 void aLineFeedCountsAsOneTowardMaxLength() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, {.id = "note", .maxLength = 5, .multiline = true, .visibleLines = 2});
     check(bool(field.setValue(u"ab\ncd")), "Five characters including a line feed fit a limit of five");
     check(field.setValue(u"ab\ncde").status == Status::invalidValue && valueOf(ui, "note") == u"ab\ncd", "Six characters are rejected whole");
@@ -147,10 +147,10 @@ void aLineFeedCountsAsOneTowardMaxLength() {
 }
 
 void aSourceValueWithCarriageReturnIsIgnored() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<std::u16string>(u"a\nb");
     std::function<void()> notify;
-    auto field = *ui.addTextField(multi("note", u"a\nb"));
+    auto field = test::requireValue(ui.addTextField(multi("note", u"a\nb")));
     const auto connected = field.connectSource({[model] { return *model; }, [&](std::function<void()> cb) { notify = cb; return [] {}; }});
     check(bool(connected), "Connect a source");
     *model = u"c\rd"; notify();
@@ -161,16 +161,17 @@ void aSourceValueWithCarriageReturnIsIgnored() {
 
 // A form with a multi-line field, a single-line field and three shortcut targets.
 struct Form {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     TextFieldHandle note, name;
     ButtonHandle plainEnter, ctrlEnter, scopedEnter;
     int plain = 0, withCtrl = 0, scoped = 0;
     Form() {
         note = connect(ui, multi("note"));
         name = connect(ui, {.id = "name", .value = u"x"});
-        plainEnter = *ui.addButton({.id = "plain", .label = u"OK"});
-        ctrlEnter = *ui.addButton({.id = "ctrl", .label = u"Apply"});
-        scopedEnter = *ui.addButton({.id = "scoped", .label = u"Edit"});
+        plainEnter = test::requireValue(ui.addButton({.id = "plain", .label = u"OK"}));
+        ctrlEnter = test::requireValue(ui.addButton({.id = "ctrl", .label = u"Apply"}));
+        scopedEnter = test::requireValue(ui.addButton({.id = "scoped", .label = u"Edit"}));
         check(bool(plainEnter.bind([this] { ++plain; return Result{}; })), "Bind the global Enter action");
         check(bool(ctrlEnter.bind([this] { ++withCtrl; return Result{}; })), "Bind the Ctrl+Enter action");
         check(bool(scopedEnter.bind([this] { ++scoped; return Result{}; })), "Bind the scoped Enter action");
@@ -244,7 +245,7 @@ void inputMethodReplacementIsOneUndoEntry() {
     field.focus();
     host.select("replace", 3, 5);
     host.compositionUpdate(u"中", 1);
-    check(field.draft().value == u"甲🙂舊文乙" && host.edit("replace")->visible() == u"甲🙂中乙",
+    check(field.draft().value == u"甲🙂舊文乙" && test::requireValue(host.edit("replace")->visible()) == u"甲🙂中乙",
           "Preedit temporarily replaces the selection only in visible text");
     check(field.setValue(u"other").status == Status::busy && host.keyDown(press(Key::enter)).status == Status::busy,
           "Competing edits and Enter leave the composition alone");
@@ -302,13 +303,13 @@ std::vector<std::pair<unsigned, unsigned>> spans(const Placement& p) {
 using Spans = std::vector<std::pair<unsigned, unsigned>>;
 
 void aLongLineWrapsAtTheEdgeAndTheHeightStaysFixed() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note", std::u16string(45, u'a')));
     Laid laid(ui, field);
     check(spans(*laid.field) == Spans{{0, 20}, {20, 40}, {40, 45}}, "45 characters wrap into 20 + 20 + 5");
     check(laid.field->view.lines[0].soft && laid.field->view.lines[1].soft && !laid.field->view.lines[2].soft, "Only wrapped pieces continue into the next line");
     check(laid.field->textField.editor.h == 3 * 24 && laid.field->view.visible == 3 && laid.field->view.lineHeight == 24, "The editor is exactly three lines tall");
-    Ui other;
+    auto otherOwner = test::createUi(); auto& other = *otherOwner;
     auto longer = connect(other, multi("note", std::u16string(400, u'a')));
     Laid tall(other, longer);
     check(tall.field->bounds.h == laid.field->bounds.h, "More content never lengthens the field");
@@ -316,22 +317,22 @@ void aLongLineWrapsAtTheEdgeAndTheHeightStaysFixed() {
 }
 
 void hardBreaksMakeLinesAndWrappingPrefersSpaces() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note", u"a\n\nb\n"));
     Laid laid(ui, field);
     check(spans(*laid.field) == Spans{{0, 1}, {2, 2}, {3, 4}, {5, 5}}, "A, an empty line, B and a trailing empty line");
     check(!laid.field->view.lines[0].soft && !laid.field->view.lines[3].soft, "Hard lines are not soft");
-    Ui words;
+    auto wordsOwner = test::createUi(); auto& words = *wordsOwner;
     auto sentence = connect(words, multi("note", u"hello world again and more"));
     Laid wrapped(words, sentence);
     check(spans(*wrapped.field) == Spans{{0, 18}, {18, 26}}, "Latin text breaks after the last space that fits (\"hello world again \"), like labels");
 }
 
 void theScrollbarWidthIsAlwaysReserved() {
-    Ui three;
+    auto threeOwner = test::createUi(); auto& three = *threeOwner;
     auto first = connect(three, multi("note", std::u16string(20, u'x') + u"\nb\nc"));
     Laid before(three, first);
-    Ui four;
+    auto fourOwner = test::createUi(); auto& four = *fourOwner;
     auto second = connect(four, multi("note", std::u16string(20, u'x') + u"\nb\nc\nd"));
     Laid after(four, second);
     check(spans(*before.field) == Spans{{0, 20}, {21, 22}, {23, 24}}, "Three lines fit; the first line holds 20 characters exactly");
@@ -346,7 +347,7 @@ void theScrollbarWidthIsAlwaysReserved() {
 }
 
 void pointerPositionsMapToLineAndOffset() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note", u"abc\ndef\nghi"));
     Laid laid(ui, field);
     const auto& view = laid.field->view;
@@ -363,7 +364,7 @@ void aWideStyledStopAfterAPreferredBreakStillFits() {
     FakeMeasure measure;
     constexpr std::u16string_view text = u" bbbc\n\U0001f600\n";
     const std::vector<StyleSpan> spans{{.start = 4, .length = 1, .bold = true, .color = {}}};
-    const auto lines = wrapLines(measure, text, 16, 32, &spans);
+    const auto lines = test::requireValue(wrapLines(measure, text, 16, 32, &spans));
     check(lines.size() == 5, "The preferred space break leaves three narrow letters and a wide letter on separate lines");
     check(lines[0].begin == 0 && lines[0].end == 1 && lines[0].soft && lines[0].run.width == 8 &&
           lines[1].begin == 1 && lines[1].end == 4 && lines[1].soft && lines[1].run.width == 24 &&
@@ -378,15 +379,15 @@ void publicWrappingMarksParagraphsAndPreservesEmptyLines() {
     FakeMeasure measure;
     constexpr std::u16string_view text = u"\n甲乙\U0001f600\n";
     const std::vector<std::u16string> expected{u"", u"甲乙", u"\U0001f600", u""};
-    check(wrap(measure, text, 16, 32) == expected, "A leading and trailing LF each leave an empty line");
-    const auto marked = wrapMarked(measure, text, 16, 32);
+    check(test::requireValue(wrap(measure, text, 16, 32)) == expected, "A leading and trailing LF each leave an empty line");
+    const auto marked = test::requireValue(wrapMarked(measure, text, 16, 32));
     check(marked.size() == expected.size(), "Marked and plain wrapping produce the same display lines");
     for (std::size_t i = 0; i < marked.size(); ++i)
         check(marked[i].text == expected[i] && marked[i].soft == (i == 1), "Only the middle cut is soft");
 }
 
 void aCaretOnAWrapBoundaryBelongsToTheNextLineUnlessUpstream() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note", std::u16string(30, u'a')));
     Laid laid(ui, field);
     const auto& view = laid.field->view;
@@ -402,7 +403,8 @@ void aCaretOnAWrapBoundaryBelongsToTheNextLineUnlessUpstream() {
 // ---- Cursor movement ----------------------------------------------------------------------
 // The host arranges after every input; so does this fixture, which is what keeps core's copy of the lines fresh.
 struct Editor {
-    Ui ui; TextFieldHandle field; FakeMeasure measure; ScrollState scroll; Frame frame;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner; TextFieldHandle field; FakeMeasure measure; ScrollState scroll; Frame frame;
     explicit Editor(std::u16string value, unsigned lines = 3, int width = fieldWidth) : width_(width) {
         field = connect(ui, multi("note", std::move(value), lines));
         host().focus("note");
@@ -553,32 +555,32 @@ void scrollingAloneDoesNotMoveTheCaretOrSnapBack() {
 }
 
 void theWheelScrollsTheFieldThenThePage() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connect(ui, multi("note", numberedLines(10), 3));
-    auto tall = *ui.addLabel({.id = "tall", .value = numberedLines(30)});
+    auto tall = test::requireValue(ui.addLabel({.id = "tall", .value = numberedLines(30)}));
     FakeMeasure measure; ScrollState page, outer;
     auto node = layout::scroll(layout::column({layout::component(field), layout::component(tall)}, 8), outer, 200);
     auto frame = arrange(node, ui, webAppearance(), measure, 300, 400, 1.f, page);
     const auto* placed = frame.find(field);
     check(placed != nullptr && frame.regions.size() == 2 && frame.regions.back().textField == "note", "The field is an inner scroll region of the page");
     const int x = placed->view.text.x + 10, y = placed->view.text.y + 10;
-    check(frame.wheel(ui, x, y, -48) && scrollLineOf(field) == 2 && outer.offset == 0, "One notch scrolls two lines of the field, not the page");
-    while (frame.wheel(ui, x, y, -48) && scrollLineOf(field) < 7) {}
+    check(test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(field) == 2 && outer.offset == 0, "One notch scrolls two lines of the field, not the page");
+    while (test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(field) < 7) {}
     check(scrollLineOf(field) == 7 && outer.offset == 0, "The field reaches its last page");
-    check(frame.wheel(ui, x, y, -48) && scrollLineOf(field) == 7 && outer.offset > 0, "At the bottom the wheel passes to the page");
+    check(test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(field) == 7 && outer.offset > 0, "At the bottom the wheel passes to the page");
     const int pageOffset = outer.offset;
-    check(frame.wheel(ui, x, y, 48) && scrollLineOf(field) == 5 && outer.offset == pageOffset, "Scrolling back up moves the field first again");
-    check(!frame.wheel(ui, 5000, 5000, -48), "A pointer outside every region scrolls nothing");
+    check(test::requireValue(frame.wheel(ui, x, y, 48)) && scrollLineOf(field) == 5 && outer.offset == pageOffset, "Scrolling back up moves the field first again");
+    check(!test::requireValue(frame.wheel(ui, 5000, 5000, -48)), "A pointer outside every region scrolls nothing");
     check(scrollLineOf(field) == 5, "The field kept its position");
 }
 
 void aDialogScrollsItsOwnContentAndBlocksThePage() {
-    Ui ui;
-    auto background = *ui.addLabel({.id = "background", .value = numberedLines(40)});
-    auto backup = *ui.addButton({.id = "backup", .label = u"Back"});
-    auto cancel = *ui.addButton({.id = "cancel", .label = u"Cancel"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto background = test::requireValue(ui.addLabel({.id = "background", .value = numberedLines(40)}));
+    auto backup = test::requireValue(ui.addButton({.id = "backup", .label = u"Back"}));
+    auto cancel = test::requireValue(ui.addButton({.id = "cancel", .label = u"Cancel"}));
     auto note = connect(ui, multi("note", numberedLines(10), 3));
-    auto dialog = *ui.addDialog("dlg", {note, cancel}, note, backup, [](bool) {});
+    auto dialog = test::requireValue(ui.addDialog("dlg", {note, cancel}, note, backup, [](bool) {}));
     FakeMeasure measure; ScrollState page, outer;
     auto content = layout::column({layout::component(note), layout::component(cancel)}, 8);
     auto root = layout::modal(layout::scroll(layout::component(background), outer, 150), content, dialog);
@@ -587,14 +589,14 @@ void aDialogScrollsItsOwnContentAndBlocksThePage() {
     const auto* placed = frame.find(note);
     check(frame.modal && placed != nullptr, "The dialog's field is placed in the open dialog");
     const int x = placed->view.text.x + 10, y = placed->view.text.y + 10;
-    check(frame.wheel(ui, x, y, -48) && scrollLineOf(note) == 2, "The wheel scrolls the field inside the dialog");
-    check(!frame.wheel(ui, 5, 5, -48) && outer.offset == 0, "The page behind the dialog still does not scroll");
+    check(test::requireValue(frame.wheel(ui, x, y, -48)) && scrollLineOf(note) == 2, "The wheel scrolls the field inside the dialog");
+    check(!test::requireValue(frame.wheel(ui, 5, 5, -48)) && outer.offset == 0, "The page behind the dialog still does not scroll");
     const auto& region = *std::find_if(frame.regions.begin(), frame.regions.end(), [](const ScrollRegion& r) { return r.textField == "note"; });
     check(region.modalContent && region.thumb.h > 0, "The field's scrollbar belongs to the dialog");
     const int travel = region.track.h - region.thumb.h;
-    check(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel)) && scrollLineOf(note) == 7,
+    check(test::requireValue(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel))) && scrollLineOf(note) == 7,
           "Dragging the thumb to the bottom scrolls the field to its last page");
-    check(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel / 2)) && scrollLineOf(note) == 4,
+    check(test::requireValue(frame.scrollTo(ui, *region.state, region.offsetForThumb(region.track.y + travel / 2))) && scrollLineOf(note) == 4,
           "Dragging the thumb halfway lands on the middle line");
 }
 
@@ -606,17 +608,33 @@ void theScrollPositionIsOneValueForCodeAndSemantics() {
     e.layout();
     check(e.first() == 4 && e.placed().view.lines[e.first()].begin == 8, "The first visible line is the fifth, which starts at offset 8");
     auto node = tree.get({"note"});
-    check(node && node->scroll && node->scroll->firstLine == 4 && node->scroll->visibleLines == 3 && node->scroll->lineCount == 10,
+    check(node && test::requireValue(node).scroll && test::requireValue(node).scroll->firstLine == 4 && test::requireValue(node).scroll->visibleLines == 3 && test::requireValue(node).scroll->lineCount == 10,
           "The semantic node reports the same position, visible lines and total lines");
-    check(std::find(node->verbs.begin(), node->verbs.end(), Verb::scroll) != node->verbs.end(), "The semantic node offers the scroll verb");
+    check(std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), Verb::scroll) != test::requireValue(node).verbs.end(), "The semantic node offers the scroll verb");
     check(bool(tree.perform({"note"}, Verb::scroll, 6)) && scrollLineOf(e.field) == 6, "Semantic scroll moves the same position");
+    const auto diagnostics = e.ui.diagnostics().size();
     check(e.field.setScrollLine(8).status == Status::invalidValue && tree.perform({"note"}, Verb::scroll, 8).status == Status::invalidValue &&
           scrollLineOf(e.field) == 6, "Both entry points reject a line past the last page, with the same status");
+    check(e.ui.diagnostics().size() == diagnostics + 1 && e.ui.diagnostics().back().find("setScrollLine") != std::string::npos,
+          "Only the typed request reports a usage diagnostic");
     check(tree.perform({"note"}, Verb::scroll, -1).status == Status::invalidValue, "A negative line is invalid");
     check(tree.perform({"note"}, Verb::scroll, std::u16string(u"x")).status == Status::invalidValue, "A scroll needs a number");
     check(bool(e.field.setScrollLine(7)) && scrollLineOf(e.field) == 7, "The last page is the last valid position");
     e.layout();
     check(e.first() == 7, "Arranging keeps a position set from code");
+}
+
+void invalidTypedSelectionIsDiagnosed() {
+    Editor e(u"an\nexample", 3);
+    auto& tree = e.ui.semantics();
+    check(bool(e.field.select(1, 2)), "Set a valid selection");
+    const auto diagnostics = e.ui.diagnostics().size();
+    check(e.field.select(1, 99).status == Status::invalidValue, "Reject an offset past the text");
+    check(tree.perform({"note"}, Verb::select, Selection{1, 99}).status == Status::invalidValue,
+          "Keep the semantic offset rejection");
+    check(test::requireValue(tree.get({"note"})).textSelection == Selection{1, 2}, "Leave the existing selection intact");
+    check(e.ui.diagnostics().size() == diagnostics + 1 && e.ui.diagnostics().back().find("TextFieldHandle::select") != std::string::npos,
+          "Only the typed selection reports a usage diagnostic");
 }
 
 void theFirstVisibleLineSurvivesATextSizeChange() {
@@ -642,14 +660,14 @@ void theVisibleLineCountCanChangeAtRunTime() {
     check(bool(e.field.setVisibleLines(5)) && e.field.visibleLines().value.value() == 5 && invalidations > 0, "Set five lines and ask for a new frame");
     e.layout();
     check(e.placed().view.visible == 5 && e.placed().textField.editor.h == 5 * 24 && e.placed().bounds.h == before + 2 * 24, "The field is two lines taller at once");
-    check(e.ui.semantics().get({"note"})->scroll->visibleLines == 5 && e.field.describe()->scroll->visibleLines == 5, "Semantics report the new height");
+    check(test::requireValue(e.ui.semantics().get({"note"})).scroll->visibleLines == 5 && test::requireValue(e.field.describe()).scroll->visibleLines == 5, "Semantics report the new height");
     check(bool(e.field.setScrollLine(5)), "Five visible lines of ten leave six scroll positions");
     check(bool(e.field.setVisibleLines(2)) && scrollLineOf(e.field) == 5, "Shrinking keeps the position");
     e.layout();
     check(e.placed().view.visible == 2 && e.first() == 5, "Two lines are shown from the same first line");
     check(e.field.setVisibleLines(0).status == Status::invalidValue && e.field.visibleLines().value.value() == 2, "At least one line");
     check(bool(e.field.setVisibleLines(20)) && scrollLineOf(e.field) == 0, "More lines than the text has leaves nothing to scroll");
-    Ui single;
+    auto singleOwner = test::createUi(); auto& single = *singleOwner;
     auto name = connect(single, {.id = "name"});
     check(name.setVisibleLines(2).status == Status::notSupported && name.setScrollLine(0).status == Status::notSupported &&
           name.scrollLine().status == Status::notSupported && name.visibleLines().status == Status::notSupported,
@@ -663,17 +681,17 @@ void draggingSelectsAcrossLinesAndScrollsAtTheEdges() {
     const auto view = e.placed().view; // a copy: layout() replaces the frame
     const int x = view.text.x, top = view.text.y, bottom = top + 3 * 24;
     check(bool(e.host().select("note", 0, 0)), "Press on the first character");
-    check(e.frame.selectTo(e.ui, e.field, x, top + 24 * 2 + 3) && e.anchor() == 0 && e.caret() == 4, "Dragging to the third line selects through it");
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, top + 24 * 2 + 3)) && e.anchor() == 0 && e.caret() == 4, "Dragging to the third line selects through it");
     check(e.first() == 0, "Inside the field nothing scrolls");
-    check(e.frame.selectTo(e.ui, e.field, x, bottom + 5) && scrollLineOf(e.field) == 1 && e.anchor() == 0 && e.caret() == 6,
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 5)) && scrollLineOf(e.field) == 1 && e.anchor() == 0 && e.caret() == 6,
           "Below the field it scrolls one line and the caret takes the last visible line (the fourth)");
-    check(e.frame.selectTo(e.ui, e.field, x, bottom + 50) && scrollLineOf(e.field) == 2 && e.caret() == 8,
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 50)) && scrollLineOf(e.field) == 2 && e.caret() == 8,
           "Each call scrolls one more, from the current position rather than the frame's");
     e.layout();
     check(e.first() == 2 && e.caret() == 8, "The next frame keeps the scrolled view");
-    check(e.frame.selectTo(e.ui, e.field, x, top - 5) && scrollLineOf(e.field) == 1 && e.caret() == 2, "Above the field it scrolls back up");
-    while (e.frame.selectTo(e.ui, e.field, x, bottom + 5)) {}
-    check(scrollLineOf(e.field) == 7 && e.caret() == 18 && !e.frame.selectTo(e.ui, e.field, x, bottom + 5),
+    check(test::requireValue(e.frame.selectTo(e.ui, e.field, x, top - 5)) && scrollLineOf(e.field) == 1 && e.caret() == 2, "Above the field it scrolls back up");
+    while (test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 5))) {}
+    check(scrollLineOf(e.field) == 7 && e.caret() == 18 && !test::requireValue(e.frame.selectTo(e.ui, e.field, x, bottom + 5)),
           "At the last page the drag stops scrolling and the caret stays on the last line");
     check(e.anchor() == 0, "The anchor never moved during the drag");
 }
@@ -746,6 +764,7 @@ int main() {
         {"the wheel scrolls the field, then the page", theWheelScrollsTheFieldThenThePage},
         {"a dialog scrolls its own content and blocks the page", aDialogScrollsItsOwnContentAndBlocksThePage},
         {"the scroll position is one value for code and semantics", theScrollPositionIsOneValueForCodeAndSemantics},
+        {"invalid typed selection is diagnosed", invalidTypedSelectionIsDiagnosed},
         {"the first visible line survives a text size change", theFirstVisibleLineSurvivesATextSizeChange},
         {"the visible line count can change at run time", theVisibleLineCountCanChangeAtRunTime},
         {"dragging selects across lines and scrolls at the edges", draggingSelectsAcrossLinesAndScrollsAtTheEdges},

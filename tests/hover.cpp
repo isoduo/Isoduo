@@ -16,13 +16,16 @@ using test::check;
 namespace {
 const Appearance* const builtins[] = {&webAppearance(), &materialAppearance()};
 const ThemeVariant variants[] = {ThemeVariant::light(), ThemeVariant::dark()};
-std::string nameOf(const Appearance& a) { return std::string(a.name()); }
+std::string nameOf(const Appearance& a) { return std::string(test::requireValue(a.name())); }
 std::string labelOf(const Appearance& a, const ThemeVariant& v) { return nameOf(a) + " " + v.name; }
 
 // ---- fixture: one of every pointer-operable component, plus a dialog ------------------------
 
 struct Page {
-    Ui ui; ScrollState scroll; test::FakeMeasure measure;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    ScrollState scroll;
+    test::FakeMeasure measure;
     ButtonHandle save, off, ok; CheckboxHandle box; RadioGroupHandle radio; DropdownHandle drop; ListHandle list;
     TabsHandle tabs; NavigationListHandle nav; SliderHandle slider; TextFieldHandle field, notes; ProgressHandle progress;
     LabelHandle label, vertical; DialogHandle dialog; TooltipHandle tip;
@@ -100,7 +103,7 @@ void move(Page& page, const Frame& frame, std::pair<int, int> at, bool touch = f
 std::optional<HoverTarget> targetOf(Page& page) {
     auto q = page.ui.hover();
     check(bool(q), "hover query answers");
-    return *q;
+    return test::requireValue(q);
 }
 HoverTarget on(std::string id) { return {std::move(id), std::nullopt}; }
 HoverTarget on(std::string id, std::string item) { return {std::move(id), OptionValue{std::move(item)}}; }
@@ -242,11 +245,11 @@ void simulatedHoverHasTheEffectOfThePointer() {
     Page page; auto frame = page.arrange();
     check(bool(page.ui.simulateHover(page.save)), "simulation accepted");
     check(targetOf(page) == on("save"), "the simulated target is queryable");
-    check(!*page.tip.visible(), "the tooltip waits for its delay");
+    check(!test::requireValue(page.tip.visible()), "the tooltip waits for its delay");
     page.state().tooltipTime(100);
-    check(*page.tip.visible(), "the tooltip appears after the C11 delay");
+    check(test::requireValue(page.tip.visible()), "the tooltip appears after the C11 delay");
     move(page, frame, middleOf(frame, "box"));
-    check(targetOf(page) == on("box") && !*page.tip.visible(), "the real pointer takes over at its first move");
+    check(targetOf(page) == on("box") && !test::requireValue(page.tip.visible()), "the real pointer takes over at its first move");
     check(bool(page.ui.simulateHover(page.list, OptionValue{"l4"})) && targetOf(page) == on("list", "l4"), "an item can be simulated");
     check(bool(page.ui.clearSimulatedHover()) && !targetOf(page), "the simulation can be cleared");
     check(bool(page.ui.clearSimulatedHover()), "clearing again is harmless");
@@ -264,7 +267,7 @@ void simulationIsAdmittedLikeTheTypedOperations() {
     check(page.ui.simulateHover(ComponentHandle{}).status == Status::notFound, "an empty handle answers not_found");
     check(!targetOf(page), "refusals leave no hover");
     ButtonHandle stale;
-    { Ui other; stale = other.addButton({.id = "x"}).value.value(); }
+    { auto otherOwner = test::createUi(); auto& other = *otherOwner; stale = other.addButton({.id = "x"}).value.value(); }
     check(page.ui.simulateHover(stale).status == Status::notFound, "a handle of a dead Ui answers not_found");
     check(page.ui.simulateHover(page.tabs, OptionValue{"t2"}).status == Status::ok, "tab items can be simulated");
 }
@@ -386,7 +389,7 @@ void hoverCommandsFollowTheTargetEverywhere() {
 std::string highlightedItem(Page& page) {
     auto menu = page.ui.contextMenu();
     if (!menu) return "<closed>";
-    for (const auto& item : menu->items) if (item.highlighted) return item.id;
+    for (const auto& item : test::requireValue(menu).items) if (item.highlighted) return item.id;
     return "<none>";
 }
 // A menu row's hover is the menu's own row highlight, not a hover overlay: the host runs updateHover and then
@@ -409,10 +412,10 @@ void contextMenuRowsHoverAsTheirHighlight() {
         auto context = labelOf(*look, variant) + (density == Density::compact ? " compact" : " standard");
         for (const auto& row : panel->menuRows) {
             auto at = middle(row.bounds);
-            check(frame.menuItemAt(at.first, at.second) == row.id, (context + ": the row is under its own middle").c_str());
+            check(frame.menuItemAt(at.first, at.second) == &row, (context + ": the row is under its own middle").c_str());
             auto before = highlightedItem(page);
             move(page, frame, at);  // the host's WM_MOUSEMOVE: hover first, then the menu row
-            if (auto id = frame.menuItemAt(at.first, at.second)) page.state().menuHighlight(*id);
+            if (auto hit = frame.menuItemAt(at.first, at.second)) page.state().menuHighlight(hit->id);
             if (row.separator) { check(highlightedItem(page) == before, (context + ": a line keeps the highlight").c_str()); continue; }
             ++rowsSeen;
             check(highlightedItem(page) == row.id, (context + ": hovering " + row.id + " highlights it").c_str());
@@ -425,7 +428,7 @@ void contextMenuRowsHoverAsTheirHighlight() {
         // Touch moves do not highlight; the typed simulation is refused while the menu owns the pointer.
         check(page.ui.simulateHover(page.save).status == Status::blockedByModal, "typed simulation answers blocked_by_modal");
         auto& tree = page.ui.semantics();
-        const auto menu = menuNodeId("field");
+        const auto menu = test::requireValue(menuNodeId("field"));
         check(tree.perform({"field"}, Verb::hover).status == Status::blockedByModal, "the semantic verb agrees with the typed entry");
         check(tree.perform({menu}, Verb::hover).status == Status::notSupported, "the menu panel itself is not hoverable");
         check(bool(tree.perform({menu, OptionValue{"isoduo.select_all"}}, Verb::hover)) && highlightedItem(page) == "isoduo.select_all", "the semantic hover on a row highlights it");
@@ -478,7 +481,7 @@ void theHoverSwitchHidesTheOverlayButNotTheTargetOrTheTooltip() {
     for (const auto* q : paintedPlacements(frame))
         check(paint(page, *q, webAppearance()).commandsWith(PaintRole::hover).empty(), "no hover command with the switch off");
     page.state().tooltipTime(100);
-    check(*page.tip.visible(), "the tooltip still follows the pointer");
+    check(test::requireValue(page.tip.visible()), "the tooltip still follows the pointer");
     check(bool(page.ui.simulateHover(page.box)), "simulation is accepted with the switch off");
     check(paint(page, placed(frame, "box"), webAppearance()).commandsWith(PaintRole::hover).empty(), "simulated hover is hidden too");
     settings.hover = Hover::on;
@@ -538,7 +541,7 @@ void hoverNeverPaintsForAZeroAlphaPalette() {
 // ---- re-evaluation after scrolling and reflow -----------------------------------------------
 
 std::optional<std::string> idUnder(const Frame& frame, std::pair<int, int> at) {
-    const auto* hit = frame.hit(at.first, at.second);
+    const auto* hit = test::hitAt(frame, at.first, at.second);
     return hit ? std::optional<std::string>(hit->id) : std::nullopt;
 }
 
@@ -548,7 +551,7 @@ void scrollingUnderARestingPointerMovesTheHoverAtOnce() {
     auto at = middleOf(frame, "save");
     move(page, frame, at);
     check(targetOf(page) == on("save"), "the pointer rests on the first button");
-    check(frame.wheel(page.ui, at.first, at.second, -120), "the wheel scrolls the page");
+    check(test::requireValue(frame.wheel(page.ui, at.first, at.second, -120)), "the wheel scrolls the page");
     auto after = page.arrange();  // what the host does for the repaint the wheel requests
     auto expected = idUnder(after, at);
     check(expected && *expected != "save", "after the scroll another component lies under the pointer");
@@ -561,7 +564,7 @@ void scrollingUnderARestingPointerMovesTheHoverAtOnce() {
     move(tall, listFrame, row);
     auto before = targetOf(tall);
     check(before && before->id == "list" && before->item, "a list row is hovered");
-    check(listFrame.wheel(tall.ui, row.first, row.second, -96), "the page scrolls");
+    check(test::requireValue(listFrame.wheel(tall.ui, row.first, row.second, -96)), "the page scrolls");
     auto scrolled = tall.arrange();
     auto now = targetOf(tall);
     check(now && now->id == "list" && now->item && !(now->item == before->item), "another row is now under the pointer and hovered");
@@ -596,7 +599,7 @@ void aFrameDoesNotMoveASimulatedHover() {
     auto saveAt = middleOf(frame, "save");
     move(page, frame, saveAt);
     check(bool(page.ui.simulateHover(page.box)), "simulated hover");
-    frame.wheel(page.ui, 40, 20, -120);
+    test::requireValue(frame.wheel(page.ui, 40, 20, -120));
     page.arrange();
     check(targetOf(page) == on("box"), "a re-layout leaves a simulated hover alone");
     check(bool(page.ui.clearSimulatedHover()), "clear");
@@ -611,12 +614,12 @@ void aFrameDoesNotMoveASimulatedHover() {
 void theSemanticLayerQueriesAndSimulatesHoverLikeTheTypedEntry() {
     Page page; page.arrange();
     auto& tree = page.ui.semantics();
-    check(tree.hover() && !*tree.hover(), "nothing hovered");
+    check(tree.hover() && !test::requireValue(tree.hover()), "nothing hovered");
     check(bool(tree.perform({"save"}, Verb::hover)), "semantic simulation accepted");
-    check(tree.hover() && *tree.hover() == NodeRef{"save"} && targetOf(page) == on("save"), "the semantic query equals the typed one");
+    check(tree.hover() && test::requireValue(tree.hover()) == NodeRef{"save"} && targetOf(page) == on("save"), "the semantic query equals the typed one");
     check(bool(tree.perform({"list", OptionValue{"l2"}}, Verb::hover)), "an item is named by id and value");
-    check(tree.hover() && *tree.hover() == (NodeRef{"list", OptionValue{"l2"}}) && targetOf(page) == on("list", "l2"), "the item is reported by both");
-    check(bool(tree.clearSimulatedHover()) && !targetOf(page) && !*tree.hover(), "the semantic layer clears the simulation");
+    check(tree.hover() && test::requireValue(tree.hover()) == (NodeRef{"list", OptionValue{"l2"}}) && targetOf(page) == on("list", "l2"), "the item is reported by both");
+    check(bool(tree.clearSimulatedHover()) && !targetOf(page) && !test::requireValue(tree.hover()), "the semantic layer clears the simulation");
     // Same admission and Status words as the typed entry, target by target.
     struct Case { std::string id; std::optional<std::string> item; ComponentHandle handle; };
     std::vector<Case> cases{
@@ -645,21 +648,21 @@ void hoverIsInvisibleToTheSemanticTreeAndItsEvents() {
         for (const char* id : {"save", "box", "radio", "list", "slider", "field", "nav"}) {
             auto node = tree.get({id});
             check(bool(node), "node exists");
-            out += std::string(id) + "|" + std::to_string(node->name.size()) + "|" + std::to_string(node->enabled) + std::to_string(node->focused) +
-                std::to_string(node->selected) + std::to_string(node->expanded) + std::to_string(node->visible) + "|" + std::to_string(node->verbs.size()) +
-                "|" + std::to_string(node->description.size()) + ";";
+            out += std::string(id) + "|" + std::to_string(test::requireValue(node).name.size()) + "|" + std::to_string(test::requireValue(node).enabled) + std::to_string(test::requireValue(node).focused) +
+                std::to_string(test::requireValue(node).selected) + std::to_string(test::requireValue(node).expanded) + std::to_string(test::requireValue(node).visible) + "|" + std::to_string(test::requireValue(node).verbs.size()) +
+                "|" + std::to_string(test::requireValue(node).description.size()) + ";";
             auto children = tree.children({id});
             if (!children) continue;
-            for (const auto& child : *children) {
+            for (const auto& child : test::requireValue(children)) {
                 auto item = tree.get(child);
-                out += std::to_string(item->selected) + std::to_string(item->enabled) + std::to_string(item->verbs.size());
+                out += std::to_string(test::requireValue(item).selected) + std::to_string(test::requireValue(item).enabled) + std::to_string(test::requireValue(item).verbs.size());
             }
         }
         return out;
     };
     auto before = snapshot();
     int events = 0;
-    auto subscription = tree.subscribe([&](const SemanticEvent&) { ++events; });
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
     tree.dispatchEvents();
     events = 0;
     move(page, frame, middleOf(frame, "save")); move(page, frame, itemMiddle(frame, "list", 1)); move(page, frame, middleOf(frame, "slider"));
@@ -674,10 +677,10 @@ void hoverIsInvisibleToTheSemanticTreeAndItsEvents() {
 // Literal proposal values of the ticket: Material overlays the text color at 8% (20/255);
 // Minimal Web overlays 6% black on light (15/255) and 8% white on dark (20/255).
 void hoverOverlayValuesAreTheProposedOnes() {
-    auto materialLight = materialAppearance().palette(ThemeVariant::light());
-    auto materialDark = materialAppearance().palette(ThemeVariant::dark());
-    auto webLight = webAppearance().palette(ThemeVariant::light());
-    auto webDark = webAppearance().palette(ThemeVariant::dark());
+    auto materialLight = test::requireValue(materialAppearance().palette(ThemeVariant::light()));
+    auto materialDark = test::requireValue(materialAppearance().palette(ThemeVariant::dark()));
+    auto webLight = test::requireValue(webAppearance().palette(ThemeVariant::light()));
+    auto webDark = test::requireValue(webAppearance().palette(ThemeVariant::dark()));
     // 8% would leave the muted field label at 4.22:1 on the hovered surface; 10/255 (4%) keeps 4.56:1.
     check(materialLight.hover == materialLight.text && materialLight.hoverAlpha == 10, "material light: text color at 4% (the contrast rule caps it below 8%)");
     check(materialDark.hover == materialDark.text && materialDark.hoverAlpha == 20, "material dark: text color at 8%");
@@ -689,7 +692,7 @@ void hoverRolesAreNamedPaletteRoles() {
     auto roles = paletteRoles();
     check(std::find(roles.begin(), roles.end(), "hover") != roles.end(), "hover is a color role");
     check(std::find(roles.begin(), roles.end(), "hover_alpha") != roles.end(), "hover_alpha is an int role");
-    Palette p = webAppearance().palette();
+    Palette p = test::requireValue(webAppearance().palette());
     check(setPaletteValue(p, "hover", Color{9, 8, 7}) && p.hover == Color{9, 8, 7}, "hover color is settable");
     check(setPaletteValue(p, "hover_alpha", 31) && p.hoverAlpha == 31, "hover_alpha is settable");
     check(!setPaletteValue(p, "hover_alpha", 256) && !setPaletteValue(p, "hover_alpha", -1), "hover_alpha is 0-255");
@@ -697,13 +700,14 @@ void hoverRolesAreNamedPaletteRoles() {
 }
 
 void hoverRolesCanBeOverriddenThroughTheUi() {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     auto result = ui.setPaletteOverrides({{nameOf(webAppearance()), ThemeVariant::light(), "hover", Color{10, 20, 30}},
                                             {nameOf(webAppearance()), ThemeVariant::light(), "hover_alpha", 20}});
     check(bool(result), "hover overrides are accepted");
     auto effective = ui.effectivePalette(webAppearance(), ThemeVariant::light());
-    check(effective && effective->hover == Color{10, 20, 30} && effective->hoverAlpha == 20, "override reaches the effective palette");
-    check(ui.effectivePalette(webAppearance(), ThemeVariant::dark())->hover == Color{255, 255, 255}, "other variants keep their value");
+    check(effective && test::requireValue(effective).hover == Color{10, 20, 30} && test::requireValue(effective).hoverAlpha == 20, "override reaches the effective palette");
+    check(test::requireValue(ui.effectivePalette(webAppearance(), ThemeVariant::dark())).hover == Color{255, 255, 255}, "other variants keep their value");
     // #86: an overlay strong enough to take the outline under 3:1 on the hovered surface is refused, naming the pair.
     auto strong = ui.setPaletteOverrides({{nameOf(webAppearance()), ThemeVariant::light(), "hover_alpha", 90}});
     check(strong.status == Status::invalidValue && std::u16string_view(strong.message).find(u"outline/hovered") != std::u16string_view::npos, "a hover overlay that drowns the outline is rejected");
@@ -720,7 +724,7 @@ Color blended(Color over, unsigned char alpha, Color under) {
 void hoverKeepsTextAndAccentReadableOnEveryHoveredSurface() {
     std::string failures;
     for (const auto* look : builtins) for (const auto& variant : variants) {
-        auto p = look->palette(variant);
+        auto p = test::requireValue(look->palette(variant));
         struct Surface { const char* name; Color color; };
         for (const auto& surface : {Surface{"background", p.background}, Surface{"panel", p.panel}, Surface{"surface", p.surface}, Surface{"selection", p.selection}}) {
             auto hovered = blended(p.hover, p.hoverAlpha, surface.color);
@@ -745,7 +749,7 @@ void theBlendHelperMatchesAWorkedExample() {
 // ---- presentation switch -------------------------------------------------------------------
 
 void presentationHasAHoverSwitchOnByDefault() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(ui.presentation().hover == Hover::on, "hover is on by default");
     auto settings = ui.presentation();
     settings.hover = Hover::off;

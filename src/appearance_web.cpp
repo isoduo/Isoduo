@@ -2,22 +2,23 @@
 #include <cmath>
 namespace isoduo {
 namespace {
+constexpr std::string_view appearanceName = "Minimal Web";
 class Web final : public Appearance {
-    std::string_view name() const override { return "Minimal Web"; }
-    Palette palette() const override {
+    std::string_view onName() const override { return appearanceName; }
+    Palette onPalette() const override {
         return {{245,247,250},{255,255,255},{255,255,255},{24,33,48},{91,105,126},
                 {211,218,228},{118,128,145},{30,79,187},{255,255,255},{200,220,255},{172,37,49},{0,0,0},110,{0,0,0},15};
     }
-    bool supports(const ThemeVariant& variant) const override { return variant == ThemeVariant::light() || variant == ThemeVariant::dark(); }
-    Palette palette(const ThemeVariant& variant) const override {
-        if (variant == ThemeVariant::dark()) return {{16,19,25},{24,28,36},{30,35,45},{231,235,241},{156,166,182},
+    bool onSupports(const ThemeVariant& variant) const override { return variant.name == "light" || variant.name == "dark"; }
+    Palette onPalette(const ThemeVariant& variant) const override {
+        if (variant.name == "dark") return {{16,19,25},{24,28,36},{30,35,45},{231,235,241},{156,166,182},
                 {66,75,92},{128,138,156},{122,166,255},{12,22,44},{44,72,128},{255,128,128},{0,0,0},160,{255,255,255},20};
-        return palette();
+        return onPalette();
     }
-    int radius() const override { return 6; }
+    int onRadius() const override { return 6; }
     // Label above an outlined box; description and error stacked below it.
-    TextFieldLayout arrangeTextField(int width, const TextFieldHeights& text, float scale) const override { return arrangeTextField(width, text, scale, Density::standard); }
-    TextFieldLayout arrangeTextField(int width, const TextFieldHeights& text, float scale, Density density) const override {
+    TextFieldLayout onArrangeTextField(int width, const TextFieldHeights& text, float scale) const override { return onArrangeTextField(width, text, scale, Density::standard); }
+    TextFieldLayout onArrangeTextField(int width, const TextFieldHeights& text, float scale, Density density) const override {
         bool compact = density == Density::compact;
         auto d = [&](int v) { return static_cast<int>(std::lround(v * scale)); };
         TextFieldLayout f;
@@ -32,12 +33,12 @@ class Web final : public Appearance {
         f.height = y;
         return f;
     }
-    int buttonHeight(int lineHeight, float scale) const override { return lineHeight + static_cast<int>(std::lround(16 * scale)); }
-    int buttonPadding(float scale) const override { return static_cast<int>(std::lround(16 * scale)); }
-    int buttonHeight(int lineHeight, float scale, Density density) const override { return lineHeight + static_cast<int>(std::lround((density == Density::compact ? 8 : 16) * scale)); }
-    int buttonPadding(float scale, Density density) const override { return static_cast<int>(std::lround((density == Density::compact ? 12 : 16) * scale)); }
+    int onButtonHeight(int lineHeight, float scale) const override { return lineHeight + static_cast<int>(std::lround(16 * scale)); }
+    int onButtonPadding(float scale) const override { return static_cast<int>(std::lround(16 * scale)); }
+    int onButtonHeight(int lineHeight, float scale, Density density) const override { return lineHeight + static_cast<int>(std::lround((density == Density::compact ? 8 : 16) * scale)); }
+    int onButtonPadding(float scale, Density density) const override { return static_cast<int>(std::lround((density == Density::compact ? 12 : 16) * scale)); }
 };
 }
 const Appearance& webAppearance() { static Web skin; return skin; }
-namespace { const bool registered = detail::registerBuiltinAppearance(webAppearance()); }
+namespace { const detail::BuiltinAppearanceRegistration registered(webAppearance(), appearanceName); }
 }

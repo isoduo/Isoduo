@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
         auto result = created.desktop->run();
         prompt.stop();
         check(result.status == Status::rendererFailed || result.status == Status::ok, "Close or rebuild the failed host");
-        check(demo.name.draft() && *demo.name.draft() == u"Unsaved draft", "Recoverable draft survives the prompt");
+        check(demo.name.draft() && test::requireValue(demo.name.draft()) == u"Unsaved draft", "Recoverable draft survives the prompt");
         std::cout << (result.status == Status::ok ? "Rebuilt" : "Closed frozen") << " with " << saves << " saves\n";
         return 0;
     } catch (const std::exception& error) {

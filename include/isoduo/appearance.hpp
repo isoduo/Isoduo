@@ -1,8 +1,12 @@
 #pragma once
 #include "isoduo/presentation.hpp"
+#include "isoduo/result.hpp"
 #include <optional>
+#include <span>
 #include <string_view>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 namespace isoduo {
@@ -34,7 +38,8 @@ struct Palette {
 // Palette roles are addressed by name so an override list never needs a field list of its own:
 // every named color in Palette, plus "scrimAlpha" and "hoverAlpha" (0-255, int values), is a role.
 using PaletteValue = std::variant<Color, int>;
-std::vector<std::string_view> paletteRoles();
+// The returned names have static storage duration.
+std::span<const std::string_view> paletteRoles() noexcept;
 std::optional<PaletteValue> paletteValue(const Palette& palette, std::string_view role);
 // False (palette untouched) for an unknown role, a value of the wrong kind or an alpha role outside 0-255.
 bool setPaletteValue(Palette& palette, std::string_view role, const PaletteValue& value);
@@ -44,7 +49,7 @@ struct ContrastFailure { std::string pair; double ratio = 0, required = 0; };  /
 // Pairs below their WCAG threshold: text on background, panel, surface and selection, muted and error
 // on surface, onAccent on accent (4.5:1 each), accent on surface and outline on surface, background and
 // panel (3:1 each). border is a decorative divider color and is not checked. Empty when the palette passes.
-std::vector<ContrastFailure> checkPaletteContrast(const Palette& palette);
+[[nodiscard]] Query<std::vector<ContrastFailure>> checkPaletteContrast(const Palette& palette) noexcept;
 // One entry of Ui::setPaletteOverrides: appearance name as reported by Appearance::name(), one
 // theme variant, one palette role, and the replacement value (Color, or int for "scrimAlpha").
 struct PaletteOverride {
@@ -80,49 +85,111 @@ struct ComponentPresentation {
     int rowPadding = 12, indicator = 14, bodySpacing = 16, sliderHeight = 18;
     int dropdownMarkerSpace = 20, checkboxExtra = 24, radioLabelOffset = 26;
 };
-// Visual structure only: an appearance arranges role carriers and colors. It never validates,
-// edits text or handles events, so a second appearance cannot change behavior.
+// Visual structure only: an appearance arranges role carriers and colors. Applications
+// implement the protected hooks. Direct callers use the checked queries.
+namespace detail { class AppearanceCalls; }
 class Appearance {
 public:
     virtual ~Appearance() = default;
-    virtual std::string_view name() const = 0;
-    virtual Palette palette() const = 0;
-    virtual bool supports(const ThemeVariant& variant) const { return variant == ThemeVariant::light(); }
-    virtual Palette palette(const ThemeVariant&) const { return palette(); }
-    virtual int radius() const = 0;
-    // S1 form arrangement. scale converts the appearance's DIP spacing to physical pixels;
-    // labels and errors keep their association with the text field in every arrangement.
-    virtual TextFieldLayout arrangeTextField(int width, const TextFieldHeights& text, float scale) const = 0;
-    virtual int buttonHeight(int lineHeight, float scale) const = 0;
-    virtual int buttonPadding(float scale) const = 0;
-    virtual const ComponentPresentation& componentPresentation() const {
+    [[nodiscard]] Query<std::string> name() const noexcept {
+        return query([&] { return std::string(onName()); });
+    }
+    [[nodiscard]] Query<Palette> palette() const noexcept { return query([&] { return onPalette(); }); }
+    [[nodiscard]] Query<bool> supports(const ThemeVariant& variant) const noexcept {
+        return query([&] { return onSupports(variant); });
+    }
+    [[nodiscard]] Query<Palette> palette(const ThemeVariant& variant) const noexcept {
+        return query([&] { return onPalette(variant); });
+    }
+    [[nodiscard]] Query<int> radius() const noexcept { return query([&] { return onRadius(); }); }
+    [[nodiscard]] Query<TextFieldLayout> arrangeTextField(int width, const TextFieldHeights& text, float scale) const noexcept {
+        return query([&] { return onArrangeTextField(width, text, scale); });
+    }
+    [[nodiscard]] Query<TextFieldLayout> arrangeTextField(int width, const TextFieldHeights& text, float scale, Density density) const noexcept {
+        return query([&] { return onArrangeTextField(width, text, scale, density); });
+    }
+    [[nodiscard]] Query<int> buttonHeight(int lineHeight, float scale) const noexcept {
+        return query([&] { return onButtonHeight(lineHeight, scale); });
+    }
+    [[nodiscard]] Query<int> buttonHeight(int lineHeight, float scale, Density density) const noexcept {
+        return query([&] { return onButtonHeight(lineHeight, scale, density); });
+    }
+    [[nodiscard]] Query<int> buttonPadding(float scale) const noexcept {
+        return query([&] { return onButtonPadding(scale); });
+    }
+    [[nodiscard]] Query<int> buttonPadding(float scale, Density density) const noexcept {
+        return query([&] { return onButtonPadding(scale, density); });
+    }
+    [[nodiscard]] Query<ComponentPresentation> componentPresentation() const noexcept {
+        return query([&] { return presentationOrDefault(onComponentPresentation()); });
+    }
+    [[nodiscard]] Query<ComponentPresentation> componentPresentation(Density density) const noexcept {
+        return query([&] {
+            if (auto value = onComponentPresentation(density)) return std::move(*value);
+            return presentationAtDensity(presentationOrDefault(onComponentPresentation()), density);
+        });
+    }
+    [[nodiscard]] Query<int> textSize() const noexcept { return query([&] { return onTextSize(); }); }
+protected:
+    // The name's storage is owned by the appearance, or has static storage duration.
+    virtual std::string_view onName() const = 0;
+    virtual Palette onPalette() const = 0;
+    virtual bool onSupports(const ThemeVariant& variant) const { return variant.name == "light"; }
+    virtual Palette onPalette(const ThemeVariant&) const { return onPalette(); }
+    virtual int onRadius() const = 0;
+    // The scale converts DIP spacing to physical pixels. Labels and errors retain
+    // their association with the text field in every arrangement.
+    virtual TextFieldLayout onArrangeTextField(int width, const TextFieldHeights& text, float scale) const = 0;
+    virtual TextFieldLayout onArrangeTextField(int width, const TextFieldHeights& text, float scale, Density) const {
+        return onArrangeTextField(width, text, scale);
+    }
+    virtual int onButtonHeight(int lineHeight, float scale) const = 0;
+    virtual int onButtonHeight(int lineHeight, float scale, Density) const { return onButtonHeight(lineHeight, scale); }
+    virtual int onButtonPadding(float scale) const = 0;
+    virtual int onButtonPadding(float scale, Density) const { return onButtonPadding(scale); }
+    // A nonnull pointer refers to wording and dimensions owned by the appearance or with static storage.
+    // A null pointer selects the framework defaults.
+    virtual const ComponentPresentation* onComponentPresentation() const { return nullptr; }
+    // An absent density-specific presentation applies the framework's density adjustments to the base presentation.
+    virtual std::optional<ComponentPresentation> onComponentPresentation(Density) const { return std::nullopt; }
+    virtual int onTextSize() const { return 16; }  // body text in DIP
+private:
+    friend class detail::AppearanceCalls;
+    template<class Read> static auto query(Read&& read) noexcept -> Query<std::invoke_result_t<Read&>> {
+        try { return {Status::ok, {}, read()}; }
+        catch (...) { return {Status::failed, {}, {}}; }
+    }
+    static const ComponentPresentation& presentationOrDefault(const ComponentPresentation* presentation) {
+        if (presentation) return *presentation;
         static const ComponentPresentation defaults;
         return defaults;
     }
-    virtual TextFieldLayout arrangeTextField(int width, const TextFieldHeights& text, float scale, Density) const { return arrangeTextField(width, text, scale); }
-    virtual int buttonHeight(int lineHeight, float scale, Density) const { return buttonHeight(lineHeight, scale); }
-    virtual int buttonPadding(float scale, Density) const { return buttonPadding(scale); }
-    virtual ComponentPresentation componentPresentation(Density density) const {
-        auto p = componentPresentation();
+    static ComponentPresentation presentationAtDensity(ComponentPresentation presentation, Density density) {
         if (density == Density::compact) {
-            p.gap = 4; p.gapSmall = 2; p.rowPadding = 6; p.bodySpacing = 8; p.sliderPad = 6;
+            presentation.gap = 4; presentation.gapSmall = 2; presentation.rowPadding = 6;
+            presentation.bodySpacing = 8; presentation.sliderPad = 6;
         }
-        return p;
+        return presentation;
     }
-    virtual int textSize() const { return 16; }  // body text in DIP
 };
 const Appearance& webAppearance();
 const Appearance& materialAppearance();
 namespace detail {
-// Built-in appearances register themselves when their module is linked, so the Ui can resolve the
-// appearance names in a palette override list without depending on the modules.
-inline std::vector<const Appearance*>& builtinAppearances() { static std::vector<const Appearance*> list; return list; }
-inline bool registerBuiltinAppearance(const Appearance& appearance) { builtinAppearances().push_back(&appearance); return true; }
+// Each linked built-in contributes a static registration. Registration allocates no storage.
+struct BuiltinAppearanceRegistration;
+inline const BuiltinAppearanceRegistration* builtinAppearances = nullptr;
+struct BuiltinAppearanceRegistration {
+    BuiltinAppearanceRegistration(const Appearance& appearance, std::string_view name) noexcept
+        : appearance(appearance), name(name), next(builtinAppearances) { builtinAppearances = this; }
+    const Appearance& appearance;
+    std::string_view name;
+    const BuiltinAppearanceRegistration* next;
+};
 }
-// A built-in appearance linked into this program, found by Appearance::name(); nullptr when its module is not linked.
-inline const Appearance* builtinAppearance(std::string_view name) {
-    for (const auto* appearance : detail::builtinAppearances())
-        if (appearance->name() == name) return appearance;
+// The built-in appearance with this name, when its module is linked.
+inline const Appearance* builtinAppearance(std::string_view name) noexcept {
+    for (auto entry = detail::builtinAppearances; entry; entry = entry->next)
+        if (entry->name == name) return &entry->appearance;
     return nullptr;
 }
 }

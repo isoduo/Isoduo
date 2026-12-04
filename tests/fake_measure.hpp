@@ -4,7 +4,7 @@ namespace test {
 // Deterministic text backend: ASCII is half an em wide, everything else one em, surrogate
 // pairs advance once. Lets layout run without fonts. A bold run is a quarter wider.
 struct FakeMeasure final : isoduo::TextMeasure {
-    isoduo::TextRun measure(std::u16string_view text, int pixels) override {
+    isoduo::TextRun measureText(std::u16string_view text, int pixels) override {
         isoduo::TextRun run;
         run.stops.push_back({0, 0.f});
         float x = 0;
@@ -17,13 +17,13 @@ struct FakeMeasure final : isoduo::TextMeasure {
         run.width = x;
         return run;
     }
-    isoduo::TextRun measure(std::u16string_view text, int pixels, isoduo::FontStyle style) override {
-        auto run = measure(text, pixels);
+    isoduo::TextRun measureStyledText(std::u16string_view text, int pixels, isoduo::FontStyle style) override {
+        auto run = measureText(text, pixels);
         if (!style.bold) return run;
         for (auto& stop : run.stops) stop.second *= 1.25f;
         run.width *= 1.25f;
         return run;
     }
-    int lineHeight(int pixels) override { return pixels * 3 / 2; }
+    int measureLineHeight(int pixels) override { return pixels * 3 / 2; }
 };
 }

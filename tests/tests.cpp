@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "core_internal.hpp"
 #include "renderer_failure_checks.hpp"
 #include "isoduo/appearance.hpp"
@@ -11,7 +12,7 @@ namespace {
 int checks=0;
 void check(bool condition,const char* name){++checks;if(!condition)throw std::runtime_error(name);}
 void coreBehavior(){
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto name = ui.addTextField({.id = "name", .value = u"\u7e41\u9ad4\u4e2d\u6587"}).value.value();
     auto locked = ui.addTextField({.id = "locked", .value = u"keep", .readOnly = true}).value.value();
     auto run = ui.addButton({.id = "run"}).value.value();
@@ -26,9 +27,9 @@ void coreBehavior(){
     check(name.setValue(u"line\nbreak").status==Status::invalidValue,"Multiline must fail");
     check(name.setValue(std::u16string(1,0xd800)).status==Status::invalidValue,"Malformed UTF16 must fail");
     check(name.setValue(std::u16string(4097,u'x')).status==Status::invalidValue,"Oversize text must fail");
-    check(name.describe()->value==u"繁體中文","Rejected writes must preserve value");
-    auto* session=detail::access(ui).edit("name");session->select(1,3);session->startComposition();session->updateComposition(u"測",1);
-    check(session->visible()==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
+    check(test::requireValue(name.describe()).value==u"繁體中文","Rejected writes must preserve value");
+    auto* session=detail::access(ui).edit("name");session->select(1,3);session->startComposition();check(bool(session->updateComposition(u"測",1)), "Preedit update succeeds");
+    check(test::requireValue(session->visible())==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
     check(name.setValue(u"x").status==Status::busy,"Semantic write must not interrupt composition");
     session->cancelComposition();
     check(session->text==u"繁體中文"&&session->selection.anchor==1&&session->selection.caret==3,"Cancel must retain committed text and selection");
@@ -52,11 +53,30 @@ void coreBehavior(){
     run.bind([]() -> Result { throw std::runtime_error("extension"); });
     check(run.invoke().status==Status::failed&&detail::access(ui).stopped(),"Throwing extension stops the affected UI");
     check(name.setValue(u"unsafe").status==Status::failed,"Stopped UI rejects new work");
-    Ui bad; bad.addButton({.id="x"}); bool duplicate = bad.addButton({.id="x"}).status == Status::invalidValue;
+    auto badOwner = test::createUi(); auto& bad = *badOwner; bad.addButton({.id="x"}); bool duplicate = bad.addButton({.id="x"}).status == Status::invalidValue;
     check(duplicate,"Duplicate IDs must be rejected");
 }
+// #145 rules 4 and 15, acceptance case 3-1.
+void publicOperationStopsOnInternalError() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto button = ui.addButton({.id = "run"}).value.value();
+    detail::access(ui).injectButtonBindFailure([] { throw std::runtime_error("injected button bind failure"); });
+    check(button.bind([] { return Result{}; }).status == Status::failed,
+          "Button bind must return failed when its internal operation throws");
+    const auto& stop = ui.stopReason();
+    check(stop && stop->kind == StopReasonKind::internalError && !stop->where.empty()
+              && stop->message == "injected button bind failure",
+          "The UI must record the internal error");
+    check(button.invoke().status == Status::failed && button.describe().status == Status::failed
+              && ui.addLabel({.id = "late"}).status == Status::failed
+              && ui.onChange([] {}).status == Status::failed
+              && ui.semantics().get({"run"}).status == Status::failed,
+          "A stopped UI must reject subsequent public operations");
+    auto otherOwner = test::createUi(); auto& other = *otherOwner;
+    check(bool(other.addButton({.id = "run"})), "Another UI can still accept work");
+}
 void rendererFailureAdmission() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto name = ui.addTextField({.id="name", .value=u"draft"}).value.value();
     name.connectSource({[] { return std::u16string(u"draft"); }, [](std::function<void()>) { return [] {}; }});
     name.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
@@ -72,7 +92,7 @@ void rendererFailureAdmission() {
     Status background=Status::ok;
     std::thread worker([&] { background=name.setValue(u"x").status; }); worker.join();
     check(background == Status::wrongThread, "Wrong thread precedes renderer failure");
-    check(rendererFailureOmitsInteractiveVerbs(*name.describe()), "Failure omits focus, editing and selection verbs");
+    check(rendererFailureOmitsInteractiveVerbs(test::requireValue(name.describe())), "Failure omits focus, editing and selection verbs");
     auto settings = ui.presentation(); settings.textSize = 28; settings.variant = ThemeVariant::dark(); settings.density = Density::compact;
     check(bool(ui.setPresentation(settings)) && ui.presentation() == settings, "PS10 presentation accepted while failed");
     auto invalid = settings; invalid.textSize = 29;
@@ -87,7 +107,7 @@ void appearances(){
     auto& a=webAppearance();auto& b=materialAppearance();
     for(int size:{16,18,24,26,39}){
         TextFieldHeights heights{size + 8, 0, 0, size + 4};
-        auto web=a.arrangeTextField(500,heights,1.f),material=b.arrangeTextField(500,heights,1.f);
+        auto web=test::requireValue(a.arrangeTextField(500,heights,1.f)),material=test::requireValue(b.arrangeTextField(500,heights,1.f));
         check(web.label.y<web.surface.y,"Web label is outside the field surface");
         check(material.label.y>material.surface.y&&material.underline,"Material label is inside filled field");
         for(auto parts:{web,material}){
@@ -97,9 +117,14 @@ void appearances(){
     }
 }
 }
-int main(){
+int main(int argc, char** argv){
     try {
-        coreBehavior(); rendererFailureAdmission(); appearances();
+        if (argc == 2 && std::string_view(argv[1]) == "3-1") {
+            publicOperationStopsOnInternalError();
+            std::cout << "PASS " << checks << " checks: case 3-1\n";
+            return 0;
+        }
+        coreBehavior(); publicOperationStopsOnInternalError(); rendererFailureAdmission(); appearances();
         std::cout << "PASS " << checks << " checks: core admission and appearance geometry\n"; return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL after " << checks << " checks: " << e.what() << '\n'; return 1;

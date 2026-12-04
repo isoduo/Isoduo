@@ -22,24 +22,24 @@ using Spans = std::vector<StyleSpan>;
 
 void normalizationMergesSortsAndDropsEmptySpans() {
     auto merged = normalizeRichText({u"abcdef", {bold(0, 2), bold(2, 2)}});
-    check(bool(merged) && merged->spans == Spans{bold(0, 4)}, "Two adjacent bold spans become one");
+    check(bool(merged) && test::requireValue(merged).spans == Spans{bold(0, 4)}, "Two adjacent bold spans become one");
     auto sorted = normalizeRichText({u"abcdef", {italic(4, 2), bold(0, 2)}});
-    check(bool(sorted) && sorted->spans == Spans{bold(0, 2), italic(4, 2)}, "Spans are sorted by start");
+    check(bool(sorted) && test::requireValue(sorted).spans == Spans{bold(0, 2), italic(4, 2)}, "Spans are sorted by start");
     auto apart = normalizeRichText({u"abcdef", {bold(0, 2), bold(3, 2)}});
-    check(bool(apart) && apart->spans == Spans{bold(0, 2), bold(3, 2)}, "A gap keeps two spans");
+    check(bool(apart) && test::requireValue(apart).spans == Spans{bold(0, 2), bold(3, 2)}, "A gap keeps two spans");
     auto different = normalizeRichText({u"abcdef", {bold(0, 2), italic(2, 2)}});
-    check(bool(different) && different->spans == Spans{bold(0, 2), italic(2, 2)}, "Adjacent spans of different style stay apart");
+    check(bool(different) && test::requireValue(different).spans == Spans{bold(0, 2), italic(2, 2)}, "Adjacent spans of different style stay apart");
     auto empty = normalizeRichText({u"abc", {bold(1, 0), bold(0, 0)}});
-    check(bool(empty) && empty->spans.empty(), "Zero-length spans are removed");
+    check(bool(empty) && test::requireValue(empty).spans.empty(), "Zero-length spans are removed");
     auto plain = normalizeRichText({u"abc", {{.start = 0, .length = 3}}});
-    check(bool(plain) && plain->spans.empty(), "A span of plain style says nothing and is removed");
+    check(bool(plain) && test::requireValue(plain).spans.empty(), "A span of plain style says nothing and is removed");
     auto colors = normalizeRichText({u"abcd", {colored(0, 2, "red"), colored(2, 2, "red")}});
-    check(bool(colors) && colors->spans == Spans{colored(0, 4, "red")}, "Equal color names merge");
+    check(bool(colors) && test::requireValue(colors).spans == Spans{colored(0, 4, "red")}, "Equal color names merge");
     auto names = normalizeRichText({u"abcd", {colored(0, 2, "red"), colored(2, 2, "green")}});
-    check(bool(names) && names->spans.size() == 2, "Different color names do not merge");
+    check(bool(names) && test::requireValue(names).spans.size() == 2, "Different color names do not merge");
     auto touching = normalizeRichText({u"abcd", {{.start = 0, .length = 2, .bold = true, .underline = true}, {.start = 2, .length = 2, .bold = true, .underline = true}}});
-    check(bool(touching) && touching->spans.size() == 1 && touching->spans[0].length == 4, "Combined styles merge as one style");
-    check(normalizeRichText({u"abcdef", {bold(0, 2), bold(2, 2)}})->spans == normalizeRichText({u"abcdef", {bold(0, 4)}})->spans,
+    check(bool(touching) && test::requireValue(touching).spans.size() == 1 && test::requireValue(touching).spans[0].length == 4, "Combined styles merge as one style");
+    check(test::requireValue(normalizeRichText({u"abcdef", {bold(0, 2), bold(2, 2)}})).spans == test::requireValue(normalizeRichText({u"abcdef", {bold(0, 4)}})).spans,
           "The same content always reads back as the same value");
 }
 
@@ -72,7 +72,7 @@ TextFieldHandle connectRich(Ui& ui, ComponentConfig control, std::shared_ptr<Ric
     model->value.text = control.value;
     auto query = ui.addTextField(std::move(control));
     check(bool(query), "Create the rich field");
-    auto field = *query;
+    auto field = test::requireValue(query);
     const auto connected = field.connectRichSource({[model] { return model->value; }, [model](std::function<void()> cb) { model->notify = cb; return [] {}; }});
     check(bool(connected), "Connect a rich source");
     auto write = [model](const Change<TextFieldHandle, RichText>& change) { ++model->writes; model->lastWritten = change.value; model->lastOrigin = change.origin; return Result{}; };
@@ -82,26 +82,26 @@ TextFieldHandle connectRich(Ui& ui, ComponentConfig control, std::shared_ptr<Ric
 std::u16string valueOf(Ui& ui, std::string_view id) { return detail::access(ui).text(id); }
 
 void aRichFieldIsAMultiLineOptionFixedAtCreation() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     check(bool(ui.addTextField(richControl("rich"))), "A multi-line field can be rich");
     check(ui.addTextField({.id = "single", .rich = true}).status == Status::invalidValue, "A single-line field cannot be rich");
 }
 
 void richValuesAreReadAndWrittenInNormalForm() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note"));
     check(bool(field.setRichValue({u"abcd", {bold(2, 1), bold(0, 2)}})), "Write a rich value");
     auto value = field.richValue();
-    check(bool(value) && value->text == u"abcd" && value->spans == Spans{bold(0, 3)}, "The value reads back normalized");
+    check(bool(value) && test::requireValue(value).text == u"abcd" && test::requireValue(value).spans == Spans{bold(0, 3)}, "The value reads back normalized");
     check(field.draft().value.value() == u"abcd" && valueOf(ui, "note") == u"abcd", "The plain text is the draft and the semantic value");
-    check(field.setRichValue({u"xyz", {bold(0, 2), italic(1, 2)}}).status == Status::invalidValue && field.richValue()->text == u"abcd",
+    check(field.setRichValue({u"xyz", {bold(0, 2), italic(1, 2)}}).status == Status::invalidValue && test::requireValue(field.richValue()).text == u"abcd",
           "Overlapping spans are refused and the field is unchanged");
-    check(field.setRichValue({u"xyz", {bold(2, 2)}}).status == Status::invalidValue && field.richValue()->spans == Spans{bold(0, 3)},
+    check(field.setRichValue({u"xyz", {bold(2, 2)}}).status == Status::invalidValue && test::requireValue(field.richValue()).spans == Spans{bold(0, 3)},
           "Spans past the text are refused and the field is unchanged");
-    check(bool(field.setValue(u"plain")) && field.richValue()->text == u"plain" && field.richValue()->spans.empty(),
+    check(bool(field.setValue(u"plain")) && test::requireValue(field.richValue()).text == u"plain" && test::requireValue(field.richValue()).spans.empty(),
           "set_value on a rich field replaces the text and leaves it unstyled");
-    Ui other;
-    auto plain = *other.addTextField({.id = "p", .multiline = true});
+    auto otherOwner = test::createUi(); auto& other = *otherOwner;
+    auto plain = test::requireValue(other.addTextField({.id = "p", .multiline = true}));
     check(plain.richValue().status == Status::notSupported && plain.setRichValue({u"x", {}}).status == Status::notSupported &&
           plain.setStyle(0, 0, {.bold = true}).status == Status::notSupported && plain.typingStyle().status == Status::notSupported,
           "A field that is not rich answers not_supported");
@@ -112,10 +112,10 @@ void richValuesAreReadAndWrittenInNormalForm() {
 }
 
 void stylesApplyToARangeAndAreOneUndoEntry() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichModel>();
     auto field = connectRich(ui, richControl("note", u"重要通知內容"), model, true);
-    auto spans = [&] { return field.richValue()->spans; };
+    auto spans = [&] { return test::requireValue(field.richValue()).spans; };
     check(bool(field.setStyle(0, 2, {.bold = true})) && spans() == Spans{bold(0, 2)}, "Bold the first two characters");
     check(model->writes == 1 && model->lastWritten.spans == Spans{bold(0, 2)} && model->lastOrigin.spans.empty(), "An immediate write carries the styled value and the origin");
     check(bool(field.setStyle(1, 4, {.italic = true})) && spans() == Spans{bold(0, 1), {.start = 1, .length = 1, .bold = true, .italic = true}, italic(2, 2)},
@@ -131,21 +131,21 @@ void stylesApplyToARangeAndAreOneUndoEntry() {
     auto before = spans();
     check(bool(field.undo()) && spans() != before && spans().size() == 2, "One undo reverts one style application");
     check(bool(field.redo()) && spans() == before, "Redo restores it");
-    check(field.richValue()->text == u"重要通知內容", "Styling never changes the text");
+    check(test::requireValue(field.richValue()).text == u"重要通知內容", "Styling never changes the text");
 }
 
 void readOnlyAndUnconnectedRichFieldsRefuseStyleEdits() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"abc"));
     field.readOnly(true);
     check(field.setStyle(0, 1, {.bold = true}).status == Status::readOnly && field.setRichValue({u"x", {}}).status == Status::readOnly,
           "A read-only field refuses style edits like any edit");
-    auto bare = *ui.addTextField(richControl("bare", u"abc"));
+    auto bare = test::requireValue(ui.addTextField(richControl("bare", u"abc")));
     check(bare.setStyle(0, 1, {.bold = true}).status == Status::invalidValue, "A field without a write timing refuses edits");
 }
 
 void maxLengthCountsPlainCharactersOnly() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto control = richControl("note", u"abcd");
     control.maxLength = 4;
     auto field = connectRich(ui, control);
@@ -157,10 +157,10 @@ void maxLengthCountsPlainCharactersOnly() {
 // ---- Keyboard ------------------------------------------------------------------------------
 KeyPress ctrl(char16_t letter, bool shift = false) { return {.shift = shift, .ctrl = true, .letter = letter}; }
 KeyPress press(Key key, bool shift = false) { return {.key = key, .shift = shift}; }
-Spans spansOf(TextFieldHandle& field) { return field.richValue()->spans; }
+Spans spansOf(TextFieldHandle& field) { return test::requireValue(field.richValue()).spans; }
 
 void ctrlBTogglesTheSelectionAndAllThreeShortcutsWork() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"重要通知內容"));
     auto& host = detail::access(ui);
     host.focus("note");
@@ -170,11 +170,11 @@ void ctrlBTogglesTheSelectionAndAllThreeShortcutsWork() {
     host.select("note", 0, 2);
     host.keyDown(ctrl(u'I')); host.keyDown(ctrl(u'U'));
     check(spansOf(field) == Spans{{.start = 0, .length = 2, .italic = true, .underline = true}}, "Ctrl+I and Ctrl+U apply italic and underline");
-    check(field.richValue()->text == u"重要通知內容" && valueOf(ui, "note") == u"重要通知內容", "Styling never inserts characters");
+    check(test::requireValue(field.richValue()).text == u"重要通知內容" && valueOf(ui, "note") == u"重要通知內容", "Styling never inserts characters");
 }
 
 void aPartlyStyledSelectionBecomesFullyStyledFirst() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"abcdef"));
     auto& host = detail::access(ui);
     field.setStyle(0, 3, {.bold = true});
@@ -193,7 +193,7 @@ void aPartlyStyledSelectionBecomesFullyStyledFirst() {
 }
 
 void withoutASelectionCtrlBChangesTheNextTypedTextOnly() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
@@ -217,7 +217,7 @@ void withoutASelectionCtrlBChangesTheNextTypedTextOnly() {
 }
 
 void typedTextFollowsThePreviousCharacterOrTheNextAtAParagraphStart() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
@@ -244,7 +244,7 @@ void typedTextFollowsThePreviousCharacterOrTheNextAtAParagraphStart() {
 }
 
 void eachStyledInsertionIsOneUndoEntry() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
@@ -253,20 +253,20 @@ void eachStyledInsertionIsOneUndoEntry() {
     host.textInput(u"c");
     check(spansOf(field) == Spans{bold(2, 1)}, "A bold character");
     host.keyDown(ctrl(u'Z'));
-    check(field.richValue()->text == u"ab" && spansOf(field).empty(), "One undo removes the character and its style together");
+    check(test::requireValue(field.richValue()).text == u"ab" && spansOf(field).empty(), "One undo removes the character and its style together");
     host.keyDown(ctrl(u'Y'));
-    check(field.richValue()->text == u"abc" && spansOf(field) == Spans{bold(2, 1)}, "Redo restores both");
+    check(test::requireValue(field.richValue()).text == u"abc" && spansOf(field) == Spans{bold(2, 1)}, "Redo restores both");
     host.select("note", 0, 1);
     host.keyDown(ctrl(u'I'));
     host.keyDown(ctrl(u'Z'));
-    check(spansOf(field) == Spans{bold(2, 1)} && field.richValue()->text == u"abc", "One Ctrl+I is one undo entry");
+    check(spansOf(field) == Spans{bold(2, 1)} && test::requireValue(field.richValue()).text == u"abc", "One Ctrl+I is one undo entry");
 }
 
 void theFieldTakesCtrlBBeforeAnApplicationShortcut() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto rich = connectRich(ui, richControl("note", u"abc"));
-    auto plain = *ui.addTextField({.id = "plain", .value = u"abc", .multiline = true});
-    auto button = *ui.addButton({.id = "bold", .label = u"Bold"});
+    auto plain = test::requireValue(ui.addTextField({.id = "plain", .value = u"abc", .multiline = true}));
+    auto button = test::requireValue(ui.addButton({.id = "bold", .label = u"Bold"}));
     int pressed = 0;
     button.bind([&] { ++pressed; return Result{}; });
     check(bool(ui.addShortcut({.key = Key::other, .letter = u'B', .ctrl = true}, button)), "An application shortcut on Ctrl+B");
@@ -287,15 +287,15 @@ void theFieldTakesCtrlBBeforeAnApplicationShortcut() {
 
 // ---- Colors --------------------------------------------------------------------------------
 void aColorNameResolvesPerThemeAndUnknownNamesKeepTheirName() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"abc"));
     auto& host = detail::access(ui);
     check(field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}, {"", {1, 1, 1}, {2, 2, 2}}}).status == Status::invalidValue &&
           field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}, {"red", {1, 1, 1}, {2, 2, 2}}}).status == Status::invalidValue,
           "An empty or repeated color name is invalid_value");
-    check(field.colors()->empty(), "A refused list changes nothing");
+    check(test::requireValue(field.colors()).empty(), "A refused list changes nothing");
     check(bool(field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}, {"green", {0, 120, 0}, {120, 255, 120}}})), "Set the color list");
-    check(field.colors()->size() == 2 && (*field.colors())[1].name == "green", "The list reads back in order");
+    check(test::requireValue(field.colors()).size() == 2 && (test::requireValue(field.colors()))[1].name == "green", "The list reads back in order");
     field.setStyle(0, 2, {.color = "red"});
     field.setStyle(2, 3, {.color = "teal"});
     check(host.namedColor("note", "red") == Color{200, 0, 0} && host.namedColor("note", "green") == Color{0, 120, 0}, "Light theme uses the light values");
@@ -303,24 +303,24 @@ void aColorNameResolvesPerThemeAndUnknownNamesKeepTheirName() {
     ui.setPresentation({.variant = ThemeVariant::dark()});
     check(host.namedColor("note", "red") == Color{255, 120, 120}, "Switching theme recolors by name: dark values");
     check(!host.namedColor("note", "teal").has_value(), "A name that is not in the list falls back to the normal color");
-    check(field.richValue()->spans == Spans{colored(0, 2, "red"), colored(2, 1, "teal")}, "The unknown name stays in the value");
+    check(test::requireValue(field.richValue()).spans == Spans{colored(0, 2, "red"), colored(2, 1, "teal")}, "The unknown name stays in the value");
     int repaints = 0;
     host.onInvalidate([&] { ++repaints; });
     field.setColors({{"teal", {0, 128, 128}, {64, 224, 208}}});
     check(repaints == 1 && host.namedColor("note", "teal") == Color{64, 224, 208} && !host.namedColor("note", "red").has_value(),
           "Replacing the list repaints at once and applies to existing text");
-    Ui other;
-    auto plain = *other.addTextField({.id = "p", .multiline = true});
+    auto otherOwner = test::createUi(); auto& other = *otherOwner;
+    auto plain = test::requireValue(other.addTextField({.id = "p", .multiline = true}));
     check(plain.setColors({}).status == Status::notSupported && plain.colors().status == Status::notSupported, "A field that is not rich has no color list");
 }
 
 // ---- Data connections ---------------------------------------------------------------------
 void externalSourceChangesAndConflictsCoverStyles() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichModel>();
     auto field = connectRich(ui, richControl("note", u"abc"), model);
     model->value = {u"xyz", {bold(0, 1)}}; model->notify();
-    check(field.richValue()->text == u"xyz" && spansOf(field) == Spans{bold(0, 1)}, "An external change brings its text and styles");
+    check(test::requireValue(field.richValue()).text == u"xyz" && spansOf(field) == Spans{bold(0, 1)}, "An external change brings its text and styles");
     check(!field.sourceConflict().value.value(), "A clean field follows the source without a conflict");
     field.setStyle(1, 3, {.italic = true});
     check(!field.sourceConflict().value.value(), "A style edit is a local edit, not a conflict");
@@ -336,7 +336,7 @@ void externalSourceChangesAndConflictsCoverStyles() {
 }
 
 void confirmedAndImmediateWritesCarryTheRichValue() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichModel>();
     auto field = connectRich(ui, richControl("note", u"abc"), model);
     field.setStyle(0, 1, {.bold = true});
@@ -348,16 +348,16 @@ void confirmedAndImmediateWritesCarryTheRichValue() {
     check(model->lastOrigin == RichText{u"abc", {bold(0, 1)}}, "The next write's origin is the value last written, styles included");
     auto& tree = ui.semantics();
     const auto node = tree.get({"note"});  // one snapshot: iterators of two different temporaries must not be compared
-    check(node && std::find(node->verbs.begin(), node->verbs.end(), Verb::confirm) != node->verbs.end(), "The semantic layer offers confirm");
+    check(node && std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), Verb::confirm) != test::requireValue(node).verbs.end(), "The semantic layer offers confirm");
 }
 
 void aConfirmationGroupTakesARichFieldInTheMixedForm() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto noteModel = std::make_shared<RichModel>();
     auto nameValue = std::make_shared<std::u16string>(u"n");
-    auto note = *ui.addTextField(richControl("note", u"abc"));
-    auto name = *ui.addTextField({.id = "name", .value = u"n"});
-    auto button = *ui.addButton({.id = "ok", .label = u"OK"});
+    auto note = test::requireValue(ui.addTextField(richControl("note", u"abc")));
+    auto name = test::requireValue(ui.addTextField({.id = "name", .value = u"n"}));
+    auto button = test::requireValue(ui.addButton({.id = "ok", .label = u"OK"}));
     noteModel->value.text = u"abc";
     note.connectRichSource({[noteModel] { return noteModel->value; }, [](std::function<void()>) { return [] {}; }});
     name.connectSource({[nameValue] { return *nameValue; }, [](std::function<void()>) { return [] {}; }});
@@ -385,27 +385,27 @@ void aConfirmationGroupTakesARichFieldInTheMixedForm() {
 struct MemoryClipboard final : Clipboard {
     std::optional<std::u16string> content;
     std::optional<std::string> payload;
-    bool write(std::u16string_view text) override { content = std::u16string(text); payload.reset(); return true; }
-    bool writeRich(std::u16string_view text, std::string_view rich) override { content = std::u16string(text); payload = std::string(rich); return true; }
-    Query<std::u16string> read() override {
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); payload.reset(); return true; }
+    bool writeRichText(std::u16string_view text, std::string_view rich) override { content = std::u16string(text); payload = std::string(rich); return true; }
+    Query<std::u16string> readText() override {
         if (!content) return {Status::notSupported, u"Clipboard has no text", std::nullopt};
         return {Status::ok, {}, content};
     }
-    Query<std::string> readRich() override {
+    Query<std::string> readRichText() override {
         if (!payload) return {Status::notSupported, u"Clipboard has no rich text", std::nullopt};
         return {Status::ok, {}, payload};
     }
 };
 struct PlainOnlyClipboard final : Clipboard {  // a host that never learned the private format
     std::optional<std::u16string> content;
-    bool write(std::u16string_view text) override { content = std::u16string(text); return true; }
-    Query<std::u16string> read() override { return {Status::ok, {}, content}; }
+    bool writeText(std::u16string_view text) override { content = std::u16string(text); return true; }
+    Query<std::u16string> readText() override { return {Status::ok, {}, content}; }
 };
 
 
 TextFieldHandle connectPlain(Ui& ui, ComponentConfig control) {
     auto model = std::make_shared<std::u16string>(control.value);
-    auto field = *ui.addTextField(std::move(control));
+    auto field = test::requireValue(ui.addTextField(std::move(control)));
     field.connectSource({[model] { return *model; }, [](std::function<void()>) { return [] {}; }});
     field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
     return field;
@@ -424,33 +424,33 @@ struct DeferredClipboard final : detail::AsyncClipboard {
 };
 
 void delayedPasteRequiresOriginalSelection() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"before"));
     auto& host = detail::access(ui);
     DeferredClipboard clipboard;
     host.setAsyncClipboard(&clipboard);
     host.focus("note");
     host.select("note", 0, 6);
-    check(bool(host.keyDown(ctrl(u'V'))) && field.richValue()->text == u"before", "paste waits for delivery");
+    check(bool(host.keyDown(ctrl(u'V'))) && test::requireValue(field.richValue()).text == u"before", "paste waits for delivery");
     const auto pending = clipboard.request;
     host.select("note", 1, 1);
     host.select("note", 0, 6);
-    check(!host.completeClipboard({pending, {}, {u"stale", {}}}) && field.richValue()->text == u"before",
+    check(!host.completeClipboard({pending, {}, {u"stale", {}}}) && test::requireValue(field.richValue()).text == u"before",
           "moving away and restoring the selection invalidates the first paste");
     host.keyDown(ctrl(u'V'));
     check(bool(host.completeClipboard({clipboard.request, {}, {u"繁體中文", {}}})), "new request accepts the delivery");
-    check(field.richValue()->text == u"繁體中文" && bool(field.undo()) && field.richValue()->text == u"before",
+    check(test::requireValue(field.richValue()).text == u"繁體中文" && bool(field.undo()) && test::requireValue(field.richValue()).text == u"before",
           "a valid delivery replaces the original range in one undo step");
     host.select("note", 0, 6);
     host.keyDown(ctrl(u'V'));
     check(bool(host.completeClipboard({clipboard.request, {},
           {u"舊格式\r\n測試", "LcarsUI.RichText.1\n16\n舊格式\n測試\n1\n0 3 5 4:teal\n"}})) &&
-          *field.richValue() == RichText{u"舊格式\n測試", {{.start = 0, .length = 3, .bold = true, .underline = true, .color = "teal"}}},
+          test::requireValue(field.richValue()) == RichText{u"舊格式\n測試", {{.start = 0, .length = 3, .bold = true, .underline = true, .color = "teal"}}},
           "a delivered legacy payload preserves styles when its text matches");
 }
 
 void delayedClipboardRespectsEditingAdmission() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"before"));
     auto other = connectRich(ui, richControl("other", u"other"));
     auto& host = detail::access(ui);
@@ -459,17 +459,17 @@ void delayedClipboardRespectsEditingAdmission() {
     field.focus();
     field.select(0, 6);
     field.setStyle(0, 6, {.bold = true});
-    const auto before = *field.richValue();
-    check(bool(field.cut()) && clipboard.offered.text == before.text && *field.richValue() == before,
+    const auto before = test::requireValue(field.richValue());
+    check(bool(field.cut()) && clipboard.offered.text == before.text && test::requireValue(field.richValue()) == before,
           "cut offers the original text before any edit");
     check(test::canonicalRichRoundTrip(clipboard.offered.rich, before), "cut offers canonical rich data");
     check(host.completeClipboard({clipboard.request, {Status::failed, {}}, {}}).status == Status::failed &&
-          *field.richValue() == before, "failed supply preserves text and style");
+          test::requireValue(field.richValue()) == before, "failed supply preserves text and style");
     field.cut();
     auto cut = clipboard.request;
-    check(bool(host.completeClipboard({cut, {}, {}})) && field.richValue()->text.empty() &&
-          bool(field.undo()) && *field.richValue() == before, "confirmed supply commits one undoable cut");
-    check(!host.completeClipboard({cut, {}, {}}) && *field.richValue() == before, "completion is consumed once");
+    check(bool(host.completeClipboard({cut, {}, {}})) && test::requireValue(field.richValue()).text.empty() &&
+          bool(field.undo()) && test::requireValue(field.richValue()) == before, "confirmed supply commits one undoable cut");
+    check(!host.completeClipboard({cut, {}, {}}) && test::requireValue(field.richValue()) == before, "completion is consumed once");
 
     for (auto change : {
         +[](TextFieldHandle f, TextFieldHandle o, detail::UiState&) { o.focus(); f.focus(); },
@@ -481,7 +481,7 @@ void delayedClipboardRespectsEditingAdmission() {
         field.select(0, 6);
         check(bool(host.keyDown(ctrl(u'V'))), "paste admitted");
         change(field, other, host);
-        check(!host.completeClipboard({clipboard.request, {}, {u"stale", {}}}) && *field.richValue() == before,
+        check(!host.completeClipboard({clipboard.request, {}, {u"stale", {}}}) && test::requireValue(field.richValue()) == before,
               "intervening editing intent invalidates delivery");
     }
     field.readOnly(true);
@@ -492,7 +492,7 @@ void delayedClipboardRespectsEditingAdmission() {
     host.keyDown(ctrl(u'V'));
     for (auto status : {Status::notSupported, Status::failed}) {
         check(host.completeClipboard({clipboard.request, {status, {}}, {}}).status == status &&
-              *field.richValue() == before, "absence and failure are distinct and nonmutating");
+              test::requireValue(field.richValue()) == before, "absence and failure are distinct and nonmutating");
         host.keyDown(ctrl(u'V'));
     }
     field.remove();
@@ -505,12 +505,12 @@ void delayedClipboardRespectsEditingAdmission() {
     field.remove();
     auto replacement = connectRich(ui, richControl("note", u"before"));
     replacement.select(0, 6);
-    check(!host.completeClipboard({clipboard.request, {}, {}}) && replacement.richValue()->text == u"before",
+    check(!host.completeClipboard({clipboard.request, {}, {}}) && test::requireValue(replacement.richValue()).text == u"before",
           "reusing the ID and selection of an unfocused cut target cannot admit delivery");
 }
 
 void copyAndPasteKeepStylesBetweenRichFields() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = connectRich(ui, richControl("source", u"abc\ndef"));
     auto target = connectRich(ui, richControl("target", u"XY"));
     auto& host = detail::access(ui);
@@ -522,17 +522,17 @@ void copyAndPasteKeepStylesBetweenRichFields() {
     host.keyDown(ctrl(u'C'));
     check(clipboard.content == test::copiedClipboardText(u"bc\nde", test::ClipboardSeam::core) && clipboard.payload.has_value(),
           "Copy writes the LF plain text and the private payload together");
-    check(source.richValue()->text == u"abc\ndef", "Copy does not change the field");
+    check(test::requireValue(source.richValue()).text == u"abc\ndef", "Copy does not change the field");
     host.focus("target"); host.select("target", 1, 1);
     host.keyDown(ctrl(u'V'));
-    check(target.richValue()->text == u"Xbc\ndeY", "Paste inserts the text with its line break as LF");
+    check(test::requireValue(target.richValue()).text == u"Xbc\ndeY", "Paste inserts the text with its line break as LF");
     check(spansOf(target) == Spans{bold(1, 3), {.start = 4, .length = 2, .bold = true, .color = "teal"}}, "Paste keeps the copied styles, color names included, relative to the insertion");
     host.keyDown(ctrl(u'Z'));
-    check(target.richValue()->text == u"XY" && spansOf(target).empty(), "One paste is one undo entry");
+    check(test::requireValue(target.richValue()).text == u"XY" && spansOf(target).empty(), "One paste is one undo entry");
 }
 
 void aColorNameMissingFromTheTargetListSurvivesAPaste() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = connectRich(ui, richControl("source", u"abc"));
     auto target = connectRich(ui, richControl("target"));
     source.setColors({{"red", {200, 0, 0}, {255, 120, 120}}});
@@ -546,7 +546,7 @@ void aColorNameMissingFromTheTargetListSurvivesAPaste() {
 }
 
 void externalPlainTextTakesTheTypingStyle() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"ab"));
     auto& host = detail::access(ui);
     MemoryClipboard clipboard; host.setClipboard(&clipboard);
@@ -555,7 +555,7 @@ void externalPlainTextTakesTheTypingStyle() {
     clipboard.write(u"xyz");
     host.select("note", 1, 1);
     host.keyDown(ctrl(u'V'));
-    check(field.richValue()->text == u"axyzb" && spansOf(field) == Spans{bold(0, 4)}, "Plain text pasted after a bold character is bold");
+    check(test::requireValue(field.richValue()).text == u"axyzb" && spansOf(field) == Spans{bold(0, 4)}, "Plain text pasted after a bold character is bold");
     host.select("note", 5, 5);
     host.keyDown(ctrl(u'V'));
     check(spansOf(field) == Spans{bold(0, 4)}, "Plain text pasted after a plain character is plain");
@@ -566,12 +566,12 @@ void externalPlainTextTakesTheTypingStyle() {
     clipboard.content = u"Q\r\nR"; clipboard.payload = std::string("stale payload from another time");
     host.select("note", 0, 0);
     host.keyDown(ctrl(u'V'));
-    check(field.richValue()->text.substr(0, 4) == u"Q\nRa" && spansOf(field)[0] == bold(0, 7),
+    check(test::requireValue(field.richValue()).text.substr(0, 4) == u"Q\nRa" && spansOf(field)[0] == bold(0, 7),
           "A private payload that does not belong to the plain text is ignored; the text is pasted with the typing style (CRLF becomes LF)");
 }
 
 void otherFieldsAndHostsGetPlainTextOnly() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = connectRich(ui, richControl("source", u"a\nb"));
     auto multi = connectPlain(ui, {.id = "multi", .multiline = true, .visibleLines = 2});
     auto single = connectPlain(ui, {.id = "single"});
@@ -595,20 +595,20 @@ void otherFieldsAndHostsGetPlainTextOnly() {
 }
 
 void cutRemovesStyledTextAndUndoRestoresIt() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"abcd"));
     auto& host = detail::access(ui);
     MemoryClipboard clipboard; host.setClipboard(&clipboard);
     field.setStyle(0, 2, {.bold = true});
     host.focus("note"); host.select("note", 0, 2);
     host.keyDown(ctrl(u'X'));
-    check(field.richValue()->text == u"cd" && spansOf(field).empty() && clipboard.content == u"ab" && clipboard.payload.has_value(), "Cut removes the text and copies it with its styles");
+    check(test::requireValue(field.richValue()).text == u"cd" && spansOf(field).empty() && clipboard.content == u"ab" && clipboard.payload.has_value(), "Cut removes the text and copies it with its styles");
     host.keyDown(ctrl(u'Z'));
-    check(field.richValue()->text == u"abcd" && spansOf(field) == Spans{bold(0, 2)}, "Undo brings the styled text back");
+    check(test::requireValue(field.richValue()).text == u"abcd" && spansOf(field) == Spans{bold(0, 2)}, "Undo brings the styled text back");
 }
 
 void aRichPasteOverTheLimitIsRefusedWhole() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = connectRich(ui, richControl("source", u"abcdef"));
     auto limited = richControl("target", u"XY");
     limited.maxLength = 4;
@@ -618,63 +618,63 @@ void aRichPasteOverTheLimitIsRefusedWhole() {
     source.setStyle(0, 6, {.bold = true});
     host.focus("source"); host.select("source", 0, 6); host.keyDown(ctrl(u'C'));
     host.focus("target"); host.select("target", 2, 2);
-    check(host.keyDown(ctrl(u'V')).status == Status::invalidValue && target.richValue()->text == u"XY" && spansOf(target).empty(),
+    check(host.keyDown(ctrl(u'V')).status == Status::invalidValue && test::requireValue(target.richValue()).text == u"XY" && spansOf(target).empty(),
           "A paste past max_length leaves text and styles untouched");
 }
 
 // ---- Semantic layer ------------------------------------------------------------------------
 void theSemanticLayerReadsAndWritesStylesLikeTheTypedCalls() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"abcdef"));
     auto& tree = ui.semantics();
     auto node = tree.get({"note"});
-    check(bool(node) && node->rich && node->styles.empty() && node->typingStyle.has_value() && node->typingStyle->plain(), "A rich node reports its styles and typing style");
-    auto has = [&](Verb verb) { auto n = tree.get({"note"}); return std::find(n->verbs.begin(), n->verbs.end(), verb) != n->verbs.end(); };
+    check(bool(node) && test::requireValue(node).rich && test::requireValue(node).styles.empty() && test::requireValue(node).typingStyle.has_value() && test::requireValue(node).typingStyle->plain(), "A rich node reports its styles and typing style");
+    auto has = [&](Verb verb) { auto n = tree.get({"note"}); return std::find(test::requireValue(n).verbs.begin(), test::requireValue(n).verbs.end(), verb) != test::requireValue(n).verbs.end(); };
     check(has(Verb::setStyle) && has(Verb::setTypingStyle) && has(Verb::setValue), "The style verbs are offered to an editable rich field");
-    check(bool(tree.perform({"note"}, Verb::setStyle, StyleEdit{1, 3, {.bold = true}})) && tree.get({"note"})->styles == Spans{bold(1, 2)} && spansOf(field) == Spans{bold(1, 2)},
+    check(bool(tree.perform({"note"}, Verb::setStyle, StyleEdit{1, 3, {.bold = true}})) && test::requireValue(tree.get({"note"})).styles == Spans{bold(1, 2)} && spansOf(field) == Spans{bold(1, 2)},
           "set_style applies a range, as TextFieldHandle::set_style does");
     check(tree.perform({"note"}, Verb::setStyle, StyleEdit{3, 1, {.bold = true}}).status == field.setStyle(3, 1, {.bold = true}).status &&
           tree.perform({"note"}, Verb::setStyle, StyleEdit{3, 1, {.bold = true}}).status == Status::invalidValue, "An invalid range gives the typed call's status");
     check(tree.perform({"note"}, Verb::setStyle, std::u16string(u"bold")).status == Status::invalidValue, "A wrong argument is invalid_value");
-    check(bool(tree.perform({"note"}, Verb::setValue, RichText{u"xy", {italic(0, 1)}})) && tree.get({"note"})->value == u"xy" && tree.get({"note"})->styles == Spans{italic(0, 1)},
+    check(bool(tree.perform({"note"}, Verb::setValue, RichText{u"xy", {italic(0, 1)}})) && test::requireValue(tree.get({"note"})).value == u"xy" && test::requireValue(tree.get({"note"})).styles == Spans{italic(0, 1)},
           "set_value with a rich value replaces text and styles");
-    check(tree.perform({"note"}, Verb::setValue, RichText{u"xy", {italic(0, 1), bold(0, 2)}}).status == Status::invalidValue && tree.get({"note"})->styles == Spans{italic(0, 1)},
+    check(tree.perform({"note"}, Verb::setValue, RichText{u"xy", {italic(0, 1), bold(0, 2)}}).status == Status::invalidValue && test::requireValue(tree.get({"note"})).styles == Spans{italic(0, 1)},
           "An overlapping value is invalid_value and changes nothing");
-    check(bool(tree.perform({"note"}, Verb::setValue, std::u16string(u"plain"))) && tree.get({"note"})->styles.empty(), "A plain set_value leaves the text unstyled");
-    check(bool(tree.perform({"note"}, Verb::setTypingStyle, TextStyle{.bold = true})) && tree.get({"note"})->typingStyle->bold && field.typingStyle().value->bold,
+    check(bool(tree.perform({"note"}, Verb::setValue, std::u16string(u"plain"))) && test::requireValue(tree.get({"note"})).styles.empty(), "A plain set_value leaves the text unstyled");
+    check(bool(tree.perform({"note"}, Verb::setTypingStyle, TextStyle{.bold = true})) && test::requireValue(tree.get({"note"})).typingStyle->bold && field.typingStyle().value->bold,
           "The typing style set through the tree is the one the typed call reads");
     auto& host = detail::access(ui);
     host.focus("note"); host.select("note", 5, 5);
     host.select("note", 5, 5);
-    check(!tree.get({"note"})->typingStyle->bold, "Moving the caret ends the temporary typing style");
+    check(!test::requireValue(tree.get({"note"})).typingStyle->bold, "Moving the caret ends the temporary typing style");
     field.readOnly(true);
     check(tree.perform({"note"}, Verb::setStyle, StyleEdit{0, 1, {.bold = true}}).status == field.setStyle(0, 1, {.bold = true}).status, "A read-only field gives the same status through both doors");
     check(!has(Verb::setStyle) && !has(Verb::setTypingStyle), "A read-only field does not offer the style verbs");
-    Ui other;
+    auto otherOwner = test::createUi(); auto& other = *otherOwner;
     auto plain = connectPlain(other, {.id = "p", .value = u"abc", .multiline = true});
-    check(!other.semantics().get({"p"})->rich && other.semantics().perform({"p"}, Verb::setStyle, StyleEdit{0, 1, {.bold = true}}).status == Status::notSupported,
+    check(!test::requireValue(other.semantics().get({"p"})).rich && other.semantics().perform({"p"}, Verb::setStyle, StyleEdit{0, 1, {.bold = true}}).status == Status::notSupported,
           "A plain field is not rich and refuses the style verbs");
 }
 
 void styleChangesRaiseAPropertyEventAndColorsResolveForTheTheme() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ui.bindAppearance(&webAppearance());
     auto field = connectRich(ui, richControl("note", u"abc"));
     field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}});
     auto& tree = ui.semantics();
     std::vector<std::string> properties;
-    auto subscription = tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged && e.ref.id == "note") properties.push_back(e.property); });
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent& e) { if (e.kind == SemanticEventKind::propertyChanged && e.ref.id == "note") properties.push_back(e.property); }));
     field.setStyle(0, 1, {.bold = true});
     tree.dispatchEvents();
     check(std::find(properties.begin(), properties.end(), "styles") != properties.end() && std::find(properties.begin(), properties.end(), "value") == properties.end(),
           "A style change raises a 'styles' property event, and no 'value' event (the text did not change)");
     check(tree.textColor({"note"}, "red").value == std::optional<Color>(Color{200, 0, 0}), "A named color resolves to its light value");
-    check(tree.textColor({"note"}, "").value == std::optional<Color>(webAppearance().palette().text), "No name resolves to the theme's normal text color");
-    check(tree.textColor({"note"}, "nope").value == std::optional<Color>(webAppearance().palette().text), "An unknown name resolves to the normal text color too");
+    check(tree.textColor({"note"}, "").value == std::optional<Color>(test::requireValue(webAppearance().palette()).text), "No name resolves to the theme's normal text color");
+    check(tree.textColor({"note"}, "nope").value == std::optional<Color>(test::requireValue(webAppearance().palette()).text), "An unknown name resolves to the normal text color too");
     ui.setPresentation({.variant = ThemeVariant::dark()});
     check(tree.textColor({"note"}, "red").value == std::optional<Color>(Color{255, 120, 120}), "After a theme change it resolves to the dark value");
-    check(tree.textColor({"note"}, "").value == std::optional<Color>(webAppearance().palette(ThemeVariant::dark()).text), "...and the normal color to the dark text color");
-    Ui other;
+    check(tree.textColor({"note"}, "").value == std::optional<Color>(test::requireValue(webAppearance().palette(ThemeVariant::dark())).text), "...and the normal color to the dark text color");
+    auto otherOwner = test::createUi(); auto& other = *otherOwner;
     check(connectPlain(other, {.id = "p", .multiline = true}).describe().value->rich == false && other.semantics().textColor({"p"}, "").status == Status::notSupported,
           "Only rich fields resolve colors");
 }
@@ -699,11 +699,11 @@ Lines linesOf(const Placement& p) {
 }
 
 void wrappingAndCaretStopsFollowTheWidthOfBoldText() {
-    Ui plainUi;
+    auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner;
     auto plain = connectRich(plainUi, richControl("note", std::u16string(20, u'a')));
     Laid unstyled(plainUi, plain);
     check(linesOf(*unstyled.field) == Lines{{0, 20}}, "Twenty plain characters fit one 160 px line");
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", std::u16string(20, u'a')));
     field.setStyle(0, 10, {.bold = true});
     Laid laid(ui, field);
@@ -722,7 +722,7 @@ void wrappingAndCaretStopsFollowTheWidthOfBoldText() {
 }
 
 void aStyleChangeAloneReWrapsTheNextArrange() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", std::u16string(20, u'a')));
     Laid before(ui, field);
     field.setStyle(0, 20, {.bold = true});
@@ -751,7 +751,7 @@ Recorder paint(Ui& ui, const Placement& field, std::string_view id) {
 }
 
 void eachRunIsPaintedInItsFaceColorAndUnderline() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"abcdef"));
     field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}});
     field.setStyle(0, 2, {.bold = true});
@@ -783,7 +783,7 @@ void eachRunIsPaintedInItsFaceColorAndUnderline() {
 // so line one is 36 px wide and line two ("ef", bold) 20 px.
 void alignedRichLinesMoveTheirRunsWithTheLine() {
     for (auto align : {TextAlign::left, TextAlign::center, TextAlign::right}) {
-        Ui ui;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto field = connectRich(ui, richControl("note", u"abcd\nef"));
         field.setStyle(0, 2, {.bold = true});
         field.setStyle(2, 4, {.underline = true});
@@ -823,13 +823,13 @@ void alignedRichLinesMoveTheirRunsWithTheLine() {
 }
 
 void unknownColorNamesAndDisabledFieldsUseThePlainColors() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"abc"));
     field.setStyle(0, 3, {.underline = true, .color = "missing"});
     Laid laid(ui, field);
     const auto palette = detail::access(ui).effectivePalette(webAppearance());
     auto recorded = paint(ui, *laid.field, "note");
-    check(recorded.texts.size() == 1 && recorded.texts[0].color == palette.text && field.richValue()->spans[0].color == "missing",
+    check(recorded.texts.size() == 1 && recorded.texts[0].color == palette.text && test::requireValue(field.richValue()).spans[0].color == "missing",
           "A name that is not in the list paints in the normal text color and stays in the value");
     field.setColors({{"missing", {1, 2, 3}, {4, 5, 6}}});
     check(paint(ui, *Laid(ui, field).field, "note").texts[0].color == Color{1, 2, 3}, "Adding the color to the list recolors the same value");
@@ -839,7 +839,7 @@ void unknownColorNamesAndDisabledFieldsUseThePlainColors() {
 }
 
 void aRichFieldWithoutStylesLaysOutLikeAPlainOne() {
-    Ui richUi, plainUi;
+    auto richUiOwner = test::createUi(); auto& richUi = *richUiOwner; auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner;
     auto text = std::u16string(u"hello world again and more\n中文字\n") + std::u16string(45, u'x');
     auto rich = connectRich(richUi, richControl("note", text));
     auto plain = connectPlain(plainUi, {.id = "note", .value = text, .multiline = true});
@@ -851,7 +851,7 @@ void aRichFieldWithoutStylesLaysOutLikeAPlainOne() {
 }
 
 void compositionTakesTheTypingStyleAndCommitsAsOneStyledUndoEntry() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = connectRich(ui, richControl("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
@@ -864,8 +864,8 @@ void compositionTakesTheTypingStyleAndCommitsAsOneStyledUndoEntry() {
     const auto& pieces = laid.field->view.lines[0].pieces;
     check(pieces.size() == 2 && pieces[0].style.bold && pieces[0].end == 2 && !pieces[1].style.bold && pieces[1].begin == 2 && laid.field->view.lines[0].end == 3,
           "The line measures the preedit as a bold run and the rest as plain");
-    check(bool(host.compositionCommit(u"你")) && field.richValue()->text == u"a你b" && spansOf(field) == Spans{bold(0, 2)}, "The commit is bold, like typing there");
-    check(bool(field.undo()) && field.richValue()->text == u"ab" && spansOf(field) == Spans{bold(0, 1)}, "One undo removes the committed text and its style");
+    check(bool(host.compositionCommit(u"你")) && test::requireValue(field.richValue()).text == u"a你b" && spansOf(field) == Spans{bold(0, 2)}, "The commit is bold, like typing there");
+    check(bool(field.undo()) && test::requireValue(field.richValue()).text == u"ab" && spansOf(field) == Spans{bold(0, 1)}, "One undo removes the committed text and its style");
 }
 
 const test::Case cases[] = {

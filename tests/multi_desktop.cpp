@@ -24,7 +24,8 @@ void require(bool passed, const char* message) {
 }
 
 struct Window {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     ScrollState scroll;
     TextFieldHandle field = ui.addTextField({.id = "draft"}).value.value();
     RendererTestHooks hooks;

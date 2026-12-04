@@ -3,22 +3,27 @@
 #include "uia_provider.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
+#include "menu_ids.hpp"
 #include "component_type.hpp"
 #include "rich_text.hpp"
+#include "renderer.hpp"
 #include "isoduo/layout.hpp"
 #include <objbase.h>
 #include <UIAutomation.h>
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <iterator>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <tuple>
 #include <thread>
+#include <utility>
 
 namespace isoduo::detail {
 namespace {
@@ -36,12 +41,26 @@ HRESULT statusHr(Status s) {
 }
 class Provider;
 IUnknown* makeSelectionProvider(Provider*);
+// Error reporting and the event worker must be able to acquire their locks
+// without throwing through a thread entry point or a COM boundary.
+class UiaMutex {
+public:
+    UiaMutex() = default;
+    UiaMutex(const UiaMutex&) = delete;
+    UiaMutex& operator=(const UiaMutex&) = delete;
+    void lock() noexcept { AcquireSRWLockExclusive(&lock_); }
+    void unlock() noexcept { ReleaseSRWLockExclusive(&lock_); }
+private:
+    SRWLOCK lock_ = SRWLOCK_INIT;
+};
 // UIA can reenter the provider, so raise outside the UI thread. One draining
 // worker preserves semantic event order without blocking host shutdown.
 struct EventQueue : std::enable_shared_from_this<EventQueue> {
-    std::mutex mutex;
+    UiaMutex mutex;
     std::deque<std::function<void()>> pending;
+    const std::function<void(std::exception_ptr)> onError;
     bool running = false;
+    explicit EventQueue(std::function<void(std::exception_ptr)> report) : onError(std::move(report)) {}
     void post(std::function<void()> action) {
         std::lock_guard lock(mutex); pending.push_back(std::move(action));
         if (running) return;
@@ -53,7 +72,8 @@ struct EventQueue : std::enable_shared_from_this<EventQueue> {
                 { std::lock_guard guard(self->mutex);
                   if (self->pending.empty()) { self->running = false; break; }
                   next = std::move(self->pending.front()); self->pending.pop_front(); }
-                try { next(); } catch (...) { }
+                try { next(); }
+                catch (...) { self->onError(std::current_exception()); }
             }
             if (SUCCEEDED(init)) CoUninitialize();
         }).detach();
@@ -66,22 +86,43 @@ struct Request {
 };
 }
 struct UiaBridge::Impl : std::enable_shared_from_this<UiaBridge::Impl> {
-    Ui* ui; std::function<const Frame&()> frame; HWND hwnd; DWORD thread; std::mutex mutex; std::atomic<bool> alive = true, identityAvailable = true;
+    Ui* ui; std::function<const Frame&()> frame; HWND hwnd; DWORD thread; UiaMutex mutex; std::atomic<bool> alive = true, identityAvailable = true;
     std::deque<std::shared_ptr<Request>> queue;
-    std::shared_ptr<EventQueue> events = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> focusEvents = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> structureEvents = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> overlayEvents = std::make_shared<EventQueue>();
-    std::shared_ptr<EventQueue> textEvents = std::make_shared<EventQueue>();
+    std::shared_ptr<EventQueue> events, focusEvents, structureEvents, overlayEvents, textEvents;
     std::vector<Provider*> providers;
     Subscription subscription;
     bool observing = false;
     HRESULT comInit = E_FAIL;
-    explicit Impl(Ui& u, HWND w, std::function<const Frame&()> f) : ui(&u), frame(std::move(f)), hwnd(w), thread(GetCurrentThreadId()) {}
-    HRESULT call(std::function<HRESULT()> action) {
+    RendererTestHooks* hooks;
+    std::optional<InternalError> internalError;
+    explicit Impl(Ui& u, HWND w, std::function<const Frame&()> f, RendererTestHooks* testHooks)
+        : ui(&u), frame(std::move(f)), hwnd(w), thread(GetCurrentThreadId()), hooks(testHooks) {}
+
+    void scheduleInternalError(const char* where, std::exception_ptr exception) noexcept {
+        std::lock_guard lock(mutex);
+        if (!alive || internalError) return;
+        internalError.emplace(InternalError{where, std::move(exception)});
+        // close() retires this HWND under the same mutex before tearing down the bridge.
+        if (!PostMessageW(hwnd, uiaDispatchMessage, 0, 0))
+            OutputDebugStringW(L"Isoduo UIA: could not post the internal error to the window thread\n");
+    }
+
+    HRESULT providerFailure() noexcept {
+        scheduleInternalError("UIA provider", std::current_exception());
+        return E_FAIL;
+    }
+
+    template<class Action>
+    HRESULT invokeProvider(Action& action) noexcept {
+        try { return action(); }
+        catch (...) { return providerFailure(); }
+    }
+
+    template<class Action>
+    HRESULT call(Action action) noexcept try {
         if (GetCurrentThreadId() == thread) {
             if (!alive) return UIA_E_ELEMENTNOTAVAILABLE;
-            try { return action(); } catch (...) { return E_FAIL; }
+            return invokeProvider(action);
         }
         auto request = std::make_shared<Request>(); request->action = std::move(action);
         {
@@ -96,14 +137,20 @@ struct UiaBridge::Impl : std::enable_shared_from_this<UiaBridge::Impl> {
         }
         request->changed.wait(lock, [&] { return request->state == Request::State::done; });
         return request->result;
+    } catch (...) {
+        return providerFailure();
     }
     void dispatch() {
         for (;;) {
             std::shared_ptr<Request> request;
-            { std::lock_guard lock(mutex); if (queue.empty()) break; request = queue.front(); queue.pop_front(); }
+            {
+                std::lock_guard lock(mutex);
+                if (queue.empty() || (alive && internalError)) break;
+                request = queue.front();
+                queue.pop_front();
+            }
             { std::lock_guard lock(request->mutex); if (request->state == Request::State::abandoned) continue; request->state = Request::State::running; }
-            HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
-            if (alive) { try { hr = request->action(); } catch (...) { hr = E_FAIL; } }
+            const HRESULT hr = alive ? invokeProvider(request->action) : UIA_E_ELEMENTNOTAVAILABLE;
             { std::lock_guard lock(request->mutex); request->result = hr; request->state = Request::State::done; }
             request->changed.notify_all();
         }
@@ -113,7 +160,7 @@ struct UiaBridge::Impl : std::enable_shared_from_this<UiaBridge::Impl> {
         if (!node.enabled) return false;
         if (node.ref.item) {
             const auto parent = ui->semantics().get({node.ref.id});
-            return parent && parent->enabled;
+            return parent && parent.get()->enabled;
         }
         return true;
     }
@@ -175,92 +222,107 @@ public:
         if (root()) return S_OK;
         auto node = ctx->ui->semantics().get(ref);
         if (!node) return statusHr(node.status);
-        return node->instance != instance ? UIA_E_ELEMENTNOTAVAILABLE : S_OK;
+        return node.get()->instance != instance ? UIA_E_ELEMENTNOTAVAILABLE : S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* o) override {
         if (!o) return E_POINTER;
         if ((!valid || !ctx->alive) && !disconnecting) return UIA_E_ELEMENTNOTAVAILABLE;
         *o = ProviderOptions_ServerSideProvider; return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID id, IUnknown** out) override {
+    HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID id, IUnknown** out) noexcept override try {
         if (!out) return E_POINTER; *out = nullptr;
         auto result = std::make_shared<IUnknown*>(nullptr); AddRef();
         auto hr = ctx->call([this, id, result] { auto h = check(); if (FAILED(h)) return h; if (root()) return S_OK;
-            auto n = ctx->ui->semantics().get(ref); if (id == UIA_InvokePatternId && (n->role == Role::button || n->role == Role::menuItem)) *result = static_cast<IInvokeProvider*>(this);
-            if (id == UIA_TogglePatternId && n->role == Role::checkbox) *result = static_cast<IToggleProvider*>(this);
-            if (id == UIA_WindowPatternId && n->role == Role::dialog) *result = static_cast<IWindowProvider*>(this);
-            if (id == UIA_RangeValuePatternId && (n->role == Role::slider || n->role == Role::progress)) *result = static_cast<IRangeValueProvider*>(this);
-            if (id == UIA_ExpandCollapsePatternId && n->role == Role::dropdown) *result = static_cast<IExpandCollapseProvider*>(this);
-            if (id == UIA_SelectionPatternId && (n->role == Role::radioGroup || n->role == Role::dropdown || n->role == Role::list || n->role == Role::tabs)) { *result = makeSelectionProvider(this); return *result ? S_OK : E_OUTOFMEMORY; }
-            if (id == UIA_SelectionItemPatternId && (n->role == Role::radioOption || n->role == Role::dropdownOption || n->role == Role::listItem || n->role == Role::tabItem)) *result = static_cast<ISelectionItemProvider*>(this);
-            if (id == UIA_ValuePatternId && n->role == Role::textField) *result = static_cast<IValueProvider*>(this);
-            if (id == UIA_TextPatternId && n->role == Role::textField) *result = static_cast<ITextProvider*>(this);
-            if (id == UIA_ScrollPatternId && n->role == Role::textField && n->scroll) *result = static_cast<IScrollProvider*>(this);
+            auto n = ctx->ui->semantics().get(ref); if (id == UIA_InvokePatternId && (n.get()->role == Role::button || n.get()->role == Role::menuItem)) *result = static_cast<IInvokeProvider*>(this);
+            if (id == UIA_TogglePatternId && n.get()->role == Role::checkbox) *result = static_cast<IToggleProvider*>(this);
+            if (id == UIA_WindowPatternId && n.get()->role == Role::dialog) *result = static_cast<IWindowProvider*>(this);
+            if (id == UIA_RangeValuePatternId && (n.get()->role == Role::slider || n.get()->role == Role::progress)) *result = static_cast<IRangeValueProvider*>(this);
+            if (id == UIA_ExpandCollapsePatternId && n.get()->role == Role::dropdown) *result = static_cast<IExpandCollapseProvider*>(this);
+            if (id == UIA_SelectionPatternId && (n.get()->role == Role::radioGroup || n.get()->role == Role::dropdown || n.get()->role == Role::list || n.get()->role == Role::tabs)) { *result = makeSelectionProvider(this); return *result ? S_OK : E_OUTOFMEMORY; }
+            if (id == UIA_SelectionItemPatternId && (n.get()->role == Role::radioOption || n.get()->role == Role::dropdownOption || n.get()->role == Role::listItem || n.get()->role == Role::tabItem)) *result = static_cast<ISelectionItemProvider*>(this);
+            if (id == UIA_ValuePatternId && n.get()->role == Role::textField) *result = static_cast<IValueProvider*>(this);
+            if (id == UIA_TextPatternId && n.get()->role == Role::textField) *result = static_cast<ITextProvider*>(this);
+            if (id == UIA_ScrollPatternId && n.get()->role == Role::textField && n.get()->scroll) *result = static_cast<IScrollProvider*>(this);
             if (*result) (*result)->AddRef(); return S_OK; }); Release();
         if (SUCCEEDED(hr)) *out = *result; return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID id, VARIANT* out) override {
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID id, VARIANT* out) noexcept override try {
         if (!out) return E_POINTER; VariantInit(out); auto result = std::make_shared<VARIANT>(); VariantInit(result.get()); AddRef();
         auto hr = ctx->call([this, id, result] { auto h = check(); if (FAILED(h)) return h; if (root()) return S_OK;
             auto n = ctx->ui->semantics().get(ref); auto& v = *result;
-            if (id == UIA_AutomationIdPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstrId(ref.item ? ref.item->id : ref.id); }
-            else if (id == UIA_NamePropertyId || id == UIA_HelpTextPropertyId || id == UIA_FrameworkIdPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(id == UIA_NamePropertyId ? n->name : id == UIA_HelpTextPropertyId ? n->description : u"Isoduo"); }
-            else if (id == UIA_AcceleratorKeyPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(n->acceleratorKey); }
-            else if (id == UIA_AccessKeyPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(n->accessKey); }
-            else if (id == UIA_ControlTypePropertyId) { v.vt=VT_I4; v.lVal=controlType(n->role); }
+            if (id == UIA_AutomationIdPropertyId) { v.bstrVal=bstrId(ref.item ? ref.item->id : ref.id); v.vt=VT_BSTR; }
+            else if (id == UIA_NamePropertyId || id == UIA_HelpTextPropertyId || id == UIA_FrameworkIdPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(id == UIA_NamePropertyId ? n.get()->name : id == UIA_HelpTextPropertyId ? n.get()->description : u"Isoduo"); }
+            else if (id == UIA_AcceleratorKeyPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(n.get()->acceleratorKey); }
+            else if (id == UIA_AccessKeyPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(n.get()->accessKey); }
+            else if (id == UIA_ControlTypePropertyId) { v.vt=VT_I4; v.lVal=controlType(n.get()->role); }
             else if (id == UIA_IsEnabledPropertyId || id == UIA_IsKeyboardFocusablePropertyId || id == UIA_HasKeyboardFocusPropertyId || id == UIA_IsOffscreenPropertyId || id == UIA_IsDataValidForFormPropertyId || id == UIA_IsControlElementPropertyId || id == UIA_IsContentElementPropertyId) {
-                v.vt=VT_BOOL; bool b = id == UIA_IsEnabledPropertyId ? ctx->effectiveEnabled(*n) : id == UIA_IsKeyboardFocusablePropertyId ? n->focusable : id == UIA_HasKeyboardFocusPropertyId ? n->focused && ::GetFocus() == ctx->hwnd : id == UIA_IsOffscreenPropertyId ? !n->bounds : id == UIA_IsDataValidForFormPropertyId ? !n->invalid : true; v.boolVal=b ? VARIANT_TRUE : VARIANT_FALSE;
+                v.vt=VT_BOOL; bool b = id == UIA_IsEnabledPropertyId ? ctx->effectiveEnabled(*n.get()) : id == UIA_IsKeyboardFocusablePropertyId ? n.get()->focusable : id == UIA_HasKeyboardFocusPropertyId ? n.get()->focused && ::GetFocus() == ctx->hwnd : id == UIA_IsOffscreenPropertyId ? !n.get()->bounds : id == UIA_IsDataValidForFormPropertyId ? !n.get()->invalid : true; v.boolVal=b ? VARIANT_TRUE : VARIANT_FALSE;
             }
-            else if (id == UIA_LabeledByPropertyId && !n->labelledBy.empty()) { v.vt=VT_UNKNOWN; v.punkVal=static_cast<IRawElementProviderSimple*>(ctx->provider(n->labelledBy.front())); v.punkVal->AddRef(); }
-            else if (id == UIA_DescribedByPropertyId && !n->describedBy.empty()) {
-                auto array = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(n->describedBy.size()));
+            else if (id == UIA_LabeledByPropertyId && !n.get()->labelledBy.empty()) { v.vt=VT_UNKNOWN; v.punkVal=static_cast<IRawElementProviderSimple*>(ctx->provider(n.get()->labelledBy.front())); v.punkVal->AddRef(); }
+            else if (id == UIA_DescribedByPropertyId && !n.get()->describedBy.empty()) {
+                auto array = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(n.get()->describedBy.size()));
                 if (!array) return E_OUTOFMEMORY;
-                for (LONG i = 0; i < static_cast<LONG>(n->describedBy.size()); ++i) {
-                    auto provider = static_cast<IRawElementProviderSimple*>(ctx->provider(n->describedBy[i]));
-                    auto inserted = SafeArrayPutElement(array, &i, provider);
-                    if (FAILED(inserted)) { SafeArrayDestroy(array); return inserted; }
-                }
                 v.vt = VT_ARRAY | VT_UNKNOWN; v.parray = array;
+                for (LONG i = 0; i < static_cast<LONG>(n.get()->describedBy.size()); ++i) {
+                    auto provider = static_cast<IRawElementProviderSimple*>(ctx->provider(n.get()->describedBy[i]));
+                    auto inserted = SafeArrayPutElement(array, &i, provider);
+                    if (FAILED(inserted)) return inserted;
+                }
             }
             return S_OK; }); Release();
         if (SUCCEEDED(hr)) *out = *result; else VariantClear(result.get()); return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** out) override {
+    HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** out) noexcept override try {
         if (!out) return E_POINTER; *out = nullptr;
         if (!ctx->identityAvailable || (!valid && !disconnecting)) return UIA_E_ELEMENTNOTAVAILABLE;
         return root() ? UiaHostProviderFromHwnd(ctx->hwnd, out) : S_OK;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** out) override {
+    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** out) noexcept override try {
         if (!out) return E_POINTER; *out=nullptr; auto result=std::make_shared<Provider*>(nullptr); AddRef();
         auto hr=ctx->call([this,direction,result] { auto h=check(); if (FAILED(h)) return h;
-            NodeRef parent; if (ref.item) parent.id=ref.id;
-            else if (auto menuOwner = menuTargetId(ref.id)) parent.id=*menuOwner;  // a menu hangs under its component
-            else if (!root()) {
-                auto roots = ctx->ui->semantics().children({});
-                if (roots) for (const auto& candidate : *roots) {
-                    auto n = ctx->ui->semantics().get(candidate);
-                    if (!n || n->role != Role::dialog) continue;
-                    auto members = ctx->ui->semantics().children(candidate);
-                    if (members && std::find(members->begin(), members->end(), ref) != members->end()) { parent = candidate; break; }
-                }
-            }
-            if (direction==NavigateDirection_Parent) { if (!root()) *result=ctx->provider(parent); }
-            else if (direction==NavigateDirection_FirstChild || direction==NavigateDirection_LastChild) {
-                auto children=ctx->ui->semantics().children(ref); if (!children) return statusHr(children.status);
-                std::vector<NodeRef> visible; for (auto& child:*children) { auto n=ctx->ui->semantics().get(child); if (n && !n->hidden) visible.push_back(child); }
-                if (!visible.empty()) *result=ctx->provider(direction==NavigateDirection_FirstChild ? visible.front() : visible.back());
-            } else if (!root()) {
-                auto children=ctx->ui->semantics().children(parent); if (!children) return statusHr(children.status);
-                std::vector<NodeRef> visible; for (auto& child:*children) { auto n=ctx->ui->semantics().get(child); if (n && !n->hidden) visible.push_back(child); }
-                auto it=std::find(visible.begin(),visible.end(),ref); if (it!=visible.end()) {
-                    if (direction==NavigateDirection_NextSibling && ++it!=visible.end()) *result=ctx->provider(*it);
-                    else if (direction==NavigateDirection_PreviousSibling && it!=visible.begin()) *result=ctx->provider(*--it);
+            const auto parent = access(*ctx->ui).semanticParent(ref);
+            auto tree = ctx->ui->semantics();
+            // UIA walks trees one sibling at a time. Read snapshots only until
+            // the next exposed node is found, including offscreen options.
+            auto exposed = [&](const NodeRef& child) {
+                auto node = tree.get(child);
+                return node && !node.get()->hidden;
+            };
+            auto findExposed = [&](auto first, auto last) {
+                auto found = std::find_if(first, last, exposed);
+                if (found != last) *result = ctx->provider(*found);
+            };
+            if (direction == NavigateDirection_Parent) {
+                if (!root()) *result = ctx->provider(parent);
+            } else if (direction == NavigateDirection_FirstChild || direction == NavigateDirection_LastChild) {
+                auto children = tree.children(ref);
+                if (!children) return statusHr(children.status);
+                const auto& siblings = *children.get();
+                if (direction == NavigateDirection_FirstChild) findExposed(siblings.begin(), siblings.end());
+                else findExposed(siblings.rbegin(), siblings.rend());
+            } else if (!root() && exposed(ref)) {
+                auto children = tree.children(parent);
+                if (!children) return statusHr(children.status);
+                const auto& siblings = *children.get();
+                auto current = std::find(siblings.begin(), siblings.end(), ref);
+                if (current != siblings.end()) {
+                    if (direction == NavigateDirection_NextSibling) findExposed(std::next(current), siblings.end());
+                    else if (direction == NavigateDirection_PreviousSibling)
+                        findExposed(std::make_reverse_iterator(current), siblings.rend());
                 }
             }
             if (*result) (*result)->AddRef(); return S_OK; }); Release();
         if (SUCCEEDED(hr) && *result) *out=static_cast<IRawElementProviderFragment*>(*result); return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** out) override {
+    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** out) noexcept override try {
         if (!out) return E_POINTER; *out = nullptr;
         if ((!valid || !ctx->alive) && !disconnecting) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!disconnecting) {
@@ -270,107 +332,172 @@ public:
         if (root()) return S_OK;
         auto a = SafeArrayCreateVector(VT_I4, 0, 2); if (!a) return E_OUTOFMEMORY;
         LONG i = 0; int prefix = UiaAppendRuntimeId; SafeArrayPutElement(a, &i, &prefix); i = 1; SafeArrayPutElement(a, &i, &serial); *out = a; return S_OK;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* out) override { if (!out) return E_POINTER; *out={}; auto result=std::make_shared<UiaRect>(); AddRef(); auto hr=ctx->call([this,result] { auto h=check(); if (FAILED(h)) return h; if (root()) { RECT r{}; GetWindowRect(ctx->hwnd,&r); *result={double(r.left),double(r.top),double(r.right-r.left),double(r.bottom-r.top)}; } else { auto n=ctx->ui->semantics().get(ref); if (n->bounds) { auto r=*n->bounds; POINT p{r.x,r.y}; ClientToScreen(ctx->hwnd,&p); *result={double(p.x),double(p.y),double(r.w),double(r.h)}; } } return S_OK; }); Release(); if (SUCCEEDED(hr)) *out=*result; return hr; }
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* out) noexcept override try {
+        if (!out) return E_POINTER;
+        *out = {};
+        auto result = std::make_shared<UiaRect>();
+        AddRef();
+        auto hr = ctx->call([this, result] {
+            auto h = check();
+            if (FAILED(h)) return h;
+            if (root()) {
+                RECT r{};
+                GetWindowRect(ctx->hwnd, &r);
+                *result = {double(r.left), double(r.top), double(r.right - r.left), double(r.bottom - r.top)};
+            } else {
+                auto node = ctx->ui->semantics().get(ref);
+                if (node.get()->bounds) {
+                    auto r = *node.get()->bounds;
+                    POINT p{r.x, r.y};
+                    ClientToScreen(ctx->hwnd, &p);
+                    *result = {double(p.x), double(p.y), double(r.w), double(r.h)};
+                }
+            }
+            return S_OK;
+        });
+        Release();
+        if (SUCCEEDED(hr)) *out = *result;
+        return hr;
+    } catch (...) {
+        return ctx->providerFailure();
+    }
     HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** out) override {
         if (!out) return E_POINTER; *out = nullptr;
         AddRef(); auto hr = ctx->call([this] { return check(); }); Release(); return hr;
     }
     HRESULT STDMETHODCALLTYPE SetFocus() override { AddRef(); auto hr=ctx->call([this] { auto h=check(); return FAILED(h) ? h : statusHr(ctx->ui->semantics().perform(ref,Verb::focus).status); }); Release(); return hr; }
-    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** out) override { if (!out) return E_POINTER; *out=nullptr; auto result=std::make_shared<Provider*>(nullptr); AddRef(); auto hr=ctx->call([this,result] { auto h=check(); if (FAILED(h)) return h; *result=ctx->provider({}); (*result)->AddRef(); return S_OK; }); Release(); if (SUCCEEDED(hr)) *out=static_cast<IRawElementProviderFragmentRoot*>(*result); return hr; }
-    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y, IRawElementProviderFragment** out) override {
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** out) noexcept override try {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        auto result = std::make_shared<Provider*>(nullptr);
+        AddRef();
+        auto hr = ctx->call([this, result] {
+            auto h = check();
+            if (FAILED(h)) return h;
+            *result = ctx->provider({});
+            (*result)->AddRef();
+            return S_OK;
+        });
+        Release();
+        if (SUCCEEDED(hr)) *out = static_cast<IRawElementProviderFragmentRoot*>(*result);
+        return hr;
+    } catch (...) {
+        return ctx->providerFailure();
+    }
+    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y, IRawElementProviderFragment** out) noexcept override try {
         if (!out) return E_POINTER; *out = nullptr; auto result = std::make_shared<Provider*>(nullptr); AddRef();
         auto hr = ctx->call([this, x, y, result] {
             auto h = check(); if (FAILED(h)) return h;
             POINT point{static_cast<LONG>(x), static_cast<LONG>(y)}; ScreenToClient(ctx->hwnd, &point);
             auto visit = [&](auto&& self, const NodeRef& parent) -> void {
                 auto children = ctx->ui->semantics().children(parent); if (!children) return;
-                for (const auto& child : *children) {
-                    auto node = ctx->ui->semantics().get(child); if (!node || node->hidden) continue;
-                    if (node->bounds && node->bounds->contains(point.x, point.y)) *result = ctx->provider(child);
+                for (const auto& child : *children.get()) {
+                    auto node = ctx->ui->semantics().get(child); if (!node || node.get()->hidden) continue;
+                    if (node.get()->bounds && node.get()->bounds->contains(point.x, point.y)) *result = ctx->provider(child);
                     self(self, child);
                 }
             };
             visit(visit, {}); if (*result) (*result)->AddRef(); return S_OK;
         });
         Release(); if (SUCCEEDED(hr) && *result) *out = static_cast<IRawElementProviderFragment*>(*result); return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** out) override {
+    HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** out) noexcept override try {
         if (!out) return E_POINTER; *out = nullptr; auto result = std::make_shared<Provider*>(nullptr); AddRef();
         auto hr = ctx->call([this, result] {
             auto h = check(); if (FAILED(h)) return h;
             if (::GetFocus() != ctx->hwnd) return S_OK;
             auto visit = [&](auto&& self, const NodeRef& parent) -> void {
                 auto children = ctx->ui->semantics().children(parent); if (!children) return;
-                for (const auto& child : *children) {
-                    auto node = ctx->ui->semantics().get(child); if (!node || node->hidden) continue;
-                    if (node->focused) *result = ctx->provider(child);
+                for (const auto& child : *children.get()) {
+                    auto node = ctx->ui->semantics().get(child); if (!node || node.get()->hidden) continue;
+                    if (node.get()->focused) *result = ctx->provider(child);
                     self(self, child);
                 }
             };
             visit(visit, {}); if (*result) (*result)->AddRef(); return S_OK;
         });
         Release(); if (SUCCEEDED(hr) && *result) *out = static_cast<IRawElementProviderFragment*>(*result); return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT selectionGet(SAFEARRAY** out) {
+    HRESULT selectionGet(SAFEARRAY** out) noexcept try {
         if (!out) return E_POINTER; *out = nullptr;
         auto result = std::make_shared<SAFEARRAY*>(nullptr); AddRef();
         auto hr = ctx->call([this, result] {
             auto h = check(); if (FAILED(h)) return h;
             auto children = ctx->ui->semantics().children(ref); if (!children) return statusHr(children.status);
             std::vector<IRawElementProviderSimple*> selected;
-            for (auto& child : *children) { auto n = ctx->ui->semantics().get(child); if (n && n->selected) selected.push_back(static_cast<IRawElementProviderSimple*>(ctx->provider(child))); }
+            for (auto& child : *children.get()) { auto n = ctx->ui->semantics().get(child); if (n && n.get()->selected) selected.push_back(static_cast<IRawElementProviderSimple*>(ctx->provider(child))); }
             auto a = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(selected.size())); if (!a) return E_OUTOFMEMORY;
             for (LONG i = 0; i < static_cast<LONG>(selected.size()); ++i) SafeArrayPutElement(a, &i, selected[i]);
             *result = a; return S_OK;
         }); Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT selectionCanSelectMultiple(BOOL* out) { if (!out) return E_POINTER; *out = FALSE; AddRef(); auto hr = ctx->call([this] { return check(); }); Release(); return hr; }
-    HRESULT selectionIsRequired(BOOL* out) {
+    HRESULT selectionIsRequired(BOOL* out) noexcept try {
         if (!out) return E_POINTER; auto result = std::make_shared<BOOL>(FALSE); AddRef();
-        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref)->selectionRequired; return S_OK; });
+        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref).get()->selectionRequired; return S_OK; });
         Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT STDMETHODCALLTYPE Select() override { return perform(Verb::select); }
     HRESULT STDMETHODCALLTYPE AddToSelection() override { return perform(Verb::select); }
     HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return UIA_E_INVALIDOPERATION; }
-    HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL* out) override {
+    HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL* out) noexcept override try {
         if (!out) return E_POINTER; auto result = std::make_shared<BOOL>(FALSE); AddRef();
-        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref)->selected; return S_OK; });
+        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref).get()->selected; return S_OK; });
         Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE get_SelectionContainer(IRawElementProviderSimple** out) override {
+    HRESULT STDMETHODCALLTYPE get_SelectionContainer(IRawElementProviderSimple** out) noexcept override try {
         if (!out) return E_POINTER; *out = nullptr; auto result = std::make_shared<Provider*>(nullptr); AddRef();
         auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->provider({ref.id}); (*result)->AddRef(); return S_OK; });
         Release(); if (SUCCEEDED(hr)) *out = static_cast<IRawElementProviderSimple*>(*result); return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT STDMETHODCALLTYPE Expand() override { return perform(Verb::open); }
     HRESULT STDMETHODCALLTYPE Collapse() override { return perform(Verb::cancel); }
-    HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState* out) override {
+    HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState* out) noexcept override try {
         if (!out) return E_POINTER; auto result = std::make_shared<ExpandCollapseState>(ExpandCollapseState_Collapsed); AddRef();
-        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref)->expanded ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed; return S_OK; });
+        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref).get()->expanded ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed; return S_OK; });
         Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT STDMETHODCALLTYPE SetValue(double value) override {
         if (!std::isfinite(value) || std::trunc(value) != value || value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) return E_INVALIDARG;
         AddRef(); auto hr = ctx->call([this, value] { auto h = check(); return FAILED(h) ? h : statusHr(ctx->ui->semantics().perform(ref, Verb::setValue, static_cast<int>(value)).status); }); Release(); return hr;
     }
-    HRESULT rangeProperty(double* out, int which) {
+    HRESULT rangeProperty(double* out, int which) noexcept try {
         if (!out) return E_POINTER; auto result = std::make_shared<double>(0); AddRef();
         auto hr = ctx->call([this, result, which] { auto h = check(); if (FAILED(h)) return h; auto n = ctx->ui->semantics().get(ref);
-            auto r = n->range.value_or(SliderRange{0, 100, 1});
-            *result = which == 0 ? n->numericValue.value_or(0) : which == 1 ? r.minimum : which == 2 ? r.maximum : r.step; return S_OK; });
+            auto r = n.get()->range.value_or(SliderRange{0, 100, 1});
+            *result = which == 0 ? n.get()->numericValue.value_or(0) : which == 1 ? r.minimum : which == 2 ? r.maximum : r.step; return S_OK; });
         Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT STDMETHODCALLTYPE get_Value(double* out) override { return rangeProperty(out, 0); }
     HRESULT STDMETHODCALLTYPE get_Minimum(double* out) override { return rangeProperty(out, 1); }
     HRESULT STDMETHODCALLTYPE get_Maximum(double* out) override { return rangeProperty(out, 2); }
     HRESULT STDMETHODCALLTYPE get_SmallChange(double* out) override { return rangeProperty(out, 3); }
     HRESULT STDMETHODCALLTYPE get_LargeChange(double* out) override { return rangeProperty(out, 3); }
-    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* out) override {
+    HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* out) noexcept override try {
         if (!out) return E_POINTER; auto result = std::make_shared<BOOL>(FALSE); AddRef();
-        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; auto n = ctx->ui->semantics().get(ref); *result = n->readOnly || n->role == Role::progress; return S_OK; });
+        auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; auto n = ctx->ui->semantics().get(ref); *result = n.get()->readOnly || n.get()->role == Role::progress; return S_OK; });
         Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT STDMETHODCALLTYPE Close() override { return perform(Verb::cancel); }
     HRESULT STDMETHODCALLTYPE SetVisualState(WindowVisualState) override { return UIA_E_INVALIDOPERATION; }
@@ -391,28 +518,38 @@ public:
         AddRef(); auto hr = ctx->call([this] { return check(); }); Release();
         if (SUCCEEDED(hr)) *out = SupportedTextSelection_Single; return hr;
     }
-    HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR value) override {
+    HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR value) noexcept override try {
         if (!value) return E_INVALIDARG;
         std::u16string copy(reinterpret_cast<const char16_t*>(value));
         AddRef(); auto hr = ctx->call([this, copy = std::move(copy)] {
-            auto h = check(); return FAILED(h) ? h : statusHr(ctx->ui->semantics().perform(ref, Verb::setValue, copy).status);
+            auto h = check(); if (FAILED(h)) return h;
+            if (ctx->hooks && ctx->hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::uiaProvider) {
+                ctx->hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected UIA provider failure");
+            }
+            return statusHr(ctx->ui->semantics().perform(ref, Verb::setValue, copy).status);
         }); Release(); return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
-    HRESULT STDMETHODCALLTYPE get_Value(BSTR* out) override {
+    HRESULT STDMETHODCALLTYPE get_Value(BSTR* out) noexcept override try {
         if (!out) return E_POINTER; *out = nullptr;
         auto result = std::make_shared<std::u16string>(); AddRef();
         auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h;
-            auto n = ctx->ui->semantics().get(ref); *result = n->value; return S_OK; }); Release();
+            auto n = ctx->ui->semantics().get(ref); *result = n.get()->value; return S_OK; }); Release();
         if (SUCCEEDED(hr)) { *out = bstr(*result); if (!*out) return E_OUTOFMEMORY; } return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     // A multi-line text field scrolls vertically, by display lines: small steps are one line, large ones a page.
-    HRESULT scrollCall(std::function<HRESULT(const TextFieldScroll&)> action) {
+    template<class Action>
+    HRESULT scrollCall(Action action) noexcept {
         AddRef();
         auto hr = ctx->call([this, action = std::move(action)] {
             auto h = check(); if (FAILED(h)) return h;
             auto n = ctx->ui->semantics().get(ref);
-            if (!n || !n->scroll) return static_cast<HRESULT>(UIA_E_NOTSUPPORTED);
-            return action(*n->scroll);
+            if (!n || !n.get()->scroll) return static_cast<HRESULT>(UIA_E_NOTSUPPORTED);
+            return action(*n.get()->scroll);
         });
         Release(); return hr;
     }
@@ -436,13 +573,16 @@ public:
             return statusHr(ctx->ui->semantics().perform(ref, Verb::scroll, target).status);
         });
     }
-    HRESULT scrollValue(std::function<double(const TextFieldScroll&)> value, double* out) {
+    template<class Value>
+    HRESULT scrollValue(Value value, double* out) noexcept try {
         if (!out) return E_POINTER;
         *out = 0;
         auto result = std::make_shared<double>(0);
         auto hr = scrollCall([&](const TextFieldScroll& s) { *result = value(s); return S_OK; });
         if (SUCCEEDED(hr)) *out = *result;
         return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT STDMETHODCALLTYPE get_HorizontalScrollPercent(double* out) override { return scrollValue([](const TextFieldScroll&) { return static_cast<double>(-1.0); }, out); }
     HRESULT STDMETHODCALLTYPE get_VerticalScrollPercent(double* out) override {
@@ -452,20 +592,39 @@ public:
     HRESULT STDMETHODCALLTYPE get_VerticalViewSize(double* out) override {
         return scrollValue([](const TextFieldScroll& s) { return s.lineCount > s.visibleLines ? 100.0 * s.visibleLines / s.lineCount : 100.0; }, out);
     }
-    HRESULT scrollFlag(std::function<bool(const TextFieldScroll&)> value, BOOL* out) {
+    template<class Value>
+    HRESULT scrollFlag(Value value, BOOL* out) noexcept try {
         if (!out) return E_POINTER;
         *out = FALSE;
         auto result = std::make_shared<bool>(false);
         auto hr = scrollCall([&](const TextFieldScroll& s) { *result = value(s); return S_OK; });
         if (SUCCEEDED(hr)) *out = *result ? TRUE : FALSE;
         return hr;
+    } catch (...) {
+        return ctx->providerFailure();
     }
     HRESULT STDMETHODCALLTYPE get_HorizontallyScrollable(BOOL* out) override { return scrollFlag([](const TextFieldScroll&) { return false; }, out); }
     HRESULT STDMETHODCALLTYPE get_VerticallyScrollable(BOOL* out) override { return scrollFlag([](const TextFieldScroll& s) { return s.lineCount > s.visibleLines; }, out); }
     HRESULT STDMETHODCALLTYPE Invoke() override { return perform(Verb::invoke); }
     HRESULT STDMETHODCALLTYPE Toggle() override { return perform(Verb::toggle); }
     HRESULT perform(Verb v) { AddRef(); auto hr=ctx->call([this,v] { auto h=check(); return FAILED(h) ? h : statusHr(ctx->ui->semantics().perform(ref,v).status); }); Release(); return hr; }
-    HRESULT STDMETHODCALLTYPE get_ToggleState(ToggleState* out) override { if (!out) return E_POINTER; auto result=std::make_shared<ToggleState>(ToggleState_Off); AddRef(); auto hr=ctx->call([this,result] { auto h=check(); if (FAILED(h)) return h; auto n=ctx->ui->semantics().get(ref); *result=n->checked.value_or(false) ? ToggleState_On : ToggleState_Off; return S_OK; }); Release(); if (SUCCEEDED(hr)) *out=*result; return hr; }
+    HRESULT STDMETHODCALLTYPE get_ToggleState(ToggleState* out) noexcept override try {
+        if (!out) return E_POINTER;
+        auto result = std::make_shared<ToggleState>(ToggleState_Off);
+        AddRef();
+        auto hr = ctx->call([this, result] {
+            auto h = check();
+            if (FAILED(h)) return h;
+            auto node = ctx->ui->semantics().get(ref);
+            *result = node.get()->checked.value_or(false) ? ToggleState_On : ToggleState_Off;
+            return S_OK;
+        });
+        Release();
+        if (SUCCEEDED(hr)) *out = *result;
+        return hr;
+    } catch (...) {
+        return ctx->providerFailure();
+    }
 };
 
 
@@ -495,16 +654,17 @@ class TextRange final : public ITextRangeProvider {
     unsigned first_, last_;
     std::u16string version_;
     std::uint64_t revision_;
-    HRESULT call(std::function<HRESULT(const NodeSnapshot &)> action) {
+    template<class Action>
+    HRESULT call(Action action) noexcept {
         AddRef();
         auto hr = owner_->ctx->call([this, action = std::move(action)] {
             auto h = owner_->check();
             if (FAILED(h))
                 return h;
             auto n = owner_->ctx->ui->semantics().get(owner_->ref);
-            if (!n || n->textRevision != revision_)
+            if (!n || n.get()->textRevision != revision_)
                 return static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE);
-            return action(*n);
+            return action(*n.get());
         });
         Release();
         return hr;
@@ -581,7 +741,7 @@ class TextRange final : public ITextRangeProvider {
   public:
     TextRange(Provider *p, unsigned a, unsigned b, std::u16string v)
         : owner_(p), first_(a), last_(b), version_(std::move(v)),
-          revision_(p->ctx->ui->semantics().get(p->ref)->textRevision) {
+          revision_(p->ctx->ui->semantics().get(p->ref).get()->textRevision) {
         owner_->AddRef();
     }
     ~TextRange() {
@@ -681,7 +841,7 @@ class TextRange final : public ITextRangeProvider {
         case UIA_ForegroundColorAttributeId: {
             auto color = owner_->ctx->ui->semantics().textColor(owner_->ref, style.color);
             if (!color) return std::nullopt;
-            return static_cast<long>(color->r | (color->g << 8) | (color->b << 16));  // COLORREF
+            return static_cast<long>(color.get()->r | (color.get()->g << 8) | (color.get()->b << 16));  // COLORREF
         }
         default: return std::nullopt;
         }
@@ -740,16 +900,15 @@ class TextRange final : public ITextRangeProvider {
         if (!out)
             return E_POINTER;
         *out = nullptr;
-        if (!text || !SysStringLen(text))
+        const auto len = SysStringLen(text);
+        if (!len)
             return E_INVALIDARG;
-        std::wstring query(text, SysStringLen(text));
         return call([&](const auto &) {
-            auto len = query.size();
             if (len <= last_ - first_)
                 for (unsigned i = 0; i <= last_ - first_ - len; ++i) {
                     auto at = backward ? last_ - static_cast<unsigned>(len) - i : first_ + i;
                     if (CompareStringOrdinal(reinterpret_cast<const wchar_t *>(version_.data() + at),
-                                             static_cast<int>(len), query.data(), static_cast<int>(len),
+                                             static_cast<int>(len), text, static_cast<int>(len),
                                              ignore) == CSTR_EQUAL) {
                         *out = new TextRange(owner_, at, at + static_cast<unsigned>(len), version_);
                         break;
@@ -791,8 +950,8 @@ class TextRange final : public ITextRangeProvider {
                 std::string text = digits;
                 while (text.back() == '0') text.pop_back();
                 if (text.back() == '.') text.pop_back();
-                out->vt = VT_BSTR;
                 out->bstrVal = SysAllocString(std::wstring(text.begin(), text.end()).c_str());
+                out->vt = VT_BSTR;
                 return out->bstrVal ? S_OK : E_OUTOFMEMORY;
             }
             if (n.rich && richAttribute(id)) {
@@ -1040,7 +1199,7 @@ HRESULT Provider::get_DocumentRange(ITextRangeProvider **out) {
         if (FAILED(hr))
             return hr;
         auto n = ctx->ui->semantics().get(ref);
-        *out = new TextRange(this, 0, static_cast<unsigned>(n->value.size()), n->value);
+        *out = new TextRange(this, 0, static_cast<unsigned>(n.get()->value.size()), n.get()->value);
         return S_OK;
     });
     Release();
@@ -1056,8 +1215,8 @@ HRESULT Provider::GetSelection(SAFEARRAY **out) {
         if (FAILED(hr))
             return hr;
         auto n = ctx->ui->semantics().get(ref);
-        auto s = n->textSelection.value_or(Selection{});
-        return ranges(new TextRange(this, std::min(s.anchor, s.caret), std::max(s.anchor, s.caret), n->value),
+        auto s = n.get()->textSelection.value_or(Selection{});
+        return ranges(new TextRange(this, std::min(s.anchor, s.caret), std::max(s.anchor, s.caret), n.get()->value),
                       out);
     });
     Release();
@@ -1075,7 +1234,7 @@ HRESULT Provider::GetVisibleRanges(SAFEARRAY **out) {
         auto n = ctx->ui->semantics().get(ref);
         const auto& frame = ctx->frame();
         auto p = findPlacement(frame, ref.id);
-        if (!p || n->hidden) return ranges(nullptr, out);
+        if (!p || n.get()->hidden) return ranges(nullptr, out);
         auto editor = p->textField.editor; editor.x += p->bounds.x; editor.y += p->bounds.y;
         auto clip = intersect(editor, p->clip);
         if (clip.w <= 0 || clip.h <= 0) return ranges(nullptr, out);
@@ -1092,10 +1251,10 @@ HRESULT Provider::GetVisibleRanges(SAFEARRAY **out) {
                 auto end = session->begin() + static_cast<unsigned>(session->preedit.size());
                 pos = pos < end ? session->begin() : pos - static_cast<unsigned>(session->preedit.size()) + session->end() - session->begin();
             }
-            return std::min(pos, static_cast<unsigned>(n->value.size()));
+            return std::min(pos, static_cast<unsigned>(n.get()->value.size()));
         };
         first = committed(first); last = committed(last);
-        return ranges(new TextRange(this, std::min(first,last), std::max(first,last), n->value), out);
+        return ranges(new TextRange(this, std::min(first,last), std::max(first,last), n.get()->value), out);
     });
     Release();
     return h;
@@ -1127,8 +1286,8 @@ HRESULT Provider::RangeFromPoint(UiaPoint point, ITextRangeProvider **out) {
                                   : offset - static_cast<unsigned>(session->preedit.size()) +
                                         (session->end() - session->begin());
         }
-        offset = std::min(offset, static_cast<unsigned>(n->value.size()));
-        *out = new TextRange(this, offset, offset, n->value);
+        offset = std::min(offset, static_cast<unsigned>(n.get()->value.size()));
+        *out = new TextRange(this, offset, offset, n.get()->value);
         return S_OK;
     });
     Release();
@@ -1137,17 +1296,19 @@ HRESULT Provider::RangeFromPoint(UiaPoint point, ITextRangeProvider **out) {
 } // namespace
 Provider* UiaBridge::Impl::provider(const NodeRef& ref) {
     auto n = ref.id.empty() ? Query<NodeSnapshot>{} : ui->semantics().get(ref);
-    auto generation = n ? n->instance : 0;
+    auto generation = n ? n.get()->instance : 0;
     for (auto p : providers) if (p->valid && p->ref == ref && p->instance == generation) return p;
-    static std::atomic<int> serial{1}; auto p=new Provider(shared_from_this(),ref,serial++,generation); providers.push_back(p); return p;
+    static std::atomic<int> serial{1};
+    auto p = std::make_unique<Provider>(shared_from_this(), ref, serial++, generation);
+    providers.push_back(p.get());
+    return p.release();
 }
 void UiaBridge::Impl::observe() {
     if (observing) return;
     // Each semantic observer snapshots the tree around operations, so install
     // this one only once a client has requested the window's UIA root.
-    observing = true;
     std::weak_ptr<Impl> weak = shared_from_this();
-    subscription = ui->semantics().subscribe([weak](const SemanticEvent& event) {
+    auto observed = ui->semantics().subscribe([weak](const SemanticEvent& event) {
         auto ctx = weak.lock(); if (!ctx || !ctx->alive) return;
         if (event.kind == SemanticEventKind::structureChanged) {
             for (auto p : ctx->providers) if (!p->root() && p->valid && FAILED(p->check())) {
@@ -1156,9 +1317,9 @@ void UiaBridge::Impl::observe() {
         }
         if (!UiaClientsAreListening()) return;
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "hidden" && event.hidden) {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || (n->role != Role::dialog && n->role != Role::tooltip)) return;
+            auto n = ctx->ui->semantics().get(event.ref); if (!n || (n.get()->role != Role::dialog && n.get()->role != Role::tooltip)) return;
             bool visible = !*event.hidden;
-            EVENTID id = n->role == Role::dialog ? (visible ? UIA_Window_WindowOpenedEventId : UIA_Window_WindowClosedEventId)
+            EVENTID id = n.get()->role == Role::dialog ? (visible ? UIA_Window_WindowOpenedEventId : UIA_Window_WindowClosedEventId)
                 : (visible ? UIA_ToolTipOpenedEventId : UIA_ToolTipClosedEventId);
             auto p = ctx->provider(event.ref); p->AddRef();
             ctx->overlayEvents->post([p, id] { UiaRaiseAutomationEvent(p, id); p->Release(); });
@@ -1167,7 +1328,7 @@ void UiaBridge::Impl::observe() {
             // The closed menu no longer exists as a node, so its closing is raised on the component it hung from.
             const bool opened = event.kind == SemanticEventKind::menuOpened;
             NodeRef source = event.ref;
-            if (!opened) { auto owner = menuTargetId(event.ref.id); if (!owner) return; source = NodeRef{*owner}; }
+            if (!opened) { auto owner = detail::menuOwnerId(event.ref.id); if (!owner) return; source = NodeRef{std::string(*owner)}; }
             auto p = ctx->provider(source); p->AddRef();
             ctx->overlayEvents->post([p, opened] { UiaRaiseAutomationEvent(p, opened ? UIA_MenuOpenedEventId : UIA_MenuClosedEventId); p->Release(); });
         }
@@ -1204,7 +1365,7 @@ void UiaBridge::Impl::observe() {
                 // A setting changed under a disabled parent leaves UIA's effective state unchanged.
                 if (node.ref.item && !parentChanged) {
                     auto parent = ctx->ui->semantics().get({node.ref.id});
-                    if (!parent || !parent->enabled) return;
+                    if (!parent || !parent.get()->enabled) return;
                 }
                 auto p = ctx->provider(node.ref); p->AddRef(); bool enabled = ctx->effectiveEnabled(node);
                 ctx->events->post([p, enabled] {
@@ -1213,20 +1374,20 @@ void UiaBridge::Impl::observe() {
                     UiaRaiseAutomationPropertyChangedEvent(p, UIA_IsEnabledPropertyId, before, after);
                     p->Release(); });
             };
-            raise(*n);
+            raise(*n.get());
             if (!event.ref.item) {
                 // Semantic item.enabled is its own setting; changing the parent still changes UIA's items.
                 auto children = ctx->ui->semantics().children(event.ref);
-                if (children) for (const auto& ref : *children) if (ref.item) {
+                if (children) for (const auto& ref : *children.get()) if (ref.item) {
                     auto item = ctx->ui->semantics().get(ref);
-                    if (!item || !item->enabled) continue;
-                    raise(*item, true);
+                    if (!item || !item.get()->enabled) continue;
+                    raise(*item.get(), true);
                 }
             }
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "value") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || n->role != Role::textField) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); auto value = n->value;
+            auto n = ctx->ui->semantics().get(event.ref); if (!n || n.get()->role != Role::textField) return;
+            auto p = ctx->provider(event.ref); p->AddRef(); auto value = n.get()->value;
             ctx->events->post([p, value = std::move(value)] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 after.vt = VT_BSTR; after.bstrVal = bstr(value);
@@ -1235,7 +1396,7 @@ void UiaBridge::Impl::observe() {
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "name") {
             auto n = ctx->ui->semantics().get(event.ref); if (!n) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); auto name = n->name;
+            auto p = ctx->provider(event.ref); p->AddRef(); auto name = n.get()->name;
             ctx->events->post([p, name = std::move(name)] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 after.vt = VT_BSTR; after.bstrVal = bstr(name);
@@ -1243,8 +1404,8 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "numericValue") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || !n->numericValue) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); double value = *n->numericValue;
+            auto n = ctx->ui->semantics().get(event.ref); if (!n || !n.get()->numericValue) return;
+            auto p = ctx->provider(event.ref); p->AddRef(); double value = *n.get()->numericValue;
             ctx->events->post([p, value] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 after.vt = VT_R8; after.dblVal = value;
@@ -1253,7 +1414,7 @@ void UiaBridge::Impl::observe() {
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "expanded") {
             auto n = ctx->ui->semantics().get(event.ref); if (!n) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); bool expanded = n->expanded;
+            auto p = ctx->provider(event.ref); p->AddRef(); bool expanded = n.get()->expanded;
             ctx->events->post([p, expanded] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 before.vt = after.vt = VT_I4;
@@ -1264,7 +1425,7 @@ void UiaBridge::Impl::observe() {
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "selected") {
             auto n = ctx->ui->semantics().get(event.ref); if (!n) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); bool selected = n->selected;
+            auto p = ctx->provider(event.ref); p->AddRef(); bool selected = n.get()->selected;
             ctx->events->post([p, selected] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 before.vt = after.vt = VT_BOOL; before.boolVal = selected ? VARIANT_FALSE : VARIANT_TRUE; after.boolVal = selected ? VARIANT_TRUE : VARIANT_FALSE;
@@ -1273,8 +1434,8 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "checked") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || !n->checked) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); bool checked = *n->checked;
+            auto n = ctx->ui->semantics().get(event.ref); if (!n || !n.get()->checked) return;
+            auto p = ctx->provider(event.ref); p->AddRef(); bool checked = *n.get()->checked;
             ctx->events->post([p, checked] {
                 VARIANT oldValue, newValue; VariantInit(&oldValue); VariantInit(&newValue);
                 oldValue.vt = newValue.vt = VT_I4;
@@ -1284,20 +1445,40 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
     });
+    if (auto* active = observed.get()) {
+        subscription = std::move(*active);
+        observing = true;
+    }
 }
-UiaBridge::UiaBridge(Ui& ui, HWND hwnd, std::function<const Frame&()> frame) : impl_(std::make_shared<Impl>(ui,hwnd,std::move(frame))) {
+UiaBridge::UiaBridge(Ui& ui, HWND hwnd, std::function<const Frame&()> frame, RendererTestHooks* hooks)
+    : impl_(std::make_shared<Impl>(ui, hwnd, std::move(frame), hooks)) {
+    auto report = [weak = impl_->weak_from_this()](std::exception_ptr error) noexcept {
+        if (auto ctx = weak.lock()) ctx->scheduleInternalError("UIA worker", std::move(error));
+    };
+    for (auto* queue : {&impl_->events, &impl_->focusEvents, &impl_->structureEvents,
+                        &impl_->overlayEvents, &impl_->textEvents})
+        *queue = std::make_shared<EventQueue>(report);
     impl_->comInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 }
 UiaBridge::~UiaBridge() { close(); }
 LRESULT UiaBridge::getObject(WPARAM w, LPARAM l) {
     if (static_cast<LONG>(l) != UiaRootObjectId) return 0;
     impl_->observe();
+    if (auto* hooks = impl_->hooks; hooks && hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::uiaWorker) {
+        // Exercise the worker even when no external UIA client is listening.
+        hooks->internalErrorOnce.reset();
+        impl_->events->post([] { throw std::runtime_error("Injected UIA worker failure"); });
+    }
     return UiaReturnRawElementProvider(impl_->hwnd, w, l, impl_->provider({}));
 }
 void UiaBridge::dispatch() { impl_->dispatch(); }
+std::optional<UiaBridge::InternalError> UiaBridge::takeInternalError() {
+    std::lock_guard lock(impl_->mutex);
+    return std::exchange(impl_->internalError, std::nullopt);
+}
 void UiaBridge::close() {
     if (!impl_) return; auto ctx=impl_; { std::lock_guard lock(ctx->mutex); if (!ctx->alive) return; ctx->alive=false; }
-    ctx->subscription.reset(); ctx->dispatch(); UiaReturnRawElementProvider(ctx->hwnd,0,0,nullptr);
+    ctx->subscription = Subscription{}; ctx->dispatch(); UiaReturnRawElementProvider(ctx->hwnd,0,0,nullptr);
     for (auto p:ctx->providers) { p->disconnecting=true; p->valid=false; UiaDisconnectProvider(p); p->disconnecting=false; p->Release(); } ctx->providers.clear();
     ctx->identityAvailable = false;
     if (SUCCEEDED(ctx->comInit)) { CoUninitialize(); ctx->comInit = E_FAIL; }

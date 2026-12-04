@@ -7,7 +7,7 @@ using detail::HostClaim;
 using test::check;
 
 static void exclusiveHost() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = ui.addLabel({.id = "label"}).value.value();
     std::u16string value;
     std::function<void()> notify;
@@ -32,7 +32,7 @@ static void exclusiveHost() {
 }
 
 static void inputAndWindowStateEndWithHost() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "button"}).value.value();
     auto tip = ui.addTooltip("tip", button, u"Help", 0).value.value();
     int invoked = 0;
@@ -42,7 +42,7 @@ static void inputAndWindowStateEndWithHost() {
     state.windowActive(true);
     state.setSystemKeyboardCues(true);
     button.focus();
-    check(*tip.visible(), "The active window shows the focused tooltip");
+    check(test::requireValue(tip.visible()), "The active window shows the focused tooltip");
     state.pointerDown("button");
     state.keyDown({Key::space});
     state.frameVisibility({{"button", false}});
@@ -58,16 +58,16 @@ static void inputAndWindowStateEndWithHost() {
     check(invoked == 0, "Input from the released host cannot complete");
     check(!ui.focusIndicatorVisible(), "The old keyboard cue preference is cleared");
     input.tooltipHover("button");
-    check(!*tip.visible(), "The replacement starts inactive");
+    check(!test::requireValue(tip.visible()), "The replacement starts inactive");
     input.windowActive(true);
-    check(*tip.visible(), "The replacement uses fresh visibility");
+    check(test::requireValue(tip.visible()), "The replacement uses fresh visibility");
     check(!input.motionEnabled(), "Transitions finish immediately without a host clock");
     input.animationTime([] { return std::chrono::steady_clock::time_point{}; });
     check(input.motionEnabled(), "The new clock animates with default visibility and system preferences");
 }
 
 static void rendererFailureEndsWithHost() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "button"}).value.value();
     HostClaim first(ui);
     first.state().rendererFailed(true);
@@ -78,13 +78,13 @@ static void rendererFailureEndsWithHost() {
 }
 
 static void partialAttachmentRollsBack() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "field"}).value.value();
     field.connectSource({[] { return u"original"; }, test::ignoreNotifications});
     field.connectConfirmed([](const auto&) { return Result{}; });
     struct ClipboardProbe : Clipboard {
-        bool write(std::u16string_view) override { return true; }
-        Query<std::u16string> read() override { return {Status::ok, {}, u"copied"}; }
+        bool writeText(std::u16string_view) override { return true; }
+        Query<std::u16string> readText() override { return {Status::ok, {}, u"copied"}; }
     } clipboard;
     {
         HostClaim partial(ui);
@@ -104,7 +104,7 @@ static void partialAttachmentRollsBack() {
 }
 
 static void simultaneousClaims() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = ui.addLabel({.id = "label"}).value.value();
     std::function<void()> notify;
     label.connectSource(Source<std::u16string>{[] { return u"value"; }, [&](auto changed) {

@@ -4,15 +4,46 @@
 #endif
 #include "render.hpp"
 #include "isoduo/desktop.hpp"
+#include <exception>
 #include <filesystem>
 #include <chrono>
 #include <memory>
+#include <new>
+#include <string_view>
+#include <utility>
 namespace isoduo::detail {
 #ifndef _WIN32
 class EglWindow;
 #endif
 struct VulkanSession;
 struct RendererTestHooks {
+    enum class InternalErrorSite {
+        windowProcedure,
+        uiaProvider,
+        linuxEventDispatch,
+        atSpiHandler,
+        uiaWorker,
+        openGLDebugCallback,
+        stopCleanup,
+        followFocus,
+        startupBeforeWindow,
+        startupRenderer,
+        rebuildRenderer,
+        displayList,
+        rendererDraw,
+        vulkanTeardownDiagnostic,
+    };
+    std::optional<InternalErrorSite> internalErrorOnce;
+    bool failPostAllocationOnce = false;
+    bool failRejectedPostWakeOnce = false;
+    bool nonStandardInternalError = false;
+    bool loseVulkanDeviceOnTeardown = false;
+    static void injectInternalError(RendererTestHooks* hooks, InternalErrorSite site) {
+        if (!hooks || hooks->internalErrorOnce != site) return;
+        hooks->internalErrorOnce.reset();
+        if (hooks->nonStandardInternalError) throw 206;
+        throw std::bad_alloc();
+    }
     bool failContext33 = false, failRebuildOnce = false, hideRobustness = false, hideKhrDebug = false, misuseOnce = false;
     std::optional<std::uint32_t> apiVersionOverride;
     bool hideVulkanLoader = false, hideInstanceProcAddr = false, hidePhysicalDevices = false, hideInstanceExtension = false;
@@ -68,8 +99,9 @@ public:
 #else
     using Window = EglWindow&;
 #endif
-    explicit Renderer(Window window, RendererTestHooks* hooks = nullptr, DebugContext debug = DebugContext::buildDefault,
-                      std::function<void(RenderDiagnostic)> sink = {});
+    explicit Renderer(Window window, RendererTestHooks* hooks, DebugContext debug,
+                      std::function<void(RenderDiagnostic)> sink,
+                      std::function<void(std::string_view, std::exception_ptr)> debugError);
     virtual ~Renderer();
     virtual double draw(const DrawList& list, int width, int height, bool measure = false, bool offscreen = false, double* submissionMs = nullptr, std::chrono::steady_clock::time_point* presented = nullptr);
     virtual Image readBack(const DrawList& list, int width, int height);
@@ -77,6 +109,9 @@ public:
     virtual RendererCapabilities capabilities() const;
     virtual void restoreAtlas(const std::vector<const AtlasPage*>& pages);
     virtual void resized() {}
+    // Run reporting at the host boundary, where a failure can still stop the UI.
+    // A subsequent call must be a no-op.
+    virtual void prepareTeardown() {}
 protected:
     Renderer();
 private:

@@ -1,6 +1,7 @@
 #include "rich_text.hpp"
 #include "utf.hpp"
 #include <algorithm>
+#include <stdexcept>
 
 namespace isoduo {
 namespace {
@@ -10,7 +11,19 @@ StyleSpan spanOf(unsigned start, unsigned end, const TextStyle& style) {
     return {start, end - start, style.bold, style.italic, style.underline, style.color};
 }
 }
-Query<RichText> normalizeRichText(RichText value, std::size_t maxLength) {
+Query<TextStyle> StyleSpan::style() const noexcept {
+    try { return {Status::ok, {}, detail::styleOf(*this)}; }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+Query<RichText> normalizeRichText(const RichText& value, std::size_t maxLength) noexcept {
+    try { return detail::normalizeRichValue(value, maxLength); }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+Query<RichText> normalizeRichText(RichText&& value, std::size_t maxLength) noexcept {
+    try { return detail::normalizeRichValue(std::move(value), maxLength); }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+Query<RichText> detail::normalizeRichValue(RichText value, std::size_t maxLength) {
     if (!validMultiLine(value.text, maxLength)) return {Status::invalidValue, u"The text is not valid multi-line text within the limit", std::nullopt};
     auto spans = std::move(value.spans);
     std::stable_sort(spans.begin(), spans.end(), [](const StyleSpan& a, const StyleSpan& b) { return a.start < b.start; });
@@ -33,15 +46,15 @@ namespace detail {
 std::vector<StyleSpan> canonicalSpans(std::vector<StyleSpan> spans) {
     std::vector<StyleSpan> out;
     for (auto& span : spans) {
-        if (span.length == 0 || span.style().plain()) continue;
-        if (!out.empty() && out.back().start + out.back().length == span.start && out.back().style() == span.style()) out.back().length += span.length;
+        if (span.length == 0 || detail::styleOf(span).plain()) continue;
+        if (!out.empty() && out.back().start + out.back().length == span.start && detail::styleOf(out.back()) == detail::styleOf(span)) out.back().length += span.length;
         else out.push_back(std::move(span));
     }
     return out;
 }
 TextStyle styleAt(const std::vector<StyleSpan>& spans, unsigned pos) {
     for (const auto& span : spans)
-        if (pos >= span.start && pos - span.start < span.length) return span.style();
+        if (pos >= span.start && pos - span.start < span.length) return detail::styleOf(span);
     return {};
 }
 TextStyle changed(TextStyle style, const StyleChange& change) {
@@ -65,7 +78,7 @@ std::vector<StyleSpan> applyStyleChange(const std::vector<StyleSpan>& spans, uns
     unsigned cursor = 0;
     for (const auto& span : spans) {
         emit(cursor, span.start, {});
-        emit(span.start, span.start + span.length, span.style());
+        emit(span.start, span.start + span.length, detail::styleOf(span));
         cursor = span.start + span.length;
     }
     emit(cursor, std::max(cursor, end), {});
@@ -84,14 +97,14 @@ std::vector<StyleSpan> spliceSpans(const std::vector<StyleSpan>& spans, unsigned
     };
     for (const auto& span : spans) {  // before the replaced range
         const unsigned end = span.start + span.length;
-        if (span.start < pos) push(span.start, std::min(end, pos), span.style(), 0);
+        if (span.start < pos) push(span.start, std::min(end, pos), detail::styleOf(span), 0);
     }
     for (const auto& span : insertedSpans)
-        if (span.start < inserted) push(span.start, std::min(span.start + span.length, inserted), span.style(), pos);
+        if (span.start < inserted) push(span.start, std::min(span.start + span.length, inserted), detail::styleOf(span), pos);
     const long long shift = static_cast<long long>(inserted) - static_cast<long long>(removed);
     for (const auto& span : spans) {  // after it
         const unsigned end = span.start + span.length;
-        if (end > tail) push(std::max(span.start, tail), end, span.style(), shift);
+        if (end > tail) push(std::max(span.start, tail), end, detail::styleOf(span), shift);
     }
     return canonicalSpans(std::move(out));
 }
@@ -99,7 +112,7 @@ std::vector<StyleSpan> sliceSpans(const std::vector<StyleSpan>& spans, unsigned 
     std::vector<StyleSpan> out;
     for (const auto& span : spans) {
         const unsigned from = std::max(span.start, begin), to = std::min(span.start + span.length, end);
-        if (from < to) out.push_back(spanOf(from - begin, to - begin, span.style()));
+        if (from < to) out.push_back(spanOf(from - begin, to - begin, detail::styleOf(span)));
     }
     return canonicalSpans(std::move(out));
 }
@@ -172,9 +185,9 @@ std::optional<RichText> parseRichPayload(std::string_view payload) {
             value.spans.push_back(std::move(span));
         }
         if (!in.rest.empty()) return std::nullopt;
-        auto normal = normalizeRichText(std::move(value), static_cast<std::size_t>(-1));
-        return normal ? std::optional<RichText>(std::move(*normal)) : std::nullopt;
-    } catch (const std::exception&) { return std::nullopt; }
+        auto normal = normalizeRichValue(std::move(value), static_cast<std::size_t>(-1));
+        return normal ? std::optional<RichText>(std::move(*normal.get())) : std::nullopt;
+    } catch (const std::range_error&) { return std::nullopt; } // Malformed UTF-8 in the clipboard payload.
 }
 }
 }

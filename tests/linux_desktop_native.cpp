@@ -1,15 +1,19 @@
 #include "drawing_frame_checks.hpp"
 #include "isoduo/desktop.hpp"
 #include "desktop_linux_test.hpp"
+#include "desktop_paint.hpp"
 #include "renderer.hpp"
 #include "check.hpp"
+#include "stop_checks.hpp"
 #include "core_internal.hpp"
 #include "perf.hpp"
 #include <ctime>
 #include "utf.hpp"
+#include <algorithm>
 #include <atomic>
 #include <barrier>
 #include <clocale>
+#include <condition_variable>
 #include <cstdio>
 #include <thread>
 
@@ -38,11 +42,313 @@ void checkStartup(const CreateResult& result) {
     }
     check(result.status == Status::ok && !!result.desktop, "Native desktop opens");
 }
-void applicationFrames(DesktopConfig config) {
-    Ui ui;
+enum class StopScenario { command, page, post, close, renderer, firstCause, eventDispatch, openGLDebug };
+
+// Failure reporting spec, cases 2-1, 2-2, 2-5, 3-2 and 3-5 (Q11).
+int uiStop(DesktopConfig config, StopScenario scenario) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
-    auto area = *ui.addDrawingArea({.id = "indicator", .label = u"Indicator"});
-    auto spacer = *ui.addDrawingArea({.id = "spacer", .label = u"Spacer"});
+    const auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
+    const bool invokesCommand = scenario == StopScenario::command || scenario == StopScenario::firstCause;
+    const bool dispatchError = scenario == StopScenario::eventDispatch;
+    const bool openGLDebug = scenario == StopScenario::openGLDebug;
+    if (openGLDebug) config.debugContext = DebugContext::on;
+    constexpr auto commandMessage = "posted button command failed";
+    if (invokesCommand)
+        check(bool(button.bind([=]() -> Result { throw std::runtime_error(commandMessage); })), "Bind the throwing command");
+
+    std::string_view where;
+    std::string message;
+    switch (scenario) {
+    case StopScenario::command:
+    case StopScenario::firstCause: where = "invoke: action"; message = commandMessage; break;
+    case StopScenario::page: where = "page"; message = "page failed"; break;
+    case StopScenario::post: where = "post"; message = "posted work failed"; break;
+    case StopScenario::close: where = "onCloseRequested"; break;
+    case StopScenario::renderer: where = "onRendererFailed"; message = "renderer handler failed"; break;
+    case StopScenario::eventDispatch:
+        where = "Linux event dispatch";
+        message = "Injected Linux event dispatch failure";
+        break;
+    case StopScenario::openGLDebug:
+        where = "OpenGL debug callback";
+        message = "Injected OpenGL debug callback failure";
+        break;
+    }
+
+    Desktop* desktop = nullptr;
+    bool windowAliveAtDiagnostic = false;
+    bool onOwner = true;
+    const auto owner = std::this_thread::get_id();
+    bool laterWork = false;
+    int closeCalls = 0;
+    int rendererCalls = 0;
+    bool rendererFailedBeforeCallback = false;
+    std::vector<RenderDiagnostic> stops;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        onOwner &= std::this_thread::get_id() == owner;
+        const auto* window = desktop ? desktop->nativeWindow() : nullptr;
+        windowAliveAtDiagnostic = window && window->display &&
+            (window->backend == DesktopBackendKind::wayland ? window->surface != nullptr : window->windowId != 0);
+        stops.push_back(event);
+    };
+    config.onCloseRequested = [&](Desktop&) {
+        ++closeCalls;
+        if (scenario == StopScenario::close) throw 215;
+        return CloseDecision::keepOpen;
+    };
+    const auto fallbackClose = [&] { laterWork = true; desktop->close(); };
+    config.onRendererFailed = [&](Desktop& host, const RendererFailure& failure) {
+        ++rendererCalls;
+        if (scenario == StopScenario::renderer) {
+            rendererFailedBeforeCallback = host.rendererFailed() && failure.kind == RendererFailureKind::deviceReset;
+            check(bool(host.post(fallbackClose)), "Queue later work while the renderer is failed");
+            throw std::runtime_error(message);
+        }
+    };
+
+    bool pageCalled = false;
+    RendererTestHooks hooks;
+    if (dispatchError) hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::linuxEventDispatch;
+    if (scenario == StopScenario::renderer) {
+        if (config.renderBackend == RenderBackendKind::vulkan) hooks.submitResultAtFrame = {1, VK_ERROR_DEVICE_LOST};
+        else hooks.resetAtFrame = 1;
+    }
+    auto created = LinuxDesktopTest::create(ui, webAppearance(), [&] {
+        pageCalled = true;
+        if (scenario == StopScenario::page) {
+            check(desktop && bool(desktop->post(fallbackClose)), "Queue later work from the page");
+            throw std::runtime_error(message);
+        }
+        return layout::component(button);
+    }, scroll, config, dispatchError || openGLDebug || scenario == StopScenario::renderer ? &hooks : nullptr);
+    if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(created);
+    desktop = created.desktop.get();
+    const auto* window = desktop->nativeWindow();
+    check(window && (!config.backend || window->backend == *config.backend), "Window uses the selected desktop backend");
+    const auto caps = desktop->capabilities();
+    check(caps.renderBackend == config.renderBackend && !caps.renderer.empty(), "Window uses the selected renderer");
+    std::cout << "Backend " << (window->backend == DesktopBackendKind::wayland ? "wayland" : "x11") << '\n';
+    std::cout << "Renderer " << utf8FromUtf16(caps.renderer)
+              << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
+    if (openGLDebug && !caps.debugMessages) {
+        std::cout << "OpenGL KHR_debug callback unavailable\n";
+        return 77;
+    }
+
+    Status command = Status::ok;
+    if (invokesCommand) {
+        check(bool(desktop->post([&] {
+            command = button.invoke().status;
+            if (scenario == StopScenario::firstCause) throw std::runtime_error("second exception");
+        })), "Post the throwing command");
+    }
+    if (scenario == StopScenario::post)
+        check(bool(desktop->post([&] { throw std::runtime_error(message); })), "Post throwing work");
+    if (scenario == StopScenario::close || dispatchError) LinuxDesktopTest::queueCloseRequest(*desktop);
+    if (scenario != StopScenario::page && scenario != StopScenario::renderer && !openGLDebug)
+        check(bool(desktop->post(fallbackClose)), "Post fallback close");
+    std::jthread fallback;
+    if (openGLDebug) {
+        hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::openGLDebugCallback;
+        hooks.misuseOnce = true;
+        fallback = std::jthread([&](std::stop_token stop) {
+            std::condition_variable_any wake;
+            std::mutex mutex;
+            std::unique_lock lock(mutex);
+            wake.wait_for(lock, stop, std::chrono::seconds(5), [] { return false; });
+            if (!stop.stop_requested()) desktop->post(fallbackClose);
+        });
+    }
+    const auto result = desktop->run();
+    if (scenario == StopScenario::page) check(pageCalled, "The desktop called page to arrange a frame");
+    if (invokesCommand) check(command == Status::failed, "The button command failed");
+    check(result.status == Status::failed, "The desktop reports the UI stop");
+    check(stops.size() == 1 && windowAliveAtDiagnostic && onOwner,
+          "One stop diagnostic arrives on the UI thread while the window exists");
+    check(closeCalls == (scenario == StopScenario::close ? 1 : 0) &&
+          rendererCalls == (scenario == StopScenario::renderer ? 1 : 0) && !laterWork,
+          "Stopping bypasses remaining application handlers");
+    if (scenario == StopScenario::renderer)
+        check(rendererFailedBeforeCallback, "The renderer handler receives the environmental failure");
+    check(!desktop->nativeWindow() && desktop->post([] {}).status == Status::failed,
+          "The stop closes the window and detaches the host before returning");
+    const auto kind = dispatchError || openGLDebug ? StopReasonKind::internalError : StopReasonKind::applicationException;
+    test::checkStop(ui, result, stops.front(), diagnosticsBefore, kind, message, where);
+    return 0;
+}
+// Failure reporting spec, cases 2-3 and 2-4.
+int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    const auto original = ui.addButton({.id = "original", .label = u"Original"}).value.value();
+    const auto replacement = ui.addButton({.id = "replacement", .label = u"Replacement"}).value.value();
+    const auto removed = ui.addButton({.id = "removed", .label = u"Will be removed"}).value.value();
+    const OptionItem firstItem{.value = {"first"}, .label = u"First"};
+    const OptionItem survivingItem{.value = {"second"}, .label = u"Second"};
+    const auto list = ui.addList({.id = "items", .label = u"Items"}, {firstItem, survivingItem}).value.value();
+    std::optional<OptionValue> selected;
+    check(bool(list.connectSource({[&] { return selected; }, [](auto) { return [] {}; }})), "Connect the list selection");
+    check(bool(list.connectImmediate([&](const auto& change) { selected = change.value; return Result{}; })),
+          "Record clicks on list items");
+    const auto originalPage = layout::column({layout::component(removed), layout::component(original), layout::component(list)});
+    if (initiallyInvalid) check(bool(removed.remove()), "Remove a component before the first layout");
+    int originalClicks = 0, replacementClicks = 0;
+    check(bool(original.bind([&] { ++originalClicks; return Result{}; })), "Bind the original button");
+    check(bool(replacement.bind([&] { ++replacementClicks; return Result{}; })), "Bind the replacement button");
+
+    enum class Page { original, invalid, replacement };
+    auto page = initiallyInvalid ? Page::invalid : Page::original;
+    int layoutDiagnostics = 0;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::usageError && event.operationId == "arrange" &&
+            event.uiEnvironment == &ui && !event.nativeMessage.empty())
+            ++layoutDiagnostics;
+    };
+    auto opened = Desktop::create(ui, webAppearance(), [&] {
+        return page == Page::replacement ? layout::component(replacement) : originalPage;
+    }, scroll, config);
+    if (config.renderBackend == RenderBackendKind::vulkan && opened.failure &&
+        (opened.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         opened.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(opened);
+    auto& host = *opened.desktop;
+    const auto* window = host.nativeWindow();
+    const auto caps = host.capabilities();
+    check(window && (!config.backend || window->backend == *config.backend) &&
+          caps.renderBackend == config.renderBackend && !caps.renderer.empty(),
+          "Use the selected native desktop and renderer");
+    std::cout << "Backend " << (window->backend == DesktopBackendKind::wayland ? "wayland" : "x11")
+              << "\nRenderer " << utf8FromUtf16(caps.renderer)
+              << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
+
+    Rect originalBounds{}, firstItemBounds{};
+    bool checkedInvalid = false, invalidPresentation = false, checkedRecovery = false, workQueued = false;
+    LinuxDesktopTest::observePaint(host, [&](const Frame& frame, const DrawList& drawing) {
+        if (workQueued) return;
+        std::vector<std::string_view> painted;
+        for (const auto& command : drawing.commands)
+            if (command.type == DrawCommand::Type::beginGroup) painted.push_back(command.owner);
+        const auto* placed = frame.find(original);
+        if (page == Page::original) {
+            check(placed && placed->bounds.w > 0 && placed->bounds.h > 0 &&
+                  painted == std::vector<std::string_view>{"removed", "original", "items"},
+                  "Present the original page");
+            originalBounds = placed->bounds;
+            const auto* placedList = frame.find(list);
+            check(placedList && placedList->options.size() == 2, "Place both original list items");
+            firstItemBounds = placedList->options.front();
+        } else if (page == Page::invalid) {
+            invalidPresentation = initiallyInvalid ? frame.items.empty() && frame.overlays.empty() && painted.empty()
+                                                  : placed && placed->bounds == originalBounds &&
+                                                    painted == std::vector<std::string_view>{"original", "items"};
+            checkedInvalid = true;
+        } else {
+            placed = frame.find(replacement);
+            check(placed && painted == std::vector<std::string_view>{"replacement"}, "Present the corrected page");
+            checkedRecovery = true;
+        }
+
+        const auto clickBounds = page == Page::invalid && !initiallyInvalid ? originalBounds :
+                                 placed ? placed->bounds : Rect{0, 0, 40, 40};
+        workQueued = true;
+        check(bool(host.post([&, clickBounds] {
+            workQueued = false;
+            if (page != Page::original) {
+                LinuxDesktopTest::click(host, clickBounds.x + clickBounds.w / 2, clickBounds.y + clickBounds.h / 2);
+                if (page == Page::replacement || initiallyInvalid) {
+                    host.close();
+                    return;
+                }
+                LinuxDesktopTest::click(host, firstItemBounds.x + firstItemBounds.w / 2, firstItemBounds.y + firstItemBounds.h / 2);
+            }
+            if (page == Page::original) {
+                page = Page::invalid;
+                check(bool(removed.remove()), "Invalidate the current page by removing its first component");
+                check(bool(list.setItems({survivingItem})), "Remove the first list item while retaining its layout");
+            } else {
+                page = Page::replacement;
+                auto settings = ui.presentation();
+                settings.focusIndicator = FocusIndicatorMode::always;
+                check(bool(ui.setPresentation(settings)), "Invalidate layout for the corrected page");
+            }
+        })), "Post click or page change after presentation");
+    });
+    const auto result = host.run();
+    check(checkedInvalid && (initiallyInvalid || checkedRecovery), "Present every expected page state");
+    check(invalidPresentation, initiallyInvalid ? "Present a blank page after the first layout fails" :
+                                                  "Present the last successful layout for the surviving button");
+    check(originalClicks == (initiallyInvalid ? 0 : 1) && replacementClicks == (initiallyInvalid ? 0 : 1),
+          "Hit testing follows the blank, retained and corrected layouts");
+    check(initiallyInvalid ? !selected : selected == survivingItem.value, "The surviving list item remains clickable");
+    check(layoutDiagnostics > 0, "Deliver an arrange usage diagnostic");
+    check(result.status == Status::ok && !ui.stopReason() && !result.stop && !result.failure,
+          "Layout usage errors leave the UI and renderer running");
+    return 0;
+}
+
+void retainedItemPainting() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    const OptionItem first{.value = {"first"}, .label = u"First row"};
+    const OptionItem second{.value = {"second"}, .label = u"Second row"};
+    const auto list = ui.addList({.id = "list", .label = u"List"}, {first, second}).value.value();
+    const auto dropdown = ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, {first, second}).value.value();
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{}; }, [](auto) { return [] {}; }})),
+          "Connect the dropdown selection");
+    check(bool(dropdown.connectImmediate([](const auto&) { return Result{}; })), "Set an explicit dropdown write timing");
+    check(bool(dropdown.open()), "Open the dropdown before retaining its layout");
+    const auto& appearance = webAppearance();
+    Text text;
+    ShapedMeasure measure(text);
+    constexpr int width = 480, height = 320;
+    const auto page = layout::column({layout::component(list), layout::component(dropdown)});
+    const auto retained = arrange(page, ui, appearance, measure, width, height, 1, scroll);
+    check(bool(retained.result), "Arrange the list and open dropdown before changing their items");
+    auto draw = [&] {
+        RecordingCanvas canvas(width, height, test::requireValue(appearance.palette()).background);
+        std::vector<PaintObservation> observations;
+        paintDesktop(canvas, retained, 1, true, ui, appearance, text, measure, &observations);
+        return std::move(canvas.list);
+    };
+    auto drawsRow = [](const DrawList& drawing, std::string_view owner, std::u16string_view label) {
+        return std::ranges::any_of(drawing.observations, [&](const DrawObservation& entry) {
+            return entry.type == DrawObservation::Type::text && entry.owner == owner &&
+                   (owner != "dropdown" || entry.popup) && entry.text.ends_with(label);
+        });
+    };
+
+    const auto before = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(drawsRow(before, owner, first.label) && drawsRow(before, owner, second.label),
+              "Both items are painted before the live collections change");
+    check(bool(list.setItems({})) && bool(dropdown.setItems({})), "Empty both collections while retaining their geometry");
+    const auto empty = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(!drawsRow(empty, owner, first.label) && !drawsRow(empty, owner, second.label),
+              "Empty collections do not paint their retained rows");
+    check(bool(list.setItems({first})) && bool(dropdown.setItems({first})), "Restore only the first live item");
+    const auto shrunk = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(drawsRow(shrunk, owner, first.label) && !drawsRow(shrunk, owner, second.label),
+              "Paint the surviving row in its retained layout");
+    check(bool(list.setItems({second})) && bool(dropdown.setItems({second})), "Move the second item into the first slot");
+    const auto moved = draw();
+    for (const auto* owner : {"list", "dropdown"})
+        check(drawsRow(moved, owner, second.label) && !drawsRow(moved, owner, first.label),
+              "Paint the current item in its retained row bounds");
+}
+
+void applicationFrames(DesktopConfig config) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
+    auto spacer = test::requireValue(ui.addDrawingArea({.id = "spacer", .label = u"Spacer"}));
     auto page = [&] { return layout::scroll(layout::column({
         layout::drawingArea(area, 20), layout::drawingArea(spacer, 800)}, 0, 0)); };
     RendererTestHooks hooks;
@@ -50,7 +356,7 @@ void applicationFrames(DesktopConfig config) {
     else hooks.errorAtFrame = 1;
     int calls = 0, presents = 0, recovery = 0;
     config.onRendererFailed = [&](Desktop& host, const RendererFailure&) {
-        check(calls == 1 && !*ui.animating(), "Failed presentation pauses the continuation");
+        check(calls == 1 && !test::requireValue(ui.animating()), "Failed presentation pauses the continuation");
         check(area.cancelFrame() && area.requestFrame(), "Accept cancellation and requests during failure");
         check(bool(host.rebuildRenderer()), "Rebuild after the callback already ran");
         ++recovery;
@@ -92,7 +398,7 @@ void applicationFrames(DesktopConfig config) {
         if (scrollFrame && calls == scrollFrame + 1) {
             LinuxDesktopTest::setVisible(host, false);
             area.requestFrame();
-            const bool paused = !*ui.animating();
+            const bool paused = !test::requireValue(ui.animating());
             host.post([&, paused] {
                 now += 3s;
                 resumed = paused && calls == scrollFrame + 1;
@@ -124,7 +430,7 @@ void applicationFrames(DesktopConfig config) {
         ++presents;
         if (scrollFrame && calls == scrollFrame && !clipped) {
             clipped = test::drawingFramesPaused(ui);
-            check(frame.scrollTo(ui, scroll, 0) && spacer.enable(false), "Scroll the pending area back into view");
+            check(test::requireValue(frame.scrollTo(ui, scroll, 0)) && spacer.enable(false), "Scroll the pending area back into view");
         }
     });
     const bool wayland = host.nativeWindow()->backend == DesktopBackendKind::wayland;
@@ -137,7 +443,7 @@ void applicationFrames(DesktopConfig config) {
     check(resumed, "Visibility restoration runs the callback at the advanced time");
 }
 void checkFaults(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto page = [] { return layout::column({}); };
     auto create = [&](RendererTestHooks& hooks) {
@@ -222,7 +528,7 @@ void concurrentX11Locale(DesktopConfig config) {
     for (int round = 0; round < 50; ++round) {
         std::barrier start(2);
         auto open = [&](bool& opened) {
-            Ui ui;
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner;
             ScrollState scroll;
             start.arrive_and_wait();
             auto host = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
@@ -251,7 +557,7 @@ void configuredX11Locale(DesktopConfig config) {
         } while (!stop.stop_requested());
     });
     ready.arrive_and_wait();
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto host = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
     observer.request_stop();
@@ -261,7 +567,7 @@ void configuredX11Locale(DesktopConfig config) {
         "Application LC_CTYPE is preserved during and after opening");
 }
 void lowVersion(DesktopConfig config) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto result = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
     check(!result.desktop && result.failure && result.failure->backend == config.backend &&
@@ -272,7 +578,7 @@ void lowVersion(DesktopConfig config) {
               << utf8FromUtf16(result.failure->actual) << '\n';
 }
 void interactive(DesktopConfig config, std::string_view mode) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     ComponentConfig component;
     component.id = "action";
@@ -321,12 +627,13 @@ void interactive(DesktopConfig config, std::string_view mode) {
 }
 
 int main(int argc, char** argv) {
-    const bool rendererCase = argc == 5 && (std::string_view(argv[2]) == "fault-sweep" ||
-                           std::string_view(argv[2]) == "frames") &&
-                           std::string_view(argv[3]) == "--render-backend";
+    const bool rendererCase = argc == 5 && std::string_view(argv[3]) == "--render-backend";
     if (argc != 3 && !rendererCase) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
-                     "<faults|close|program|wrapper|low-version|locale|configured-locale|fault-sweep --render-backend opengl|vulkan>\n";
+                     "<faults|close|program|wrapper|low-version|locale|configured-locale|retained-item-painting"
+                     "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
+                     "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error"
+                     "|layout-retained|layout-initially-invalid} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -344,10 +651,23 @@ int main(int argc, char** argv) {
             config.renderBackend = test::rendererFaultSweep::renderBackend(argv[4]);
             if (mode == "fault-sweep") return test::rendererFaultSweep::run(config);
             if (!config.backend && !std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return 77;
+            if (mode == "ui-stop") return uiStop(config, StopScenario::command);
+            if (mode == "page-exception") return uiStop(config, StopScenario::page);
+            if (mode == "post-exception") return uiStop(config, StopScenario::post);
+            if (mode == "close-exception") return uiStop(config, StopScenario::close);
+            if (mode == "renderer-exception") return uiStop(config, StopScenario::renderer);
+            if (mode == "first-cause-exception") return uiStop(config, StopScenario::firstCause);
+            if (mode == "event-dispatch-error") return uiStop(config, StopScenario::eventDispatch);
+            if (mode == "layout-retained") return layoutUsageError(config, false);
+            if (mode == "layout-initially-invalid") return layoutUsageError(config, true);
+            if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
+                return uiStop(config, StopScenario::openGLDebug);
+            check(mode == "frames", "Unknown renderer verification mode");
             applicationFrames(config);
             return 0;
         }
-        if (mode == "locale") concurrentX11Locale(config);
+        if (mode == "retained-item-painting") retainedItemPainting();
+        else if (mode == "locale") concurrentX11Locale(config);
         else if (mode == "configured-locale") configuredX11Locale(config);
         else if (mode == "faults") checkFaults(config);
         else if (mode == "low-version") lowVersion(config);
@@ -358,6 +678,9 @@ int main(int argc, char** argv) {
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';
+        return 1;
+    } catch (...) {
+        std::cerr << "FAIL non-standard exception escaped the test body\n";
         return 1;
     }
 }

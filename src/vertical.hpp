@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace isoduo::detail {
+class LayoutMeasure;
 // UAX #50 Vertical_Orientation. Data: vertical_orientation_data.inc (see third-party notices).
 // NOLINTNEXTLINE(readability-identifier-naming) -- These are the Unicode property values.
 enum class VerticalOrientation { U, R, Tu, Tr };
@@ -31,6 +32,6 @@ VerticalParams verticalParams(const ComponentConfig& control, float scale = 1.f)
 
 // Flows text into columns of `height` pixels (0 = never wrap). Positions are relative to each column.
 // `pitch` is the column width; columns get bounds {0, 0, pitch, length}. Paragraphs start at '\n'.
-std::vector<VerticalColumn> flowVertical(TextMeasure& measure, std::u16string_view text, int em,
+std::vector<VerticalColumn> flowVertical(LayoutMeasure measure, std::u16string_view text, int em,
                                           int maxDigits, int height);
 }

@@ -122,9 +122,14 @@ Applications retain the handles returned by `Ui::addTextField`, `addButton` and 
 ```cpp
 std::u16string model = u"Initial";
 std::function<void()> notify_source;
-isoduo::Ui ui;
-auto name = ui.addTextField({.id = "profile.name"}).value.value();
-auto save = ui.addButton({.id = "profile.save"}).value.value();
+auto created = isoduo::Ui::create();
+if (!created) return 1;
+auto& ui = **created.get();
+auto nameResult = ui.addTextField({.id = "profile.name"});
+auto saveResult = ui.addButton({.id = "profile.save"});
+if (!nameResult || !saveResult) return 1;
+auto name = *nameResult.get();
+auto save = *saveResult.get();
 name.connectSource({[&] { return model; }, [&](std::function<void()> notify) {
     notify_source = std::move(notify);
     return [&] { notify_source = {}; };
@@ -139,7 +144,43 @@ auto saved = save.invoke();
 auto description = name.describe();
 ```
 
-Check `Result::status` and query status before using results. Read-only, disabled, expired, wrong-thread and other refusals are observable. Drafts and field history are separate from applied application data. See the consumer example for the complete connection setup.
+`Ui::create()` returns an owning `std::unique_ptr<Ui>` in a query. Keep the owner alive while using the environment.
+It returns `Status::failed` if creation cannot complete. Use `Query::get()` to access a value. It returns a null pointer
+for failure or an absent value. Check `Result::status` for operations that return only a status and message.
+`SemanticTree::subscribe()` returns a `Query<Subscription>`. Check the query before moving out the
+subscription, and keep the subscription alive while receiving events.
+Drafts and field history are separate from applied application data. See the consumer example for the complete connection setup.
+
+Layout trees still compose with `layout::column({…})` and the other builders. Check a standalone
+builder's `Node::status` for allocation failure. Passing a failed tree to `arrange()` returns an empty failed
+`Frame` and stops that UI. Invalid layout arguments still surface as `invalidValue` through `Frame::result`.
+Standalone `wrap`, `wrapMarked`, and `wrapLines` return queries with the lines on success.
+
+If you provide a custom `TextMeasure`, override `measureText` and `measureLineHeight`. Use
+`measureStyledText` and `measureTextApart` to customize styled runs and per-character justification.
+Direct measurement methods return queries, including when an implementation throws. If a custom measurement
+throws while arranging a UI, `arrange()` returns an empty failed frame and records an application exception.
+
+The standalone text, menu ID, palette contrast, and font helpers also use checked queries. A failed query has
+no payload. `menuTargetId()` reports `notFound` if the ID has no menu owner. `Frame::menuItemAt()` returns
+a pointer to a row in the frame's overlay storage, or null outside the rows. Use the pointer while that
+storage remains intact. `paletteRoles()` returns a span over static role names.
+
+Check `EditSession::updateComposition()` before relying on the new preedit. A failed update preserves the
+previous composition. Check `Subscription::reset()` when explicitly disconnecting. It consumes the callback
+even when the callback throws and reports `failed`. A callback that throws during move assignment or
+destruction terminates the process.
+
+Direct `Appearance` calls return checked queries. Custom appearances override the protected
+`onName`, `onPalette`, `onRadius`, `onArrangeTextField`, `onButtonHeight`, and `onButtonPadding` hooks.
+Optional hooks keep variant and density forwarding. `onComponentPresentation()` can point to the
+appearance's own wording and dimensions, and `onComponentPresentation(Density)` can supply a density-specific
+value. Direct callers receive an owned presentation. A custom appearance exception during arrange or native
+painting stops the affected UI and records the hook that failed.
+
+`systemFontCatalog()` returns a query containing a pointer to the immutable process snapshot.
+`FontCatalog::resolve()` returns a query containing the resolved family and its fallback choices.
+A resolution for an unavailable requested family still succeeds with `requestedAvailable == false`.
 
 A list keeps no draft, so it only writes immediately, and its write gets a change record like every other field: `value` is the newly selected item, `origin` the item the source held just before. When `setItems` drops the selected item (leaves it out, or keeps it but disabled), the write gets no value and that item as `origin`. A label reads its text from a read function, or from a full read source when background work changes the text, so that a notification repaints it:
 
@@ -213,8 +254,10 @@ The unused `Appearance::field()` and `FieldParts` are removed. Renamed public na
 A text field is single-line unless it is created with `multiline`. The choice is fixed at creation; everything else about the field (data connections, confirmation groups, history, semantic role `Role::textField`) is unchanged, and a single-line field behaves exactly as before.
 
 ```cpp
-auto note = ui.addTextField({.id = "item.note", .maxLength = 200,
-                         .multiline = true, .visibleLines = 3}).value.value();
+auto added = ui.addTextField({.id = "item.note", .maxLength = 200,
+                             .multiline = true, .visibleLines = 3});
+if (!added) return 1;
+auto note = *added.get();
 note.setVisibleLines(5);                         // reflows at once
 note.setScrollLine(2);                           // first visible display line
 auto first = note.scrollLine();                   // Query<unsigned>
@@ -254,7 +297,9 @@ ui.semantics().perform({"item.note"}, isoduo::Verb::selectParagraph, 12);  // th
 A multi-line field created with `rich = true` holds **plain text plus style spans** (`isoduo::RichText`): bold, italic, underline and a named color. The option exists for multi-line fields only (`invalidValue` on anything else) and is fixed at creation; a plain field behaves exactly as before. Labels stay plain text.
 
 ```cpp
-auto note = ui.addTextField({.id = "item.note", .multiline = true, .visibleLines = 3, .rich = true}).value.value();
+auto added = ui.addTextField({.id = "item.note", .multiline = true, .visibleLines = 3, .rich = true});
+if (!added) return 1;
+auto note = *added.get();
 note.setColors({{"red", {176, 0, 32}, {255, 138, 148}}});          // name, light value, dark value
 note.connectRichSource({[&] { return model; }, subscribe});        // Source<RichText>: read() -> RichText
 note.connectRichConfirmed([&](const isoduo::Change<isoduo::TextFieldHandle, isoduo::RichText>& c) { model = c.value; return isoduo::Result{}; });
@@ -269,7 +314,7 @@ auto value = note.richValue();                                      // Query<Ric
 - **Keys.** Ctrl+B / Ctrl+I / Ctrl+U are taken by a focused rich field before any application shortcut on the same chord (any other field leaves them to the application). With a selection the attribute is applied to all of it unless all of it already has it, then removed. With a caret only, the next typed text changes: it ends when the caret moves or text is inserted. There is no built-in toolbar or menu and no color shortcut: an application calls `toggleStyle` / `applyStyle` from its own buttons.
 - **Typed text** takes the style of the character before the caret, or of the one after it at the start of a paragraph (an empty paragraph is plain); a temporary typing style from Ctrl+B etc. wins. `typingStyle()` / `setTypingStyle()` read and set it. An IME preedit is shown in the style it will take.
 - **Faces.** A family's real Bold / Italic / Bold Italic file is used when the system has one (Microsoft JhengHei Bold, Segoe UI Bold and so on); otherwise the regular face is synthesized (heavier outline and wider advance for bold, a sheared outline for italic), fallback fonts included. Wrapping and caret stops use the real widths, and the glyph cache keeps the four looks of a glyph apart. Underline is a thin rectangle under the run.
-- **Clipboard.** Copy and cut write plain text (CRLF on Windows, LF on Linux) and, beside it, the framework's private payload (`Clipboard::writeRich`; the Windows host registers the format `Isoduo.RichText.1`). Pasting between rich fields keeps the styles; text from elsewhere is pasted as plain text in the typing style. A payload that does not belong to the plain text beside it is ignored. Plain fields only ever take the plain text. A custom `Clipboard` that does not override `writeRich` / `readRich` carries plain text only.
+- **Clipboard.** Copy and cut write plain text (CRLF on Windows, LF on Linux) and, beside it, the framework's private payload (`Clipboard::writeRich`; the Windows host registers the format `Isoduo.RichText.1`). Pasting between rich fields keeps the styles; text from elsewhere is pasted as plain text in the typing style. A payload that does not belong to the plain text beside it is ignored. Plain fields only ever take the plain text. Custom clipboards implement `writeText` and `readText`. Override `writeRichText` and `readRichText` to carry the private payload. Direct reads report `Status::failed` when a callback throws and direct writes return false. A callback that throws while Isoduo is processing clipboard input stops the affected UI.
 - **History and data connections.** One style application is one undo entry. Rich fields connect with `connectRichSource` / `connectRichImmediate` / `connectRichConfirmed` (the plain `connect_*` answer `notSupported`, and these answer `notSupported` on a plain field); a confirmation group takes them through `Ui::connectConfirmation` (a `Change<TextFieldHandle, RichText>` per rich field). A source value that does not normalize is ignored like any invalid source value; a source that differs only in styles counts as a different value (conflicts, `useLatest`, `resetToSource`).
 - **Semantic layer and UI Automation.** `NodeSnapshot::rich / styles / typingStyle`; `Verb::setStyle` (`StyleEdit{begin, end, change}`), `Verb::setTypingStyle` (`TextStyle`) and `Verb::setValue` with a `RichText`, all admitted like the typed calls and listed in snapshot `verbs`; property event `styles`; `SemanticTree::textColor(ref, name)` gives the color a name paints in right now. The text pattern reports `UIA_FontWeightAttributeId` (400 / 700), `UIA_IsItalicAttributeId`, `UIA_UnderlineStyleAttributeId` (0 / single) and `UIA_ForegroundColorAttributeId` of the current theme, `UiaGetReservedMixedAttributeValue` for a range that mixes values, and `FindAttribute` for the four attributes.
 
@@ -304,8 +349,10 @@ Out of scope here: submenus, check marks and icons, menus outside the applicatio
 A label can be set vertically: text runs top to bottom, columns from right to left, laid out by the Taiwan Ministry of Education rules. Editable vertical text and read-only text fields are not covered.
 
 ```cpp
-auto note = ui.addLabel({.id = "about.note", .value = u"Isoduo 設定管理示範（第 12 版），謹此致謝。",
-                          .writingMode = isoduo::WritingMode::vertical}).value.value();
+auto added = ui.addLabel({.id = "about.note", .value = u"Isoduo 設定管理示範（第 12 版），謹此致謝。",
+                          .writingMode = isoduo::WritingMode::vertical});
+if (!added) return 1;
+auto note = *added.get();
 auto page = isoduo::layout::column({isoduo::layout::verticalText(note, 200)});  // the height is yours, in DIP
 note.setWritingMode(isoduo::WritingMode::horizontal);     // changes at run time; the next arrangement follows
 note.setVerticalDigits(2);                               // 0-3 (default 3); anything else is Status::invalidValue
@@ -321,11 +368,68 @@ ui.semantics().perform({"about.note"}, isoduo::Verb::setWritingMode, isoduo::Wri
 
 ## Desktop support
 
-A `Ui` can have one host at a time. While a `Desktop` owns it, another
-`Desktop::create` or `runDesktop` returns `Status::busy`. A failed creation
-releases the `Ui` immediately, so the application can retry with different settings.
-After `run()` returns or an unrun desktop is destroyed, a new desktop can host the
-same controls with their values, focus and page selection preserved.
+A running `Ui` can have one host at a time. While a `Desktop` owns it, another
+`Desktop::create` or `runDesktop` returns `Status::busy`. An environmental
+startup failure releases the `Ui` immediately so the application can retry with
+different settings. After ordinary closure or destruction of an unrun desktop,
+a new desktop can host the same controls with their values, focus and page
+selection preserved.
+
+A stopped `Ui` retains its first `stopReason()` and discards queued semantic
+notifications and posted work. The desktop delivers the stop diagnostic while
+the window is live, then closes it and returns `Status::failed` with the reason
+in `RunResult::stop`. Both the result and the `Ui` share ownership of the same
+immutable reason. The result's reason remains available after the `Ui` is
+destroyed. The stopped `Ui` rejects new desktop hosts and subsequent
+operations with `Status::failed`. Create a new `Ui` to start again.
+
+Use `Frame::hit` as a checked query. A successful value borrows a placement from the
+frame, and a miss reports `Status::notFound`. Scrolling and selection queries carry
+true when there was a change and false when no action was taken. Check the status
+before reading that value. Typed `Frame::find` borrows a placement without copying the
+handle. `EditSession::visible()` returns a checked copy of the text with preedit
+applied. `Desktop::capabilities()` borrows the most recently recorded renderer
+capabilities from the desktop. Copy them explicitly to retain a snapshot across rebuilds.
+
+`Diagnostics::create()` returns an owning query. `record`, `recordFailure` and
+`save` return results. `load` returns a checked query whose value contains the
+verified prefix and an `incomplete` flag for damaged or truncated data.
+
+Run the desktop stop and retained-layout CTests in Release on Windows, in a
+GNOME Wayland session, and in an Xfce/X11 session, with OpenGL and Vulkan.
+After building, run these cases from each session.
+
+```sh
+ctest --test-dir <build-dir> --output-on-failure -R "^(public_core_contract|desktop_(stop_admission|ui_stop|layout_))"
+```
+
+The settings demo has no way to trigger a terminal framework failure or supply
+an invalid page. The stop tests check owner-thread diagnostics, teardown and
+post admission. The layout tests check the initially blank page and retained
+hit testing and painting until the page supplies a valid layout.
+
+Run the callback and platform boundary cases from the same native sessions.
+The application callback cases check page construction, posted work, close
+requests and renderer failure. The dedicated native cases exercise window
+event dispatch, accessibility and OpenGL debug callbacks. These tests inject
+failures at their named boundaries. The settings demo supports ordinary
+input and accessibility.
+
+```sh
+# Windows
+ctest --test-dir <build-dir> --output-on-failure -R "^(desktop_(application_exception_|window_procedure_error_|uia_worker_error_|opengl_debug_error_)|uia_provider_error$)"
+# GNOME Wayland and Xfce/X11
+ctest --test-dir <build-dir> --output-on-failure -R "^desktop_(application_exception_|event_dispatch_error_|opengl_debug_error_|atspi_handler_failure$)"
+```
+
+Run `layout`, `components`, `diagnostics` and `serialized_contract` for the
+frame input, clipboard callback and export contracts. Run `clipboard_contract`
+and `host_native` on Windows. On Wayland and X11, start
+`<build-dir>/isoduo_linux_desktop_input` and use Ctrl+G to sample state
+after native input. Start `<build-dir>/isoduo_linux_clipboard_native plain`
+alongside a clipboard peer and check the recorded text after copying and
+pasting. The demo exercises ordinary input and export. The core tests also
+cover throwing clipboard callbacks and a failing output stream.
 
 The settings demo includes navigation, persistence, history, diagnostics and accessibility support; see its [README](examples/settings_demo/README.md).
 
@@ -366,9 +470,14 @@ Its `expect` helper checks each registration. The captured widths and start time
 while the callbacks are in use.
 
 ```cpp
-Ui ui;
-auto upper = *ui.addDrawingArea({.id = "upper", .label = u"Upper bar"});
-auto lower = *ui.addDrawingArea({.id = "lower", .label = u"Lower bar"});
+auto created = Ui::create();
+if (!created) return 1;
+auto& ui = **created.get();
+auto upperResult = ui.addDrawingArea({.id = "upper", .label = u"Upper bar"});
+auto lowerResult = ui.addDrawingArea({.id = "lower", .label = u"Lower bar"});
+if (!upperResult || !lowerResult) return 1;
+auto upper = *upperResult.get();
+auto lower = *lowerResult.get();
 float upperWidth = 0, lowerWidth = 0;
 auto drawBar = [](DrawingAreaHandle area, float& width) {
     return area.onDraw([&width](const DrawingEnvironment& env) {
@@ -532,10 +641,27 @@ GNOME Wayland and Xfce/Xorg sessions with lavapipe on Linux. The Linux driver
 also accepts `wayland` or `x11` in place of `auto` to select a session explicitly.
 Use a Debug build with Khronos validation installed for the Vulkan API misuse row.
 
+Run `ctest --test-dir <build-dir> --output-on-failure -R '^(desktop_renderer_internal_|desktop_vulkan_stop_teardown|desktop_stop_cleanup_termination$)'`
+on Win32 and in native GNOME Wayland and Xfce/Xorg sessions. These Release tests
+inject exceptions before and during startup, during rebuild, and after the first
+presented frame in display-list creation and renderer drawing. An internal
+startup error returns `Status::failed` with no `StartupFailure` and leaves its
+reason available on `Ui`. With a live window, the stop diagnostic precedes
+window closure. The Vulkan subprocess also checks termination on a secondary
+diagnostic enqueue failure during UI stop, alongside ordinary teardown and
+device-loss controls. The demo cannot inject these failures.
+
 The Windows CTest `clipboard_contract` exercises native clipboard formats in a
 private window station. It requires Windows Secondary Logon to start the local
 worker and fails if it cannot establish isolation. The `serialized_contract`
 test checks the same rich-text wire round trip without Windows.
+
+Run `ctest --test-dir <build-dir> --output-on-failure -R "^(public_api_failure|subscription_termination|desktop_stop_admission_.*)$"`
+for the helper exception contracts. A core-only build exercises helper faults and subscription cleanup.
+A desktop build adds font catalog faults and custom appearance repaint tests on both renderers. Run the
+desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The demos exercise successful
+appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
+`public_api_failure` runs its allocation fault cases in Debug and Release.
 
 ## Continuous integration
 
@@ -590,6 +716,16 @@ cmake --build build
 ```
 
 Requirements are Windows 10 22H2 or Windows 11 23H2 or later, x64, CMake 3.25, and a C++20 or newer compiler: clang-cl or Visual Studio 2022 MSVC with a toolset at least as new as the one used to build Isoduo. The default runtime is `/MD` (`/MDd` in Debug); consumer and framework runtime settings must match. Isoduo itself builds with clang-cl and Ninja.
+
+Windows Debug builds with either compiler use `_ITERATOR_DEBUG_LEVEL=0` so that
+allocation failure can be reported even when constructing an empty result.
+The Isoduo CMake targets propagate this setting to C++ consumers. When linking
+manually, compile your code with the same setting. Rebuild existing Windows
+Debug applications and any linked C++ libraries built with checked iterators,
+including any separately built HarfBuzz. The bundled HarfBuzz is built with
+the matching setting. Install the rebuilt Debug libraries into a fresh prefix
+with the matching Release build if you use both configurations. Use the Debug
+package with the default Debug CRT. Release and Linux keep their existing settings.
 
 Request the components you use: `Core`, `AppearanceWeb`, `AppearanceMaterial`, `Desktop`, and `Diagnostics`. Each appearance and Desktop automatically imports Core. Desktop includes the Windows host, OpenGL, text, UI Automation, FreeType and HarfBuzz. Diagnostics is available in a full desktop build. Without `COMPONENTS`, only Core is imported. All public headers are installed regardless of the selected component; using a Desktop or Diagnostics API requires linking its corresponding target. Draw lists and the rendering backend are internal.
 

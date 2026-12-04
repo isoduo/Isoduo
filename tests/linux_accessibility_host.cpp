@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "isoduo/desktop.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -5,7 +6,9 @@
 #include "linux_accessibility.hpp"
 #include "linux_window.hpp"
 #include "renderer.hpp"
-#include <glib.h>
+#include <gio/gio.h>
+#include <cstdlib>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <syncstream>
@@ -14,6 +17,108 @@
 using namespace isoduo;
 
 namespace {
+// Failure reporting case 3-4 (Q9). Use the registry to discover the host from
+// an independent D-Bus connection on the test's private session bus.
+int runAtSpiHandlerFailure(std::string_view protocol) {
+    if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return 77;
+    using Bus = std::unique_ptr<GDBusConnection, decltype(&g_object_unref)>;
+    using Variant = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
+    using namespace std::chrono_literals;
+    constexpr auto accessible = "org.a11y.atspi.Accessible";
+    constexpr auto root = "/org/a11y/atspi/accessible/root";
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    detail::RendererTestHooks hooks;
+    Desktop* host = nullptr;
+    DesktopConfig config;
+    config.platformAccessibilityEnabled = true;
+    const auto owner = std::this_thread::get_id();
+    bool diagnosticOnOwnerWithWindow = false;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::uiStopped)
+            diagnosticOnOwnerWithWindow = std::this_thread::get_id() == owner && host->nativeWindow();
+    };
+    auto created = detail::LinuxDesktopTest::create(ui, webAppearance(), [] { return layout::column({}); },
+                                                   scroll, config, &hooks);
+    if (!created.desktop) return 1;
+    host = created.desktop.get();
+    const auto backend = host->nativeWindow()->backend;
+    if ((protocol == "wayland" && backend != DesktopBackendKind::wayland) ||
+        (protocol == "x11" && backend != DesktopBackendKind::x11)) return 2;
+    std::cout << "AT-SPI desktop: " << (backend == DesktopBackendKind::wayland ? "wayland" : "x11") << '\n';
+
+    std::promise<void> armed;
+    auto ready = armed.get_future();
+    int clientStatus = 0;
+    const auto client = [&]() -> int {
+        const Bus session(g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr), g_object_unref);
+        if (!session) return 1;
+        const Variant address(g_dbus_connection_call_sync(session.get(), "org.a11y.Bus", "/org/a11y/bus",
+            "org.a11y.Bus", "GetAddress", nullptr, G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE,
+            2000, nullptr, nullptr), g_variant_unref);
+        if (!address) return 2;
+        const gchar* busAddress;
+        g_variant_get(address.get(), "(&s)", &busAddress);
+        const Bus bus(g_dbus_connection_new_for_address_sync(busAddress,
+            GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+            nullptr, nullptr, nullptr), g_object_unref);
+        if (!bus) return 3;
+
+        std::string destination;
+        auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < deadline && destination.empty()) {
+            const Variant children(g_dbus_connection_call_sync(bus.get(), "org.a11y.atspi.Registry", root,
+                accessible, "GetChildren", nullptr, G_VARIANT_TYPE("(a(so))"), G_DBUS_CALL_FLAGS_NONE,
+                1000, nullptr, nullptr), g_variant_unref);
+            if (children) {
+                const Variant entries(g_variant_get_child_value(children.get(), 0), g_variant_unref);
+                if (g_variant_n_children(entries.get()) == 1) {
+                    const gchar* name;
+                    const gchar* path;
+                    g_variant_get_child(entries.get(), 0, "(&s&o)", &name, &path);
+                    if (std::string_view(path) == root) destination = name;
+                }
+            }
+            if (destination.empty()) std::this_thread::sleep_for(20ms);
+        }
+        if (destination.empty()) return 4;
+        if (!host->post([&] {
+            hooks.internalErrorOnce = detail::RendererTestHooks::InternalErrorSite::atSpiHandler;
+            armed.set_value();
+        }) || ready.wait_for(3s) != std::future_status::ready) return 5;
+
+        GError* error = nullptr;
+        const Variant reply(g_dbus_connection_call_sync(bus.get(), destination.c_str(), root, accessible,
+            "GetRoleName", nullptr, G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &error),
+            g_variant_unref);
+        const std::unique_ptr<GError, decltype(&g_error_free)> failure(error, g_error_free);
+        if (reply || !error || !g_dbus_error_is_remote_error(error) ||
+            !g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED) ||
+            !std::string_view(error->message).ends_with("Injected AT-SPI handler failure")) return 6;
+        std::cout << "D-Bus client received " << error->message << '\n';
+        return 0;
+    };
+    std::jthread worker([&] {
+        clientStatus = client();
+        host->post([&] { host->close(); });
+    });
+    const auto result = host->run();
+    worker.join();
+    if (clientStatus) {
+        std::cerr << "AT-SPI client check failed: " << clientStatus << '\n';
+        return 3;
+    }
+    const auto& stop = ui.stopReason();
+    if (result.status != Status::failed || !stop || stop->kind != StopReasonKind::internalError ||
+        !result.stop || result.stop->kind != stop->kind || host->nativeWindow() ||
+        !diagnosticOnOwnerWithWindow) {
+        std::cerr << "Expected an internal-error diagnostic on the owner thread before teardown and a failed run\n";
+        return 4;
+    }
+    std::cout << "Run stopped with internalError after reporting on the owner thread\n";
+    return 0;
+}
+
 constexpr auto boundaryText = u"First words. Second sentence!";
 constexpr auto unicodeBoundaryText = u"Caf\u00e9,\u00a0\U00020000! \nLast?";
 
@@ -29,7 +134,7 @@ public:
 };
 
 int runTextFixture(bool headless) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto text = ui.addTextField({.id = "fixture.text", .value = boundaryText, .multiline = true});
     auto unicode = ui.addTextField({.id = "fixture.unicode", .value = unicodeBoundaryText, .multiline = true});
     if (!text || !unicode) return 1;
@@ -39,7 +144,7 @@ int runTextFixture(bool headless) {
         DesktopConfig config;
         config.title = title;
         auto created = Desktop::create(ui, webAppearance(), [&] {
-            return layout::column({layout::component(*text), layout::component(*unicode)});
+            return layout::column({layout::component(test::requireValue(text)), layout::component(test::requireValue(unicode))});
         }, scroll, config);
         return created.desktop && created.desktop->run().status == Status::ok ? 0 : 2;
     }
@@ -58,7 +163,7 @@ int runFixture(std::string mode) {
     const bool injectFailure = mode == "renderer-failure";
     const std::string prefix = enabled ? "fixture." : "private.";
     const auto id = [&](std::string_view suffix) { return prefix + std::string(suffix); };
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     Desktop* host = nullptr;
     detail::RendererTestHooks hooks;
@@ -74,7 +179,7 @@ int runFixture(std::string mode) {
     auto progress = ui.addProgress({.id = id("progress"), .label = u"Progress"}).value.value();
     auto dropdown = ui.addDropdown({.id = id("dropdown"), .label = u"Option"},
         {{{"one"}, u"One"}, {{"two"}, u"Two"}, {{"disabled"}, u"Disabled", false}}).value.value();
-    auto image = *ui.addDrawingArea({.id = id("image"), .label = u"Chart", .enabled = false});
+    auto image = test::requireValue(ui.addDrawingArea({.id = id("image"), .label = u"Chart", .enabled = false}));
     ui.addLabel({.id = id("caption"), .value = u"Yearly totals", .target = id("image"), .labelKind = LabelKind::description});
     const auto subscribe = [](auto) { return [] {}; };
     std::u16string saved = injectFailure ? u"Retained draft" : u"A\U0001F642\u4e2d";
@@ -98,7 +203,7 @@ int runFixture(std::string mode) {
             if (auto removed = text.remove(); !removed) return removed;
             auto replacement = ui.addTextField({.id = id("text"), .label = u"Replacement", .value = replacementValue});
             if (!replacement) return {replacement.status, replacement.message};
-            text = *replacement;
+            text = test::requireValue(replacement);
             if (auto connected = text.connectSource({[&] { return replacementValue; }, subscribe}); !connected)
                 return connected;
             if (auto connected = text.connectImmediate([&](const auto& change) {
@@ -110,7 +215,7 @@ int runFixture(std::string mode) {
         if (mode == "queued-text") {
             const auto before = ui.semantics().text(id("text"));
             auto changed = text.setValue(u"A\U0001F642\u754c");
-            return changed ? text.setValue(*before) : changed;
+            return changed ? text.setValue(test::requireValue(before)) : changed;
         }
         if (mode == "queued-menu") {
             for (int round = 0; round < 2; ++round) {
@@ -160,11 +265,11 @@ int runFixture(std::string mode) {
     });
     // Replacement follows the safe removal boundary in the next host dispatch.
     bool focusEvent = false, propertyEvent = false, structureEvent = false;
-    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& event) {
+    auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.kind == SemanticEventKind::structureChanged && !replaced.describe()) {
             auto next = ui.addButton({.id = id("replaced"), .label = u"Replacement"});
             if (next) {
-                replaced = *next;
+                replaced = test::requireValue(next);
                 replaced.bind([] { return Result{}; });
             }
         }
@@ -177,9 +282,9 @@ int runFixture(std::string mode) {
             focusEvent = propertyEvent = structureEvent = false;
             button.focus();
         }
-    });
+    }));
     if (mode == "drawing-area") {
-        auto pages = *ui.addTabs({.id = id("pages")}, {{{"chart"}, u"Chart", true, {image}}, {{"other"}, u"Other", true, {}}});
+        auto pages = test::requireValue(ui.addTabs({.id = id("pages")}, {{{"chart"}, u"Chart", true, {image}}, {{"other"}, u"Other", true, {}}}));
         close.bind([pages] { return pages.activate({"other"}); });
     }
     DesktopConfig config;
@@ -221,6 +326,7 @@ int runFixture(std::string mode) {
 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "default";
+    if (mode == "atspi-handler-failure") return runAtSpiHandlerFailure(argc > 2 ? argv[2] : "");
     if (mode == "text-boundaries" || mode == "text-boundaries-headless")
         return runTextFixture(mode == "text-boundaries-headless");
     if (mode != "dual") return runFixture(mode);

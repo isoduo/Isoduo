@@ -1,6 +1,8 @@
 #include <limits>
 #include "isoduo/layout.hpp"
 #include "core_internal.hpp"
+#include "rich_text.hpp"
+#include "menu_ids.hpp"
 #include "component_type.hpp"
 #include <algorithm>
 #include <cmath>
@@ -72,7 +74,7 @@ std::vector<std::pair<unsigned, unsigned>> wrapRanges(std::u16string_view text, 
     return lines;
 }
 // text[begin, end) in runs of one style, each measured with its own face; the stops continue across runs.
-TextRun styledRun(TextMeasure& measure, std::u16string_view text, int pixels, const std::vector<StyleSpan>& spans,
+TextRun styledRun(detail::LayoutMeasure& measure, std::u16string_view text, int pixels, const std::vector<StyleSpan>& spans,
                    unsigned begin, unsigned end, std::vector<TextFieldLine::Piece>* pieces) {
     TextRun out;
     out.stops.push_back({0, 0.f});
@@ -90,27 +92,65 @@ TextRun styledRun(TextMeasure& measure, std::u16string_view text, int pixels, co
         const unsigned from = std::max(span.start, begin), to = std::min(span.start + span.length, end);
         if (from >= to || from < cursor) continue;
         emit(cursor, from, {});
-        emit(from, to, span.style());
+        emit(from, to, detail::styleOf(span));
         cursor = to;
     }
     emit(cursor, end, {});
     out.width = x;
     return out;
 }
+template<class Body, class R = std::invoke_result_t<Body&>>
+R standaloneOperation(Body&& body) noexcept try {
+    return body();
+} catch (...) {
+    R failure{};
+    failure.status = Status::failed;
+    return failure;
 }
-std::vector<std::u16string> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width) {
-    return detail::wrapStyled(measure, text, pixels, width, {});
 }
-std::vector<std::u16string> detail::wrapStyled(TextMeasure& measure, std::u16string_view text, int pixels, int width, FontStyle style) {
+
+Query<TextRun> TextMeasure::measure(std::u16string_view text, int pixels) noexcept {
+    return standaloneOperation([&]() -> Query<TextRun> { return {Status::ok, {}, measureText(text, pixels)}; });
+}
+Query<TextRun> TextMeasure::measure(std::u16string_view text, int pixels, FontStyle style) noexcept {
+    return standaloneOperation([&]() -> Query<TextRun> { return {Status::ok, {}, measureStyledText(text, pixels, style)}; });
+}
+Query<TextRun> TextMeasure::measureApart(std::u16string_view text, int pixels, FontStyle style) noexcept {
+    return standaloneOperation([&]() -> Query<TextRun> { return {Status::ok, {}, measureTextApart(text, pixels, style)}; });
+}
+Query<int> TextMeasure::lineHeight(int pixels) noexcept {
+    return standaloneOperation([&]() -> Query<int> { return {Status::ok, {}, measureLineHeight(pixels)}; });
+}
+Query<std::vector<std::u16string>> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept {
+    return standaloneOperation([&]() -> Query<std::vector<std::u16string>> {
+        detail::LayoutMeasure metrics(measure);
+        return {Status::ok, {}, detail::wrapStyled(metrics, text, pixels, width, {})};
+    });
+}
+Query<std::vector<WrappedLine>> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept {
+    return standaloneOperation([&]() -> Query<std::vector<WrappedLine>> {
+        detail::LayoutMeasure metrics(measure);
+        return {Status::ok, {}, detail::wrapMarked(metrics, text, pixels, width)};
+    });
+}
+Query<std::vector<TextFieldLine>> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width,
+                                         const std::vector<StyleSpan>* spans) noexcept {
+    return standaloneOperation([&]() -> Query<std::vector<TextFieldLine>> {
+        detail::LayoutMeasure metrics(measure);
+        return {Status::ok, {}, detail::wrapLines(metrics, text, pixels, width, spans)};
+    });
+}
+
+std::vector<std::u16string> detail::wrapStyled(LayoutMeasure& measure, std::u16string_view text, int pixels, int width, FontStyle style) {
     std::vector<std::u16string> lines;
     for (auto [begin, end] : wrapRanges(text, width, [&](unsigned a, unsigned b) { return measure.measure(text.substr(a, b - a), pixels, style); }))
         lines.emplace_back(text.substr(begin, end - begin));
     return lines;
 }
-std::vector<WrappedLine> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width) {
+std::vector<WrappedLine> detail::wrapMarked(LayoutMeasure& measure, std::u16string_view text, int pixels, int width) {
     std::vector<WrappedLine> out;
     std::size_t pos = 0;
-    for (auto& piece : wrap(measure, text, pixels, width)) {
+    for (auto& piece : wrapStyled(measure, text, pixels, width, {})) {
         WrappedLine line;
         pos += piece.size();
         line.text = std::move(piece);
@@ -121,7 +161,7 @@ std::vector<WrappedLine> wrapMarked(TextMeasure& measure, std::u16string_view te
     }
     return out;
 }
-std::vector<TextFieldLine> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width, const std::vector<StyleSpan>* spans) {
+std::vector<TextFieldLine> detail::wrapLines(LayoutMeasure& measure, std::u16string_view text, int pixels, int width, const std::vector<StyleSpan>* spans) {
     RangeMeasure runOf = [&](unsigned a, unsigned b) {
         return spans ? styledRun(measure, text, pixels, *spans, a, b, nullptr) : measure.measure(text.substr(a, b - a), pixels);
     };
@@ -176,44 +216,158 @@ unsigned TextFieldView::lineAt(int y, unsigned firstLine) const {
 }
 
 namespace layout {
-Node component(ComponentHandle component, int textSize) { Node n; n.kind = Node::Kind::component; n.component = std::move(component); n.textSize = textSize; return n; }
-Node column(std::vector<Node> children, int gap, int padding) {
-    Node n; n.kind = Node::Kind::column; n.children = std::move(children); n.gap = gap; n.padding = padding; return n;
+namespace {
+Node failedNode() noexcept {
+    Node node;
+    node.status = Status::failed;
+    return node;
 }
-Node row(std::vector<Node> children, int gap) { Node n; n.kind = Node::Kind::row; n.children = std::move(children); n.gap = gap; return n; }
-Node grid(std::vector<Node> children, int minColumn, int gap) {
-    Node n; n.kind = Node::Kind::grid; n.children = std::move(children); n.minColumn = minColumn; n.gap = gap; return n;
+bool failed(const Node& node) noexcept { return node.status == Status::failed; }
+
+Node container(Node::Kind kind, std::vector<Node>&& children, int gap = 0, int padding = 0, int minColumn = 0) noexcept {
+    if (std::ranges::any_of(children, failed)) return failedNode();
+    Node node;
+    node.kind = kind;
+    node.children = std::move(children);
+    node.gap = gap;
+    node.padding = padding;
+    node.minColumn = minColumn;
+    return node;
 }
-Node scroll(Node child) { Node n; n.kind = Node::Kind::scroll; n.children.push_back(std::move(child)); return n; }
-Node scroll(Node child, ScrollState& state, int height) {
-    if (height <= 0) throw std::invalid_argument("Nested scroll height must be positive");
-    Node n = scroll(std::move(child)); n.scrollState = &state; n.scrollHeight = height; return n;
+Node container(Node::Kind kind, std::span<const Node> children, int gap = 0, int padding = 0, int minColumn = 0) noexcept {
+    return standaloneOperation([&] {
+        if (std::ranges::any_of(children, failed)) return failedNode();
+        std::vector<Node> copy;
+        if (!children.empty()) copy.assign(children.begin(), children.end());
+        return container(kind, std::move(copy), gap, padding, minColumn);
+    });
 }
-Node scrollText(LabelHandle label, ScrollState& state, int height) {
+}
+Node component(const ComponentHandle& component, int textSize) noexcept {
+    return standaloneOperation([&] { return layout::component(ComponentHandle(component), textSize); });
+}
+Node component(ComponentHandle&& component, int textSize) noexcept {
+    Node node;
+    node.kind = Node::Kind::component;
+    node.component = std::move(component);
+    node.textSize = textSize;
+    return node;
+}
+Node column(std::vector<Node>&& children, int gap, int padding) noexcept {
+    return container(Node::Kind::column, std::move(children), gap, padding);
+}
+Node column(std::span<const Node> children, int gap, int padding) noexcept {
+    return container(Node::Kind::column, children, gap, padding);
+}
+Node row(std::vector<Node>&& children, int gap) noexcept {
+    return container(Node::Kind::row, std::move(children), gap);
+}
+Node row(std::span<const Node> children, int gap) noexcept {
+    return container(Node::Kind::row, children, gap);
+}
+Node grid(std::vector<Node>&& children, int minColumn, int gap) noexcept {
+    return container(Node::Kind::grid, std::move(children), gap, 0, minColumn);
+}
+Node grid(std::span<const Node> children, int minColumn, int gap) noexcept {
+    return container(Node::Kind::grid, children, gap, 0, minColumn);
+}
+Node scroll(Node&& child) noexcept {
+    return standaloneOperation([&] {
+        if (failed(child)) return failedNode();
+        Node node;
+        node.kind = Node::Kind::scroll;
+        node.children.push_back(std::move(child));
+        return node;
+    });
+}
+Node scroll(const Node& child) noexcept {
+    return standaloneOperation([&] { return scroll(Node(child)); });
+}
+Node scroll(Node&& child, ScrollState& state, int height) noexcept {
+    Node n = scroll(std::move(child));
+    if (failed(n)) return n;
+    n.scrollState = &state;
+    n.scrollHeight = height;
+    if (height <= 0) n.validationError = u"Nested scroll height must be positive";
+    return n;
+}
+Node scroll(const Node& child, ScrollState& state, int height) noexcept {
+    return standaloneOperation([&] { return scroll(Node(child), state, height); });
+}
+Node scrollText(const LabelHandle& label, ScrollState& state, int height) noexcept {
     Node n = scroll(component(label), state, height); n.scrollableText = true; return n;
 }
-Node drawingArea(DrawingAreaHandle area, int height) {
+Node drawingArea(const DrawingAreaHandle& area, int height) noexcept {
     Node node = component(area);
     node.drawingHeight = std::max(0, height);
     return node;
 }
-Node verticalText(LabelHandle label, int height) {
-    if (height < 0) throw std::invalid_argument("Vertical text height must not be negative");
-    Node n = component(label); n.verticalHeight = height; return n;
-}
-Node pinned(Node header, Node content) { Node n; n.kind = Node::Kind::pinned; n.children.push_back(std::move(header)); n.children.push_back(std::move(content)); return n; }
-Node stack(std::vector<Node> children) { Node n; n.kind = Node::Kind::stack; n.children = std::move(children); return n; }
-Node modal(Node background, std::vector<DialogLayout> dialogs) {
-    Node n; n.kind = Node::Kind::modal; n.children.push_back(std::move(background));
-    for (auto& entry : dialogs) { n.dialogs.push_back(std::move(entry.dialog)); n.children.push_back(std::move(entry.content)); }
+Node verticalText(const LabelHandle& label, int height) noexcept {
+    Node n = component(label);
+    n.verticalHeight = height;
+    if (height < 0) n.validationError = u"Vertical text height must not be negative";
     return n;
 }
-Node modal(Node background, Node content, DialogHandle dialog) {
-    return modal(std::move(background), {{std::move(dialog), std::move(content)}});
+Node pinned(Node&& header, Node&& content) noexcept {
+    return standaloneOperation([&] {
+        if (failed(header) || failed(content)) return failedNode();
+        Node node;
+        node.kind = Node::Kind::pinned;
+        node.children.reserve(2);
+        node.children.push_back(std::move(header));
+        node.children.push_back(std::move(content));
+        return node;
+    });
+}
+Node pinned(const Node& header, const Node& content) noexcept {
+    return standaloneOperation([&] { return pinned(Node(header), Node(content)); });
+}
+Node stack(std::vector<Node>&& children) noexcept {
+    return container(Node::Kind::stack, std::move(children));
+}
+Node stack(std::span<const Node> children) noexcept {
+    return container(Node::Kind::stack, children);
+}
+Node modal(Node&& background, std::vector<DialogLayout>&& dialogs) noexcept {
+    return standaloneOperation([&] {
+        if (failed(background) || std::ranges::any_of(dialogs, [](const auto& entry) { return failed(entry.content); }))
+            return failedNode();
+        Node node;
+        node.kind = Node::Kind::modal;
+        node.children.reserve(dialogs.size() + 1);
+        node.dialogs.reserve(dialogs.size());
+        node.children.push_back(std::move(background));
+        for (auto& entry : dialogs) {
+            node.dialogs.push_back(std::move(entry.dialog));
+            node.children.push_back(std::move(entry.content));
+        }
+        return node;
+    });
+}
+Node modal(Node&& background, std::span<const DialogLayout> dialogs) noexcept {
+    return standaloneOperation([&] {
+        std::vector<DialogLayout> copy;
+        if (!dialogs.empty()) copy.assign(dialogs.begin(), dialogs.end());
+        return modal(std::move(background), std::move(copy));
+    });
+}
+Node modal(const Node& background, std::span<const DialogLayout> dialogs) noexcept {
+    return standaloneOperation([&] { return modal(Node(background), dialogs); });
+}
+Node modal(Node&& background, Node&& content, const DialogHandle& dialog) noexcept {
+    return standaloneOperation([&] {
+        if (failed(background) || failed(content)) return failedNode();
+        std::vector<DialogLayout> dialogs;
+        dialogs.push_back({dialog, std::move(content)});
+        return modal(std::move(background), std::move(dialogs));
+    });
+}
+Node modal(const Node& background, const Node& content, const DialogHandle& dialog) noexcept {
+    return standaloneOperation([&] { return modal(Node(background), Node(content), dialog); });
 }
 }
 
-const Placement* detail::findPlacement(const Frame& frame, std::string_view id) {
+const Placement* detail::findPlacement(const Frame& frame, std::string_view id) noexcept {
     if (frame.modal) {
         auto overlay = std::find_if(frame.overlays.begin(), frame.overlays.end(), [&](const Placement& p) { return p.id == id; });
         if (overlay != frame.overlays.end()) return &*overlay;
@@ -222,46 +376,48 @@ const Placement* detail::findPlacement(const Frame& frame, std::string_view id) 
     return it == frame.items.end() ? nullptr : &*it;
 }
 namespace {
-const Placement* findInstance(const Frame& frame, const ComponentHandle& handle, std::string_view id) {
+template<class Handle>
+const Placement* findInstance(const Frame& frame, const Handle& handle, std::string_view id) noexcept {
     const auto* placement = detail::findPlacement(frame, id);
-    return placement && placement->component == handle ? placement : nullptr;
+    const auto* placedHandle = placement ? std::get_if<Handle>(&placement->component) : nullptr;
+    return placedHandle && *placedHandle == handle ? placement : nullptr;
 }
 }
-const Placement* Frame::find(const TextFieldHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const TextFieldHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const ButtonHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const ButtonHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const LabelHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const LabelHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const CheckboxHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const CheckboxHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const RadioGroupHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const RadioGroupHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const SliderHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const SliderHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const DrawingAreaHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const DrawingAreaHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const ProgressHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const ProgressHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const DropdownHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const DropdownHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const TabsHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const TabsHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const NavigationListHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const NavigationListHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
-const Placement* Frame::find(const ListHandle& handle) const {
-    return handle.ui_ == ownerState && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
+const Placement* Frame::find(const ListHandle& handle) const noexcept {
+    return handle.ui_ == ownerState_ && !handle.lifetime_.expired() ? findInstance(*this, handle, handle.id_) : nullptr;
 }
 std::optional<std::size_t> Frame::optionAt(const Placement& item, int x, int y) const {
     if (!item.clip.contains(x, y)) return std::nullopt;
@@ -276,26 +432,55 @@ bool Frame::menuContains(int x, int y) const {
     const auto* panel = menuPanel();
     return panel && panel->bounds.contains(x, y);
 }
-std::optional<std::string> Frame::menuItemAt(int x, int y) const {
+const MenuRow* Frame::menuItemAt(int x, int y) const & noexcept {
     const auto* panel = menuPanel();
-    if (!panel || !panel->menuInner.contains(x, y)) return std::nullopt;
-    for (const auto& row : panel->menuRows) if (row.bounds.contains(x, y)) return row.id;
-    return std::nullopt;
-}
-const Placement* Frame::hit(int x, int y) const {
-    for (auto it = overlays.rbegin(); it != overlays.rend(); ++it)
-        if (!it->tooltip && !it->menu && detail::componentType(it->kind).hit(*it, x, y)) return &*it;
-    if (modal) return nullptr;
-    for (auto it = items.rbegin(); it != items.rend(); ++it)
-        if (detail::componentType(it->kind).hit(*it, x, y)) return &*it;
+    if (!panel || !panel->menuInner.contains(x, y)) return nullptr;
+    for (const auto& row : panel->menuRows) if (row.bounds.contains(x, y)) return &row;
     return nullptr;
+}
+namespace {
+template<class Hit>
+const Placement* findHit(const Frame& frame, Hit&& hit) {
+    for (auto it = frame.overlays.rbegin(); it != frame.overlays.rend(); ++it)
+        if (!it->tooltip && !it->menu && hit(*it)) return &*it;
+    if (frame.modal) return nullptr;
+    for (auto it = frame.items.rbegin(); it != frame.items.rend(); ++it)
+        if (hit(*it)) return &*it;
+    return nullptr;
+}
+detail::TextHit textHit(const Placement& p, int x, int y) noexcept {
+    if (!p.multiline) return {p.run.hit(static_cast<float>(double(x) - p.bounds.x - p.textField.editor.x) - p.shift + p.offset), false};
+    auto [offset, upstream] = p.view.hitInLine(p.view.lineAt(y), static_cast<float>(double(x) - p.view.text.x));
+    return {offset, upstream};
+}
+}
+const Placement* detail::hitPlacement(const Frame& frame, int x, int y) {
+    return findHit(frame, [&](const Placement& p) { return componentType(p.kind).hit(p, x, y); });
+}
+Query<const Placement*> Frame::hit(int x, int y) const noexcept {
+    auto* owner = ownerThread_ == std::this_thread::get_id() && !ownerLifetime_.expired() ? ownerState_ : nullptr;
+    return detail::UiState::publicOperation(owner, [&]() -> Query<const Placement*> {
+        if (!result) return {result.status, result.message, {}};
+        bool invalid = false;
+        const auto* placement = findHit(*this, [&](const Placement& p) {
+            if (const auto* type = detail::findComponentType(p.kind)) return type->hit(p, x, y);
+            return invalid = true;
+        });
+        if (invalid) {
+            if (owner) {
+                auto error = owner->rejectUsage("Frame::hit", u"Unknown component type in placement", placement->id);
+                return {error.status, std::move(error.message), {}};
+            }
+            detail::outputStandaloneUsage("Isoduo usageError Frame::hit: Unknown component type in placement\n");
+            return {Status::invalidValue, {}, {}};
+        }
+        if (!placement) return {Status::notFound, {}, {}};
+        return {Status::ok, {}, placement};
+    });
 }
 detail::TextHit detail::placementTextHit(const Frame& frame, std::string_view id, int x, int y) {
     const auto* p = detail::findPlacement(frame, id);
-    if (!p || !componentType(p->kind).selectsText()) return {};
-    if (!p->multiline) return {p->run.hit(static_cast<float>(x - p->bounds.x - p->textField.editor.x) - p->shift + p->offset), false};
-    auto [offset, upstream] = p->view.hitInLine(p->view.lineAt(y), static_cast<float>(x - p->view.text.x));
-    return {offset, upstream};
+    return p && componentType(p->kind).selectsText() ? textHit(*p, x, y) : TextHit{};
 }
 unsigned detail::placementTextCell(const Frame& frame, std::string_view id, int x, int y) {
     const auto* p = detail::findPlacement(frame, id);
@@ -309,15 +494,13 @@ unsigned detail::placementTextOffset(const Frame& frame, std::string_view id, in
     if (p->multiline) return placementTextHit(frame, id, x, p->view.text.y).offset;
     return p->run.hit(static_cast<float>(x - p->bounds.x - p->textField.editor.x) - p->shift + p->offset);
 }
-unsigned Frame::textOffset(const TextFieldHandle& handle, int x) const {
+unsigned Frame::textOffset(const TextFieldHandle& handle, int x) const noexcept {
     const auto* p = find(handle);
-    if (!p) return 0;
-    if (p->multiline) return detail::placementTextHit(*this, p->id, x, p->view.text.y).offset;
-    return p->run.hit(static_cast<float>(x - p->bounds.x - p->textField.editor.x) - p->shift + p->offset);
+    return p ? textHit(*p, x, p->view.text.y).offset : 0;
 }
-unsigned Frame::textOffset(const TextFieldHandle& handle, int x, int y) const {
+unsigned Frame::textOffset(const TextFieldHandle& handle, int x, int y) const noexcept {
     const auto* p = find(handle);
-    return p ? detail::placementTextHit(*this, p->id, x, y).offset : 0;
+    return p ? textHit(*p, x, y).offset : 0;
 }
 int Placement::caretX(unsigned textOffset) const {
     if (multiline) return view.text.x + static_cast<int>(std::lround(view.xInLine(view.lineOf(textOffset), textOffset)));
@@ -333,121 +516,170 @@ int Placement::caretY(unsigned textOffset) const {
     return view.rowY(view.lineOf(textOffset));
 }
 int ScrollRegion::offsetForThumb(int thumbPosition) const {
-    if (horizontal) {
-        // The text starts at the right end: the thumb at the right is offset 0, at the left the last column.
-        int travel = track.w - thumb.w;
-        if (maximum <= 0 || travel <= 0) return 0;
-        return std::clamp(maximum - static_cast<int>(std::lround(double(thumbPosition - track.x) * maximum / travel)), 0, maximum);
-    }
-    int travel = track.h - thumb.h;
+    const double travel = horizontal ? double(track.w) - thumb.w : double(track.h) - thumb.h;
     if (maximum <= 0 || travel <= 0) return 0;
-    return std::clamp(static_cast<int>(std::lround(double(thumbPosition - track.y) * maximum / travel)), 0, maximum);
+    const double delta = double(thumbPosition) - (horizontal ? track.x : track.y);
+    const int offset = static_cast<int>(std::lround(std::clamp(delta * maximum / travel, 0.0, double(maximum))));
+    // Horizontal text starts at the right end.
+    return horizontal ? maximum - offset : offset;
 }
-bool Frame::scrollTo(Ui& ui, ScrollState& state, int requestedOffset) const {
-    auto region = std::find_if(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return r.state == &state; });
-    return region != regions.end() && scrollTo(ui, *region, requestedOffset);
+namespace {
+template<class Apply>
+Query<bool> frameInput(const Frame& frame, detail::UiState& owner, bool ownsFrame, Apply&& apply,
+                       std::source_location site = std::source_location::current()) noexcept {
+    return detail::UiState::publicOperation(&owner, [&]() -> Query<bool> {
+        if (auto access = owner.creationAccess(); !access) return {access.status, std::move(access.message), {}};
+        if (!frame.result) return {frame.result.status, frame.result.message, {}};
+        if (!ownsFrame) return {Status::ok, {}, false};
+        return apply();
+    }, site);
 }
-bool Frame::scrollTo(Ui& ui, const ScrollRegion& region, int requestedOffset) const {
-    auto& owner = detail::access(ui);
-    if (ownerState != &owner || !owner.creationAccess() || !region.state || owner.retiredComponent(region.component)) return false;
-    if (std::none_of(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return &r == &region; })) return false;
-    const bool popupScroll = std::any_of(overlays.begin(), overlays.end(), [&](const Placement& p) {
+
+Query<bool> scrollRegion(const Frame& frame, detail::UiState& owner, const ScrollRegion& region,
+                         std::int64_t requestedOffset) {
+    if (!region.state || owner.retiredComponent(region.component)) return {Status::ok, {}, false};
+    if (region.maximum < 0) {
+        auto error = owner.rejectUsage("Frame::scrollTo", u"Scroll maximum must be nonnegative");
+        return {error.status, std::move(error.message), {}};
+    }
+    const auto popup = std::find_if(frame.overlays.begin(), frame.overlays.end(), [&](const Placement& p) {
         return p.dropdownPanel && p.component == region.component;
     });
-    if (popupScroll) {
-        auto id = owner.layoutId(region.component);
-        if (!id || !owner.popupOpen(*id)) return false;
-    }
+    const bool popupScroll = popup != frame.overlays.end();
+    if (popupScroll && !owner.popupOpen(popup->id)) return {Status::ok, {}, false};
     // An open dialog blocks the page behind it, but scrolls its own content.
-    if ((modal || owner.modal()) && !popupScroll && !region.modalContent) return false;
+    if ((frame.modal || owner.modal()) && !popupScroll && !region.modalContent) return {Status::ok, {}, false};
     auto& state = *region.state;
-    int next = std::clamp(requestedOffset, 0, region.maximum);
-    if (next == state.offset) return false;
-    if (!region.textField.empty()) {  // a text field's scrollbar moves by whole lines, at least one per request
-        int step = std::max(1, region.step), lines = (next + step / 2) / step, current = state.offset / step;
-        if (lines == current) lines += next > state.offset ? 1 : -1;
-        if (!owner.scrollLinesTo(region.textField, static_cast<unsigned>(std::clamp(lines, 0, region.maximum / step)))) return false;
+    const int next = static_cast<int>(std::clamp<std::int64_t>(requestedOffset, 0, region.maximum));
+    if (next == state.offset) return {Status::ok, {}, false};
+    detail::UiState::OperationScope operation(&owner);
+    if (!region.textField.empty()) {
+        // A text field's scrollbar moves by whole lines, at least one per request.
+        const int step = std::max(1, region.step);
+        auto lines = (std::int64_t(next) + step / 2) / step;
+        if (lines == state.offset / step) lines += next > state.offset ? 1 : -1;
+        const auto line = static_cast<unsigned>(std::clamp<std::int64_t>(lines, 0, region.maximum / step));
+        if (!owner.scrollLinesTo(region.textField, line)) return {Status::ok, {}, false};
         owner.scrolled();
-        return true;
+        return {Status::ok, {}, true};
     }
     state.offset = next;
     if (popupScroll) owner.popupScrolled();
     else owner.scrolled();
-    return true;
-}
-bool Frame::wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly) const {
-    auto& owner = detail::access(ui);
-    if (ownerState != &owner || !owner.creationAccess()) return false;
-    // An open context menu owns the wheel: it scrolls itself and never the page behind it.
-    if (const auto* menu = menuPanel()) {
-        if (owner.retiredComponent(menu->component)) return false;
-        auto* state = owner.menuScroll();
-        if (!state || !menu->bounds.contains(x, y)) return false;
-        int next = std::clamp(state->offset - delta, 0, menu->menuMaximum);
-        if (next == state->offset) return false;
-        state->offset = next;
-        owner.popupScrolled();
-        return true;
-    }
-    // A popup owns its own wheel input; it must not scroll the background beneath it.
-    for (auto it = overlays.rbegin(); it != overlays.rend() && !sidewaysOnly; ++it) {
-        if (!it->dropdownPanel || it->tooltip || !it->bounds.contains(x, y) || !it->clip.contains(x, y)) continue;
-        if (owner.retiredComponent(it->component)) return false;
-        const auto& type = detail::componentType(it->kind);
-        if (type.opensPopup()) {
-            auto current = detail::access(ui).describe(it->id);
-            if (!current || !current->expanded) continue; // the frame can outlive a dismissed panel
-            auto& state = owner.dropdownScroll(it->id);
-            return scrollTo(ui, state, state.offset - delta);
-        }
-        return false;
-    }
-    const bool blocked = modal || owner.modal();
-    for (auto it = regions.rbegin(); it != regions.rend(); ++it) {
-        if (!it->clip.contains(x, y) || (blocked && !it->modalContent) || (sidewaysOnly && !it->horizontal)) continue;
-        if (owner.retiredComponent(it->component)) return false;
-        if (it->state && scrollTo(ui, *it, it->state->offset - delta)) return true;
-    }
-    return false;
+    return {Status::ok, {}, true};
 }
 
-bool Frame::hwheel(Ui& ui, int x, int y, int delta) const {
-    auto& owner = detail::access(ui);
-    if (ownerState != &owner || !owner.creationAccess()) return false;
-    const bool blocked = modal || owner.modal();
-    for (auto it = regions.rbegin(); it != regions.rend(); ++it) {
-        if (!it->horizontal || !it->clip.contains(x, y) || (blocked && !it->modalContent)) continue;
-        if (owner.retiredComponent(it->component)) return false;
-        if (it->state && scrollTo(ui, *it, it->state->offset - delta)) return true;
+Query<bool> scrollRegions(const Frame& frame, detail::UiState& owner, int x, int y, int delta, bool horizontalOnly) {
+    const bool blocked = frame.modal || owner.modal();
+    for (auto it = frame.regions.rbegin(); it != frame.regions.rend(); ++it) {
+        if (!it->clip.contains(x, y) || (blocked && !it->modalContent) || (horizontalOnly && !it->horizontal)) continue;
+        if (owner.retiredComponent(it->component)) break;
+        if (!it->state) continue;
+        auto moved = scrollRegion(frame, owner, *it, std::int64_t(it->state->offset) - delta);
+        if (!moved || *moved.get()) return moved;
     }
-    return false;
+    return {Status::ok, {}, false};
 }
-bool Frame::selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y) const {
+}
+Query<bool> Frame::scrollTo(Ui& ui, ScrollState& state, int requestedOffset) const noexcept {
+    auto region = std::find_if(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return r.state == &state; });
+    if (region != regions.end()) return scrollTo(ui, *region, requestedOffset);
     auto& owner = detail::access(ui);
-    if (ownerState != &owner || !owner.creationAccess() || owner.retiredComponent(handle)) return false;
-    const auto* p = find(handle);
-    auto* session = p ? owner.edit(p->id) : nullptr;
-    if (!p || !session) return false;
-    const auto before = session->selection;
-    const bool upstreamBefore = session->caretUpstream;
-    bool scrolled = false;
-    if (!p->multiline) owner.textPointerDrag(p->id, detail::placementTextHit(*this, p->id, x, y), detail::placementTextCell(*this, p->id, x, y));
-    else {
-        const auto& view = p->view;
-        const auto* current = owner.fieldView(p->id);  // this frame may be older than the last scroll
-        const unsigned count = static_cast<unsigned>(view.lines.size());
-        unsigned first = current ? current->first : view.first;
-        const int top = view.text.y, bottom = top + view.text.h;
-        if (y < top && first > 0) { if ((scrolled = owner.scrollLinesTo(p->id, first - 1))) --first; }
-        else if (y >= bottom && first + view.visible < count) { if ((scrolled = owner.scrollLinesTo(p->id, first + 1))) ++first; }
-        unsigned line = y < top ? first : y >= bottom ? std::min(first + view.visible, count) - 1 : view.lineAt(y);
-        auto [textOffset, upstream] = view.hitInLine(line, static_cast<float>(x - view.text.x));
-        const unsigned cell = view.cellInLine(line, static_cast<float>(x - view.text.x));
-        owner.textPointerDrag(p->id, {textOffset, upstream}, cell);
-    }
-    if (scrolled) owner.scrolled();
-    const auto after = session->selection;
-    return scrolled || after.anchor != before.anchor || after.caret != before.caret || session->caretUpstream != upstreamBefore;
+    return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [] { return Query<bool>{Status::ok, {}, false}; });
+}
+Query<bool> Frame::scrollTo(Ui& ui, const ScrollRegion& region, int requestedOffset) const noexcept {
+    auto& owner = detail::access(ui);
+    return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [&]() -> Query<bool> {
+        if (std::none_of(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return &r == &region; }))
+            return {Status::ok, {}, false};
+        return scrollRegion(*this, owner, region, requestedOffset);
+    });
+}
+Query<bool> Frame::wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly) const noexcept {
+    auto& owner = detail::access(ui);
+    return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [&]() -> Query<bool> {
+        // An open context menu owns the wheel: it scrolls itself and never the page behind it.
+        if (const auto* menu = menuPanel()) {
+            if (owner.retiredComponent(menu->component)) return {Status::ok, {}, false};
+            auto* state = owner.menuScroll();
+            if (!state || !menu->bounds.contains(x, y)) return {Status::ok, {}, false};
+            if (menu->menuMaximum < 0) {
+                auto error = owner.rejectUsage("Frame::wheel", u"Menu scroll maximum must be nonnegative");
+                return {error.status, std::move(error.message), {}};
+            }
+            const int next = static_cast<int>(std::clamp<std::int64_t>(std::int64_t(state->offset) - delta, 0, menu->menuMaximum));
+            if (next == state->offset) return {Status::ok, {}, false};
+            detail::UiState::OperationScope operation(&owner);
+            state->offset = next;
+            owner.popupScrolled();
+            return {Status::ok, {}, true};
+        }
+        // A popup owns its own wheel input; it must not scroll the background beneath it.
+        for (auto it = overlays.rbegin(); it != overlays.rend() && !sidewaysOnly; ++it) {
+            if (!it->dropdownPanel || it->tooltip || !it->bounds.contains(x, y) || !it->clip.contains(x, y)) continue;
+            if (owner.retiredComponent(it->component)) return {Status::ok, {}, false};
+            const auto* type = detail::findComponentType(it->kind);
+            if (!type) {
+                auto error = owner.rejectUsage("Frame::wheel", u"Unknown component type in popup placement", it->id);
+                return {error.status, std::move(error.message), {}};
+            }
+            if (!type->opensPopup()) return {Status::ok, {}, false};
+            if (!owner.popupOpen(it->id)) continue;  // the frame can outlive a dismissed panel
+            const auto& state = owner.dropdownScroll(it->id);
+            auto region = std::find_if(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return r.state == &state; });
+            if (region == regions.end()) return {Status::ok, {}, false};
+            return scrollRegion(*this, owner, *region, std::int64_t(state.offset) - delta);
+        }
+        return scrollRegions(*this, owner, x, y, delta, sidewaysOnly);
+    });
+}
+Query<bool> Frame::hwheel(Ui& ui, int x, int y, int delta) const noexcept {
+    auto& owner = detail::access(ui);
+    return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [&] {
+        return scrollRegions(*this, owner, x, y, delta, true);
+    });
+}
+Query<bool> Frame::selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y) const noexcept {
+    auto& owner = detail::access(ui);
+    return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [&]() -> Query<bool> {
+        const auto* p = find(handle);
+        if (!p || owner.retiredComponent(p->component)) return {Status::ok, {}, false};
+        auto* session = owner.edit(p->id);
+        if (!session) return {Status::ok, {}, false};
+        const auto before = session->selection;
+        const bool upstreamBefore = session->caretUpstream;
+        if (auto access = owner.available(p->id); !access) return {access.status, std::move(access.message), {}};
+        if (session->composing) return {Status::busy, u"Finish or cancel text composition first", {}};
+        detail::UiState::OperationScope operation(&owner);
+        bool scrolled = false;
+        detail::TextHit caret;
+        unsigned cell;
+        if (!p->multiline) {
+            caret = textHit(*p, x, y);
+            cell = p->run.cell(static_cast<float>(double(x) - p->bounds.x - p->textField.editor.x) - p->shift + p->offset);
+        } else {
+            const auto& view = p->view;
+            const auto* current = owner.fieldView(p->id);  // this frame may be older than the last scroll
+            const unsigned count = static_cast<unsigned>(view.lines.size());
+            unsigned first = current ? current->first : view.first;
+            const int top = view.text.y;
+            const auto bottom = std::int64_t(top) + view.text.h;
+            if (y < top && first > 0 && (scrolled = owner.scrollLinesTo(p->id, first - 1))) --first;
+            else if (y >= bottom && first + view.visible < count && (scrolled = owner.scrollLinesTo(p->id, first + 1))) ++first;
+            const unsigned last = count ? std::min(first + std::max(1u, view.visible), count) - 1 : 0;
+            const unsigned line = y < top ? first : y >= bottom ? last : view.lineAt(y);
+            const float along = static_cast<float>(double(x) - view.text.x);
+            auto [offset, upstream] = view.hitInLine(line, along);
+            caret = {offset, upstream};
+            cell = view.cellInLine(line, along);
+        }
+        if (auto selected = owner.textPointerDrag(p->id, caret, cell); !selected)
+            return {selected.status, std::move(selected.message), {}};
+        if (scrolled) owner.scrolled();
+        const auto after = session->selection;
+        return {Status::ok, {}, scrolled || after.anchor != before.anchor ||
+            after.caret != before.caret || session->caretUpstream != upstreamBefore};
+    });
 }
 
 int Frame::offsetForThumb(int thumbTop) const {
@@ -456,6 +688,23 @@ int Frame::offsetForThumb(int thumbTop) const {
 
 namespace {
 using layout::Node;
+
+std::u16string_view firstLayoutError(const Node& node, const detail::UiState& state) {
+    if (!node.validationError.empty()) return node.validationError;
+    if (node.kind == Node::Kind::component) {
+        auto id = state.layoutId(node.component);
+        if (!id || !state.find(*id)) return u"Layout component must exist in this UI";
+    }
+    for (const auto& child : node.children) {
+        if (auto error = firstLayoutError(child, state); !error.empty()) return error;
+    }
+    return {};
+}
+
+bool layoutBuildFailed(const Node& node) {
+    return node.status == Status::failed || std::ranges::any_of(node.children, layoutBuildFailed);
+}
+
 void translate(Placement& p, int dx, int dy) {
     auto move = [&](Rect& r) { r.x += dx; r.y += dy; };
     move(p.bounds);
@@ -472,7 +721,7 @@ void translate(Placement& p, int dx, int dy) {
 struct Arranger {
     detail::UiState& ui;
     const Appearance& appearance;
-    TextMeasure& measure;
+    detail::LayoutMeasure& measure;
     float scale;
     ScrollState& scroll;
     std::string_view reveal;
@@ -501,7 +750,7 @@ struct Arranger {
     Placement build(const Node& node, int width) {
         auto id = ui.layoutId(node.component);
         const auto* control = id ? ui.find(*id) : nullptr;
-        if (!control) throw std::invalid_argument("Layout names an unknown control");
+        if (!control) throw std::logic_error("Validated layout component became unavailable during arrangement");
         Placement p;
         p.id = control->id; p.kind = control->kind;
         p.component = node.component;
@@ -627,7 +876,7 @@ struct Arranger {
             std::size_t selected = node.dialogs.size();
             for (std::size_t i = 0; i < node.dialogs.size(); ++i) {
                 auto open = node.dialogs[i].isOpen();
-                if (open && *open) { selected = i; break; }
+                if (open && *open.get()) { selected = i; break; }
             }
             if (selected == node.dialogs.size()) return r.h;
             const auto& content = node.children[selected + 1];
@@ -775,11 +1024,11 @@ Rect keyboardAnchor(detail::UiState& state, const Placement& target, const std::
 }
 // The open context menu is one overlay above everything: placed beside its anchor, flipped left and
 // up when the window edge is in the way, scrollable when even then it does not fit.
-void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearance, TextMeasure& measure,
+void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearance, detail::LayoutMeasure& measure,
                 int width, int height, float scale) {
     auto view = state.menuView();
     if (!view) return;
-    const auto look = appearance.componentPresentation(state.presentation().density);
+    const auto look = detail::AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
     auto d = [&](int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); };
     const Placement* target = detail::findPlacement(frame, view->target);
     const int pixels = target && target->textSize ? target->textSize : static_cast<int>(std::lround(state.presentation().textSize * scale));
@@ -810,7 +1059,7 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
     else if (spaceAbove >= h) y = anchor.y - h;
     else y = std::clamp(below, 0, std::max(0, height - h));
     Placement popup;
-    popup.id = menuNodeId(view->target); popup.kind = target ? target->kind : ComponentKind::label;
+    popup.id = detail::makeMenuNodeId(view->target); popup.kind = target ? target->kind : ComponentKind::label;
     popup.component = state.layoutHandle(view->target);
     popup.menu = popup.popup = true;
     popup.textSize = pixels; popup.menuPad = padX;
@@ -852,14 +1101,13 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
 }
 }
 
-Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, TextMeasure& measure,
-              int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
+static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& appearance, detail::LayoutMeasure& measure,
+                          int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
     detail::UiState::OperationScope operation(&detail::access(ui));
-    if (detail::access(ui).drawing()) return {};
     Arranger a{detail::access(ui), appearance, measure, scale, scroll, reveal, {}};
     Rect window{0, 0, width, height};
     a.frame.viewport = window;
-    a.frame.ownerState = &detail::access(ui);
+    a.ui.bindFrameOwner(a.frame);
     std::vector<Placement> items;
     a.place(root, window, items);
     for (auto& p : items) {
@@ -887,7 +1135,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
         Placement popup; popup.id = source.id; popup.kind = source.kind; popup.popup = true; popup.dropdownPanel = true;
         popup.component = source.component;
         popup.textSize = source.textSize; popup.clip = window;
-        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).gap * scale)));
+        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)));
         int h = std::min(height, row * std::max(1, std::min(10, static_cast<int>(s->items.size()))));
         int w = std::min(width, source.bounds.w);
         int x = std::clamp(source.bounds.x, 0, std::max(0, width - w));
@@ -897,7 +1145,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
         if (h > belowSpace && h > above) h = std::max(belowSpace, above);
         int y = h <= belowSpace ? below : above - h;
         popup.bounds = {x, y, w, h};
-        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, appearance.componentPresentation(ui.presentation().density).noOptions});
+        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).noOptions});
         auto& state = detail::access(ui).dropdownScroll(source.id);
         int extent = row * static_cast<int>(s->items.size());
         int maximum = std::max(0, extent - h);
@@ -919,7 +1167,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
         for (std::size_t i = first; i < last; ++i) {
             Rect r{x, y + static_cast<int>(i) * row - state.offset, w - bar, row};
             popup.options.push_back(r);
-            popup.lines.push_back({{r.x + static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
+            popup.lines.push_back({{r.x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
         }
         if (maximum) {
             ScrollRegion region; region.state=&state; region.viewport=region.clip=popup.bounds;
@@ -940,7 +1188,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
         int pad = margin;
         int w = std::max(0, std::min(width - 2 * margin, static_cast<int>(std::lround(320 * scale))));
         int lineHeight = measure.lineHeight(source.textSize);
-        auto lines = wrap(measure, *text, source.textSize, std::max(1, w - 2 * pad));
+        auto lines = detail::wrapStyled(measure, *text, source.textSize, std::max(1, w - 2 * pad), {});
         int h = std::min(height, static_cast<int>(lines.size()) * lineHeight + 2 * pad);
         int x = std::clamp(visible.x, 0, std::max(0, width - w));
         int y = visible.y + visible.h + h <= height ? visible.y + visible.h : visible.y - h;
@@ -977,5 +1225,27 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
     a.ui.hoverRefresh(a.frame);  // scrolling and reflow move components under a resting pointer
     a.ui.sliderTrackRefresh(a.frame);  // a held slider thumb is drawn on this frame's track
     return std::move(a.frame);
+}
+
+Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, TextMeasure& measure,
+              int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
+    auto& state = detail::access(ui);
+    Frame frame;
+    auto result = detail::UiState::publicOperation(&state, [&]() -> Result {
+        if (state.drawing()) return {};
+        if (layoutBuildFailed(root)) {
+            state.stop(StopReasonKind::internalError, "layout builder", {});
+            return {Status::failed, {}};
+        }
+        if (auto error = firstLayoutError(root, state); !error.empty())
+            return state.rejectUsage("arrange", std::u16string(error));
+        detail::LayoutMeasure metrics(measure, &state);
+        frame = arrangeFrame(root, ui, appearance, metrics, width, height, scale, scroll, reveal);
+        state.deliverDrawingUsageDiagnostics();
+        return {};
+    });
+    if (!result) frame = {};
+    frame.result = std::move(result);
+    return frame;
 }
 }

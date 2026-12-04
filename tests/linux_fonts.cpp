@@ -7,7 +7,7 @@ using namespace isoduo;
 
 namespace {
 void resolveFixture() {
-    const auto& catalog = systemFontCatalog();
+    const auto& catalog  = *test::requireValue(systemFontCatalog());
     test::check(catalog.contains(u"Ubuntu"), "The regular-only local family is selectable");
     test::check(!catalog.contains(u"Google Symbols"), "A subset without letters and digits is excluded from the picker");
     for (const auto& family : catalog.families())
@@ -15,14 +15,14 @@ void resolveFixture() {
 
     PresentationSettings settings;
     settings.fontFamily = u"Ubuntu";
-    const auto known = catalog.resolve(settings);
+    const auto known = test::requireValue(catalog.resolve(settings));
     test::check(known.requested == u"Ubuntu" && known.requestedAvailable && known.primary == u"Ubuntu",
         "Resolving the local family retains the requested key");
     test::check(std::ranges::find(known.fallback, u"Sree Krushnadevaraya") != known.fallback.end(),
         "The installed Telugu family is in the ordered fallback");
 
     settings.fontFamily = u"Font absent from this fixture";
-    const auto missing = catalog.resolve(settings);
+    const auto missing = test::requireValue(catalog.resolve(settings));
     test::check(missing.requested == settings.fontFamily && !missing.requestedAvailable && missing.primary == u"Ubuntu",
         "The missing request is retained and resolves to the configured default");
 }
@@ -36,11 +36,11 @@ void shapeFallback() {
 
 void facesAndSynthesis() {
     detail::Text text;
-    const auto& catalog = systemFontCatalog();
+    const auto& catalog  = *test::requireValue(systemFontCatalog());
     for (auto family : {u"Roboto Flex", u"Ubuntu"}) {
         PresentationSettings settings;
         settings.fontFamily = family;
-        text.setFontResolution(catalog.resolve(settings), {});
+        text.setFontResolution(test::requireValue(catalog.resolve(settings)), {});
         const auto regular = text.shape(u"A", 24).glyphs.at(0);
         for (unsigned look : {1u, 2u, 3u}) {
             const auto styled = text.shape(u"A", 24, {bool(look & 1), bool(look & 2)}).glyphs.at(0);
@@ -60,7 +60,7 @@ void missingCharacter() {
     detail::Text text(detail::systemFontFile, std::function<void(const RenderDiagnostic&)>([&](const auto& event) {
         if (event.code == "text.glyph_missing" && event.nativeCode == 0x10ffff) ++reports;
     }));
-    text.setFontResolution(systemFontCatalog().resolve({}), {});
+    text.setFontResolution(test::requireValue(test::requireValue(systemFontCatalog())->resolve({})), {});
     const auto missing = text.shape(u"\U0010ffff", 24);
     test::check(missing.missing == 1 && missing.width > 0, "An absent code point still occupies space");
     const Color color{172, 57, 93};

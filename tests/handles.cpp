@@ -72,7 +72,7 @@ StyleChange bold() { StyleChange change; change.bold = true; return change; }
 // One handle of every kind, all in one Ui. Every component exists and is wired as far as its kind allows, so an
 // operation that answers notFound does so because the component (or the Ui) is gone, not for want of a source.
 struct World {
-    std::unique_ptr<Ui> ui = std::make_unique<Ui>();
+    std::unique_ptr<Ui> ui = test::createUi();
     TextFieldHandle text;
     ButtonHandle button;
     LabelHandle label;
@@ -395,7 +395,7 @@ void theSameIdInAnotherUiDiffers() {
 }
 
 void aHandleTheFrameworkHandsBackEqualsTheOneFromCreation() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto checkbox = ui.addCheckbox({.id = "check", .label = u"Check"}).value.value();
     checkbox.connectSource({[] { return false; }, noUpdates()});
     std::optional<CheckboxHandle> written;
@@ -408,7 +408,7 @@ void aHandleTheFrameworkHandsBackEqualsTheOneFromCreation() {
 }
 
 void aRecreatedButtonIsAnotherHandle() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto old = ui.addButton({.id = "save", .label = u"Save"}).value.value();
     check(old.remove().status == Status::ok, "the button is removed");
     auto recreated = ui.addButton({.id = "save", .label = u"Save"}).value.value();
@@ -421,7 +421,7 @@ void aRecreatedButtonIsAnotherHandle() {
 // A context menu handle names its target (same Ui, same id): a menu attached again to a recreated target is the same
 // menu handle, as the old handle controls the new attachment today.
 void aMenuAttachedAgainIsTheSameHandle() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto target = ui.addButton({.id = "target", .label = u"Target"}).value.value();
     auto old = ui.addContextMenu(target, {command("app.one", u"One")}).value.value();
     check(target.remove().status == Status::ok, "the target is removed");
@@ -430,13 +430,13 @@ void aMenuAttachedAgainIsTheSameHandle() {
     auto again = ui.addContextMenu(recreated, {command("app.two", u"Two")}).value.value();
     check(old == again, "the menu attached again to the same id is the same handle");
     auto items = old.items();
-    check(items && items->size() == 1 && items->front().id == "app.two", "and the old handle controls the new attachment");
+    check(items && test::requireValue(items).size() == 1 && test::requireValue(items).front().id == "app.two", "and the old handle controls the new attachment");
 }
 
 // A tooltip handle lives as long as its source component: a tooltip on a recreated button is not reached through the
 // old handle (it answers notFound today), so the two handles do not control the same thing and are not equal.
 void aTooltipOnARecreatedButtonIsAnotherHandle() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = ui.addButton({.id = "source", .label = u"Source"}).value.value();
     auto old = ui.addTooltip("tip", source, u"Tip").value.value();
     check(source.remove().status == Status::ok, "the source is removed");

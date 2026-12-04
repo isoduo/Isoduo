@@ -1,9 +1,11 @@
+#include "../require_query.hpp"
 // A consumer form unrelated to the shipped edit form: its own IDs, data model, validation
 // and callback, composed from C01-C03 and laid out with its own text measurement.
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "isoduo/version.hpp"
 #include "handle_kinds.hpp"
+#include "stop_reason.hpp"
 #include "camelcase_names.hpp"
 static_assert(isoduo::frameworkVersion == ISODUO_PACKAGE_VERSION);
 static_assert(ISODUO_VERSION_MAJOR == 0 && ISODUO_VERSION_MINOR == 5 && ISODUO_VERSION_PATCH == 0);
@@ -14,6 +16,7 @@ static_assert(!std::is_constructible_v<isoduo::SemanticTree, isoduo::detail::UiS
 #include <chrono>
 #include <cstdio>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <variant>
@@ -174,6 +177,7 @@ namespace isoduo::consumerProbe { static_assert(std::same_as<Operation, ::remove
 // A layout node's kind is a Node::Kind, and the node that places one component is made by layout::component.
 static_assert(std::same_as<decltype(isoduo::layout::Node::kind), isoduo::layout::Node::Kind>);
 static_assert(std::same_as<decltype(isoduo::layout::component(isoduo::ComponentHandle{})), isoduo::layout::Node>);
+static_assert(std::same_as<decltype(isoduo::Frame::result), isoduo::Result>);
 template <class T> concept HasType = requires(T node) { node.type; };
 static_assert(!HasType<isoduo::layout::Node>);
 template <class T> concept HasMixedConfirmation = requires { &T::connect_mixed_confirmation; };
@@ -237,8 +241,8 @@ static_assert(std::same_as<decltype(isoduo::Placement::textField), isoduo::TextF
 static_assert(std::same_as<decltype(isoduo::TextFieldView::lines), std::vector<isoduo::TextFieldLine>> &&
               std::same_as<decltype(isoduo::NodeSnapshot::scroll), std::optional<isoduo::TextFieldScroll>>);
 static_assert(std::same_as<decltype(isoduo::ScrollRegion::textField), std::string>);
-static_assert(std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f)), isoduo::TextFieldLayout> &&
-              std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f, isoduo::Density::compact)), isoduo::TextFieldLayout>);
+static_assert(std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f)), isoduo::Query<isoduo::TextFieldLayout>> &&
+              std::same_as<decltype(std::declval<const isoduo::Appearance&>().arrangeTextField(240, isoduo::TextFieldHeights{}, 1.f, isoduo::Density::compact)), isoduo::Query<isoduo::TextFieldLayout>>);
 // The desktop module (when the package has it): creation parameters are a Config, creation hands back a Result, and a
 // diagnostic says which kind of problem it is.
 #if !defined(ISODUO_CONSUMER_CORE_ONLY) && __has_include("isoduo/desktop.hpp")
@@ -327,19 +331,19 @@ struct Profile {
 };
 // Monospace stand-in for a real shaping backend.
 struct Monospace final : isoduo::TextMeasure {
-    isoduo::TextRun measure(std::u16string_view text, int pixels) override {
+    isoduo::TextRun measureText(std::u16string_view text, int pixels) override {
         isoduo::TextRun run;
         for (unsigned i = 0; i <= text.size(); ++i) run.stops.push_back({i, i * pixels * 0.6f});
         run.width = text.size() * pixels * 0.6f;
         return run;
     }
-    int lineHeight(int pixels) override { return pixels + 4; }
+    int measureLineHeight(int pixels) override { return pixels + 4; }
 };
 // The component type a made component reports, or nothing when it was not made.
 template <class Handle> std::optional<isoduo::ComponentKind> kindOf(const isoduo::Query<Handle>& made) {
     if (!made) return std::nullopt;
-    const auto described = made->describe();
-    return described ? std::optional<isoduo::ComponentKind>(described->kind) : std::nullopt;
+    const auto described = example::requireValue(made).describe();
+    return described ? std::optional<isoduo::ComponentKind>(example::requireValue(described).kind) : std::nullopt;
 }
 int failures = 0;
 void expect(bool ok, const char* what) {
@@ -351,9 +355,9 @@ void expect(bool ok, const char* what) {
 void drawingBars() {
     using namespace isoduo;
     using namespace std::chrono_literals;
-    Ui ui;
-    auto upper = *ui.addDrawingArea({.id = "upper", .label = u"Upper bar"});
-    auto lower = *ui.addDrawingArea({.id = "lower", .label = u"Lower bar"});
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
+    auto upper = example::requireValue(ui.addDrawingArea({.id = "upper", .label = u"Upper bar"}));
+    auto lower = example::requireValue(ui.addDrawingArea({.id = "lower", .label = u"Lower bar"}));
     float upperWidth = 0, lowerWidth = 0;
     auto drawBar = [](DrawingAreaHandle area, float& width) {
         return area.onDraw([&width](const DrawingEnvironment& env) {
@@ -383,12 +387,12 @@ void drawingBars() {
     auto page = layout::column({layout::drawingArea(upper, 12), layout::drawingArea(lower, 12)}, 0, 0);
     auto place = [&] { arrange(page, ui, materialAppearance(), measure, 100, 40, 1.f, scroll); };
     auto expectBars = [&](float width) {
-        auto accent = materialAppearance().palette(ThemeVariant::light()).accent;
+        auto accent = example::requireValue(materialAppearance().palette(ThemeVariant::light())).accent;
         DrawingCommand bar{DrawingCommandKind::roundedRect, {0, 0, width, 12}, accent, 192, 2};
         DrawingContent expected{DrawingStatus::drawn, false, {100, 12}, {bar}};
         for (auto area : {upper, lower}) {
             auto content = area.content();
-            expect(content && *content == expected, "retained bar matches size, status and drawing command");
+            expect(content && example::requireValue(content) == expected, "retained bar matches size, status and drawing command");
         }
     };
     place();
@@ -410,12 +414,199 @@ void drawingBars() {
     }
 }
 
-int main() {
+void semanticCommandStopsUi() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
+    auto button = ui.addButton({.id = "throwing"}).value.value();
+    expect(bool(button.bind([]() -> Result { throw std::runtime_error("x"); })), "bind throwing command");
+    // #145 Q5, Q15 / #206 1-6.
+    expect(!ui.stopReason(), "a running UI has no stop reason");
+    expect(ui.semantics().perform({"throwing"}, Verb::invoke).status == Status::failed,
+           "the semantic command reports its failure");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "x",
+           "the first application exception has a call site and message");
+    expect(button.invoke().status == Status::failed && ui.addLabel({.id = "later"}).status == Status::failed,
+           "the stopped UI refuses subsequent operations");
+}
+
+// #145 Q15 / #206 1-7.
+void nonStandardExceptionStopsUi() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
+    auto button = ui.addButton({.id = "throwing"}).value.value();
+    expect(bool(button.bind([]() -> Result { throw 7; })), "bind command throwing a non-standard exception");
+    expect(ui.semantics().perform({"throwing"}, Verb::invoke).status == Status::failed,
+           "the non-standard exception fails the command");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message.empty(),
+           "the non-standard exception has a call site and an empty message");
+    expect(button.invoke().status == Status::failed, "the stopped UI refuses another invocation");
+}
+
+// #145 Q5 / #206 1-8.
+std::function<void()> subscribeWithoutChanges(std::function<void()>) { return {}; }
+
+void sourceReadStopsUi() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
+    auto checkbox = ui.addCheckbox({.id = "check"}).value.value();
+    auto result = checkbox.connectSource({
+        []() -> bool { throw std::runtime_error("source read"); },
+        subscribeWithoutChanges,
+    });
+    expect(result.status == Status::failed, "reading the installed source fails the connection");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "source read",
+           "the source read is reported as the stop reason");
+}
+
+// #145 Q5 / #206 1-8.
+void sliderInitialSourceReadStopsUi() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi();
+    auto& ui = *uiOwner;
+    auto slider = example::requireValue(ui.addSlider({.id = "slider"}, {0, 10, 1}));
+    bool subscribed = false;
+    auto result = slider.connectSource({
+        []() -> int { throw std::runtime_error("initial slider source read"); },
+        [&](std::function<void()>) -> std::function<void()> {
+            subscribed = true;
+            return {};
+        },
+    });
+    expect(result.status == Status::failed && !subscribed, "the initial read fails before subscribing");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "initial slider source read",
+           "the throwing initial slider source read stops the UI");
+    expect(slider.setValue(5).status == Status::failed, "the stopped UI rejects subsequent changes");
+}
+
+// #145 Q5 / #206 1-8.
+void valueChangeNotificationStopsUi() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
+    auto field = ui.addTextField({.id = "field"}).value.value();
+    expect(bool(field.connectSource({
+        [] { return std::u16string{}; },
+        subscribeWithoutChanges,
+    })), "connect the text source");
+    expect(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "enable editing the field");
+    expect(bool(ui.onChange([] { throw std::runtime_error("value change"); })), "bind throwing change notification");
+    expect(field.setValue(u"updated").status == Status::failed, "the value change reports the notification failure");
+    const auto& reason = ui.stopReason();
+    expect(reason && reason->kind == StopReasonKind::applicationException &&
+               !reason->where.empty() && reason->message == "value change",
+           "the value change notification is reported as the stop reason");
+}
+
+// #145 Q5 / #206 1-9.
+void drawingExceptionStaysLocal() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
+    auto area = ui.addDrawingArea({.id = "chart", .label = u"Chart"}).value.value();
+    expect(bool(area.onDraw([](const DrawingEnvironment& env) -> Result {
+        env.fillRect({0, 0, 10, 10}, env.palette().accent);
+        throw std::runtime_error("drawing failed");
+    })), "bind throwing drawing function");
+    Monospace measure;
+    ScrollState scroll;
+    auto diagnosticCount = ui.diagnostics().size();
+    arrange(layout::drawingArea(area, 20), ui, materialAppearance(), measure, 100, 40, 1.f, scroll);
+    auto content = area.content();
+    expect(content && example::requireValue(content).status == DrawingStatus::failed && example::requireValue(content).commands.empty(),
+           "the failing drawing area is blank");
+    expect(ui.diagnostics().size() == diagnosticCount + 1 &&
+               ui.diagnostics().back().find("chart") != std::string::npos,
+           "the drawing area failure emits a diagnostic");
+    expect(!ui.stopReason() && bool(ui.addButton({.id = "still-running"})), "the drawing failure leaves the UI running");
+}
+
+void semanticDispatchRespectsTerminalStop() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
+    auto button = ui.addButton({.id = "throwing"}).value.value();
+    expect(bool(button.bind([]() -> Result { throw std::runtime_error("first"); })), "bind first failure");
+    bool subscriberRan = false;
+    auto& tree = ui.semantics();
+    auto subscription = example::requireValue(tree.subscribe([&](const SemanticEvent&) {
+        subscriberRan = true;
+    }));
+    expect(bool(button.focus()), "queue a semantic notification while running");
+    expect(!subscriberRan, "the notification waits for dispatch");
+    tree.dispatchEvents();
+    expect(subscriberRan, "the running UI delivers queued notifications");
+    subscriberRan = false;
+    expect(bool(ui.addLabel({.id = "queued"})), "queue another semantic notification");
+    expect(tree.perform({"throwing"}, Verb::invoke).status == Status::failed, "the first failure stops the UI");
+    auto first = ui.stopReason();
+    tree.dispatchEvents();
+    expect(!subscriberRan, "the stopped UI skips queued subscribers");
+    const auto& reason = ui.stopReason();
+    expect(first && first->message == "first" && reason && test::sameStopReason(*first, *reason),
+           "dispatch leaves the original stop reason intact");
+}
+
+// #206 1-10, first-reason retention from the #145 follow-up specification.
+void laterExceptionKeepsFirstStopReason() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi();
+    auto& ui = *uiOwner;
+    auto button = example::requireValue(ui.addButton({.id = "throwing"}));
+    expect(bool(button.bind([]() -> Result { throw std::runtime_error("first"); })), "bind first failure");
+    auto& tree = ui.semantics();
+    std::optional<StopReason> first;
+    Status invocationStatus = Status::ok;
+    auto subscription = example::requireValue(tree.subscribe([&](const SemanticEvent&) {
+        invocationStatus = tree.perform({"throwing"}, Verb::invoke).status;
+        if (const auto& reason = ui.stopReason()) first = *reason;
+        throw std::runtime_error("second");
+    }));
+    expect(bool(button.focus()), "queue a semantic notification while running");
+    tree.dispatchEvents();
+    expect(invocationStatus == Status::failed && first && first->message == "first",
+           "the nested command stops the UI before the subscriber throws");
+    const auto& reason = ui.stopReason();
+    expect(first && reason && test::sameStopReason(*first, *reason),
+           "the later exception leaves the original stop reason intact");
+}
+
+void failingSemanticSubscriberEndsDispatch() {
+    using namespace isoduo;
+    auto uiOwner = example::createUi();
+    auto& ui = *uiOwner;
+    auto button = example::requireValue(ui.addButton({.id = "focus-target"}));
+    unsigned calls = 0;
+    auto& tree = ui.semantics();
+    auto subscription = example::requireValue(tree.subscribe([&](const SemanticEvent&) {
+        ++calls;
+        throw std::runtime_error("subscriber failed");
+    }));
+    expect(bool(button.focus()) && bool(ui.addLabel({.id = "second-event"})), "queue multiple semantic notifications");
+    tree.dispatchEvents();
+    expect(calls == 1 && ui.stopReason() && ui.stopReason()->message == "subscriber failed",
+           "the subscriber failure stops the current dispatch batch");
+}
+
+int main() try {
     drawingBars();
+    semanticCommandStopsUi();
+    nonStandardExceptionStopsUi();
+    sourceReadStopsUi();
+    sliderInitialSourceReadStopsUi();
+    valueChangeNotificationStopsUi();
+    drawingExceptionStaysLocal();
+    semanticDispatchRespectsTerminalStop();
+    laterExceptionKeepsFirstStopReason();
+    failingSemanticSubscriberEndsDispatch();
     using namespace isoduo;
     Profile profile;
     std::function<void()> changed;
-    Ui ui;
+    auto uiOwner = example::createUi(); auto& ui = *uiOwner;
     (void)ui.addLabel({.id = "profile.alias.caption", .value = u"Alias", .target = "profile.alias", .labelKind = LabelKind::name}).value.value();
     auto alias = ui.addTextField({.id = "profile.alias", .maxLength = 12}).value.value();
     (void)ui.addLabel({.id = "profile.alias.problem", .target = "profile.alias", .labelKind = LabelKind::error}).value.value();
@@ -442,7 +633,7 @@ int main() {
     auto handleStatus = save.invoke().status;
     auto semanticStatus = ui.semantics().perform({"profile.save"}, Verb::invoke).status;
     expect(handleStatus == Status::invalidValue && semanticStatus == handleStatus && profile.saves == 0, "consumer validation agrees through both interfaces");
-    expect(alias.describe()->error == u"At least three characters", "consumer error is attached to its own field");
+    expect(example::requireValue(alias.describe()).error == u"At least three characters", "consumer error is attached to its own field");
     expect(ui.semantics().perform({"profile.alias"}, Verb::setValue, std::u16string(u"abcdef")).status == Status::ok &&
            ui.semantics().text("profile.alias").value == u"abcdef", "semantic editing updates the draft");
     expect(ui.semantics().perform({"profile.alias"}, Verb::select, Selection{1, 3}).status == Status::ok &&
@@ -453,7 +644,7 @@ int main() {
     save.focus();
     save.invoke();
     expect(profile.alias == u"abcdef" && profile.saves == 1, "consumer callback writes its existing data model once");
-    expect(!alias.describe()->focused && alias.describe()->value == u"abcdef",
+    expect(!example::requireValue(alias.describe()).focused && example::requireValue(alias.describe()).value == u"abcdef",
            "focus moves to the save button and the field is untouched");
     alias.focus();
     expect(alias.paste(u"0123456789").status == Status::invalidValue, "consumer-chosen length limit is enforced");
@@ -463,12 +654,14 @@ int main() {
     auto page = layout::column({layout::component(alias), layout::row({layout::component(save), layout::component(summary)})}, 8, 16);
     auto frame = arrange(page, ui, materialAppearance(), measure, 480, 320, 1.f, scroll);
     const auto* field = frame.find(alias);
-    expect(field && field->labelLines.size() == 1 && field->labelLines[0].text == u"Alias", "framework layout carries the consumer's label");
+    expect(frame.result.status == Status::ok && field && field->labelLines.size() == 1 && field->labelLines[0].text == u"Alias",
+           "framework layout succeeds and carries the consumer's label");
     const auto* placement = frame.find(save);
-    const auto* hit = placement ? frame.hit(placement->bounds.x + 1, placement->bounds.y + 1) : nullptr;
-    expect(hit && hit->id == "profile.save", "consumer IDs are hit-testable");
+    const auto hit = placement ? frame.hit(placement->bounds.x + 1, placement->bounds.y + 1)
+                               : Query<const Placement*>{Status::notFound, {}, {}};
+    expect(hit && (*hit.get())->id == "profile.save", "consumer IDs are hit-testable");
     // add_x gives the component its type (#96): no configuration names it, and each component is what its add_x makes.
-    Ui typed;
+    auto typedOwner = example::createUi(); auto& typed = *typedOwner;
     const std::vector<OptionItem> items = {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
     expect(kindOf(typed.addTextField({.id = "typed.text"})) == ComponentKind::textField, "add_text_field makes a text field");
     expect(kindOf(typed.addButton({.id = "typed.button", .label = u"Go"})) == ComponentKind::button, "add_button makes a button");
@@ -485,4 +678,7 @@ int main() {
            ComponentKind::navigationList, "add_navigation_list makes a navigation list");
     std::printf("%s\n", failures ? "consumer FAILED" : "consumer OK");
     return failures ? 1 : 0;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "%s\n", error.what());
+    return 1;
 }

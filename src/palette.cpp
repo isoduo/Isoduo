@@ -1,4 +1,4 @@
-#include "isoduo/appearance.hpp"
+#include "palette.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -33,11 +33,15 @@ Color hovered(const Palette& p, Color under) {
     return {mix(p.hover.r, under.r), mix(p.hover.g, under.g), mix(p.hover.b, under.b)};
 }
 }
-std::vector<std::string_view> paletteRoles() {
-    std::vector<std::string_view> names;
-    for (const auto& role : colorRoles) names.push_back(role.name);
-    names.push_back(focusRole);
-    for (const auto& role : alphaRoles) names.push_back(role.name);
+std::span<const std::string_view> paletteRoles() noexcept {
+    static constexpr auto names = [] {
+        std::array<std::string_view, colorRoles.size() + 1 + alphaRoles.size()> roles;
+        auto next = roles.begin();
+        for (const auto& role : colorRoles) *next++ = role.name;
+        *next++ = focusRole;
+        for (const auto& role : alphaRoles) *next++ = role.name;
+        return roles;
+    }();
     return names;
 }
 std::optional<PaletteValue> paletteValue(const Palette& palette, std::string_view role) {
@@ -68,7 +72,11 @@ double contrastRatio(Color a, Color b) {
     if (x < y) std::swap(x, y);
     return (x + 0.05) / (y + 0.05);
 }
-std::vector<ContrastFailure> checkPaletteContrast(const Palette& p) {
+Query<std::vector<ContrastFailure>> checkPaletteContrast(const Palette& palette) noexcept {
+    try { return {Status::ok, {}, detail::paletteContrastFailures(palette)}; }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+std::vector<ContrastFailure> detail::paletteContrastFailures(const Palette& p) {
     struct Pair { const char* name; Color foreground, background; double required; };
     const Pair pairs[] = {
         {"text/background", p.text, p.background, 4.5}, {"text/panel", p.text, p.panel, 4.5},

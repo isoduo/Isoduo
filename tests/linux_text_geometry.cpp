@@ -21,7 +21,8 @@ constexpr auto richText = u"Styling 中文 office fi i\u0301 日月山河 with b
                          u"more ligatures and mixed script until the line wraps\nSecond paragraph\nThird paragraph";
 
 struct Fixture {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     ScrollState scroll;
     TextFieldHandle single = ui.addTextField({.id = "single", .label = u"Single line"}).value.value();
     TextFieldHandle multi = ui.addTextField({.id = "multi", .label = u"Multiple lines",
@@ -52,12 +53,12 @@ struct Fixture {
         bind("shortcut", u"Ctrl+Enter", {.key = Key::enter, .ctrl = true}, [&] { ++shortcuts; });
         bind("words", u"Word mode (Ctrl+W)", {.letter = u'W', .ctrl = true}, [&] {
             constexpr std::array modes{WordSegmentation::dictionary, WordSegmentation::perCharacter, WordSegmentation::scriptRun};
-            auto current = std::find(modes.begin(), modes.end(), *multi.wordSegmentation());
+            auto current = std::find(modes.begin(), modes.end(), test::requireValue(multi.wordSegmentation()));
             check(bool(multi.setWordSegmentation(modes[(current - modes.begin() + 1) % modes.size()])), "Change word mode");
         });
         bind("flow", u"Flow (Ctrl+P)", {.letter = u'P', .ctrl = true}, [&] { flow((phase + 1) % 7); });
         bind("rows", u"Visible lines (Ctrl+L)", {.letter = u'L', .ctrl = true}, [&] {
-            check(bool(multi.setVisibleLines(*multi.visibleLines() == 3 ? 2 : 3)), "Change the viewport size");
+            check(bool(multi.setVisibleLines(test::requireValue(multi.visibleLines()) == 3 ? 2 : 3)), "Change the viewport size");
         });
     }
     void enableScaleTrial() {
@@ -133,16 +134,16 @@ struct Fixture {
         auto word = tree.textUnit("multi", TextUnitKind::word, 1).value.value();
         check(multi.wordAt(1).value == word && multi.wordSegmentationInUse().value == words.wordSegmentationInUse,
               "Typed and semantic word queries agree");
-        check(tree.get({"rich"})->styles == rich.richValue()->spans, "Typed and semantic styles agree");
+        check(test::requireValue(tree.get({"rich"})).styles == test::requireValue(rich.richValue()).spans, "Typed and semantic styles agree");
         check(words.scroll->visibleLines == multi.visibleLines().value && words.scroll->firstLine == multi.scrollLine().value,
               "Typed and semantic viewports agree");
         if (dropdown) {
             const auto draft = dropdown->draft().value.value();
-            std::cout << "Dropdown " << reports << ' ' << (draft ? draft->id : "-") << ' ' << dropdown->describe()->expanded << '\n';
+            std::cout << "Dropdown " << reports << ' ' << (draft ? draft->id : "-") << ' ' << test::requireValue(dropdown->describe()).expanded << '\n';
         }
         std::cout << "Report " << reports << ' ' << shortcuts << ' ' << saves << ' ' << phase << ' '
                   << static_cast<int>(*words.wordSegmentation) << ' ' << static_cast<int>(*words.wordSegmentationInUse)
-                  << ' ' << word.begin << ' ' << word.end << ' ' << rich.richValue()->spans.size()
+                  << ' ' << word.begin << ' ' << word.end << ' ' << test::requireValue(rich.richValue()).spans.size()
                   << ' ' << saved.spans.size() << std::endl;
     }
     void observeScaleTrial(Desktop& desktop) {
@@ -164,7 +165,7 @@ struct Fixture {
                       bounds.y + bounds.h <= geometry.height, "The dropdown panel stays inside the drawable");
                 const auto option = panel->options.front();
                 const int x = option.x + option.w / 2, y = option.y + option.h / 2;
-                check(frame.hit(x, y) == &*panel && frame.optionAt(*panel, x, y).has_value(), "The shown dropdown option can be hit");
+                check(test::hitAt(frame, x, y) == &*panel && frame.optionAt(*panel, x, y).has_value(), "The shown dropdown option can be hit");
                 std::cout << " option " << x << ' ' << y;
             }
             const auto atlas = detail::LinuxDesktopTest::atlasStats(desktop);
@@ -202,7 +203,7 @@ void compare(Fixture& fixture, Desktop& desktop) {
     const auto& view = frame.find(fixture.rich)->view;
     check(view.lines.front().soft, "The first display line ends at a soft wrap");
     const unsigned wrapPoint = view.lines.front().end;
-    check(frame.selectTo(fixture.ui, fixture.rich, view.text.x + view.text.w - 1, view.text.y + 1),
+    check(test::requireValue(frame.selectTo(fixture.ui, fixture.rich, view.text.x + view.text.w - 1, view.text.y + 1)),
           "Extend the selection to the end of the first line");
     frame = detail::LinuxDesktopTest::layoutFrame(desktop, width, height, 1.f);
     check(test::caretMatchesHit(frame, fixture.rich, 0, wrapPoint), "The upstream caret stays on the first row");

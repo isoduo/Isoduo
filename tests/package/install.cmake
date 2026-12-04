@@ -22,7 +22,7 @@ endforeach()
 string(TOLOWER "${CONFIG}" config_lower)
 set(libraries core appearance_web appearance_material)
 set(expected
-  include/isoduo/appearance.hpp include/isoduo/core.hpp include/isoduo/semantics.hpp include/isoduo/presentation.hpp include/isoduo/layout.hpp include/isoduo/version.hpp
+  include/isoduo/appearance.hpp include/isoduo/core.hpp include/isoduo/semantics.hpp include/isoduo/presentation.hpp include/isoduo/layout.hpp include/isoduo/result.hpp include/isoduo/version.hpp
   lib/cmake/Isoduo/IsoduoConfig.cmake lib/cmake/Isoduo/IsoduoConfigVersion.cmake
   lib/cmake/Isoduo/IsoduoCoreTargets.cmake lib/cmake/Isoduo/IsoduoCoreTargets-${config_lower}.cmake
   lib/cmake/Isoduo/IsoduoAppearanceWebTargets.cmake lib/cmake/Isoduo/IsoduoAppearanceWebTargets-${config_lower}.cmake

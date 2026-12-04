@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 #include <functional>
 #include <optional>
@@ -33,6 +34,14 @@ struct TextLayout {
     float width=0;
     unsigned missing=0;
     int size=18;
+
+    TextLayout() = default;
+    TextLayout(const TextLayout&) = default;
+    TextLayout& operator=(const TextLayout&) = default;
+    // MSVC's map move can allocate a sentinel.
+    TextLayout(TextLayout&&) noexcept(std::is_nothrow_move_constructible_v<decltype(carets)>) = default;
+    TextLayout& operator=(TextLayout&&) = default;
+
     float at(unsigned offset) const;
     unsigned hit(float x) const;
 };
@@ -93,11 +102,11 @@ private:
 // painted glyphs agree. Fonts: Segoe UI with Microsoft JhengHei fallback (see Text).
 class ShapedMeasure final : public TextMeasure {
 public:
-    explicit ShapedMeasure(Text& text) : text_(text) {}
-    TextRun measure(std::u16string_view text, int pixels) override;
-    TextRun measure(std::u16string_view text, int pixels, FontStyle style) override;
-    TextRun measureApart(std::u16string_view text, int pixels, FontStyle style) override;
-    int lineHeight(int pixels) override { return (pixels * 3 + 1) / 2; }
+    explicit ShapedMeasure(Text& text) : TextMeasure(true), text_(text) {}
+    TextRun measureText(std::u16string_view text, int pixels) override;
+    TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle style) override;
+    TextRun measureTextApart(std::u16string_view text, int pixels, FontStyle style) override;
+    int measureLineHeight(int pixels) override { return (pixels * 3 + 1) / 2; }
     static int baseline(int pixels) { return pixels * 23 / 20; }  // from the top of a line box
 private:
     Text& text_;

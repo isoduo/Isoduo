@@ -9,7 +9,7 @@ inline bool caretMatchesHit(const isoduo::Frame& frame, const isoduo::TextFieldH
     const auto& view = placement->view;
     const auto caret = placement->caretRect(offset);
     return view.lineOf(offset) == line && caret.y == view.rowY(line) &&
-           frame.hit(caret.x, caret.y + caret.h / 2) == placement &&
+           test::hitAt(frame, caret.x, caret.y + caret.h / 2) == placement &&
            frame.textOffset(field, caret.x, caret.y + caret.h / 2) == offset;
 }
 }

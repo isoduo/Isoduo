@@ -24,7 +24,7 @@ jobs:
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release-core
       - name: Build desktop
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release
-      - name: Check identifier names
-        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^identifier_naming'
+      - name: Run static analysis checks
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape)'
       - name: Run the native renderer fault sweep
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererFaultSweep.cmake

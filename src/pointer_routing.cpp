@@ -7,7 +7,7 @@ bool routeMenuPointer(UiState& ui, const Frame& frame, PointerAction action, int
     const auto row = frame.menuItemAt(x, y);
     switch (action) {
     case PointerAction::move:
-        if (row) ui.menuHighlight(*row);
+        if (row) ui.menuHighlight(row->id);
         return false;
     case PointerAction::press:
     case PointerAction::rightPress:
@@ -15,16 +15,17 @@ bool routeMenuPointer(UiState& ui, const Frame& frame, PointerAction action, int
             ui.closeMenu();
             return true;
         }
-        if (action == PointerAction::press && row) ui.menuPointerDown(*row);
+        if (action == PointerAction::press && row) ui.menuPointerDown(std::string(row->id));
         return false;
     case PointerAction::release:
         // Releasing over the row that was pressed runs it; separators and disabled items do nothing.
-        ui.menuPointerUp(row ? *row : std::string{});
+        ui.menuPointerUp(row ? row->id : std::string{});
         return false;
     case PointerAction::rightRelease:
         if (row) {
-            ui.menuPointerDown(*row);
-            ui.menuPointerUp(*row);
+            const auto id = row->id; // The first call can invalidate the frame before the second.
+            ui.menuPointerDown(id);
+            ui.menuPointerUp(id);
         }
         return false;
     }
@@ -32,7 +33,7 @@ bool routeMenuPointer(UiState& ui, const Frame& frame, PointerAction action, int
 }
 
 std::optional<PointerMenuTarget> pointerMenuTarget(UiState& ui, const Frame& frame, int x, int y) {
-    const auto* hit = frame.hit(x, y);
+    const auto* hit = hitPlacement(frame, x, y);
     std::optional<PointerMenuTarget> target;
     if (hit && !hit->dropdownPanel && !hit->tooltip) target = PointerMenuTarget{hit->id, hit->kind, frame.optionAt(*hit, x, y)};
     // Copy what the menu needs before closing the popup, so the target does not depend on frame storage.
@@ -62,7 +63,7 @@ std::optional<ThumbGrab> pressThumb(Ui& ui, const Frame& frame, const Placement*
         const int start = it->horizontal ? it->thumb.x : it->thumb.y;
         const int grabOffset = it->thumb.contains(x, y) ? along - start : (it->horizontal ? it->thumb.w : it->thumb.h) / 2;
         ThumbGrab grab{it->state, it->component, grabOffset};
-        frame.scrollTo(ui, *it, it->offsetForThumb(along - grabOffset));
+        if (!frame.scrollTo(ui, *it, it->offsetForThumb(along - grabOffset))) return std::nullopt;
         return grab;
     }
     return std::nullopt;
@@ -74,6 +75,7 @@ bool dragThumb(Ui& ui, const Frame& frame, const ThumbGrab& grab, int x, int y) 
     });
     if (region == frame.regions.end()) return false;
     const int along = region->horizontal ? x : y;
-    return frame.scrollTo(ui, *region, region->offsetForThumb(along - grab.grabOffset));
+    const auto moved = frame.scrollTo(ui, *region, region->offsetForThumb(along - grab.grabOffset));
+    return moved && *moved.get();
 }
 }

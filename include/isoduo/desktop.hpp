@@ -51,12 +51,26 @@ struct DesktopConfig {
     RenderBackendKind renderBackend = RenderBackendKind::openGL;
 };
 struct CreateResult;
-struct RunResult { Status status = Status::ok; std::optional<RendererFailure> failure; std::optional<StartupFailure> startup; };
+struct RunResult {
+    Status status = Status::ok;
+    std::optional<RendererFailure> failure;
+    std::optional<StartupFailure> startup;
+    // The first reason recorded by Ui::stopReason() if run() encounters a stopped UI.
+    // This owns the same reason as the Ui and remains valid after the Ui is destroyed.
+    std::shared_ptr<const StopReason> stop = {};
+};
 class Desktop {
 public:
     ~Desktop();
+    // A stopped Ui refuses a new Desktop with Status::failed and no StartupFailure.
+    // An internal startup error also yields this result and records the reason in Ui::stopReason().
     static CreateResult create(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig = {});
+    // A UI stop affects only this Desktop's environment. The host reports the stop,
+    // closes its window and returns Status::failed with RunResult::stop.
+    // If its Ui has already stopped, run() returns that result without entering the event loop.
     RunResult run();
+    // A stopped Ui is terminal. Result-bearing operations return failed, including after teardown.
+    // Rebuilding can recover a renderer failure on a live Ui.
     Result rebuildRenderer();
     Result close();
 #ifdef __linux__
@@ -66,14 +80,21 @@ public:
 #endif
     Result setTitle(std::u16string title);
     // The one member any thread may call. Queues work to run once on the desktop thread inside run(), after
-    // the native input already read, in the order posted; it wakes an idle host. Returns notFound once the
-    // host has closed: work that has not run by then is destroyed without running. The caller keeps the
-    // Desktop alive while it posts. On Windows the work runs from the window procedure, so it can also run inside
+    // the native input already read, in the order posted; it wakes an idle host. Nonempty work returns notFound
+    // after ordinary closure. All posts return failed after a UI stop. Work still queued at closure or stop is
+    // discarded. The caller keeps the Desktop alive while it posts. On Windows the work runs from the window
+    // procedure, so it can also run inside
     // a nested native message loop on the desktop thread, such as a modal dialog the application shows; on Linux
     // it runs only from run()'s own loop.
+    // Empty work returns invalidValue even after ordinary close. For a call from
+    // another thread, debug output is immediate. A live host records and delivers the
+    // diagnostic when its owner pumps, unless the receiver is already handling
+    // a diagnostic. Closing or destroying the host can discard pending delivery.
     Result post(std::function<void()> work);
     bool rendererFailed() const;
-    RendererCapabilities capabilities() const;
+    // Borrows this Desktop's last recorded renderer capabilities. A renderer rebuild can update
+    // the same object. Copy it in application code when a snapshot is needed across a rebuild.
+    const RendererCapabilities& capabilities() const noexcept;
 private:
     friend class detail::DesktopHost;
     friend class detail::LinuxDesktopTest;
@@ -82,6 +103,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 struct CreateResult { Status status; std::optional<StartupFailure> failure; std::unique_ptr<Desktop> desktop; };
+// Includes the Ui's stop reason when an internal error prevents creation.
 RunResult runDesktop(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll,
                 DesktopConfig config = {});
 }

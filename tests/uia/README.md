@@ -11,6 +11,15 @@ closed dropdown options are not keyboard focusable. The core `option_nodes` matr
 same contract, using the shared focus predicate in `option_properties.hpp`; `focus_ring` covers disabled radio
 selections and navigation candidates in both appearances.
 
+UIA09 checks that the end of the 100-item list can be navigated in both sibling directions even when the
+last item is offscreen. UIA12 checks that the open dialog's Cancel button navigates back to that dialog.
+Run both cases separately on an interactive Windows desktop after building the Release UIA host and client:
+
+```powershell
+ctest --test-dir <build> --output-on-failure --no-tests=error --timeout 120 -R '^uia_web$'
+ctest --test-dir <build> --output-on-failure --no-tests=error --timeout 120 -R '^uia_material$'
+```
+
 ## Platform accessibility configuration (#109)
 
 `desktop_accessibility` checks disabled Handle/semantic operations, focus/property/structure events through the host pump, keyboard and pointer input, and per-host provider exposure. Each `uia_accessibility` run exercises default-on, explicit-on, disabled, and simultaneous enabled/disabled hosts through an external UIA client. Enabled cases provide query/action/event controls; disabled cases check known Isoduo components and their property/focus/structure events. Native system window information and events are allowed. The existing `uia_web` and `uia_material` runs guard unrelated UIA behavior and localized expectations.

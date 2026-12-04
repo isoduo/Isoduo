@@ -1,3 +1,4 @@
+#include "check.hpp"
 #include "settings_demo.hpp"
 #include "settings_store.hpp"
 #include "desktop_host.hpp"
@@ -79,7 +80,7 @@ struct Walk {
 static void run(const Appearance& appearance, const std::filesystem::path& path) {
     {
         Walk w(appearance,path); auto& d=w.demo;
-        check(w.focused("app.nav") && d.nav.selected()->id=="general","step 1: navigation");
+        check(w.focused("app.nav") && test::requireValue(d.nav.selected()).id=="general","step 1: navigation");
         w.tap(VK_TAB); w.tap('A',true); w.text(u"工作站 A"); w.tap(VK_TAB);
         wchar_t title[32]{}; GetWindowTextW(w.window,title,32);
         check(d.document().name==u"工作站 A" && d.isDirty() && title[0]==L'*',"step 2: name and dirty title");
@@ -94,7 +95,7 @@ static void run(const Appearance& appearance, const std::filesystem::path& path)
         check(d.document().items.size()==20 && d.document().items[4].name==u"共用範本 A","step 7: undo deletion");
         w.tabs(2,true); w.tap(VK_DOWN); w.tap(VK_TAB); w.tap(VK_RETURN); w.tap(VK_END); w.tap(VK_RETURN); w.tap(VK_TAB); w.tap(VK_END); w.tap(VK_TAB); w.tap(VK_SPACE);
         check(!d.ui.presentation().fontFamily.empty() && d.ui.presentation().textSize==28 && d.ui.presentation().variant==ThemeVariant::dark(),"step 8: appearance");
-        w.tabs(3,true); w.tap(VK_DOWN); w.tap(VK_TAB); w.tap(VK_DOWN); check(d.nav.selected()->id=="about" && d.licenses.describe()->items[1].selected,"step 9: about");
+        w.tabs(3,true); w.tap(VK_DOWN); w.tap(VK_TAB); w.tap(VK_DOWN); check(test::requireValue(d.nav.selected()).id=="about" && test::requireValue(d.licenses.describe()).items[1].selected,"step 9: about");
         w.tap('S',true); check(!d.isDirty(),"step 10: save"); w.altF4(); check(w.closed,"step 10: close");
     }
     {
@@ -111,14 +112,14 @@ int wmain(int argc,wchar_t** argv) {
         std::ofstream kw,cr,events;
         if(realInput) { kw.open(evidence/"KW02.tsv"); cr.open(evidence/"CR09-real.tsv"); events.open(evidence/"demo-events.log"); eventLog=&events; kw<<"case\tappearance\tstatus\tdetail\n"; cr<<"case\tappearance\tstatus\tdetail\n"; wchar_t path[]=L"C:\\Windows\\System32\\IME\\IMETC\\IMTCTIP.DLL"; DWORD ignored=0; DWORD size=GetFileVersionInfoSizeW(path,&ignored); std::vector<char> data(size); VS_FIXEDFILEINFO* info=nullptr; UINT len=0; if(size && GetFileVersionInfoW(path,0,size,data.data()) && VerQueryValueW(data.data(),L"\\",reinterpret_cast<void**>(&info),&len)) events<<"IMTCTIP.DLL "<<HIWORD(info->dwFileVersionMS)<<'.'<<LOWORD(info->dwFileVersionMS)<<'.'<<HIWORD(info->dwFileVersionLS)<<'.'<<LOWORD(info->dwFileVersionLS)<<'\n'; else events<<"IMTCTIP.DLL version unknown\n"; }
         for(auto* appearance:{&webAppearance(),&materialAppearance()}) {
-            auto path=base/appearance->name(); std::filesystem::create_directories(path);
-            try { run(*appearance,path); if(realInput) kw<<"KW02\t"<<appearance->name()<<"\tPASS\t12 steps\n"; }
-            catch(const std::exception& e) { if(!realInput) throw; kw<<"KW02\t"<<appearance->name()<<"\tFAIL\t"<<e.what()<<"\n"; events<<e.what()<<'\n'; failed=true; profiles->us(); }  // real runs record every case in one idle session
+            auto path=base/test::requireValue(appearance->name()); std::filesystem::create_directories(path);
+            try { run(*appearance,path); if(realInput) kw<<"KW02\t"<<test::requireValue(appearance->name())<<"\tPASS\t12 steps\n"; }
+            catch(const std::exception& e) { if(!realInput) throw; kw<<"KW02\t"<<test::requireValue(appearance->name())<<"\tFAIL\t"<<e.what()<<"\n"; events<<e.what()<<'\n'; failed=true; profiles->us(); }  // real runs record every case in one idle session
             if(realInput) try {
-                Walk w(*appearance,base/(std::string(appearance->name())+"-close")); w.demo.name.focus(); w.demo.name.setValue(u"Before"); check(profiles->chinese(),"Microsoft Bopomofo unavailable"); w.wait(300); if(auto imc=ImmGetContext(w.window)) { DWORD c=0,s=0; ImmGetConversionStatus(imc,&c,&s); ImmSetConversionStatus(imc,c|IME_CMODE_NATIVE,s); ImmReleaseContext(w.window,imc); }
+                Walk w(*appearance,base/(std::string(test::requireValue(appearance->name()))+"-close")); w.demo.name.focus(); w.demo.name.setValue(u"Before"); check(profiles->chinese(),"Microsoft Bopomofo unavailable"); w.wait(300); if(auto imc=ImmGetContext(w.window)) { DWORD c=0,s=0; ImmGetConversionStatus(imc,&c,&s); ImmSetConversionStatus(imc,c|IME_CMODE_NATIVE,s); ImmReleaseContext(w.window,imc); }
                 w.tap('J'); w.tap('I'); w.tap('3'); auto* edit=detail::access(w.demo.ui).edit("general.name"); check(edit && edit->composing && !edit->preedit.empty(),"composition did not start"); w.observeClose=true; w.altF4(); // E01: the host asks the IME to complete; Microsoft Bopomofo delivers 我 synchronously, so the handler reads the committed draft.
-                check(!w.callbackComposing && w.callbackDraft==u"Before我","CR09 E01 result mismatch"); cr<<"CR09-real\t"<<appearance->name()<<"\tPASS\tcomposition completed before callback; draft=Before我\n"; profiles->us();
-            } catch (const std::exception& e) { cr << "CR09-real\t" << appearance->name() << "\tFAIL\t" << e.what() << "\n"; failed=true; profiles->us(); }
+                check(!w.callbackComposing && w.callbackDraft==u"Before我","CR09 E01 result mismatch"); cr<<"CR09-real\t"<<test::requireValue(appearance->name())<<"\tPASS\tcomposition completed before callback; draft=Before我\n"; profiles->us();
+            } catch (const std::exception& e) { cr << "CR09-real\t" << test::requireValue(appearance->name()) << "\tFAIL\t" << e.what() << "\n"; failed=true; profiles->us(); }
         }
         std::filesystem::remove_all(base); eventLog=nullptr; delete profiles; if(com) CoUninitialize(); return failed ? 1 : 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; delete profiles; if(com) CoUninitialize(); return 1; }

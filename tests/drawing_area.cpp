@@ -10,7 +10,7 @@
 using namespace isoduo;
 
 void retainedRectangle() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto area = ui.addDrawingArea({.id = "chart", .label = u"Trend"}).value.value();
     int calls = 0;
     area.onDraw([&](const DrawingEnvironment& env) {
@@ -30,8 +30,8 @@ void retainedRectangle() {
 }
 
 void nestedClips() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "chart"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "chart"}));
     DipRect outer{1.5f, 0, 10, 12}, empty{30, 2, 4, 4}, shape{0, 0, 20, 10};
     Color color{30, 40, 50};
     area.onDraw([&](const DrawingEnvironment& env) {
@@ -53,13 +53,13 @@ void nestedClips() {
     DrawingCommand fill{DrawingCommandKind::fillRect, shape, color};
     DrawingCommand clip{DrawingCommandKind::clip, outer, {}, 255, 0, {inner, fill}};
     DrawingCommand after{DrawingCommandKind::roundedRect, shape, color, 255, 0};
-    test::check(area.content()->commands == std::vector<DrawingCommand>{clip, after},
+    test::check(test::requireValue(area.content()).commands == std::vector<DrawingCommand>{clip, after},
                 "nested clip retains original DIP commands even at an empty intersection");
 }
 
 void redrawLifecycle() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "area"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area"}));
     auto node = layout::drawingArea(area, 20);
     test::FakeMeasure measure;
     ScrollState scroll;
@@ -78,36 +78,36 @@ void redrawLifecycle() {
     place(100, 1);
     area.requestRedraw();
     area.requestRedraw();
-    test::check(area.content()->pending && calls == 1, "redraw requests wait for arrange");
+    test::check(test::requireValue(area.content()).pending && calls == 1, "redraw requests wait for arrange");
     place(100, 1, 5);
-    test::check(calls == 2 && !area.content()->pending && area.content()->size == DipSize{100,20},
+    test::check(calls == 2 && !test::requireValue(area.content()).pending && test::requireValue(area.content()).size == DipSize{100,20},
                 "coalesced redraw gets full size even when clipped");
-    auto original = *area.content();
+    auto original = test::requireValue(area.content());
     place(125, 1.25f);
-    test::check(calls == 3 && lastScale == 1.25f && *area.content() == original, "DIP content at 125 percent");
+    test::check(calls == 3 && lastScale == 1.25f && test::requireValue(area.content()) == original, "DIP content at 125 percent");
     place(150, 1.5f);
-    test::check(calls == 4 && *area.content() == original, "DIP content at 150 percent");
+    test::check(calls == 4 && test::requireValue(area.content()) == original, "DIP content at 150 percent");
     place(101, 1.25f);
-    test::check(area.content()->size.w == 80.8f, "physical size divided by scale");
+    test::check(test::requireValue(area.content()).size.w == 80.8f, "physical size divided by scale");
     place(100, 1.25f);
-    test::check(calls == 6 && area.content()->size.w == 80, "width alone redraws");
-    auto spacer = *ui.addLabel({.id = "spacer", .value = u"Header"});
+    test::check(calls == 6 && test::requireValue(area.content()).size.w == 80, "width alone redraws");
+    auto spacer = test::requireValue(ui.addLabel({.id = "spacer", .value = u"Header"}));
     node = layout::column({layout::component(spacer), layout::drawingArea(area, 20)}, 0, 0);
     place(100, 1.25f, 200);
     test::check(calls == 6, "moving the area keeps its cached drawing");
     area.enable(false);
     place(100, 1.25f, 200);
-    test::check(calls == 7 && !enabled && !area.describe()->enabled, "disable schedules a redraw");
+    test::check(calls == 7 && !enabled && !test::requireValue(area.describe()).enabled, "disable schedules a redraw");
     area.onDraw({});
     place(100, 1);
-    test::check(calls == 7 && *area.content() == DrawingContent{}, "clearing the callback clears content");
+    test::check(calls == 7 && test::requireValue(area.content()) == DrawingContent{}, "clearing the callback clears content");
     area.remove();
     test::check(area.content().status == Status::notFound && bool(ui.addDrawingArea({.id = "area"})), "removed id is reusable");
 }
 
 void invalidRectanglesAndHeight() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "plot"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "plot"}));
     int calls = 0;
     area.onDraw([&](const DrawingEnvironment& env) {
         ++calls;
@@ -130,21 +130,21 @@ void invalidRectanglesAndHeight() {
                 "plot needs layout::drawingArea with a positive height") == 1, "one layout diagnostic");
 #endif
     arrange(layout::drawingArea(area, 20), ui, webAppearance(), measure, 100, 100, 1, scroll);
-    test::check(calls == 1 && area.content()->commands.size() == 1 &&
-                area.content()->commands.front().rect == DipRect{-20,-10,5,5}, "valid offscreen command retained");
+    test::check(calls == 1 && test::requireValue(area.content()).commands.size() == 1 &&
+                test::requireValue(area.content()).commands.front().rect == DipRect{-20,-10,5,5}, "valid offscreen command retained");
 }
 
 void imageSemantics() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "plot", .label = u"Fallback"});
-    test::check(area.describe()->name == u"Fallback", "component label names the area");
-    auto label = *ui.addLabel({.id = "title", .value = u"Chart", .target = "plot", .labelKind = LabelKind::name});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "plot", .label = u"Fallback"}));
+    test::check(test::requireValue(area.describe()).name == u"Fallback", "component label names the area");
+    auto label = test::requireValue(ui.addLabel({.id = "title", .value = u"Chart", .target = "plot", .labelKind = LabelKind::name}));
     ui.addLabel({.id = "caption", .value = u"Totals", .target = "plot", .labelKind = LabelKind::description});
     test::FakeMeasure measure;
     ScrollState scroll;
     arrange(layout::drawingArea(area, 100), ui, webAppearance(), measure, 80, 40, 1, scroll);
-    auto node = *ui.semantics().get({"plot"});
-    test::check(node.role == Role::drawingArea && area.describe()->kind == ComponentKind::drawingArea &&
+    auto node = test::requireValue(ui.semantics().get({"plot"}));
+    test::check(node.role == Role::drawingArea && test::requireValue(area.describe()).kind == ComponentKind::drawingArea &&
                 node.visible && node.enabled && !node.focusable && node.verbs.empty(), "visible passive image");
     test::check(node.name == u"Chart" && node.description == u"Totals" && node.instance != 0 &&
                 node.labelledBy == std::vector<NodeRef>{{"title"}} && node.describedBy == std::vector<NodeRef>{{"caption"}},
@@ -156,19 +156,19 @@ void imageSemantics() {
     test::check(bool(ui.simulateHover(area)) && ui.addContextMenu(area, {}).status == Status::notSupported,
                 "hover accepted and menu refused");
     bool renamed = false;
-    auto listener = ui.semantics().subscribe([&](const SemanticEvent& event) {
+    auto listener = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.ref.id == "plot" && event.property == "name") renamed = true;
-    });
+    }));
     label.connectSource([] { return std::u16string(u"Revised"); });
     ui.semantics().dispatchEvents();
-    test::check(renamed && area.describe()->name == u"Revised", "associated label changes the image name and emits an event");
+    test::check(renamed && test::requireValue(area.describe()).name == u"Revised", "associated label changes the image name and emits an event");
     area.enable(false);
-    test::check(!ui.semantics().get({"plot"})->enabled, "disabled state visible through semantics");
-    auto unnamed = *ui.addDrawingArea({.id = "unnamed"});
-    auto button = *ui.addButton({.id = "button"});
+    test::check(!test::requireValue(ui.semantics().get({"plot"})).enabled, "disabled state visible through semantics");
+    auto unnamed = test::requireValue(ui.addDrawingArea({.id = "unnamed"}));
+    auto button = test::requireValue(ui.addButton({.id = "button"}));
     arrange(layout::column({layout::drawingArea(unnamed, 10), layout::component(button)}),
             ui, webAppearance(), measure, 80, 100, 1, scroll);
-    test::check(unnamed.describe()->name.empty(), "unnamed image has no fallback to id");
+    test::check(test::requireValue(unnamed.describe()).name.empty(), "unnamed image has no fallback to id");
 #ifndef NDEBUG
     for (auto id : {"unnamed", "button"})
         test::check(std::count(ui.diagnostics().begin(), ui.diagnostics().end(), std::string(id) + " has no name") == 1,
@@ -176,13 +176,13 @@ void imageSemantics() {
 #endif
 }
 void pageAndDialog() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "area", .label = u"Background"});
-    auto tabs = *ui.addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {area}}});
-    auto inside = *ui.addButton({.id = "inside", .label = u"Done"});
-    auto modalImage = *ui.addDrawingArea({.id = "modalImage", .label = u"Preview"});
-    auto opener = *ui.addButton({.id = "open", .label = u"Open"});
-    auto dialog = *ui.addDialog("dialog", {inside, modalImage}, inside, opener, [](bool) {});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area", .label = u"Background"}));
+    auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {area}}}));
+    auto inside = test::requireValue(ui.addButton({.id = "inside", .label = u"Done"}));
+    auto modalImage = test::requireValue(ui.addDrawingArea({.id = "modalImage", .label = u"Preview"}));
+    auto opener = test::requireValue(ui.addButton({.id = "open", .label = u"Open"}));
+    auto dialog = test::requireValue(ui.addDialog("dialog", {inside, modalImage}, inside, opener, [](bool) {}));
     int draws = 0;
     modalImage.onDraw([&](const DrawingEnvironment&) { ++draws; return Result{}; });
     auto root = layout::modal(layout::drawingArea(area, 20),
@@ -191,19 +191,19 @@ void pageAndDialog() {
     ScrollState scroll;
     auto place = [&] { return arrange(root, ui, webAppearance(), measure, 400, 300, 1, scroll); };
     place();
-    test::check(ui.semantics().get({"area"})->hidden && ui.semantics().get({"modalImage"})->hidden, "inactive tab and closed dialog images are hidden");
+    test::check(test::requireValue(ui.semantics().get({"area"})).hidden && test::requireValue(ui.semantics().get({"modalImage"})).hidden, "inactive tab and closed dialog images are hidden");
     tabs.activate({"two"});
     place();
-    test::check(area.describe()->visible, "active tab image is visible");
+    test::check(test::requireValue(area.describe()).visible, "active tab image is visible");
     dialog.open();
     place();
-    test::check(draws == 1 && modalImage.describe()->visible && ui.semantics().get({"area"})->blockedByModal,
+    test::check(draws == 1 && test::requireValue(modalImage.describe()).visible && test::requireValue(ui.semantics().get({"area"})).blockedByModal,
                 "modal image draws and background reports modal blocking");
 }
 
 void presentationRedraw() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "area", .label = u"Chart"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area", .label = u"Chart"}));
     int calls = 0;
     ThemeVariant variant;
     Color border{};
@@ -230,16 +230,16 @@ void presentationRedraw() {
     ui.setPresentation(settings);
     place();
     test::check(calls == 4, "text size redraws");
-    ui.setPaletteOverrides({{std::string(webAppearance().name()), variant, "border", Color{17,34,51}}});
+    ui.setPaletteOverrides({{std::string(test::requireValue(webAppearance().name())), variant, "border", Color{17,34,51}}});
     place();
     place();
     test::check(calls == 5 && border == Color{17,34,51}, "palette override draws once with new color");
 }
 
 void callbackAccess() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "area", .label = u"Chart"});
-    auto field = *ui.addTextField({.id = "field", .value = u"before"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area", .label = u"Chart"}));
+    auto field = test::requireValue(ui.addTextField({.id = "field", .value = u"before"}));
     std::optional<DrawingEnvironment> saved;
     bool read = false, guarded = false;
     Status workerRedraw{}, workerFill{}, workerRounded{}, workerClip{}, workerMeasure{};
@@ -275,10 +275,10 @@ void callbackAccess() {
 }
 
 void invisibleDrawings() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "area", .label = u"Chart"});
-    auto spacer = *ui.addDrawingArea({.id = "spacer", .label = u"Spacer"});
-    auto tabs = *ui.addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {area}}, {{"two"}, u"Two", true, {}}});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area", .label = u"Chart"}));
+    auto spacer = test::requireValue(ui.addDrawingArea({.id = "spacer", .label = u"Spacer"}));
+    auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {area}}, {{"two"}, u"Two", true, {}}}));
     int calls = 0;
     area.onDraw([&](const DrawingEnvironment&) { ++calls; return Result{}; });
     test::FakeMeasure measure;
@@ -316,19 +316,19 @@ void invisibleDrawings() {
     area.requestRedraw();
     area.requestRedraw();
     place();
-    test::check(calls == 3 && area.content()->pending, "hidden window retains a single pending redraw");
+    test::check(calls == 3 && test::requireValue(area.content()).pending, "hidden window retains a single pending redraw");
     detail::access(ui).setWindowHidden(false);
     place();
     place();
-    test::check(calls == 4 && !area.content()->pending, "restored window consumes pending redraw once");
+    test::check(calls == 4 && !test::requireValue(area.content()).pending, "restored window consumes pending redraw once");
 }
 
 // A host paints only after the core asks it to (isoduo/Isoduo-issues#203): a frame's redraw request that the window
 // hid before painting must be asked for again when the window is visible.
 void restoredWindowRequestsHiddenRedraw() {
     using namespace std::chrono_literals;
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "spinner", .label = u"Busy"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "spinner", .label = u"Busy"}));
     test::FakeMeasure measure;
     ScrollState scroll;
     bool asked = false;
@@ -342,22 +342,22 @@ void restoredWindowRequestsHiddenRedraw() {
     area.onFrame([&](const FrameInfo&) { return area.requestRedraw(); });
     asked = true;
     paint();
-    test::check(draws == 1 && !area.content()->pending, "first paint draws the area");
+    test::check(draws == 1 && !test::requireValue(area.content()).pending, "first paint draws the area");
     area.requestFrame();
     ui.simulateFrame(16ms);
-    test::check(area.content()->pending && asked, "frame callback asks for a redraw");
+    test::check(test::requireValue(area.content()).pending && asked, "frame callback asks for a redraw");
     detail::access(ui).setWindowHidden(true);
     paint();
-    test::check(draws == 1 && area.content()->pending, "hidden window leaves the frame's redraw pending");
+    test::check(draws == 1 && test::requireValue(area.content()).pending, "hidden window leaves the frame's redraw pending");
     detail::access(ui).setWindowHidden(false);
     test::check(asked, "restored window asks the host to paint the pending redraw");
     paint();
-    test::check(draws == 2 && !area.content()->pending, "next paint draws the pending frame");
+    test::check(draws == 2 && !test::requireValue(area.content()).pending, "next paint draws the pending frame");
 }
 
 void restoredWindowWithoutPendingRedraw() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "chart", .label = u"Trend"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "chart", .label = u"Trend"}));
     area.onDraw([](const DrawingEnvironment&) { return Result{}; });
     test::FakeMeasure measure;
     ScrollState scroll;
@@ -366,21 +366,29 @@ void restoredWindowWithoutPendingRedraw() {
     detail::access(ui).onInvalidate([&] { ++asked; });
     detail::access(ui).setWindowHidden(true);
     detail::access(ui).setWindowHidden(false);
-    test::check(!area.content()->pending && asked == 0, "restored window without a pending redraw asks for no paint");
+    test::check(!test::requireValue(area.content()).pending && asked == 0, "restored window without a pending redraw asks for no paint");
 }
 
 void localizedFailure() {
-    for (bool throws : {false, true}) {
-        Ui ui;
-        auto area = *ui.addDrawingArea({.id = "chart", .label = u"Chart"});
-        auto neighbor = *ui.addDrawingArea({.id = "neighbor", .label = u"Neighbor"});
-        auto field = *ui.addTextField({.id = "field", .label = u"Value"});
+    enum class FailureKind { result, drawException, clipException };
+    for (auto failure : {FailureKind::result, FailureKind::drawException, FailureKind::clipException}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto area = test::requireValue(ui.addDrawingArea({.id = "chart", .label = u"Chart"}));
+        auto neighbor = test::requireValue(ui.addDrawingArea({.id = "neighbor", .label = u"Neighbor"}));
+        auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Value"}));
         int calls = 0;
+        Status clipStatus = Status::ok;
         area.onDraw([&](const DrawingEnvironment& env) {
             ++calls;
             env.fillRect({0,0,10,10}, {});
             if (calls > 1) return Result{};
-            if (throws) throw std::runtime_error("drawing failure");
+            if (failure == FailureKind::drawException) throw std::runtime_error("drawing failure");
+            if (failure == FailureKind::clipException) {
+                clipStatus = env.clip({0,0,10,10}, [](const DrawingEnvironment&) -> Result {
+                    throw std::runtime_error("clip failure");
+                }).status;
+                return Result{};
+            }
             return Result{Status::failed, {}};
         });
         neighbor.onDraw([](const DrawingEnvironment& env) { return env.fillRect({1,2,3,4}, {}); });
@@ -391,23 +399,26 @@ void localizedFailure() {
         auto before = ui.diagnostics().size();
         place();
         place();
-        test::check(calls == 1 && area.content()->status == DrawingStatus::failed && area.content()->commands.empty(),
+        if (failure == FailureKind::clipException)
+            test::check(clipStatus == Status::failed, "clip returns failure to the enclosing draw callback");
+        test::check(calls == 1 && test::requireValue(area.content()).status == DrawingStatus::failed && test::requireValue(area.content()).commands.empty(),
                     "failure discards partial drawing without retry");
         test::check(ui.diagnostics().size() == before + 1 && ui.diagnostics().back().find("chart") != std::string::npos,
                     "one diagnostic identifies the failed drawing");
-        test::check(neighbor.content()->commands.size() == 1 && field.enable(false) && !field.describe()->enabled, "neighbor and UI remain usable");
+        test::check(!ui.stopReason() && test::requireValue(neighbor.content()).commands.size() == 1 && field.enable(false) && !test::requireValue(field.describe()).enabled,
+                    "neighbor and UI remain usable");
         area.requestRedraw();
         place();
-        test::check(calls == 2 && area.content()->status == DrawingStatus::drawn, "explicit redraw recovers");
+        test::check(calls == 2 && test::requireValue(area.content()).status == DrawingStatus::drawn, "explicit redraw recovers");
     }
 }
 
 void motionChanges() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     using M = MotionPreference;
     test::check(ui.motionPreference() == M::noPreference, "core starts without a preference");
-    auto a = *ui.addDrawingArea({.id = "a"});
-    auto b = *ui.addDrawingArea({.id = "b"});
+    auto a = test::requireValue(ui.addDrawingArea({.id = "a"}));
+    auto b = test::requireValue(ui.addDrawingArea({.id = "b"}));
     auto root = layout::column({layout::drawingArea(a, 10), layout::drawingArea(b, 10)});
     std::vector<M> draws, changes;
     for (auto area : {a, b}) area.onDraw([&](const DrawingEnvironment& env) {
@@ -443,8 +454,8 @@ void motionChanges() {
 }
 
 void drawingText() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "text"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "text"}));
     DrawingTextStyle style{.bold = true};
     area.onDraw([&](const DrawingEnvironment& env) {
         for (const auto& invalid : {std::u16string(u"a\rb"), std::u16string(u"a\x01"), std::u16string(defaultMaxTextLength + 1, u'x')}) {
@@ -452,36 +463,36 @@ void drawingText() {
                         env.measureText(invalid, style).status == Status::invalidValue, "invalid text is rejected");
         }
         const auto size = env.measureText(u"abc\nd", style, 20);
-        test::check(size && *size == DipSize{20, 72}, "bold width and three lines from the supplied measure");
+        test::check(size && test::requireValue(size) == DipSize{20, 72}, "bold width and three lines from the supplied measure");
         return env.drawText(u"abc\nd", {1,2,20,24}, style, {1,2,3}, 128);
     });
     test::FakeMeasure measure;
     ScrollState scroll;
     arrange(layout::drawingArea(area, 100), ui, webAppearance(), measure, 100, 100, 1, scroll);
-    test::check(area.content()->commands == std::vector<DrawingCommand>{{DrawingCommandKind::drawText,
+    test::check(test::requireValue(area.content()).commands == std::vector<DrawingCommand>{{DrawingCommandKind::drawText,
         {1,2,20,24}, {1,2,3}, 128, 0, {}, u"abc\nd", style}}, "original text command survives clipping and wrapping");
 }
 
 void retainedFrameDuringDraw() {
-    Ui ui;
-    auto area = *ui.addDrawingArea({.id = "chart"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "chart"}));
     auto root = layout::scroll(layout::drawingArea(area, 100));
     test::FakeMeasure measure;
     ScrollState scroll;
     auto place = [&] { return arrange(root, ui, webAppearance(), measure, 100, 40, 1, scroll); };
     auto frame = place();
-    bool scrolled = false;
+    Status scrollStatus = Status::ok;
     area.onDraw([&](const DrawingEnvironment&) {
-        scrolled = frame.scrollTo(ui, scroll, 10);
+        scrollStatus = frame.scrollTo(ui, scroll, 10).status;
         return Result{};
     });
     place();
-    test::check(!scrolled && scroll.offset == 0, "retained frame cannot scroll during drawing");
-    test::check(frame.scrollTo(ui, scroll, 10), "retained frame can scroll after drawing");
+    test::check(scrollStatus == Status::busy && scroll.offset == 0, "retained frame cannot scroll during drawing");
+    test::check(test::requireValue(frame.scrollTo(ui, scroll, 10)), "retained frame can scroll after drawing");
 }
 
 void drawingConfig() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     for (auto config : {ComponentConfig{.id = "a", .checked = true}, ComponentConfig{.id = "a", .visibleLines = 1},
                         ComponentConfig{.id = "a", .verticalDigits = 1}, ComponentConfig{.id = "a", .value = u"x"}})
         test::check(ui.addDrawingArea(config).status == Status::invalidValue, "reject foreign drawing area options");
@@ -490,9 +501,9 @@ void drawingConfig() {
 
 void frameMutations() {
     using namespace std::chrono_literals;
-    Ui ui;
-    auto a = *ui.addDrawingArea({.id = "a"});
-    auto b = *ui.addDrawingArea({.id = "b"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto a = test::requireValue(ui.addDrawingArea({.id = "a"}));
+    auto b = test::requireValue(ui.addDrawingArea({.id = "b"}));
     test::FakeMeasure measure;
     ScrollState scroll;
     auto place = [&] {
@@ -536,11 +547,11 @@ void frameMutations() {
     auto before = draws;
     ui.simulateFrame(0ms);
     place();
-    test::check(draws == before + 1 && ui.diagnostics().size() == diagnostics + 1 && !*ui.animating(),
+    test::check(draws == before + 1 && ui.diagnostics().size() == diagnostics + 1 && !test::requireValue(ui.animating()),
                 "resume, redraw and local failure with no automatic retry");
     a.requestFrame();
     ui.simulateFrame(0ms);
-    test::check(attempts == 2 && !*ui.animating() && ui.diagnostics().size() == diagnostics + 1,
+    test::check(attempts == 2 && !test::requireValue(ui.animating()) && ui.diagnostics().size() == diagnostics + 1,
                 "explicit request reuses the callback after a failure");
     int replacements = 0;
     a.onFrame([&](const FrameInfo&) {
@@ -551,14 +562,14 @@ void frameMutations() {
     a.requestFrame();
     ui.simulateFrame(0ms);
     ui.simulateFrame(0ms);
-    test::check(replacements == 0 && !*ui.animating(), "failure withdraws the replacement callback's continuation");
+    test::check(replacements == 0 && !test::requireValue(ui.animating()), "failure withdraws the replacement callback's continuation");
     a.requestFrame();
     ui.simulateFrame(0ms);
     test::check(replacements == 1, "a later explicit request invokes the replacement");
     a.onFrame([&](const FrameInfo&) { return b.remove(); });
     a.requestFrame();
     b.requestFrame();
-    auto button = *ui.addButton({.id = "advance"});
+    auto button = test::requireValue(ui.addButton({.id = "advance"}));
     button.bind([&] { return ui.simulateFrame(0ms); });
     button.invoke();
     test::check(calls == 2 && !b.describe(), "removal withdraws a later callback");
@@ -576,9 +587,9 @@ void frameMutations() {
 
 void applicationFrames() {
     using namespace std::chrono_literals;
-    Ui ui;
-    auto a = *ui.addDrawingArea({.id = "a"});
-    auto b = *ui.addDrawingArea({.id = "b"});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto a = test::requireValue(ui.addDrawingArea({.id = "a"}));
+    auto b = test::requireValue(ui.addDrawingArea({.id = "b"}));
     test::FakeMeasure measure;
     ScrollState scroll;
     arrange(layout::column({layout::drawingArea(a, 20), layout::drawingArea(b, 20)}),
@@ -604,7 +615,7 @@ void applicationFrames() {
     b.requestFrame();
     a.requestFrame();
     b.requestFrame();
-    test::check(*ui.animating() && *ui.semantics().animating(), "visible requests animate");
+    test::check(test::requireValue(ui.animating()) && test::requireValue(ui.semantics().animating()), "visible requests animate");
     ui.simulateFrame(4ms);
     ui.simulateFrame(6ms);
     test::check(order == std::vector<int>{2, 1, 2} && times[0] == times[1] && times[2]-times[1] == 6ms,
@@ -612,9 +623,9 @@ void applicationFrames() {
     ui.simulateFrame(0ms);
     test::check(times.size() == 4 && times[3] == times[2], "zero advance dispatches at the previous timestamp");
     b.onFrame({});
-    test::check(!*ui.animating() && b.requestFrame().status == Status::invalidValue, "clearing a callback cancels its request");
+    test::check(!test::requireValue(ui.animating()) && b.requestFrame().status == Status::invalidValue, "clearing a callback cancels its request");
     b.cancelFrame();
-    test::check(!*ui.animating() && ui.simulateFrame(-1ms).status == Status::invalidValue, "cancel and negative advance");
+    test::check(!test::requireValue(ui.animating()) && ui.simulateFrame(-1ms).status == Status::invalidValue, "cancel and negative advance");
 }
 
 int main() {

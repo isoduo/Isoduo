@@ -75,6 +75,10 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_desktop_native)
   target_include_directories(isoduo_linux_desktop_native PRIVATE src third_party)
   target_link_libraries(isoduo_linux_desktop_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb Isoduo::AppearanceMaterial)
+  add_test(NAME retained_item_painting COMMAND isoduo_linux_desktop_native auto retained-item-painting)
+  add_test(NAME desktop_opengl_debug_error_opengl
+    COMMAND isoduo_linux_desktop_native auto opengl-debug-error --render-backend opengl)
+  set_tests_properties(desktop_opengl_debug_error_opengl PROPERTIES SKIP_RETURN_CODE 77 LABELS opengl TIMEOUT 45)
   foreach(backend IN ITEMS opengl vulkan)
     add_test(NAME drawing_frames_${backend}
       COMMAND isoduo_linux_desktop_native auto frames --render-backend ${backend})
@@ -82,8 +86,30 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME renderer_fault_sweep_${backend}
       COMMAND isoduo_linux_desktop_native auto fault-sweep --render-backend ${backend})
     set_tests_properties(renderer_fault_sweep_${backend} PROPERTIES LABELS ${backend} TIMEOUT 240)
+    add_test(NAME desktop_ui_stop_${backend}
+      COMMAND isoduo_linux_desktop_native auto ui-stop --render-backend ${backend})
+    set_tests_properties(desktop_ui_stop_${backend} PROPERTIES LABELS ${backend} TIMEOUT 45)
+    add_test(NAME desktop_event_dispatch_error_${backend}
+      COMMAND isoduo_linux_desktop_native auto event-dispatch-error --render-backend ${backend})
+    set_tests_properties(desktop_event_dispatch_error_${backend} PROPERTIES LABELS ${backend} TIMEOUT 45)
+    add_test(NAME desktop_layout_retained_${backend}
+      COMMAND isoduo_linux_desktop_native auto layout-retained --render-backend ${backend})
+    add_test(NAME desktop_layout_initially_invalid_${backend}
+      COMMAND isoduo_linux_desktop_native auto layout-initially-invalid --render-backend ${backend})
+    set_tests_properties(desktop_layout_retained_${backend} desktop_layout_initially_invalid_${backend}
+      PROPERTIES LABELS ${backend} TIMEOUT 45)
+    foreach(callback IN ITEMS page post close renderer first-cause)
+      set(case desktop_application_exception_${callback}_${backend})
+      add_test(NAME ${case} COMMAND isoduo_linux_desktop_native auto ${callback}-exception --render-backend ${backend})
+      set_tests_properties(${case} PROPERTIES LABELS ${backend} TIMEOUT 45)
+      if(NOT ISODUO_REQUIRE_VULKAN_TESTS)
+        set_tests_properties(${case} PROPERTIES SKIP_RETURN_CODE 77)
+      endif()
+    endforeach()
     if(NOT ISODUO_REQUIRE_VULKAN_TESTS)
-      set_tests_properties(renderer_fault_sweep_${backend} drawing_frames_${backend} PROPERTIES SKIP_RETURN_CODE 77)
+      set_tests_properties(renderer_fault_sweep_${backend} drawing_frames_${backend} desktop_ui_stop_${backend}
+        desktop_event_dispatch_error_${backend} desktop_layout_retained_${backend} desktop_layout_initially_invalid_${backend}
+        PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   endforeach()
   add_executable(isoduo_linux_desktop_input tests/linux_desktop_input.cpp)
@@ -115,6 +141,12 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_accessibility_host)
   target_include_directories(isoduo_linux_accessibility_host PRIVATE src)
   target_link_libraries(isoduo_linux_accessibility_host PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb PkgConfig::ISODUO_LINUX_DESKTOP)
+  find_program(ISODUO_DBUS_RUN_SESSION dbus-run-session)
+  if(ISODUO_DBUS_RUN_SESSION)
+    add_test(NAME desktop_atspi_handler_failure COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
+      $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-handler-failure)
+    set_tests_properties(desktop_atspi_handler_failure PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+  endif()
   # Opens a native window: run it in a GNOME Wayland or Xfce Xorg session.
   add_executable(isoduo_desktop_post_tests tests/desktop_post.cpp)
   isoduo_target(isoduo_desktop_post_tests)

@@ -1,4 +1,5 @@
 #pragma once
+#include "check.hpp"
 // Issue #72: the focus indicator is drawn only after keyboard input (or when forced), never after a
 // pointer press. Included by edit_form.cpp after PaintRoleProbe so every case runs under both appearances.
 //
@@ -12,7 +13,8 @@
 #include "focus_marks.hpp"
 namespace focusVisibility {
 struct Fixture {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     ButtonHandle first, second;
     TextFieldHandle edit, readonly, note, noteReadonly;
     SliderHandle slider;
@@ -55,15 +57,15 @@ struct Fixture {
 };
 void nothingIsDrawnBeforeAnyInput() {
     Fixture f;
-    check(bool(f.first.focus()) && f.first.describe()->focused, "focus moves programmatically");
+    check(bool(f.first.focus()) && test::requireValue(f.first.describe()).focused, "focus moves programmatically");
     check(f.indicator("first") == 0, "Startup: a focused button draws no focus indicator");
 }
 void tabAfterPointerDrawsIt() {
     Fixture f;
     f.state().pointerDown("first"); f.state().pointerUp("first");
-    check(f.first.describe()->focused && f.indicator("first") == 0, "Pointer press: focused button has no indicator");
+    check(test::requireValue(f.first.describe()).focused && f.indicator("first") == 0, "Pointer press: focused button has no indicator");
     f.state().keyDown({Key::tab});
-    check(f.second.describe()->focused && f.indicator("second") == 1, "Tab: the new focus has an indicator");
+    check(test::requireValue(f.second.describe()).focused && f.indicator("second") == 1, "Tab: the new focus has an indicator");
 }
 void everyRealKeyOpensButModifierChordsDoNot() {
     for (auto key : {Key::tab, Key::up, Key::down, Key::left, Key::right, Key::enter, Key::space, Key::escape,
@@ -108,7 +110,7 @@ void pointerHidesEverywhereButWheelDoesNot() {
     f.state().keyDown({Key::right});
     auto laid = f.frame();
     check(f.ui.focusIndicatorVisible(), "Keyboard use shows the indicator");
-    laid.wheel(f.ui, 1, 1, 48);
+    test::requireValue(laid.wheel(f.ui, 1, 1, 48));
     check(f.ui.focusIndicatorVisible(), "The wheel does not change the state");
     f.state().pointerPressed();  // empty space or a component that ignores the pointer
     check(!f.ui.focusIndicatorVisible() && f.indicator("first") == 0, "A press on nothing hides it");
@@ -119,34 +121,34 @@ void pointerHidesEverywhereButWheelDoesNot() {
 void programmaticFocusKeepsTheCurrentState() {
     Fixture f;
     f.state().pointerDown("first"); f.state().pointerUp("first");
-    check(bool(f.second.focus()) && f.second.describe()->focused && f.indicator("second") == 0, "focus() after the pointer: still hidden");
-    check(bool(f.ui.semantics().perform({"first"}, Verb::focus)) && f.first.describe()->focused && f.indicator("first") == 0,
+    check(bool(f.second.focus()) && test::requireValue(f.second.describe()).focused && f.indicator("second") == 0, "focus() after the pointer: still hidden");
+    check(bool(f.ui.semantics().perform({"first"}, Verb::focus)) && test::requireValue(f.first.describe()).focused && f.indicator("first") == 0,
           "Semantic focus after the pointer: still hidden");
-    check(f.ui.semantics().get({"first"})->focused, "Semantics report the new focus while hidden");
+    check(test::requireValue(f.ui.semantics().get({"first"})).focused, "Semantics report the new focus while hidden");
     f.state().keyDown({Key::space}); f.state().keyUp(Key::space);
-    check(bool(f.second.focus()) && f.second.describe()->focused && f.indicator("second") == 1, "focus() after a key: still drawn");
+    check(bool(f.second.focus()) && test::requireValue(f.second.describe()).focused && f.indicator("second") == 1, "focus() after a key: still drawn");
     check(bool(f.ui.semantics().perform({"first"}, Verb::focus)) && f.indicator("first") == 1, "Semantic focus after a key: still drawn");
 }
 void editableTextAlwaysDrawsButReadOnlyFollowsTheRule() {
     Fixture f;
     f.state().pointerDown("edit"); f.state().pointerUp("edit");
-    check(f.edit.describe()->focused && !f.ui.focusIndicatorVisible() && f.indicator("edit") > 0, "Clicked editable text draws the indicator");
+    check(test::requireValue(f.edit.describe()).focused && !f.ui.focusIndicatorVisible() && f.indicator("edit") > 0, "Clicked editable text draws the indicator");
     f.state().pointerDown("readonly"); f.state().pointerUp("readonly");
-    check(f.readonly.describe()->focused && f.indicator("readonly") == 0, "Clicked read-only text draws none");
+    check(test::requireValue(f.readonly.describe()).focused && f.indicator("readonly") == 0, "Clicked read-only text draws none");
     check(bool(f.edit.focus()) && f.indicator("edit") > 0, "Programmatic focus on editable text draws it too");
     f.state().keyDown({Key::tab});
-    check(f.readonly.describe()->focused && f.indicator("readonly") > 0, "After a key, read-only text draws it by the normal rule");
+    check(test::requireValue(f.readonly.describe()).focused && f.indicator("readonly") > 0, "After a key, read-only text draws it by the normal rule");
 }
 // #79's multi-line field paints through the same box code as the single-line one; its indicator must come
 // from the per-component "draws focus indicator now" value, not from `focused`.
 void multilineTextFollowsTheTextFieldRule() {
     Fixture f;
     f.state().pointerDown("note"); f.state().pointerUp("note");
-    check(f.note.describe()->focused && !f.ui.focusIndicatorVisible() && f.indicator("note") > 0,
+    check(test::requireValue(f.note.describe()).focused && !f.ui.focusIndicatorVisible() && f.indicator("note") > 0,
           "Clicked editable multi-line text draws the indicator");
     f.state().pointerDown("note_readonly"); f.state().pointerUp("note_readonly");
-    check(f.noteReadonly.describe()->focused && f.indicator("note_readonly") == 0, "Clicked read-only multi-line text draws none");
-    check(f.note.describe() && !f.note.describe()->focused && f.indicator("note") == 0, "An unfocused multi-line field draws none");
+    check(test::requireValue(f.noteReadonly.describe()).focused && f.indicator("note_readonly") == 0, "Clicked read-only multi-line text draws none");
+    check(f.note.describe() && !test::requireValue(f.note.describe()).focused && f.indicator("note") == 0, "An unfocused multi-line field draws none");
     check(bool(f.note.focus()) && f.indicator("note") > 0, "Programmatic focus on editable multi-line text draws it too");
     f.state().keyDown({Key::tab});
     check(f.ui.focusIndicatorVisible(), "A key shows indicators");
@@ -177,24 +179,24 @@ void alwaysModeForcesDisplayAndRevertsLive() {
     check(f.ui.setPresentation(settings).status == Status::invalidValue, "Unknown modes are rejected");
 }
 void tooltipWaitsForKeyboardAfterAClick() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto source = ui.addButton({.id = "source", .label = u"Source"}).value.value();
     auto tip = ui.addTooltip("source.tip", source, u"Help", 100).value.value();
     auto& host = detail::access(ui);
     host.tooltipTime(0); host.windowActive(true);
     host.pointerDown("source"); host.pointerUp("source");
     host.tooltipTime(1000);
-    check(source.describe()->focused && !*tip.visible(), "A click does not make the focus tooltip appear");
+    check(test::requireValue(source.describe()).focused && !test::requireValue(tip.visible()), "A click does not make the focus tooltip appear");
     host.keyDown({Key::right});
     host.tooltipTime(1099);
-    check(!*tip.visible(), "After a key the C11 delay starts");
+    check(!test::requireValue(tip.visible()), "After a key the C11 delay starts");
     host.tooltipTime(1100);
-    check(*tip.visible(), "The tooltip appears after the delay");
+    check(test::requireValue(tip.visible()), "The tooltip appears after the delay");
     host.keyDown({Key::escape});
-    check(!*tip.visible(), "Escape still closes it");
+    check(!test::requireValue(tip.visible()), "Escape still closes it");
     host.pointerPressed();
     host.tooltipTime(5000);
-    check(!*tip.visible(), "A pointer press ends the keyboard eligibility");
+    check(!test::requireValue(tip.visible()), "A pointer press ends the keyboard eligibility");
 }
 struct SliderPaint { std::vector<Rect> ring; int titleX = -1; int thumb = 0; };
 SliderPaint paintSlider(Fixture& f) {
@@ -223,7 +225,7 @@ void sliderFocusIsARingAroundTheTitleAndTheTrack() {
         auto hidden = paintSlider(f);
         check(hidden.ring.empty(), "Hidden: no ring");
         f.state().keyDown({Key::tab}); f.state().keyDown({Key::tab, true});  // visible; focus returns to the slider
-        check(f.slider.describe()->focused, "slider keeps focus after Tab, Shift+Tab");
+        check(test::requireValue(f.slider.describe()).focused, "slider keeps focus after Tab, Shift+Tab");
         auto shown = paintSlider(f);
         check(focusMarks::isOneRing(static_cast<int>(shown.ring.size())), "Shown: exactly one ring (two rounded fills), no dot or strip");
         const Rect outer = shown.ring[0], inner = shown.ring[1];

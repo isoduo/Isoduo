@@ -2,6 +2,7 @@
 #include "option_properties.hpp"
 #include <windows.h>
 #include <UIAutomation.h>
+#include <wrl/client.h>
 #include <iostream>
 #include <string>
 #include <atomic>
@@ -81,6 +82,38 @@ public:
 };
 
 bool selectedIdIs(IUIAutomationElement* container, const wchar_t* expected);
+
+bool listTailNavigation(IUIAutomation* automation, IUIAutomationElement* last) {
+    IUIAutomationTreeWalker* walker = nullptr;
+    IUIAutomationElement *previous = nullptr, *next = nullptr;
+    BSTR previousId = nullptr;
+    BOOL same = FALSE;
+    const bool ok = last && SUCCEEDED(automation->get_RawViewWalker(&walker)) && walker &&
+        SUCCEEDED(walker->GetPreviousSiblingElement(last, &previous)) && previous &&
+        SUCCEEDED(previous->get_CurrentAutomationId(&previousId)) && previousId && std::wstring_view(previousId) == L"T099" &&
+        SUCCEEDED(walker->GetNextSiblingElement(previous, &next)) && next &&
+        SUCCEEDED(automation->CompareElements(last, next, &same)) && same;
+    SysFreeString(previousId);
+    if (next) next->Release();
+    if (previous) previous->Release();
+    if (walker) walker->Release();
+    return ok;
+}
+
+bool dialogContainsCancel(IUIAutomation* automation, IUIAutomationElement* dialog) {
+    auto cancel = findId(automation, dialog, L"form.title.pages.dialog.cancel");
+    IUIAutomationTreeWalker* walker = nullptr;
+    IUIAutomationElement* parent = nullptr;
+    BOOL same = FALSE;
+    const bool ok = cancel && SUCCEEDED(automation->get_RawViewWalker(&walker)) && walker &&
+        SUCCEEDED(walker->GetParentElement(cancel, &parent)) && parent &&
+        SUCCEEDED(automation->CompareElements(dialog, parent, &same)) && same;
+    if (parent) parent->Release();
+    if (walker) walker->Release();
+    if (cancel) cancel->Release();
+    return ok;
+}
+
 bool optionFocusCase(IUIAutomation* automation, IUIAutomationElement* root, HWND window) {
     auto events = new OptionFocusEvents();
     const auto subscribed = automation->AddFocusChangedEventHandler(nullptr, events);
@@ -432,6 +465,50 @@ bool accessibilityCase(const wchar_t* host, const wchar_t* appearance) {
     }
     return pass;
 }
+static bool providerErrorCase(const wchar_t* host) {
+    using Microsoft::WRL::ComPtr;
+    std::wstring command = L"\"" + std::wstring(host) + L"\" --uia-provider-error";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+        return false;
+    CloseHandle(process.hThread);
+    Search search{process.dwProcessId};
+    for (int i = 0; i < 100 && !search.window; ++i) {
+        EnumWindows(findWindow, reinterpret_cast<LPARAM>(&search));
+        if (WaitForSingleObject(process.hProcess, 50) != WAIT_TIMEOUT) break;
+    }
+    ComPtr<IUIAutomation> automation;
+    ComPtr<IUIAutomationElement> root, field;
+    ComPtr<IUIAutomationValuePattern> value;
+    bool ready = search.window &&
+        SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation))) &&
+        SUCCEEDED(automation->ElementFromHandle(search.window, &root));
+    if (ready) {
+        field.Attach(findId(automation.Get(), root.Get(), L"uia.failure.field"));
+        ready = field && SUCCEEDED(field->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value;
+    }
+    bool failed = false;
+    if (ready) {
+        const HRESULT result = setTextValue(value.Get(), L"Attempted UIA write");
+        failed = result == E_FAIL;
+        std::cout << "Cross-process UIA Value write HRESULT: 0x" << std::hex << result << std::dec << '\n';
+    } else {
+        std::cerr << "Could not acquire the host's UIA Value provider\n";
+    }
+    const bool exited = WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0;
+    DWORD code = 0;
+    const bool stopped = exited && GetExitCodeProcess(process.hProcess, &code) && code == 0 &&
+        !IsWindow(search.window);
+    if (!exited) {
+        std::cerr << "The UIA host did not stop after the provider call\n";
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, 5000);
+    }
+    CloseHandle(process.hProcess);
+    return failed && stopped;
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::cout << std::unitbuf;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -440,6 +517,11 @@ int wmain(int argc, wchar_t** argv) {
         bool ok = imeProbe(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(std::stoull(argv[2])))); CoUninitialize(); return ok ? 0 : 1;
     }
     if ((argc != 3 && argc != 4) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    if (argc == 3 && std::wstring_view(argv[2]) == L"--uia-provider-error") {
+        const bool ok = providerErrorCase(argv[1]);
+        CoUninitialize();
+        return ok ? 0 : 1;
+    }
     if (argc == 4) { const std::wstring mode(argv[3]); bool ok = mode == L"--drawing-image" ? drawingImageCase(argv[1], argv[2]) : mode == L"--readiness" ? readinessCase(argv[1], argv[2]) : mode == L"--accessibility" ? accessibilityCase(argv[1], argv[2]) : mode == L"--uia18" ? rendererFailureCases(argv[1], argv[2]) : mode == L"--uia-dpi" ? dpiCase(argv[1], argv[2]) : mode == L"--preflight" ? preflight(argv[1], argv[2]) : mode == L"--ime-simulation" ? imeSimulation(argv[1], argv[2]) : false; CoUninitialize(); return ok ? 0 : 1; }
     std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" " + argv[2];
     STARTUPINFOW startup{sizeof(startup)}; PROCESS_INFORMATION process{};
@@ -552,6 +634,9 @@ int wmain(int argc, wchar_t** argv) {
         listCase = listCase && SUCCEEDED(invokeId(automation, root, L"form.title.pages.v02.hundred"));
         auto lastItem = findId(automation, root, L"T100"); BOOL lastOffscreen = FALSE;
         listCase = listCase && lastItem && SUCCEEDED(lastItem->get_CurrentIsOffscreen(&lastOffscreen)) && lastOffscreen;
+        const bool listNavigation = listTailNavigation(automation, lastItem);
+        std::cout << "UIA09 offscreen sibling navigation: " << (listNavigation ? "PASS" : "FAIL") << '\n';
+        pass &= listNavigation;
         if (lastItem) lastItem->Release();
         listCase = listCase && SUCCEEDED(invokeId(automation, root, L"form.title.pages.v02.twenty"));
         std::cout << "UIA09 list: " << (listCase ? "PASS" : "FAIL") << '\n'; pass &= listCase;
@@ -844,6 +929,9 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "UIA12 window opened event: " << (openedEvent ? "PASS" : "FAIL") << '\n'; pass &= openedEvent;
         pass &= patterns(automation, root);
         auto dialog = findId(automation, root, L"form.title.pages.dialog"); IUIAutomationWindowPattern* windowPattern = nullptr; BOOL isModal = FALSE;
+        const bool dialogNavigation = dialogContainsCancel(automation, dialog);
+        std::cout << "UIA12 dialog navigation: " << (dialogNavigation ? "PASS" : "FAIL") << '\n';
+        pass &= dialogNavigation;
         bool window = dialog && SUCCEEDED(dialog->GetCurrentPatternAs(UIA_WindowPatternId, IID_PPV_ARGS(&windowPattern))) && windowPattern &&
             SUCCEEDED(windowPattern->get_CurrentIsModal(&isModal)) && isModal && SUCCEEDED(windowPattern->Close());
         bool openerFocus = SUCCEEDED(focusSubscribed) && WaitForSingleObject(focusEvents->openerReceived, 5000) == WAIT_OBJECT_0;

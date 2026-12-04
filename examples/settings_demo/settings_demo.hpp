@@ -97,8 +97,9 @@ private:
     // slider whose changes are joining (empty = none), so dirty(false) and apply() end every slider's group with one assignment.
     std::string dragGroup_;
     void connectSlider(isoduo::SliderHandle& slider, const char* id, std::function<isoduo::Result(const isoduo::Change<isoduo::SliderHandle>&, bool join)> change);
+    std::unique_ptr<isoduo::Ui> uiOwner_;
 public:
-    isoduo::Ui ui;
+    isoduo::Ui& ui;
     isoduo::ScrollState scroll;
     mutable isoduo::ScrollState licenseScroll;
     isoduo::NavigationListHandle nav;
@@ -144,6 +145,8 @@ public:
     const std::string& focusColorId() const { return focusColorValue_; }
     static std::vector<isoduo::PaletteOverride> focusColorOverrides(const std::string& id);
     explicit Demo(AboutInfo about = {});
+    Demo(const Demo&) = delete;
+    Demo& operator=(const Demo&) = delete;
     void setRenderer(std::u16string value);
     isoduo::layout::Node page() const;
 };

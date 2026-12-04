@@ -1,3 +1,5 @@
+#include "core_internal.hpp"
+#include "check.hpp"
 #include "isoduo/fonts.hpp"
 #include "text.hpp"
 #include "justify.hpp"
@@ -71,7 +73,7 @@ int main() {
         queue.push(first);
         if(!delivered.empty()) return 36;
         queue.drain(); queue.drain();
-        if(maxDepth!=1 || delivered!=std::vector<std::string>{"first","second"}) return 37;
+        if(maxDepth!=1 || delivered!=std::vector<std::string>{"first"}) return 37;
         delivered.clear();
         isoduo::FontResolution unavailable{u"missing",u"Segoe UI",false,{}};
         isoduo::detail::enqueueFontDiagnostics(queue,static_cast<long>(0x80004005u),unavailable);
@@ -84,7 +86,7 @@ int main() {
         bounded.drain();
         if(count!=256 || omitted!=44) return 42;
     }
-    const auto& catalog = isoduo::systemFontCatalog();
+    const auto& catalog  = *test::requireValue(isoduo::systemFontCatalog());
     std::cout << "Font families: " << catalog.families().size() << '\n';
     if (catalog.families().empty()) return 1;
     if (catalog.contains(u"Wingdings") || catalog.contains(u"Marlett")) return 6;
@@ -95,10 +97,10 @@ int main() {
     }
     if (!isoduo::detail::systemFontFile(u"Microsoft JhengHei").path.empty() && !catalog.contains(u"Microsoft JhengHei")) return 50;
     isoduo::PresentationSettings settings;
-    auto resolved = catalog.resolve(settings);
+    auto resolved = test::requireValue(catalog.resolve(settings));
     if (resolved.requested != u"" || !resolved.requestedAvailable || resolved.primary != u"Segoe UI") return 27;
     settings.fontFamily = u"Isoduo nonexistent font family";
-    resolved = catalog.resolve(settings);
+    resolved = test::requireValue(catalog.resolve(settings));
     if (resolved.requestedAvailable || resolved.requested != settings.fontFamily || resolved.primary != u"Segoe UI") return 28;
     FT_Library library = nullptr;
     if (FT_Init_FreeType(&library)) return 23;
@@ -205,17 +207,17 @@ int main() {
     for (unsigned i = 1; i <= 5; ++i) if (boxes.at(i) <= boxes.at(i-1)) return 8;
     withoutFonts.shape(u"測試使用者", 18);
     if (std::count(events.begin(), events.end(), "text.glyph_missing") != 5) return 9;
-    isoduo::Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field=ui.addTextField({.id="font-test",.value=u"測試使用者"});
     if(!field) return 31;
-    if(!field->connectSource({[]{return std::u16string(u"測試使用者");}, [](std::function<void()>) { return std::function<void()>([]{}); }}) ||
-       !field->connectConfirmed([](const isoduo::Change<isoduo::TextFieldHandle>&) {return isoduo::Result{};})) return 31;
-    auto selection=field->select(5,5); auto insert=field->paste(u"字");
-    if(!selection || !insert || field->describe()->value!=u"測試使用者字") {
+    if(!test::requireValue(field).connectSource({[]{return std::u16string(u"測試使用者");}, [](std::function<void()>) { return std::function<void()>([]{}); }}) ||
+       !test::requireValue(field).connectConfirmed([](const isoduo::Change<isoduo::TextFieldHandle>&) {return isoduo::Result{};})) return 31;
+    auto selection=test::requireValue(field).select(5,5); auto insert=test::requireValue(field).paste(u"字");
+    if(!selection || !insert || test::requireValue(test::requireValue(field).describe()).value!=u"測試使用者字") {
         std::cerr << "editing status " << static_cast<int>(selection.status) << ' ' << static_cast<int>(insert.status) << "\n"; return 31;
     }
-    if(withoutFonts.shape(field->describe()->value,18).missing!=6 || !field->select(5,6) || !field->paste(u"") || field->describe()->value!=u"測試使用者") return 32;
-    if(!field->undo() || field->describe()->value!=u"測試使用者字") return 33;
+    if(withoutFonts.shape(test::requireValue(test::requireValue(field).describe()).value,18).missing!=6 || !test::requireValue(field).select(5,6) || !test::requireValue(field).paste(u"") || test::requireValue(test::requireValue(field).describe()).value!=u"測試使用者") return 32;
+    if(!test::requireValue(field).undo() || test::requireValue(test::requireValue(field).describe()).value!=u"測試使用者字") return 33;
     events.clear();
     auto privateGlyph = withoutFonts.shape(u"\ue000", 18);
     withoutFonts.shape(u"\ue000", 18);
@@ -388,9 +390,9 @@ int main() {
         ShapedMeasure measure(shaper);
         // Offsets: 漢 0, variation selector 1, 語 2, woman 3-4, joiner 5, laptop 6-7, 字 8, 體 9.
         const std::u16string line = u"漢︀語\U0001f469‍\U0001f4bb字體";
-        const auto natural = measure.measure(line, 18);
+        const auto natural = test::requireValue(measure.measure(line, 18));
         for (auto method : {isoduo::JustifyMethod::automatic, isoduo::JustifyMethod::perCharacter}) {
-            auto stretched = justifyLine(measure, line, 18, natural, natural.width + 60.f, method);
+            auto stretched = justifyLine(isoduo::detail::LayoutMeasure(measure), line, 18, natural, natural.width + 60.f, method);
             if (!stretched) { std::cerr << "justify: a line with characters to spread was not stretched\n"; return 90; }
             for (const auto& piece : stretched->segments)
                 for (unsigned inside : {1u, 4u, 5u, 6u, 7u})
@@ -399,9 +401,9 @@ int main() {
         }
         // Mixed text, every method: the content ends flush at the target width (within a pixel).
         const std::u16string mixed = u"Hello world 中文 test, 12345 繁體";
-        const auto mixedRun = measure.measure(mixed, 18);
+        const auto mixedRun = test::requireValue(measure.measure(mixed, 18));
         for (auto method : {isoduo::JustifyMethod::automatic, isoduo::JustifyMethod::spaces, isoduo::JustifyMethod::perCharacter}) {
-            auto stretched = justifyLine(measure, mixed, 18, mixedRun, mixedRun.width + 40.f, method);
+            auto stretched = justifyLine(isoduo::detail::LayoutMeasure(measure), mixed, 18, mixedRun, mixedRun.width + 40.f, method);
             if (!stretched || std::abs(stretched->run.width - (mixedRun.width + 40.f)) > 2.f) { std::cerr << "justify: mixed line not flush\n"; return 93; }
         }
         // A ligature needs the letters shaped together; the per-character pieces are shaped one by one.
@@ -414,15 +416,15 @@ int main() {
             if (serif.shape(u"fi", 24).glyphs.size() != 1) continue;  // this face has no fi ligature
             ShapedMeasure serifMeasure(serif);
             const std::u16string word = u"office fi";
-            const auto wordRun = serifMeasure.measure(word, 24);
-            auto stretched = justifyLine(serifMeasure, word, 24, wordRun, wordRun.width + 30.f, isoduo::JustifyMethod::perCharacter);
+            const auto wordRun = test::requireValue(serifMeasure.measure(word, 24));
+            auto stretched = justifyLine(isoduo::detail::LayoutMeasure(serifMeasure), word, 24, wordRun, wordRun.width + 30.f, isoduo::JustifyMethod::perCharacter);
             if (!stretched) return 94;
             for (const auto& piece : stretched->segments)
                 if (serif.shape(word.substr(piece.begin, piece.end - piece.begin), 24).glyphs.size() > piece.end - piece.begin) return 95;
             if (stretched->segments.size() < 8) return 96;
             // The line shaped with ligatures off has a cluster per letter (the natural run has fewer: ffi, fi), so the
             // pieces come from one run and keep the font's kerning.
-            if (serifMeasure.measureApart(word, 24, isoduo::FontStyle{}).stops.size() != word.size() + 1 || wordRun.stops.size() >= word.size() + 1) return 97;
+            if (test::requireValue(serifMeasure.measureApart(word, 24, isoduo::FontStyle{})).stops.size() != word.size() + 1 || wordRun.stops.size() >= word.size() + 1) return 97;
             ligatureTested = true;
             break;
         }

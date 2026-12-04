@@ -16,10 +16,11 @@ struct PaintObservation {
     bool bold = false, italic = false;  // text: the face it was drawn in
 };
 template<class Target> void paintDesktop(Target& canvas, const Frame& frame, float s, bool windowFocused,
-                  Ui& ui, const Appearance& appearance, Text& text, TextMeasure& measure,
+                  Ui& ui, const Appearance& appearance, Text& text, ShapedMeasure& measure,
                   std::vector<PaintObservation>* observations = nullptr) {
-    UiState::OperationScope operation(&access(ui));
-    const auto p = detail::access(ui).effectivePalette(appearance);
+    auto& state = access(ui);
+    UiState::OperationScope operation(&state);
+    const auto p = state.effectivePalette(appearance);
     const Rect whole{0, 0, canvas.width, canvas.height};
     struct PaintAdapter final : ComponentPaint {
         Target& canvas;
@@ -100,7 +101,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             for (int y = 0; y < canvas.height; ++y)
                 for (int x = 0; x < canvas.width; ++x) canvas.blend(x, y, p.scrim, p.scrimAlpha);
         }
-        canvas.rounded(frame.modalPanel, static_cast<int>(appearance.radius() * s), p.surface);
+        canvas.rounded(frame.modalPanel, static_cast<int>(AppearanceCalls(appearance, state).radius() * s), p.surface);
     }
     for (const auto& item : frame.overlays) {
         canvas.clip = intersect(item.clip, whole);
@@ -117,8 +118,8 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
                         canvas.clip, color, true, false, begin, canvas.list.commands.size()});
                 }
             };
-            const int radius = static_cast<int>(appearance.radius() * s);
-            const int border = std::max(1, static_cast<int>(std::lround(appearance.componentPresentation(ui.presentation().density).thin * s)));
+            const int radius = static_cast<int>(AppearanceCalls(appearance, state).radius() * s);
+            const int border = std::max(1, static_cast<int>(std::lround(AppearanceCalls(appearance, state).componentPresentation(ui.presentation().density).thin * s)));
             auto begin = cursor();
             canvas.rounded(item.bounds, radius, p.border);
             observeMenu(DrawObservation::Type::rounded, {}, item.bounds, p.border, begin);
@@ -127,7 +128,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             canvas.rounded(panel, radius, p.surface);
             observeMenu(DrawObservation::Type::rounded, {}, panel, p.surface, begin);
             canvas.clip = intersect(canvas.clip, item.menuInner);
-            const int line = measure.lineHeight(item.textSize);
+            const int line = LayoutMeasure(measure).lineHeight(item.textSize);
             for (const auto& row : item.menuRows) {
                 if (row.bounds.y + row.bounds.h <= item.menuInner.y || row.bounds.y >= item.menuInner.y + item.menuInner.h) continue;
                 if (row.separator) {
@@ -174,13 +175,13 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
                 else return 0;
             };
             auto begin = cursor();
-            canvas.rounded(item.bounds, static_cast<int>(appearance.radius() * s), p.border);
+            canvas.rounded(item.bounds, static_cast<int>(AppearanceCalls(appearance, state).radius() * s), p.border);
             observeTooltip(DrawObservation::Type::rounded, {}, item.bounds, p.border, begin);
             int inset = std::max(1, static_cast<int>(std::lround(1 * s)));
             Rect inner{item.bounds.x + inset, item.bounds.y + inset,
                        std::max(0, item.bounds.w - 2 * inset), std::max(0, item.bounds.h - 2 * inset)};
             begin = cursor();
-            canvas.rounded(inner, static_cast<int>(appearance.radius() * s), p.surface);
+            canvas.rounded(inner, static_cast<int>(AppearanceCalls(appearance, state).radius() * s), p.surface);
             observeTooltip(DrawObservation::Type::rounded, {}, inner, p.surface, begin);
             canvas.clip = intersect(canvas.clip, inner);
             for (const auto& line : item.lines) {

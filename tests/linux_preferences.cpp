@@ -65,7 +65,7 @@ static void xfceReadFailuresKeepThePreference() {
 static void hostFollowsXfceReads() {
     using isoduo::detail::applyLinuxDesktopPreferences;
     using isoduo::detail::xfceMotionError;
-    isoduo::Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     isoduo::detail::HostClaim host(ui);
     auto& state = host.state();
     auto missing = remoteError("org.xfce.Xfconf.Error.PropertyNotFound", "Property does not exist");

@@ -1,3 +1,5 @@
+#include "check.hpp"
+#include "stop_checks.hpp"
 #include "desktop_host.hpp"
 #include "core_internal.hpp"
 #include "edit_form.hpp"
@@ -10,9 +12,303 @@
 #include <chrono>
 #include <optional>
 #include <thread>
+#include <objbase.h>
+#include <UIAutomation.h>
 using namespace isoduo;
 using namespace isoduo::detail;
 static void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+
+struct StopObservation {
+    HWND window = nullptr;
+    bool windowAliveAtDiagnostic = false;
+    std::vector<RenderDiagnostic> stops;
+
+    void observe(const RenderDiagnostic& event) {
+        if (event.kind != DiagnosticKind::uiStopped) return;
+        windowAliveAtDiagnostic = IsWindow(window);
+        stops.push_back(event);
+    }
+
+    void verify(const Ui& ui, const Desktop& desktop, const RunResult& result,
+                std::size_t diagnosticsBefore, std::string_view message, std::string_view where = {},
+                StopReasonKind kind = StopReasonKind::applicationException) const {
+        check(stops.size() == 1 && windowAliveAtDiagnostic, "One stop diagnostic arrives while the window exists");
+        check(!IsWindow(window) && !desktop.nativeWindow(), "The stop closes the window before returning");
+        test::checkStop(ui, result, stops.front(), diagnosticsBefore, kind, message, where);
+    }
+};
+
+static int uiStop(RenderBackendKind backend) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    auto button = ui.addButton({.id = "stop", .label = u"Stop"}).value.value();
+    constexpr auto message = "posted button command failed";
+    check(bool(button.bind([=]() -> Result { throw std::runtime_error(message); })), "Bind the throwing command");
+    int otherCallbacks = 0;
+    StopObservation observation;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) { observation.observe(event); };
+    config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::keepOpen; };
+    config.onRendererFailed = [&](Desktop&, const RendererFailure&) { ++otherCallbacks; };
+    auto created = Desktop::create(ui, webAppearance(), [button] { return layout::component(button); }, scroll, config);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the stop test window");
+    auto& desktop = *created.desktop;
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    Status command = Status::ok;
+    check(bool(desktop.post([&] { command = button.invoke().status; })), "Post the throwing command");
+    bool laterWork = false;
+    check(bool(desktop.post([&] { laterWork = true; desktop.close(); })), "Post fallback close");
+    const auto result = desktop.run();
+    check(command == Status::failed, "The button command failed");
+    observation.verify(ui, desktop, result, diagnosticsBefore, message);
+    check(otherCallbacks == 0 && !laterWork, "Stopping bypasses other application handlers");
+    return 0;
+}
+
+// Spec #206, cases 2-2 and 2-5 (Q9).
+static int applicationException(RenderBackendKind backend, std::string_view where) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    StopObservation observation;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    const auto message = where == "post" ? "" : "application callback failed";
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) { observation.observe(event); };
+    int calls = 0;
+    auto page = [&] {
+        if (where == "page") {
+            ++calls;
+            throw std::runtime_error(message);
+        }
+        return layout::column({});
+    };
+    if (where == "onCloseRequested") config.onCloseRequested = [&](Desktop&) -> CloseDecision {
+        ++calls;
+        throw std::runtime_error(message);
+    };
+    RendererTestHooks hooks;
+    if (where == "onRendererFailed") {
+        if (backend == RenderBackendKind::vulkan) hooks.submitResultAtFrame = {1, -2};
+        else hooks.errorAtFrame = 1;
+        config.onRendererFailed = [&](Desktop&, const RendererFailure& failure) {
+            check(failure.kind == RendererFailureKind::frameError, "Deliver the injected frame error");
+            ++calls;
+            throw std::runtime_error(message);
+        };
+    }
+    auto created = config.onRendererFailed
+        ? DesktopHost::createForTest(ui, webAppearance(), page, scroll, config, &hooks)
+        : Desktop::create(ui, webAppearance(), page, scroll, config);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the application exception test window");
+    auto& desktop = *created.desktop;
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    bool laterWork = false;
+    if (where == "post") {
+        check(bool(desktop.post([&] { ++calls; throw 214; })), "Post the throwing work");
+        check(bool(desktop.post([&] { laterWork = true; desktop.close(); })), "Post fallback close");
+    }
+    if (where == "onCloseRequested")
+        check(PostMessageW(observation.window, WM_CLOSE, 0, 0), "Queue a close request");
+    auto result = desktop.run();
+    check(calls == 1, "The desktop called the throwing application callback");
+    observation.verify(ui, desktop, result, diagnosticsBefore, message, where);
+    check(!laterWork, "Stopping discards later posted work");
+    return 0;
+}
+
+// Spec #206, cases 2-3 and 2-4 (Q7).
+static int layoutUsage(RenderBackendKind backend, bool initiallyInvalid) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    auto original = ui.addButton({.id = "original", .label = u"Original"}).value.value();
+    auto replacement = ui.addButton({.id = "replacement", .label = u"Replacement"}).value.value();
+    auto missing = ui.addButton({.id = "missing", .label = u"Missing"}).value.value();
+    if (initiallyInvalid) check(bool(missing.remove()), "Make the first layout invalid");
+    int originalClicks = 0;
+    int replacementClicks = 0;
+    check(bool(original.bind([&] { ++originalClicks; return Result{}; })), "Bind the original button");
+    check(bool(replacement.bind([&] { ++replacementClicks; return Result{}; })), "Bind the replacement button");
+
+    int usageErrors = 0;
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::usageError && event.operationId == "arrange" && event.uiEnvironment == &ui)
+            ++usageErrors;
+    };
+    bool recovered = false;
+    auto created = Desktop::create(ui, webAppearance(), [&] {
+        if (recovered) return layout::component(replacement);
+        return layout::column({layout::component(original), layout::component(missing)});
+    }, scroll, config);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the layout usage test window");
+    auto& desktop = *created.desktop;
+    const auto caps = desktop.capabilities();
+    check(caps.renderBackend == backend, "Use the requested renderer");
+    std::cout << "Renderer: " << std::string(caps.renderer.begin(), caps.renderer.end()) << " / "
+              << std::string(caps.vendor.begin(), caps.vendor.end()) << " / "
+              << std::string(caps.version.begin(), caps.version.end()) << '\n';
+    const auto window = static_cast<HWND>(desktop.nativeWindow());
+    const auto paint = [&] {
+        InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
+    };
+    const auto click = [&] {
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+        SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(5, 5));
+    };
+
+    int clicksWithInvalidPage = 0;
+    bool originalVisible = false;
+    bool removed = initiallyInvalid;
+    check(bool(desktop.post([&] {
+        if (!initiallyInvalid) {
+            paint();
+            click();
+            removed = bool(missing.remove());
+        }
+        paint();
+        const auto snapshot = original.describe();
+        originalVisible = snapshot && snapshot.value->visible;
+        click();
+        clicksWithInvalidPage = originalClicks;
+        recovered = true;
+        paint();
+        click();
+        desktop.close();
+    })), "Queue layout changes and native clicks");
+    const auto result = desktop.run();
+    check(result.status == Status::ok && !result.stop && !result.failure && !ui.stopReason(),
+          "The desktop runs to a normal close after a layout usage error");
+    check(removed, "Remove the button referenced by the invalid page");
+    check(usageErrors > 0, "The desktop reports an arrange usage error");
+    if (initiallyInvalid)
+        check(!originalVisible && clicksWithInvalidPage == 0, "An invalid first layout has no visible or clickable button");
+    else
+        check(clicksWithInvalidPage == 2, "The last valid button remains clickable during an invalid layout");
+    check(originalClicks == clicksWithInvalidPage && replacementClicks == 1, "The next valid layout becomes clickable");
+    return 0;
+}
+
+// Spec #206, case 3-2 (Q9).
+static int windowProcedureError(RenderBackendKind backend) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    StopObservation observation;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) { observation.observe(event); };
+    RendererTestHooks hooks;
+    auto created = DesktopHost::createForTest(ui, webAppearance(), [] { return layout::column({}); },
+                                              scroll, config, &hooks);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the window procedure error test window");
+    auto& desktop = *created.desktop;
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::windowProcedure;
+    bool ranWork = false;
+    check(bool(desktop.post([&] { ranWork = true; desktop.close(); })), "Wake the window and queue a fallback close");
+    const auto result = desktop.run();
+    observation.verify(ui, desktop, result, diagnosticsBefore, "Injected window procedure failure", {},
+                       StopReasonKind::internalError);
+    check(!ranWork, "Stopping discards the queued work");
+    return 0;
+}
+
+// Spec #206, case 3-3. The UIA client runs this host in a separate process.
+static int uiaProviderError() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    auto field = ui.addTextField({.id = "uia.failure.field", .value = u"UIA fixture"}).value.value();
+    StopObservation observation;
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    const auto uiThread = GetCurrentThreadId();
+    bool stoppedOnUiThread = false;
+    DesktopConfig config;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::uiStopped) stoppedOnUiThread = GetCurrentThreadId() == uiThread;
+        observation.observe(event);
+    };
+    RendererTestHooks hooks;
+    hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::uiaProvider;
+    auto created = DesktopHost::createForTest(ui, webAppearance(), [field] { return layout::component(field); },
+                                              scroll, config, &hooks);
+    check(bool(created.desktop), "Create the UIA provider error test window");
+    auto& desktop = *created.desktop;
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    const auto result = desktop.run();
+    observation.verify(ui, desktop, result, diagnosticsBefore, "Injected UIA provider failure", "UIA provider",
+                       StopReasonKind::internalError);
+    check(stoppedOnUiThread, "The stop diagnostic arrives on the UI thread");
+    std::cout << "UIA provider stop order and reason verified on the UI thread\n";
+    return 0;
+}
+
+// Spec #206, case 3-5 (Q11).
+static int externalCallbackError(RenderBackendKind backend, RendererTestHooks::InternalErrorSite site) {
+    const bool uiaWorker = site == RendererTestHooks::InternalErrorSite::uiaWorker;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    StopObservation observation;
+    const auto owner = std::this_thread::get_id();
+    const auto diagnosticsBefore = ui.diagnostics().size();
+    bool onOwner = true;
+    int otherCallbacks = 0;
+    DesktopConfig config;
+    config.renderBackend = backend;
+    config.debugContext = uiaWorker ? DebugContext::off : DebugContext::on;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::uiStopped) onOwner &= std::this_thread::get_id() == owner;
+        observation.observe(event);
+    };
+    config.onCloseRequested = [&](Desktop&) { ++otherCallbacks; return CloseDecision::close; };
+    config.onRendererFailed = [&](Desktop& desktop, const RendererFailure&) { ++otherCallbacks; desktop.close(); };
+    RendererTestHooks hooks;
+    auto created = DesktopHost::createForTest(ui, webAppearance(), [] { return layout::column({}); }, scroll, config, &hooks);
+    if (backend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    check(bool(created.desktop), "Create the callback error test window");
+    auto& desktop = *created.desktop;
+    if (!uiaWorker && !desktop.capabilities().debugMessages) {
+        std::cout << "OpenGL KHR_debug callback unavailable\n";
+        return 77;
+    }
+    observation.window = static_cast<HWND>(desktop.nativeWindow());
+    check(SetTimer(observation.window, 221, 5000, [](HWND window, UINT, UINT_PTR id, DWORD) {
+        KillTimer(window, id);
+        PostMessageW(window, WM_CLOSE, 0, 0);
+    }) != 0, "Arm fallback close");
+    hooks.internalErrorOnce = site;
+    if (uiaWorker) {
+        check(PostMessageW(observation.window, WM_GETOBJECT, 0, UiaRootObjectId), "Request the UIA root");
+    } else {
+        hooks.misuseOnce = true;
+    }
+    const auto result = desktop.run();
+    observation.verify(ui, desktop, result, diagnosticsBefore,
+                       uiaWorker ? "Injected UIA worker failure" : "Injected OpenGL debug callback failure",
+                       uiaWorker ? "UIA worker" : "OpenGL debug callback", StopReasonKind::internalError);
+    check(onOwner && otherCallbacks == 0, "The UI thread delivers the stop and bypasses other application handlers");
+    check(desktop.post([] {}).status == Status::failed, "The stopped desktop rejects work after teardown");
+    return 0;
+}
+
 static void diagnostics(const Appearance& appearance) {
     editForm::Form form;
     RendererTestHooks hooks; hooks.hideKhrDebug=true;
@@ -182,7 +478,7 @@ static void failure(const Appearance& appearance, bool reset, bool handled, bool
         check(f.kind==(reset?RendererFailureKind::deviceReset:RendererFailureKind::frameError), "failure kind");
         check(rendererFailurePreservesDraft(form.handles.name,u"workstation A"), "failed edit preserves draft");
         check(access(form.ui).edit(form.ids().name)->selection.anchor==selection.anchor && access(form.ui).edit(form.ids().name)->selection.caret==selection.caret, "selection preserved");
-        check(rendererFailureOmitsInteractiveVerbs(*form.handles.name.describe()), "failed focus, editing and selection verbs omitted");
+        check(rendererFailureOmitsInteractiveVerbs(test::requireValue(form.handles.name.describe())), "failed focus, editing and selection verbs omitted");
         check(form.handles.dialog.open().status==Status::rendererFailed, "dialog blocked");
         check(host.rebuildRenderer().status==Status::failed && host.rendererFailed(), "RF07 failed rebuild");
     });
@@ -217,7 +513,7 @@ static void failure(const Appearance& appearance, bool reset, bool handled, bool
         check(after.passed && compareImages(before.actual,after.actual,{}).differentPixels*200 <= 640u*480u, "recovered image");
         if (!modal) check(bool(form.handles.name.undo()) && form.handles.name.draft().value==original, "undo history preserved");
     }
-    else { host.run(); check(host.rendererFailure()->kind==RendererFailureKind::frameError, "RF04 result"); host.close(); check(form.handles.name.describe()->value==u"workstation A", "RF04 retained draft"); }
+    else { host.run(); check(host.rendererFailure()->kind==RendererFailureKind::frameError, "RF04 result"); host.close(); check(test::requireValue(form.handles.name.describe()).value==u"workstation A", "RF04 retained draft"); }
 }
 static void frozenOverlays(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
@@ -231,13 +527,13 @@ static void frozenOverlays(const Appearance& appearance) {
     state.setSystemKeyboardCues(true);  // a focus tooltip needs the indicator state to be on
     check(bool(form.handles.progressHalf.focus()), "tooltip source focus");
     now += 10000; state.tooltipTime(now);
-    check(*form.handles.progressTip.visible(), "tooltip shown before failure");
+    check(test::requireValue(form.handles.progressTip.visible()), "tooltip shown before failure");
     host.paint();
     check(host.rendererFailed(), "overlay test failure");
     SendMessageW(host.window(), WM_TIMER, 1, 0);
-    check(*form.handles.progressTip.visible(), "tooltip remains visible during failure");
+    check(test::requireValue(form.handles.progressTip.visible()), "tooltip remains visible during failure");
     auto presentation = form.ui.presentation(); presentation.textSize = 28;
-    check(bool(form.ui.setPresentation(presentation)) && *form.handles.progressTip.visible(), "presentation reflow keeps tooltip frozen during failure");
+    check(bool(form.ui.setPresentation(presentation)) && test::requireValue(form.handles.progressTip.visible()), "presentation reflow keeps tooltip frozen during failure");
     hooks.errorAtFrame = 0;
     check(bool(host.rebuildRenderer()), "overlay test recovery");
     editForm::Form dropdownForm(editForm::defaultIds(), true);
@@ -246,10 +542,10 @@ static void frozenOverlays(const Appearance& appearance) {
     check(bool(dropdownForm.handles.region.open()), "dropdown opened before failure");
     wheelHost.paint();
     check(wheelHost.rendererFailed(), "wheel test failure");
-    check(dropdownForm.handles.region.describe()->expanded, "dropdown remains open immediately after failure");
+    check(test::requireValue(dropdownForm.handles.region.describe()).expanded, "dropdown remains open immediately after failure");
     SendMessageW(wheelHost.window(), WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
-    check(dropdownForm.handles.region.describe()->expanded, "wheel preserves dropdown during failure");
-    Ui pendingUi;
+    check(test::requireValue(dropdownForm.handles.region.describe()).expanded, "wheel preserves dropdown during failure");
+    auto pendingUiOwner = test::createUi(); auto& pendingUi = *pendingUiOwner;
     auto button = pendingUi.addButton({.id="pending", .label=u"Pending"}).value.value();
     auto tip = pendingUi.addTooltip("pending.tip", button, u"Help", 1000).value.value();
     ScrollState pendingScroll; RendererTestHooks pendingHooks; pendingHooks.errorAtFrame = 1;
@@ -260,8 +556,8 @@ static void frozenOverlays(const Appearance& appearance) {
     pendingHost.paint(); check(pendingHost.rendererFailed(), "pending tooltip failure");
     pendingNow = 6000; pendingHooks.errorAtFrame = 0;
     check(bool(pendingHost.rebuildRenderer()) && pending.tooltipDeadline() == 7000, "recovery resumes remaining tooltip delay");
-    pendingNow = 6999; pending.tooltipTime(pendingNow); check(!*tip.visible(), "tooltip delay remains pending");
-    pendingNow = 7000; pending.tooltipTime(pendingNow); check(*tip.visible(), "tooltip appears after remaining delay");
+    pendingNow = 6999; pending.tooltipTime(pendingNow); check(!test::requireValue(tip.visible()), "tooltip delay remains pending");
+    pendingNow = 7000; pending.tooltipTime(pendingNow); check(test::requireValue(tip.visible()), "tooltip appears after remaining delay");
 }
 static void presentationDuringFailure(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
@@ -274,7 +570,7 @@ static void presentationDuringFailure(const Appearance& appearance) {
     int frames = host.frames();
     auto settings = form.ui.presentation();
     settings.textSize = 28; settings.variant = ThemeVariant::dark(); settings.density = Density::compact;
-    const auto& families = systemFontCatalog().families();
+    const auto& families = test::requireValue(systemFontCatalog())->families();
     auto font = std::find_if(families.begin(), families.end(), [](const FontFamily& family) { return family.key != u"Segoe UI"; });
     settings.fontFamily = font == families.end() ? u"Isoduo missing PS10 font" : font->key;
     check(bool(form.ui.setPresentation(settings)) && form.ui.presentation() == settings, "PS10 settings accepted while failed");
@@ -288,7 +584,7 @@ static void presentationDuringFailure(const Appearance& appearance) {
     host.observePaint(true);
     host.paint();
     auto field = host.frame().find(form.handles.name);
-    auto dark = appearance.palette(ThemeVariant::dark()).text;
+    auto dark = test::requireValue(appearance.palette(ThemeVariant::dark())).text;
     bool darkText = std::any_of(host.paintObservations().begin(), host.paintObservations().end(), [&](const auto& event) {
         return event.type == PaintObservation::Type::text && event.visible && event.color.r == dark.r && event.color.g == dark.g && event.color.b == dark.b;
     });
@@ -400,6 +696,21 @@ static void vulkanPresentation(DesktopConfig config) {
 }
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--uia-provider-error") return uiaProviderError();
+        if (argc == 3 && std::string_view(argv[1]) == "--ui-stop")
+            return uiStop(test::rendererFaultSweep::renderBackend(argv[2]));
+        if (argc == 4 && std::string_view(argv[1]) == "--application-exception")
+            return applicationException(test::rendererFaultSweep::renderBackend(argv[2]), argv[3]);
+        if (argc == 3 && std::string_view(argv[1]) == "--layout-usage")
+            return layoutUsage(test::rendererFaultSweep::renderBackend(argv[2]), false);
+        if (argc == 3 && std::string_view(argv[1]) == "--layout-usage-initial")
+            return layoutUsage(test::rendererFaultSweep::renderBackend(argv[2]), true);
+        if (argc == 3 && std::string_view(argv[1]) == "--window-procedure-error")
+            return windowProcedureError(test::rendererFaultSweep::renderBackend(argv[2]));
+        if (argc == 2 && std::string_view(argv[1]) == "--opengl-debug-error")
+            return externalCallbackError(RenderBackendKind::openGL, RendererTestHooks::InternalErrorSite::openGLDebugCallback);
+        if (argc == 3 && std::string_view(argv[1]) == "--uia-worker-error")
+            return externalCallbackError(test::rendererFaultSweep::renderBackend(argv[2]), RendererTestHooks::InternalErrorSite::uiaWorker);
         if (argc == 4 && std::string_view(argv[1]) == "--fault-sweep" &&
             std::string_view(argv[2]) == "--render-backend") {
             DesktopConfig config;

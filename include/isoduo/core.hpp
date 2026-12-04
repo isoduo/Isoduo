@@ -2,6 +2,7 @@
 #include <chrono>
 #include "isoduo/appearance.hpp"
 #include "isoduo/presentation.hpp"
+#include "isoduo/result.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -20,20 +21,12 @@ namespace isoduo {
 enum class ComponentKind { textField, button, label, checkbox, radioGroup, slider, dropdown, list, tabs, progress, navigationList, drawingArea };
 // What a label says about its target. Association is by logical ID, never by position or appearance.
 enum class LabelKind { plain, name, description, error };
-enum class Status { ok, notFound, disabled, readOnly, blockedByModal, busy, invalidValue, wrongThread, failed, notSupported, emptyHistory, hidden, rendererFailed };
-struct Result {
-    Status status = Status::ok;
-    std::u16string message;
-    explicit operator bool() const { return status == Status::ok; }
-};
-// A query reports failure separately from a legitimate false or empty value.
-template<class T> struct Query {
-    Status status = Status::ok;
-    std::u16string message;
-    std::optional<T> value;
-    explicit operator bool() const { return status == Status::ok && value.has_value(); }
-    const T* operator->() const { return &value.value(); }
-    const T& operator*() const { return value.value(); }
+// A framework error or an application exception that stopped the UI environment.
+enum class StopReasonKind { internalError, applicationException };
+struct StopReason {
+    StopReasonKind kind;
+    std::string where;    // Human-readable call site. Wording may change.
+    std::string message;  // std::exception::what(), or empty for other exceptions.
 };
 // Public text field limit in UTF-16 units. A text field may choose its own; an edit that would
 // exceed it is rejected whole, leaving text and history untouched.
@@ -99,7 +92,7 @@ struct StyleSpan {
     unsigned start = 0, length = 0;
     bool bold = false, italic = false, underline = false;
     std::string color;
-    TextStyle style() const { return {bold, italic, underline, color}; }
+    [[nodiscard]] Query<TextStyle> style() const noexcept;
     bool operator==(const StyleSpan&) const = default;
 };
 // Plain text (the multi-line rule: LF only) plus the styled runs of it. Only styled text is listed.
@@ -113,7 +106,8 @@ struct RichText {
 // style removed, adjacent spans of equal style merged, so equal content always reads back as an equal
 // value. Spans that overlap, run past the text or start/end inside a surrogate pair, and text that is not
 // valid multi-line text within maxLength, give invalidValue.
-Query<RichText> normalizeRichText(RichText value, std::size_t maxLength = defaultMaxTextLength);
+[[nodiscard]] Query<RichText> normalizeRichText(const RichText& value, std::size_t maxLength = defaultMaxTextLength) noexcept;
+[[nodiscard]] Query<RichText> normalizeRichText(RichText&& value, std::size_t maxLength = defaultMaxTextLength) noexcept;
 // An edit of a style: unset members are left as they are, a set member replaces it.
 // color == "" returns the text to the normal color.
 struct StyleChange {
@@ -212,24 +206,38 @@ enum class WordSegmentation {
 // Host-provided system clipboard. Core never touches OS services directly.
 // Core writes text with LF line breaks; the host stores it in its platform's convention (the Windows host
 // writes CRLF). Text read back may use any line break: pasting normalizes it.
+namespace detail { class UiState; class WindowsClipboard; }
 class Clipboard {
 public:
     virtual ~Clipboard() = default;
-    virtual bool write(std::u16string_view text) = 0;
+    // A direct call reports a thrown callback as a failed read or a false write. When Isoduo calls a
+    // custom clipboard during an edit or menu operation, a callback exception stops that UI.
+    bool write(std::u16string_view text) noexcept;
     // notSupported means no text; failed means the clipboard could not be read.
-    virtual Query<std::u16string> read() = 0;
+    Query<std::u16string> read() noexcept;
     // Rich text. A copy from a rich text field hands the plain text together with an opaque payload that
     // carries the styles; the host stores the payload under one private format beside the plain text and
     // returns it unchanged. A host that does not know the format keeps these defaults, so only plain text
     // moves. A plain write replaces every format, as on Windows, so a stale payload never outlives its text.
-    virtual bool writeRich(std::u16string_view text, std::string_view payload) { (void)payload; return write(text); }
+    bool writeRich(std::u16string_view text, std::string_view payload) noexcept;
     // notSupported means no payload is on the clipboard.
-    virtual Query<std::string> readRich() { return {Status::notSupported, u"No rich text", std::nullopt}; }
+    Query<std::string> readRich() noexcept;
+protected:
+    Clipboard() = default;
+    virtual bool writeText(std::u16string_view text) = 0;
+    virtual Query<std::u16string> readText() = 0;
+    virtual bool writeRichText(std::u16string_view text, std::string_view) { return writeText(text); }
+    virtual Query<std::string> readRichText() { return {Status::notSupported, {}, {}}; }
+private:
+    friend class detail::UiState;
+    friend class detail::WindowsClipboard;
+    explicit Clipboard(bool framework) noexcept : framework_(framework) {}
+    bool framework_ = false;
 };
 // Pasted CRLF counts as one line break, lone CR and LF as one each; every break becomes a space.
-std::u16string pasteAsSingleLine(std::u16string_view text);
+[[nodiscard]] Query<std::u16string> pasteAsSingleLine(std::u16string_view text) noexcept;
 // Multi-line text fields keep breaks: CRLF, a lone CR and a lone LF each become one LF.
-std::u16string pasteAsMultiLine(std::u16string_view text);
+[[nodiscard]] Query<std::u16string> pasteAsMultiLine(std::u16string_view text) noexcept;
 // One session owns text and transient composition. Offsets are UTF-16.
 // The text backend supplies navigation stops; this is not a Unicode segmenter.
 class EditSession {
@@ -248,9 +256,11 @@ public:
     unsigned end() const { return std::max(selection.anchor, selection.caret); }
     void select(unsigned anchor, unsigned caret);
     void startComposition();
-    void updateComposition(std::u16string value, unsigned caret);
+    // Allocation failure leaves the existing composition unchanged.
+    [[nodiscard]] Result updateComposition(std::u16string_view value, unsigned caret) noexcept;
     void cancelComposition();
-    std::u16string visible() const;
+    // Returns the committed text with active preedit substituted, or failed if the copy cannot be made.
+    [[nodiscard]] Query<std::u16string> visible() const noexcept;
     unsigned visibleCaret() const { return composing ? begin() + preeditCaret : selection.caret; }
 };
 // Well-formed UTF-16, no control characters, within the given length.
@@ -259,11 +269,12 @@ bool validSingleLine(std::u16string_view text, std::size_t maxLength = defaultMa
 bool validMultiLine(std::u16string_view text, std::size_t maxLength = defaultMaxTextLength);
 // A read source: the half of a data connection through which a component reads the application's current value and
 // hears that it changed. The application owns the model. Notifications run on the UI thread; the source outlives the
-// connection. Its subscription returns a disconnection function. Connecting calls the new subscribe before it cancels
-// the previous subscription: a subscribe that throws fails the call (Status::failed) and keeps the previous connection
-// working; a read that throws while connecting fails it too, and stops the Ui once the previous connection is gone
-// (ADR 0003). One template told apart by value type (#95), so a
-// source of one value type never converts to another: Source<std::u16string> (text fields), Source<RichText> (text
+// connection. Its subscription returns a disconnection function that must not throw. Throwing from that function is
+// a usage error and calls std::terminate if it is invoked during Subscription destruction or move assignment.
+// Connecting calls the new subscribe before it cancels the previous subscription: a subscribe that throws fails the
+// call (Status::failed) and keeps the previous connection working. A read that throws while connecting fails the call
+// and stops the Ui, including when the previous subscription is still installed (ADR 0003).
+// Source types are distinct: Source<std::u16string> (text fields), Source<RichText> (text
 // fields created with ComponentConfig::rich), Source<bool> (checkboxes), Source<int> (sliders, progress displays) and
 // Source<std::optional<OptionValue>> (radio groups, dropdowns, lists). Write one as `{read, subscribe}`.
 // Integer sources (Source<int>) also feed read-only progress displays, which accept values outside 0-100.
@@ -573,6 +584,7 @@ struct DipSize {
     bool operator==(const DipSize&) const = default;
 };
 class TextMeasure;
+namespace detail { class LayoutMeasure; }
 enum class DrawingTextSize { body, caption };
 struct DrawingTextStyle {
     DrawingTextSize size = DrawingTextSize::body;
@@ -618,15 +630,19 @@ private:
     friend class detail::UiState;
     DrawingEnvironment() = default;
     Result access() const;
+    detail::UiState* activeState() const noexcept;
     std::thread::id owner_ = std::this_thread::get_id();
     MotionPreference motionPreference_ = MotionPreference::noPreference;
-    TextMeasure* measure_ = nullptr;
+    detail::LayoutMeasure* measure_ = nullptr;
     int textSize_ = 0;
     DipSize size_;
     float scale_ = 1;
     Palette palette_;
     ThemeVariant variant_;
     bool enabled_ = true;
+    detail::UiState* state_ = nullptr;
+    std::string_view componentId_;
+    bool* callbackFailed_ = nullptr;
     std::weak_ptr<std::vector<DrawingCommand>> commands_;
 };
 struct FrameInfo {
@@ -740,6 +756,7 @@ public:
     // Owner configuration: permanently remove this component; existing handles become invalid.
     Result remove() const;
     Result select(OptionValue value) const;
+    // With no write callback, replacement may not drop the selection last received from the source.
     Result setItems(std::vector<OptionItem> items) const;
     Result focus() const;
     Result focus(OptionValue value) const;
@@ -852,10 +869,15 @@ struct HoverTarget { std::string id; std::optional<OptionValue> item; bool opera
 // Owns the component tree. Components are operated through the handles returned at creation.
 class Ui {
 public:
-    Ui();
+    // Returns failed with no environment if construction cannot complete.
+    [[nodiscard]] static Query<std::unique_ptr<Ui>> create() noexcept;
     ~Ui();
     Ui(const Ui&) = delete;
     Ui& operator=(const Ui&) = delete;
+    // On the UI thread, inspect the first stop reason, including in a Ui without a window.
+    // Empty until the UI stops. The returned reference belongs to this Ui.
+    // Copy the shared pointer to keep the reason after destroying the Ui.
+    const std::shared_ptr<const StopReason>& stopReason() const noexcept;
     Query<TextFieldHandle> addTextField(ComponentConfig config);
     Query<ButtonHandle> addButton(ComponentConfig config);
     Query<LabelHandle> addLabel(ComponentConfig config);
@@ -928,9 +950,11 @@ public:
     // Whether focus indicators are being drawn now: the latest real input was a key, the system asks for
     // keyboard cues, or the presentation forces them. Editable text fields are drawn focused regardless.
     bool focusIndicatorVisible() const;
+    // Includes usage errors and UI stops in every build.
     const std::vector<std::string>& diagnostics() const;
     SemanticTree& semantics();
 private:
+    Ui();
     friend detail::UiState& detail::access(Ui&);
     friend const detail::UiState& detail::access(const Ui&);
     std::unique_ptr<detail::UiState> state_;

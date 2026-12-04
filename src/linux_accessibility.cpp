@@ -2,6 +2,8 @@
 #include "linux_accessibility_protocol.hpp"
 #include "linux_window.hpp"
 #include "core_internal.hpp"
+#include "rich_text.hpp"
+#include "renderer.hpp"
 #include "utf.hpp"
 #include "word_break.hpp"
 #include <gio/gio.h>
@@ -10,6 +12,7 @@
 #include <array>
 #include <charconv>
 #include <ranges>
+#include <stdexcept>
 #include <clocale>
 #include <cmath>
 #include <limits>
@@ -157,6 +160,8 @@ struct LinuxAccessibility::Impl {
     LinuxWindow& native;
     const Frame& frame;
     const bool& closing;
+    RendererTestHooks* hooks;
+    std::exception_ptr handlerFailure;
     Bus bus{nullptr, g_object_unref};
     Schema schema{nullptr, g_dbus_node_info_unref};
     guint subtree = 0, cache = 0;
@@ -178,8 +183,9 @@ struct LinuxAccessibility::Impl {
     std::optional<unsigned> focused;
     bool layoutPending = false, registered = false;
 
-    Impl(GMainContext* context, Ui& ui, LinuxWindow& native, const Frame& frame, std::u16string_view title, const bool& closing)
-        : ui(ui), native(native), frame(frame), closing(closing), title(wireText(title)) {
+    Impl(GMainContext* context, Ui& ui, LinuxWindow& native, const Frame& frame, std::u16string_view title,
+         const bool& closing, RendererTestHooks* hooks)
+        : ui(ui), native(native), frame(frame), closing(closing), hooks(hooks), title(wireText(title)) {
         ContextScope current(context);
         bus = connectAccessibilityBus();
         if (!bus) return;
@@ -191,7 +197,9 @@ struct LinuxAccessibility::Impl {
             this, nullptr, nullptr);
         if (!subtree || !cache) return;
         refreshTree(false);
-        subscription = ui.semantics().subscribe([this](const SemanticEvent& event) { observe(event); });
+        auto observed = ui.semantics().subscribe([this](const SemanticEvent& event) { observe(event); });
+        if (!observed) return;
+        subscription = std::move(*observed.get());
         // Registry discovery may set Application.Id on this same connection.
         g_dbus_connection_call(bus.get(), atspi::registry, atspi::applicationPath, "org.a11y.atspi.Socket",
             "Embed", g_variant_new("(@(so))", reference(app)), nullptr, G_DBUS_CALL_FLAGS_NONE, 2000,
@@ -199,7 +207,7 @@ struct LinuxAccessibility::Impl {
     }
 
     ~Impl() {
-        subscription.reset();
+        subscription = Subscription{};
         if (!bus) return;
         if (registered) {
             signal(window, windowEvents, "Destroy");
@@ -234,7 +242,7 @@ struct LinuxAccessibility::Impl {
         auto entry = nodes.find(id);
         if (entry == nodes.end()) return {Status::notFound, {}, {}};
         auto node = ui.semantics().get(entry->second.ref);
-        if (node && node->instance == entry->second.instance) return node;
+        if (node && node.get()->instance == entry->second.instance) return node;
         return {Status::notFound, {}, {}};
     }
     GVariant* reference(std::optional<unsigned> id) const {
@@ -256,7 +264,7 @@ struct LinuxAccessibility::Impl {
     }
     std::vector<unsigned> selected(unsigned id) {
         std::vector<unsigned> result;
-        for (auto child : children(id)) if (auto n = snapshot(child); n && n->selected) result.push_back(child);
+        for (auto child : children(id)) if (auto n = snapshot(child); n && n.get()->selected) result.push_back(child);
         return result;
     }
     GDBusInterfaceInfo* info(std::string_view name) const {
@@ -281,24 +289,38 @@ struct LinuxAccessibility::Impl {
     }
     static gchar** enumerate(GDBusConnection*, const gchar*, const gchar*, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        auto names = g_new0(gchar*, self.nodes.size() + 3);
-        names[0] = g_strdup("root");
-        names[1] = g_strdup("n1");
-        unsigned count = 2;
-        for (const auto& [id, key] : self.nodes)
-            if (self.parents.contains(id)) names[count++] = g_strdup(("n" + std::to_string(id)).c_str());
-        return names;
+        if (self.handlerFailure) return g_new0(gchar*, 1);
+        try {
+            std::unique_ptr<gchar*, decltype(&g_strfreev)> names(g_new0(gchar*, self.nodes.size() + 3), g_strfreev);
+            names.get()[0] = g_strdup("root");
+            names.get()[1] = g_strdup("n1");
+            unsigned count = 2;
+            for (const auto& [id, key] : self.nodes)
+                if (self.parents.contains(id)) names.get()[count++] = g_strdup(("n" + std::to_string(id)).c_str());
+            return names.release();
+        } catch (...) {
+            self.recordHandlerFailure();
+            return g_new0(gchar*, 1);
+        }
     }
     static GDBusInterfaceInfo** introspect(GDBusConnection*, const gchar*, const gchar*,
                                            const gchar* child, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        auto id = child ? idOf(child) : std::nullopt;
-        if (!id || (*id > window && !self.nodes.contains(*id))) return nullptr;
-        auto node = self.snapshot(*id);
-        auto interfaces = self.interfacesFor(*id, node ? &*node : nullptr);
-        auto out = g_new0(GDBusInterfaceInfo*, interfaces.size() + 1);
-        for (std::size_t i = 0; i < interfaces.size(); ++i) out[i] = g_dbus_interface_info_ref(self.info(interfaces[i]));
-        return out;
+        if (self.handlerFailure) return nullptr;
+        try {
+            auto id = child ? idOf(child) : std::nullopt;
+            if (!id || (*id > window && !self.nodes.contains(*id))) return nullptr;
+            auto node = self.snapshot(*id);
+            auto interfaces = self.interfacesFor(*id, node.get());
+            std::unique_ptr<GDBusInterfaceInfo*, decltype(&g_free)> out(
+                g_new0(GDBusInterfaceInfo*, interfaces.size() + 1), g_free);
+            for (std::size_t i = 0; i < interfaces.size(); ++i) out.get()[i] = self.info(interfaces[i]);
+            for (std::size_t i = 0; i < interfaces.size(); ++i) g_dbus_interface_info_ref(out.get()[i]);
+            return out.release();
+        } catch (...) {
+            self.recordHandlerFailure();
+            return nullptr;
+        }
     }
     static const GDBusInterfaceVTable& vtable() {
         static const GDBusInterfaceVTable callbacks{call, getProperty, setProperty, {}};
@@ -310,16 +332,24 @@ struct LinuxAccessibility::Impl {
         return &vtable();
     }
 
+    void recordHandlerFailure() noexcept {
+        if (!handlerFailure) handlerFailure = std::current_exception();
+    }
+
     static void call(GDBusConnection*, const gchar*, const gchar* path, const gchar* iface, const gchar* method,
                      GVariant* args, GDBusMethodInvocation* invocation, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        // A prior call in the same GLib dispatch batch may already have closed the host.
-        if (self.closing) {
+        // A prior call in this dispatch batch can already have requested shutdown.
+        if (self.closing || self.handlerFailure) {
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT,
                 "The accessible window is closing");
             return;
         }
         try {
+            if (self.hooks && self.hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::atSpiHandler) {
+                self.hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected AT-SPI handler failure");
+            }
             if (std::string_view(path) == atspi::cachePath) {
                 // A live tree: clients obtain objects through Accessible and receive change signals.
                 g_dbus_method_invocation_return_value(invocation,
@@ -337,18 +367,32 @@ struct LinuxAccessibility::Impl {
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_NOT_SUPPORTED,
                 "The accessible object or operation is unavailable");
         } catch (const std::exception& error) {
+            self.recordHandlerFailure();
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, error.what());
+        } catch (...) {
+            self.recordHandlerFailure();
+            g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
+                "AT-SPI handler failed");
         }
     }
     static GVariant* getProperty(GDBusConnection*, const gchar*, const gchar* path, const gchar*,
         const gchar* property, GError** error, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
+        if (self.handlerFailure) {
+            g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
+            return nullptr;
+        }
         try {
             if (std::string_view(property) == "version") return g_variant_new_uint32(1);
             auto id = idOf(std::string_view(path).substr(std::char_traits<char>::length(atspi::objectBase) + 1));
             if (id) if (auto value = self.property(*id, property)) return value;
         } catch (const std::exception& failure) {
+            self.recordHandlerFailure();
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, failure.what());
+            return nullptr;
+        } catch (...) {
+            self.recordHandlerFailure();
+            g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "AT-SPI handler failed");
             return nullptr;
         }
         g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_PROPERTY, "Accessible property is unavailable");
@@ -357,7 +401,7 @@ struct LinuxAccessibility::Impl {
     static gboolean setProperty(GDBusConnection*, const gchar* sender, const gchar* path, const gchar*,
         const gchar* property, GVariant* value, GError** error, gpointer data) {
         auto& self = *static_cast<Impl*>(data);
-        if (self.closing) {
+        if (self.closing || self.handlerFailure) {
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
             return FALSE;
         }
@@ -374,13 +418,18 @@ struct LinuxAccessibility::Impl {
             auto number = g_variant_get_double(value);
             if (std::isfinite(number) && std::trunc(number) == number &&
                 number >= std::numeric_limits<int>::min() && number <= std::numeric_limits<int>::max() && node) {
-                auto result = self.ui.semantics().perform(node->ref, Verb::setValue, static_cast<int>(number));
+                auto result = self.ui.semantics().perform(node.get()->ref, Verb::setValue, static_cast<int>(number));
                 if (result) return TRUE;
                 g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, wireText(result.message).c_str());
                 return FALSE;
             }
         } catch (const std::exception& failure) {
+            self.recordHandlerFailure();
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, failure.what());
+            return FALSE;
+        } catch (...) {
+            self.recordHandlerFailure();
+            g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "AT-SPI handler failed");
             return FALSE;
         }
         g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS, "Value must be a supported integer");
@@ -413,10 +462,10 @@ struct LinuxAccessibility::Impl {
 GVariant* LinuxAccessibility::Impl::property(unsigned id, std::string_view key) {
     auto node = snapshot(id);
     if (key == "Name") return g_variant_new_string(id == app ? "Isoduo" : id == window ? title.c_str()
-        : node ? wireText(node->name).c_str() : "");
-    if (key == "Description" || key == "ImageDescription") return g_variant_new_string(node ? wireText(node->description).c_str() : "");
+        : node ? wireText(node.get()->name).c_str() : "");
+    if (key == "Description" || key == "ImageDescription") return g_variant_new_string(node ? wireText(node.get()->description).c_str() : "");
     if (key == "AccessibleId") {
-        const auto identifier = node ? wireString(node->ref.item ? node->ref.item->id : node->ref.id) : "";
+        const auto identifier = node ? wireString(node.get()->ref.item ? node.get()->ref.item->id : node.get()->ref.id) : "";
         return g_variant_new_string(identifier.c_str());
     }
     if (key == "Parent") return id == app ? g_variant_new("(so)", registryName.c_str(), atspi::applicationPath)
@@ -428,27 +477,27 @@ GVariant* LinuxAccessibility::Impl::property(unsigned id, std::string_view key) 
     if (key == "ToolkitName") return g_variant_new_string("Isoduo");
     if (key == "Version" || key == "ToolkitVersion" || key == "AtspiVersion") return g_variant_new_string("");
     if (!node) return nullptr;
-    if (key == "NActions") return g_variant_new_int32(actions(*node).size());
+    if (key == "NActions") return g_variant_new_int32(actions(*node.get()).size());
     if (key == "NSelectedChildren") return g_variant_new_int32(selected(id).size());
-    if (key == "Text") return g_variant_new_string(wireText(node->value).c_str());
-    if (node->range || node->role == Role::progress) {
-        const auto range = node->range.value_or(SliderRange{0, 100, 0});
-        if (key == "CurrentValue") return g_variant_new_double(node->numericValue.value_or(0));
+    if (key == "Text") return g_variant_new_string(wireText(node.get()->value).c_str());
+    if (node.get()->range || node.get()->role == Role::progress) {
+        const auto range = node.get()->range.value_or(SliderRange{0, 100, 0});
+        if (key == "CurrentValue") return g_variant_new_double(node.get()->numericValue.value_or(0));
         if (key == "MinimumValue") return g_variant_new_double(range.minimum);
         if (key == "MaximumValue") return g_variant_new_double(range.maximum);
         if (key == "MinimumIncrement") return g_variant_new_double(range.step);
     }
     if (key == "CharacterCount" || key == "CaretOffset") {
-        auto length = std::min<std::size_t>(key == "CaretOffset" ? node->textSelection.value_or(Selection{}).caret
-            : node->value.size(), node->value.size());
-        return g_variant_new_int32(g_utf8_strlen(wireText(std::u16string_view(node->value).substr(0, length)).c_str(), -1));
+        auto length = std::min<std::size_t>(key == "CaretOffset" ? node.get()->textSelection.value_or(Selection{}).caret
+            : node.get()->value.size(), node.get()->value.size());
+        return g_variant_new_int32(g_utf8_strlen(wireText(std::u16string_view(node.get()->value).substr(0, length)).c_str(), -1));
     }
     return nullptr;
 }
 
 GVariant* LinuxAccessibility::Impl::method(unsigned id, std::string_view iface, std::string_view name, GVariant* args) {
     auto current = snapshot(id);
-    auto* node = current ? &*current : nullptr;
+    auto* node = current.get();
     if (iface == "Accessible") return accessible(id, node, name, args);
     if (iface == "Application") {
         if (name == "GetLocale") return g_variant_new("(s)", std::setlocale(LC_CTYPE, nullptr));
@@ -488,8 +537,8 @@ GVariant* LinuxAccessibility::Impl::method(unsigned id, std::string_view iface, 
         auto child = at(children(id), integer(args));
         auto target = child ? snapshot(*child) : Query<NodeSnapshot>{};
         if (name == "SelectChild")
-            return target ? perform(Verb::select, target->ref) : g_variant_new("(b)", false);
-        if (name == "IsChildSelected") return g_variant_new("(b)", target && target->selected);
+            return target ? perform(Verb::select, target.get()->ref) : g_variant_new("(b)", false);
+        if (name == "IsChildSelected") return g_variant_new("(b)", target && target.get()->selected);
     }
     if (iface == "Text") return text(*node, id, name, args);
     if (iface == "EditableText" && name == "SetTextContents")
@@ -540,7 +589,7 @@ GVariant* LinuxAccessibility::Impl::accessible(unsigned id, const NodeSnapshot* 
             bool sensitive = node->enabled && !node->blockedByModal;
             if (node->ref.item) {
                 auto owner = ui.semantics().get({node->ref.id});
-                sensitive = sensitive && owner && owner->enabled;
+                sensitive = sensitive && owner && owner.get()->enabled;
             }
             set(atspi::sensitive, sensitive);
             set(atspi::focusable, node->focusable && !node->hidden && !node->blockedByModal);
@@ -588,7 +637,7 @@ GVariant* LinuxAccessibility::Impl::accessible(unsigned id, const NodeSnapshot* 
             GVariantBuilder list;
             g_variant_builder_init(&list, G_VARIANT_TYPE("a(so)"));
             for (auto& ref : targets) if (auto target = ui.semantics().get(ref))
-                g_variant_builder_add_value(&list, reference(idOf(*target)));
+                g_variant_builder_add_value(&list, reference(idOf(*target.get())));
             g_variant_builder_add(&relations, "(ua(so))", kind, &list);
         };
         if (node) {
@@ -597,8 +646,8 @@ GVariant* LinuxAccessibility::Impl::accessible(unsigned id, const NodeSnapshot* 
             if (node->role == Role::label) {
                 std::vector<NodeRef> labels, descriptions;
                 for (auto& [child, owner] : parents) if (auto other = snapshot(child)) {
-                    if (std::ranges::find(other->labelledBy, node->ref) != other->labelledBy.end()) labels.push_back(other->ref);
-                    if (std::ranges::find(other->describedBy, node->ref) != other->describedBy.end()) descriptions.push_back(other->ref);
+                    if (std::ranges::find(other.get()->labelledBy, node->ref) != other.get()->labelledBy.end()) labels.push_back(other.get()->ref);
+                    if (std::ranges::find(other.get()->describedBy, node->ref) != other.get()->describedBy.end()) descriptions.push_back(other.get()->ref);
                 }
                 add(atspi::labelFor, labels);
                 add(atspi::descriptionFor, descriptions);
@@ -616,7 +665,7 @@ std::optional<std::pair<int, int>> LinuxAccessibility::Impl::origin(unsigned id,
         auto owner = parent(id);
         if (!owner || *owner <= window) return std::pair{0, 0};
         auto n = snapshot(*owner);
-        if (n && n->bounds) return std::pair{-n->bounds->x, -n->bounds->y};
+        if (n && n.get()->bounds) return std::pair{-n.get()->bounds->x, -n.get()->bounds->y};
     }
     return {};
 }
@@ -662,20 +711,20 @@ GVariant* LinuxAccessibility::Impl::component(unsigned id, const NodeSnapshot* n
             };
             const auto fromRef = [&](const NodeRef& ref) -> std::optional<unsigned> {
                 auto n = ui.semantics().get(ref);
-                if (!n || !n->bounds || !contains(*n->bounds)) return {};
-                auto candidate = idOf(*n);
+                if (!n || !n.get()->bounds || !contains(*n.get()->bounds)) return {};
+                auto candidate = idOf(*n.get());
                 return inside(candidate) ? std::optional{candidate} : std::nullopt;
             };
             const int clientX = static_cast<int>(x), clientY = static_cast<int>(y);
             if (const auto* menu = frame.menuPanel(); menu && frame.menuContains(clientX, clientY)) {
-                if (auto item = frame.menuItemAt(clientX, clientY)) match = fromRef({menu->id, OptionValue{*item}});
+                if (auto item = frame.menuItemAt(clientX, clientY)) match = fromRef({menu->id, OptionValue{item->id}});
                 if (!match) match = fromRef({menu->id});
             }
-            if (const auto* nativeHit = frame.hit(clientX, clientY); !match && nativeHit && nativeHit->dropdownPanel) {
+            if (const auto* nativeHit = hitPlacement(frame, clientX, clientY); !match && nativeHit && nativeHit->dropdownPanel) {
                 if (auto owner = ui.semantics().get({nativeHit->id})) {
-                    for (auto child : children(idOf(*owner))) {
+                    for (auto child : children(idOf(*owner.get()))) {
                         auto option = snapshot(child);
-                        if (option && option->bounds && contains(*option->bounds) && inside(child)) {
+                        if (option && option.get()->bounds && contains(*option.get()->bounds) && inside(child)) {
                             match = child;
                             break;
                         }
@@ -687,7 +736,7 @@ GVariant* LinuxAccessibility::Impl::component(unsigned id, const NodeSnapshot* n
             // The last sibling is above earlier siblings.
             auto hit = [&](auto&& self, unsigned candidate) -> unsigned {
                 for (auto child : children(candidate) | std::views::reverse) {
-                    if (auto n = snapshot(child); n && n->bounds && contains(*n->bounds)) return self(self, child);
+                    if (auto n = snapshot(child); n && n.get()->bounds && contains(*n.get()->bounds)) return self(self, child);
                 }
                 return candidate;
             };
@@ -706,10 +755,10 @@ void LinuxAccessibility::Impl::walk(unsigned id, const NodeRef& ref,
     std::map<unsigned, std::vector<unsigned>>& next, std::map<unsigned, unsigned>& owners) {
     auto children = ui.semantics().children(ref);
     if (!children) return;
-    for (auto& child : *children) {
+    for (auto& child : *children.get()) {
         auto node = ui.semantics().get(child);
-        if (!node || node->hidden) continue;
-        const auto childId = idOf(*node);
+        if (!node || node.get()->hidden) continue;
+        const auto childId = idOf(*node.get());
         if (!owners.emplace(childId, id).second) continue;
         next[id].push_back(childId);
         if (!child.item) walk(childId, child, next, owners);
@@ -773,8 +822,8 @@ void LinuxAccessibility::Impl::observe(const SemanticEvent& event) {
         return;
     }
     auto node = ui.semantics().get(event.ref);
-    if (!node || node->instance != event.instance) return;
-    const auto id = std::optional{idOf(*node)};
+    if (!node || node.get()->instance != event.instance) return;
+    const auto id = std::optional{idOf(*node.get())};
     switch (event.kind) {
     case SemanticEventKind::focusChanged:
         focus(id);
@@ -784,9 +833,9 @@ void LinuxAccessibility::Impl::observe(const SemanticEvent& event) {
         break;
     case SemanticEventKind::textSelectionChanged: {
         signal(*id, objectEvents, "TextSelectionChanged");
-        if (node->textSelection) {
-            const auto caret = std::min<unsigned>(node->textSelection->caret, node->value.size());
-            const auto prefix = wireText(std::u16string_view(node->value).substr(0, caret));
+        if (node.get()->textSelection) {
+            const auto caret = std::min<unsigned>(node.get()->textSelection->caret, node.get()->value.size());
+            const auto prefix = wireText(std::u16string_view(node.get()->value).substr(0, caret));
             signal(*id, objectEvents, "TextCaretMoved", "", g_utf8_strlen(prefix.c_str(), -1));
         }
         break;
@@ -795,34 +844,34 @@ void LinuxAccessibility::Impl::observe(const SemanticEvent& event) {
         const auto& property = event.property;
         if (property == "name") {
             signal(*id, objectEvents, "PropertyChange", "accessible-name", 0, 0,
-                   g_variant_new_string(wireText(node->name).c_str()));
-        } else if (property == "numericValue" && node->numericValue) {
+                   g_variant_new_string(wireText(node.get()->name).c_str()));
+        } else if (property == "numericValue" && node.get()->numericValue) {
             signal(*id, objectEvents, "PropertyChange", "accessible-value", 0, 0,
-                   g_variant_new_double(*node->numericValue));
-        } else if (property == "value" && !node->numericValue) {
+                   g_variant_new_double(*node.get()->numericValue));
+        } else if (property == "value" && !node.get()->numericValue) {
             signal(*id, objectEvents, "PropertyChange", "accessible-value", 0, 0,
-                   g_variant_new_string(wireText(node->value).c_str()));
+                   g_variant_new_string(wireText(node.get()->value).c_str()));
         } else if (property == "enabled" || property == "blockedByModal") {
-            state(*id, "enabled", node->enabled);
-            state(*id, "sensitive", node->enabled && !node->blockedByModal);
+            state(*id, "enabled", node.get()->enabled);
+            state(*id, "sensitive", node.get()->enabled && !node.get()->blockedByModal);
             layoutPending = true;
-        } else if (property == "checked") state(*id, "checked", node->checked.value_or(false));
+        } else if (property == "checked") state(*id, "checked", node.get()->checked.value_or(false));
         else if (property == "selected") {
-            state(*id, "selected", node->selected);
-            if (node->role == Role::radioOption) state(*id, "checked", node->selected);
-            if (auto owner = ui.semantics().get({node->ref.id}); owner && node->ref.item)
-                signal(idOf(*owner), objectEvents, "SelectionChanged");
+            state(*id, "selected", node.get()->selected);
+            if (node.get()->role == Role::radioOption) state(*id, "checked", node.get()->selected);
+            if (auto owner = ui.semantics().get({node.get()->ref.id}); owner && node.get()->ref.item)
+                signal(idOf(*owner.get()), objectEvents, "SelectionChanged");
         } else if (property == "expanded") {
-            state(*id, "expanded", node->expanded);
+            state(*id, "expanded", node.get()->expanded);
             layoutPending = true;
-        } else if (property == "invalid") state(*id, "invalid-entry", node->invalid);
+        } else if (property == "invalid") state(*id, "invalid-entry", node.get()->invalid);
         else if (property == "readOnly") {
-            state(*id, "read-only", node->readOnly);
-            state(*id, "editable", hasVerb(*node, Verb::setValue));
+            state(*id, "read-only", node.get()->readOnly);
+            state(*id, "editable", hasVerb(*node.get(), Verb::setValue));
         } else if (property == "hidden" && event.hidden) {
             state(*id, "visible", !*event.hidden);
             state(*id, "showing", !*event.hidden);
-            if (node->role == Role::dialog) {
+            if (node.get()->role == Role::dialog) {
                 state(*id, "modal", !*event.hidden);
                 signal(*id, windowEvents, *event.hidden ? "Destroy" : "Create");
             }
@@ -856,7 +905,7 @@ void LinuxAccessibility::Impl::flushLayout() {
             it = nodes.erase(it);
             continue;
         }
-        const GeometryState current{node->bounds, node->focusable && !node->hidden && !node->blockedByModal};
+        const GeometryState current{node.get()->bounds, node.get()->focusable && !node.get()->hidden && !node.get()->blockedByModal};
         const auto [old, inserted] = priorGeometry.try_emplace(id, current);
         if (!inserted && old->second != current) {
             if (old->second.focusable != current.focusable) state(id, "focusable", current.focusable);
@@ -868,8 +917,8 @@ void LinuxAccessibility::Impl::flushLayout() {
             }
             old->second = current;
         }
-        if (node->focused && !node->hidden &&
-            (!actualFocus || node->ref.item || node->role == Role::menuItem))
+        if (node.get()->focused && !node.get()->hidden &&
+            (!actualFocus || node.get()->ref.item || node.get()->role == Role::menuItem))
             actualFocus = id;
         ++it;
     }
@@ -879,10 +928,18 @@ void LinuxAccessibility::Impl::flushLayout() {
 
 
 LinuxAccessibility::LinuxAccessibility(GMainContext* context, Ui& ui, LinuxWindow& native,
-                                       const Frame& frame, std::u16string_view title, const bool& closing)
-    : impl_(std::make_unique<Impl>(context, ui, native, frame, title, closing)) {}
+                                       const Frame& frame, std::u16string_view title, const bool& closing,
+                                       RendererTestHooks* hooks)
+    : impl_(std::make_unique<Impl>(context, ui, native, frame, title, closing, hooks)) {}
 LinuxAccessibility::~LinuxAccessibility() = default;
 void LinuxAccessibility::flushLayout() { impl_->flushLayout(); }
+std::exception_ptr LinuxAccessibility::takeHandlerFailure() {
+    if (!impl_->handlerFailure) return {};
+    // GDBus can enqueue a property error only after its callback returns.
+    // Send pending replies before the host closes the accessibility connection.
+    g_dbus_connection_flush_sync(impl_->bus.get(), nullptr, nullptr);
+    return std::exchange(impl_->handlerFailure, {});
+}
 void LinuxAccessibility::title(std::u16string_view value) {
     auto& bridge = *impl_;
     auto next = wireText(value);
@@ -1177,14 +1234,14 @@ GVariant* LinuxAccessibility::Impl::text(const NodeSnapshot& node, unsigned id, 
             const auto end = span.start + span.length;
             if (end <= offset) { first = end; continue; }
             if (span.start > offset) { last = span.start; break; }
-            first = span.start; last = end; style = span.style();
+            first = span.start; last = end; style = detail::styleOf(span);
             break;
         }
         run["weight"] = style.bold ? "700" : "400";
         run["style"] = style.italic ? "italic" : "normal";
         run["underline"] = style.underline ? "single" : "none";
         if (auto color = ui.semantics().textColor(node.ref, style.color))
-            run["fg-color"] = std::to_string(color->r) + "," + std::to_string(color->g) + "," + std::to_string(color->b);
+            run["fg-color"] = std::to_string(color.get()->r) + "," + std::to_string(color.get()->g) + "," + std::to_string(color.get()->b);
         gboolean includeDefaults = false;
         if (name == "GetAttributeRun") g_variant_get_child(args, 1, "b", &includeDefaults);
         if (includeDefaults || name == "GetAttributeValue") run.merge(defaults);

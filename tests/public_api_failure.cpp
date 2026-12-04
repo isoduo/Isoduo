@@ -1,0 +1,915 @@
+#include "check.hpp"
+#include "isoduo/diagnostics.hpp"
+#include "isoduo/layout.hpp"
+#include "isoduo/semantics.hpp"
+#ifdef ISODUO_TEST_FONT_CATALOG
+#include "isoduo/fonts.hpp"
+#endif
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <new>
+
+namespace {
+thread_local int allocationsBeforeFailure = -1;
+thread_local int rejectedAllocations = 0;
+thread_local bool rejectOnce = false;
+
+class RejectAllocations {
+public:
+    explicit RejectAllocations(int allowed, bool once = false) {
+        rejectedAllocations = 0;
+        allocationsBeforeFailure = allowed;
+        rejectOnce = once;
+    }
+    ~RejectAllocations() {
+        allocationsBeforeFailure = -1;
+        rejectOnce = false;
+    }
+};
+}
+
+// The executable replaces allocation only for the marked public calls on this thread.
+void* operator new(std::size_t bytes) {
+    if (allocationsBeforeFailure == 0) {
+        ++rejectedAllocations;
+        if (rejectOnce) allocationsBeforeFailure = -1;
+        throw std::bad_alloc{};
+    }
+    if (allocationsBeforeFailure > 0) --allocationsBeforeFailure;
+    if (auto* memory = std::malloc(bytes ? bytes : 1)) return memory;
+    throw std::bad_alloc{};
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+
+namespace {
+using namespace isoduo;
+using test::check;
+
+static_assert(!std::is_default_constructible_v<Ui>);
+static_assert(noexcept(Ui::create()));
+static_assert(noexcept(std::declval<const Query<int>&>().get()));
+
+void creationReturnsFailureWithoutAllocating() {
+    for (int allowed : {0, 2}) {
+        auto result = [allowed] {
+            RejectAllocations reject(allowed);
+            return Ui::create();
+        }();
+        check(rejectedAllocations == 1, "UI creation made no allocation after the injected failure");
+        check(result.status == Status::failed && result.get() == nullptr, "No UI is returned after allocation fails");
+    }
+    auto created = Ui::create();
+    check(created && *created.get() && (*created.get())->addButton({.id = "recover"}),
+          "A later creation returns a usable environment");
+}
+
+void queryAccessChecksStatusAndPresence() {
+    const Query<int> failed{Status::failed, {}, {}};
+    const Query<int> empty;
+    Query<int> zero{Status::ok, {}, 0};
+    check(failed.get() == nullptr && empty.get() == nullptr, "Failed and empty queries have no value pointer");
+    check(zero.get() && *zero.get() == 0, "A successful zero is available");
+    zero.status = Status::failed;
+    check(zero.get() == nullptr, "An error status takes precedence over a stored value");
+}
+
+void semanticSubscriptionReportsFailure() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto& tree = ui.semantics();
+    const auto rejected = tree.subscribe({});
+    check(rejected.status == Status::invalidValue && !rejected.get(), "Empty subscriber returns an explicit usage error");
+    check(ui.diagnostics().size() == 1, "The rejected subscriber reports one usage diagnostic");
+    int deliveries = 0;
+    auto subscribed = tree.subscribe([&](const SemanticEvent&) { ++deliveries; });
+    check(subscribed.get() != nullptr, "A successful subscriber has an owned subscription");
+    check(bool(subscribed.get()->reset()), "The subscription can be explicitly disconnected");
+    tree.dispatchEvents();
+    check(deliveries == 0, "Disconnected subscriptions do not receive events");
+}
+
+void semanticSubscriptionContainsAllocationFailure() {
+    auto ui = test::createUi();
+    auto& tree = ui->semantics();
+    int deliveries = 0;
+    std::function<void(const SemanticEvent&)> callback = [&](const SemanticEvent&) { ++deliveries; };
+    const auto failed = [&] {
+        RejectAllocations reject(0, true);
+        return tree.subscribe(std::move(callback));
+    }();
+    check(rejectedAllocations > 0 && failed.status == Status::failed && !failed.get(),
+          "An allocation failure returns a failed subscription query");
+    check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+          "The owning UI records the internal subscription failure");
+    tree.dispatchEvents();
+    check(deliveries == 0, "Failed subscriptions do not receive events");
+}
+
+void typedSelectionReportsStaleOptions() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const std::vector<OptionItem> options{{{"first"}, u"First"}};
+    const std::vector<TabPage> pages{{{"first"}, u"First"}};
+    auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, options));
+    auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, options));
+    auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
+    auto navigation = test::requireValue(ui.addNavigationList({.id = "navigation"}, pages, {"first"}));
+    int changed = 0;
+    check(bool(ui.onChange([&] { ++changed; })), "Install the state notification");
+    const auto before = ui.diagnostics().size();
+    check(radio.select({"missing"}).status == Status::invalidValue, "Reject an unknown typed radio option");
+    check(dropdown.select({"missing"}).status == Status::invalidValue, "Reject an unknown typed dropdown option");
+    check(tabs.activate({"missing"}).status == Status::invalidValue, "Reject an unknown typed tab page");
+    check(navigation.focus({"missing"}).status == Status::invalidValue, "Reject an unknown typed navigation page");
+    check(ui.diagnostics().size() == before + 4 && changed == 0,
+          "Each rejected argument reports one diagnostic without notifying a state change");
+    check(test::requireValue(tabs.active()) == OptionValue{"first"} &&
+          test::requireValue(navigation.selected()) == OptionValue{"first"}, "The current pages remain unchanged");
+}
+
+void rejectedOperationsSkipSemanticCapture() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const std::vector<OptionItem> options{{{"first"}, u"First"}};
+    const std::vector<TabPage> pages{{{"first"}, u"First", true, {}}, {{"second"}, u"Second", true, {}}};
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, options));
+    const auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, options));
+    const auto list = test::requireValue(ui.addList({.id = "list"}, options));
+    const auto chosenList = test::requireValue(ui.addList({.id = "chosen"}, options));
+    const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
+    const auto navigation = test::requireValue(ui.addNavigationList({.id = "navigation"}, pages, {"first"}));
+    const auto slider = test::requireValue(ui.addSlider({.id = "level"}, {0, 10, 2}));
+    const auto text = test::requireValue(ui.addTextField({.id = "text", .value = u"A\U0001f600", .maxLength = 4}));
+    const auto rich = test::requireValue(ui.addTextField({.id = "rich", .maxLength = 4, .multiline = true, .rich = true}));
+    const auto label = test::requireValue(ui.addLabel({.id = "name"}));
+    const auto initial = test::requireValue(ui.addButton({.id = "initial"}));
+    const auto fallback = test::requireValue(ui.addButton({.id = "fallback"}));
+    const auto checkbox = test::requireValue(ui.addCheckbox({.id = "check"}));
+    const auto unwiredText = test::requireValue(ui.addTextField({.id = "unwired"}));
+    const auto unwiredRich = test::requireValue(ui.addTextField({.id = "unwired-rich", .multiline = true, .rich = true}));
+    const auto progress = test::requireValue(ui.addProgress({.id = "progress"}));
+    const auto drawing = test::requireValue(ui.addDrawingArea({.id = "drawing"}));
+    MenuItem command;
+    command.id = "command";
+    command.label = u"Command";
+    const std::vector<MenuItem> commands{command};
+    MenuItem reservedCommand;
+    reservedCommand.id = "isoduo.cut";
+    const auto menu = test::requireValue(ui.addContextMenu(text, commands));
+    test::requireValue(ui.addDialog("dialog", {initial, label}, initial, fallback, [](bool) {}, label));
+    check(bool(ui.addShortcut({.letter = u'S', .ctrl = true}, fallback)), "Register a valid shortcut");
+
+    int sourceReads = 0;
+    int chosenReads = 0;
+    check(bool(list.connectSource({[&] { ++sourceReads; return std::optional{OptionValue{"first"}}; },
+                                   test::ignoreNotifications})), "Connect an unrelated list reader");
+    check(bool(chosenList.connectSource({[&] { ++chosenReads; return std::optional{OptionValue{"first"}}; },
+                                         test::ignoreNotifications})), "Connect a selected list without a write");
+    check(bool(text.connectSource({[] { return std::u16string(u"A\U0001f600"); }, test::ignoreNotifications})) &&
+          bool(text.connectConfirmed([](const auto&) { return Result{}; })), "Connect a writable text field");
+    check(bool(rich.connectRichSource({[] { return RichText{u"Rich", {}}; }, test::ignoreNotifications})) &&
+          bool(rich.connectRichConfirmed([](const auto&) { return Result{}; })), "Connect a writable rich text field");
+    int changes = 0;
+    int events = 0;
+    check(bool(ui.onChange([&] { ++changes; })), "Observe operation notifications");
+    auto tree = ui.semantics();
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+    auto reject = [&](auto request, const char* expectation) {
+        const auto before = ui.diagnostics().size();
+        sourceReads = 0;
+        check(request().status == Status::invalidValue, expectation);
+        check(sourceReads == 0, expectation);
+        check(ui.diagnostics().size() == before + 1, expectation);
+    };
+    reject([&] { return dropdown.select({"missing"}); }, "Unknown dropdown option rejects without sampling sources");
+    reject([&] { return dropdown.select({"first"}); }, "Unwired dropdown selection rejects without sampling sources");
+    reject([&] { return dropdown.open(); }, "Unwired dropdown open rejects without sampling sources");
+    reject([&] { return dropdown.focus({"first"}); }, "Closed dropdown focus rejects without sampling sources");
+    reject([&] { return dropdown.focus({"missing"}); }, "Unknown dropdown focus rejects without sampling sources");
+    reject([&] { return dropdown.setItems({{{""}, u"Invalid"}}); }, "Malformed dropdown items reject without sampling sources");
+    reject([&] { return dropdown.connectSource({}); }, "Malformed dropdown source rejects without sampling sources");
+    reject([&] { return dropdown.connectConfirmed({}); }, "Missing dropdown write rejects without sampling sources");
+    reject([&] { return radio.select({"missing"}); }, "Unknown radio option rejects without sampling sources");
+    reject([&] { return radio.select({"first"}); }, "Unwired radio selection rejects without sampling sources");
+    reject([&] { return radio.enableOption({"missing"}, false); }, "Unknown radio option configuration rejects without sampling sources");
+    reject([&] { return radio.connectSource({}); }, "Malformed radio source rejects without sampling sources");
+    reject([&] { return radio.connectImmediate({}); }, "Missing radio write rejects without sampling sources");
+    reject([&] { return list.focus({"missing"}); }, "Unknown list focus rejects without sampling sources");
+    reject([&] { return list.select({"missing"}); }, "Unknown list selection rejects without sampling sources");
+    reject([&] { return list.select({"first"}); }, "Unwired list selection rejects without sampling sources");
+    reject([&] { return list.setItems({options.front(), options.front()}); }, "Duplicate list items reject without sampling sources");
+    chosenReads = 0;
+    reject([&] { return chosenList.setItems({}); }, "An unwritable list selection rejects before sampling unrelated sources");
+    check(chosenReads == 0, "List validation uses the selection already received from the source");
+    reject([&] { return tree.perform({"list"}, Verb::contextMenu, TextAlign::left); },
+           "Wrong semantic argument shape rejects before reading the node snapshot");
+    reject([&] { return list.connectSource({}); }, "Malformed list source rejects without sampling sources");
+    reject([&] { return list.connectImmediate({}); }, "Missing list write rejects without sampling sources");
+    reject([&] { return tabs.activate({"missing"}); }, "Unknown tab activation rejects without sampling sources");
+    reject([&] { return tabs.focus({"missing"}); }, "Unknown tab focus rejects without sampling sources");
+    reject([&] { return tabs.enablePage({"missing"}, false); }, "Unknown tab page rejects without sampling sources");
+    reject([&] { return tabs.addMember({"missing"}, fallback); }, "Adding to an unknown page rejects without sampling sources");
+    reject([&] { return tabs.addMember({"second"}, initial); }, "Adding a dialog member rejects without sampling sources");
+    reject([&] { return navigation.select({"missing"}); }, "Unknown navigation selection rejects without sampling sources");
+    reject([&] { return navigation.focus({"missing"}); }, "Unknown navigation focus rejects without sampling sources");
+    reject([&] { return navigation.enablePage({"first"}, false); }, "Disabling the active page rejects without sampling sources");
+    reject([&] { return fallback.remove(); }, "Removing a live dialog reference rejects without sampling sources");
+    reject([&] { return fallback.bind({}); }, "Missing button action rejects without sampling sources");
+    reject([&] { return checkbox.connectSource({}); }, "Malformed checkbox source rejects without sampling sources");
+    reject([&] { return checkbox.connectImmediate({}); }, "Missing checkbox write rejects without sampling sources");
+    reject([&] { return checkbox.toggle(); }, "Unwired checkbox toggle rejects without sampling sources");
+    reject([&] { return checkbox.confirm(); }, "Unwired checkbox confirmation rejects without sampling sources");
+    reject([&] { return checkbox.useLatest(); }, "Unwired checkbox reset rejects without sampling sources");
+    reject([&] { return radio.confirm(); }, "Unwired radio confirmation rejects without sampling sources");
+    reject([&] { return dropdown.useLatest(); }, "Unwired dropdown reset rejects without sampling sources");
+    reject([&] { return slider.setValue(4); }, "Unwired slider edit rejects without sampling sources");
+    reject([&] { return unwiredText.confirm(); }, "Unwired text confirmation rejects without sampling sources");
+    reject([&] { return unwiredText.resetToSource(); }, "Unwired text reset rejects without sampling sources");
+    reject([&] { return unwiredText.useLatest(); }, "Unwired text reload rejects without sampling sources");
+    reject([&] { return unwiredText.setValue(u"Draft"); }, "Unwired text edit rejects without sampling sources");
+    reject([&] { return unwiredText.paste(u"Draft"); }, "Unwired paste rejects without sampling sources");
+    reject([&] { return unwiredRich.setStyle(0, 0, {}); }, "Unwired range styling rejects without sampling sources");
+    reject([&] { return unwiredRich.applyStyle({}); }, "Unwired selection styling rejects without sampling sources");
+    reject([&] { return unwiredRich.toggleStyle(StyleAttribute::bold); }, "Unwired style toggle rejects without sampling sources");
+    reject([&] { return unwiredRich.setTypingStyle({}); }, "Unwired typing style rejects without sampling sources");
+    reject([&] { return progress.connectSource({}); }, "Malformed progress source rejects without sampling sources");
+    reject([&] { return drawing.requestFrame(); }, "Unregistered frame request rejects without sampling sources");
+    reject([&] { return ui.addShortcut({.letter = u'S', .ctrl = true}, fallback); }, "Duplicate shortcut rejects without sampling sources");
+    reject([&] { return ui.connectConfirmation(fallback, {}, {}); }, "Malformed confirmation rejects without sampling sources");
+    reject([&] { return ui.addContextMenu(initial, {reservedCommand}); }, "Reserved menu item rejects without sampling sources");
+    reject([&] { return ui.addContextMenu(text, {}); }, "Duplicate menu attachment rejects without sampling sources");
+    reject([&] { return menu.setItems({commands.front(), commands.front()}); }, "Duplicate menu items reject without sampling sources");
+    reject([&] { return menu.addItem(commands.front()); }, "Inserting a duplicate menu item rejects without sampling sources");
+    reject([&] { return menu.updateItem(MenuItem::divider()); }, "Updating a menu separator rejects without sampling sources");
+    reject([&] { return slider.setValue(11); }, "An out-of-range slider request rejects without sampling sources");
+    reject([&] { return slider.connectSource({{}, test::ignoreNotifications}); },
+           "A missing slider reader rejects without sampling sources");
+    reject([&] { return slider.connectSource({[] { return 4; }, {}}); },
+           "A missing slider subscription rejects without sampling sources");
+    reject([&] { return slider.connectImmediate({}); }, "An empty slider write rejects without sampling sources");
+    reject([&] { return slider.connectConfirmed({}); }, "An empty confirmed slider write rejects without sampling sources");
+    int candidateReads = 0;
+    int candidateSubscriptions = 0;
+    reject([&] { return slider.connectSource({[&] { ++candidateReads; return 3; },
+        [&](std::function<void()>) { ++candidateSubscriptions; return [] {}; }}); },
+        "An invalid initial slider value rejects without sampling unrelated sources");
+    check(candidateReads == 1 && candidateSubscriptions == 0, "Only the candidate slider value is read");
+    reject([&] { return label.connectSource(std::function<std::u16string()>{}); }, "Missing label reader rejects without sampling sources");
+    reject([&] { return label.connectSource(Source<std::u16string>{}); }, "Malformed label source rejects without sampling sources");
+    reject([&] { return label.setWritingMode(static_cast<WritingMode>(-1)); }, "Unknown writing mode rejects without sampling sources");
+    reject([&] { return label.setVerticalDigits(4); }, "Invalid vertical digits reject without sampling sources");
+    reject([&] { return label.setLineSpacing(0.5); }, "Invalid label line spacing rejects without sampling sources");
+    reject([&] { return label.setParagraphSpacing(49); }, "Invalid paragraph spacing rejects without sampling sources");
+    reject([&] { return label.setJustifyMethod(static_cast<JustifyMethod>(-1)); }, "Unknown justification rejects without sampling sources");
+    reject([&] { return text.setLineSpacing(0.5); }, "Invalid field line spacing rejects without sampling sources");
+    reject([&] { return text.setTextAlign(TextAlign::distribute); }, "Unsupported text alignment rejects without sampling sources");
+    reject([&] { return text.setWordSegmentation(static_cast<WordSegmentation>(-1)); }, "Unknown segmentation rejects without sampling sources");
+    reject([&] { return text.connectSource({}); }, "Malformed text source rejects without sampling sources");
+    reject([&] { return text.connectImmediate({}); }, "Missing text write rejects without sampling sources");
+    reject([&] { return text.setValue(u"Too long"); }, "Invalid replacement text rejects without sampling sources");
+    reject([&] { return text.paste(u"Too long"); }, "Invalid pasted text rejects without sampling sources");
+    reject([&] { return rich.connectRichSource({}); }, "Malformed rich text source rejects without sampling sources");
+    reject([&] { return rich.connectRichImmediate({}); }, "Missing rich text write rejects without sampling sources");
+    reject([&] { return rich.setVisibleLines(0); }, "Invalid visible line count rejects without sampling sources");
+    reject([&] { return rich.setRichValue({u"Too long", {}}); }, "Oversized rich text rejects without sampling sources");
+    reject([&] { return rich.setColors({{"same", {}, {}}, {"same", {}, {}}}); }, "Duplicate color names reject without sampling sources");
+    reject([&] { return rich.setStyle(0, 5, {}); }, "An invalid style range rejects without sampling sources");
+    reject([&] { return text.select(2, 2); }, "An offset within a surrogate pair rejects without sampling sources");
+    reject([&] { return text.wordAt(4); }, "An invalid word lookup rejects without sampling sources");
+    reject([&] { return text.paragraphAt(4); }, "An invalid paragraph lookup rejects without sampling sources");
+    reject([&] { return text.nextWordStop(4); }, "An invalid forward word offset rejects without sampling sources");
+    reject([&] { return text.previousWordStop(4); }, "An invalid backward word offset rejects without sampling sources");
+    reject([&] { return text.selectWord(4); }, "An invalid word selection rejects without sampling sources");
+    reject([&] { return text.selectParagraph(4); }, "An invalid paragraph selection rejects without sampling sources");
+    reject([&] { return text.doubleClick(4); }, "An invalid double-click rejects without sampling sources");
+    reject([&] { return text.tripleClick(4); }, "An invalid triple-click rejects without sampling sources");
+    auto presentation = ui.presentation();
+    presentation.density = static_cast<Density>(-1);
+    reject([&] { return ui.setPresentation(presentation); }, "Invalid presentation rejects without sampling sources");
+    tree.dispatchEvents();
+    check(changes == 0 && events == 0, "Rejected requests emit no operation notifications");
+    check(tree.perform({"dropdown", OptionValue{"missing"}}, Verb::select).status == Status::notFound,
+          "A stale semantic option remains not found");
+    sourceReads = 0;
+    check(bool(tabs.activate({"second"})), "A valid page activation succeeds");
+    tree.dispatchEvents();
+    check(sourceReads > 0 && events > 0, "Accepted operations still capture and publish semantic changes");
+    const int eventsAfterActivation = events;
+    sourceReads = 0;
+    check(bool(rich.setRichValue({u"New", {}})), "A valid rich replacement succeeds");
+    tree.dispatchEvents();
+    check(sourceReads > 0 && events > eventsAfterActivation, "A rich replacement still captures and publishes its semantic changes");
+}
+
+void validatedOperationRechecksTargetAfterCapture() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const std::vector<OptionItem> options{{{"first"}, u"First"}};
+    const auto list = test::requireValue(ui.addList({.id = "list"}, options));
+    const std::vector<TabPage> pages{{{"first"}, u"First", true, {}}, {{"second"}, u"Second", true, {}}};
+    const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
+    const auto label = test::requireValue(ui.addLabel({.id = "replaceable"}));
+    bool replace = false;
+    bool activate = false;
+    Result activation;
+    std::optional<LabelHandle> replacement;
+    check(bool(list.connectSource({[&] {
+        if (std::exchange(replace, false)) {
+            if (label.remove()) replacement = test::requireValue(ui.addLabel({.id = "replaceable"}));
+        }
+        if (std::exchange(activate, false)) activation = tabs.activate({"second"});
+        return std::optional{OptionValue{"first"}};
+    }, test::ignoreNotifications})), "Connect a reader that can replace the target during capture");
+    auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    replace = true;
+    check(label.setLineSpacing(2).status == Status::notFound && replacement,
+          "An admitted operation detects when a snapshot reader retires its target");
+    check(test::requireValue(replacement->lineSpacing()) == 1.0,
+          "The operation leaves the replacement's line spacing alone");
+    activate = true;
+    check(tabs.enablePage({"second"}, false).status == Status::invalidValue && activation,
+          "Disabling a tab rechecks the active page after snapshot readers run");
+    check(bool(tabs.activate({"first"})) && bool(tabs.activate({"second"})),
+          "The rejected request leaves the newly active page enabled");
+}
+
+void explicitDisconnectionContainsCallbackFailure() {
+    int calls = 0;
+    Subscription subscription([&] {
+        ++calls;
+        throw std::runtime_error("disconnection failed");
+    });
+    check(subscription.reset().status == Status::failed, "Explicit reset reports an application callback exception");
+    check(bool(subscription.reset()), "An empty subscription resets successfully");
+    check(calls == 1, "Explicit reset consumes the failing callback once");
+}
+
+void pasteContainsAllocationFailure() {
+    const std::u16string text(128, u'x');
+    for (auto paste : {pasteAsSingleLine, pasteAsMultiLine}) {
+        const auto result = [&] {
+            RejectAllocations reject(0);
+            return paste(text);
+        }();
+        check(rejectedAllocations == 1 && result.status == Status::failed && !result.get(),
+              "Paste normalization reported the injected allocation failure");
+    }
+}
+
+void compositionContainsAllocationFailure() {
+    EditSession session;
+    session.text.assign(128, u'x');
+    check(bool(session.updateComposition(u"old", 2)), "Preedit starts successfully");
+    const std::u16string newPreedit(128, u'y');
+    const auto update = [&] {
+        RejectAllocations reject(0);
+        return session.updateComposition(newPreedit, 3);
+    }();
+    check(rejectedAllocations == 1 && update.status == Status::failed &&
+          session.composing && session.preedit == u"old" && session.preeditCaret == 2,
+          "A failed preedit update leaves the old composition intact");
+    const auto result = [&] {
+        RejectAllocations reject(0);
+        return session.visible();
+    }();
+    check(rejectedAllocations == 1 && result.status == Status::failed && !result.get(),
+          "Visible text reports the injected allocation failure");
+}
+
+void styleContainsAllocationFailure() {
+    const StyleSpan span{0, 1, true, false, false, std::string(128, 'x')};
+    const auto style = [&] {
+        RejectAllocations reject(0);
+        return span.style();
+    }();
+    check(rejectedAllocations == 1 && style.status == Status::failed && !style.get(),
+          "The style lookup reports the injected allocation failure");
+    const RichText text{std::u16string(128, u'x'), {span}};
+    const auto value = [&] {
+        RejectAllocations reject(0);
+        return normalizeRichText(text);
+    }();
+    check(rejectedAllocations == 1 && value.status == Status::failed && !value.get(),
+          "Normalizing a borrowed rich value contains failure while copying it");
+    check(test::requireValue(normalizeRichText(text)) == text, "The rich value remains available for retry");
+}
+
+void menuIdsContainAllocationFailure() {
+    const std::string target(128, 'x');
+    const auto node = target + "/menu";
+    const auto encoded = [&] {
+        RejectAllocations reject(0);
+        return menuNodeId(target);
+    }();
+    check(rejectedAllocations == 1 && encoded.status == Status::failed && !encoded.get(),
+          "Menu node ID reports the injected allocation failure");
+    const auto decoded = [&] {
+        RejectAllocations reject(0);
+        return menuTargetId(node);
+    }();
+    check(rejectedAllocations == 1 && decoded.status == Status::failed && !decoded.get(),
+          "Menu target ID reports the injected allocation failure");
+    check(menuTargetId(target).status == Status::notFound, "An ID without a menu owner is an ordinary miss");
+    check(test::requireValue(menuTargetId(test::requireValue(menuNodeId(target)))) == target,
+          "A successful menu lookup owns its decoded component ID");
+}
+
+void menuHitDoesNotAllocate() {
+    Frame frame;
+    const std::string id(128, 'x');
+    frame.overlays.push_back({.menu = true, .menuInner = {0, 0, 50, 20},
+                              .menuRows = {{id, {0, 0, 50, 20}}}});
+    auto row = [&] {
+        RejectAllocations reject(0);
+        return frame.menuItemAt(10, 10);
+    }();
+    check(rejectedAllocations == 0 && row && row->id == id, "A menu hit finds a long row ID without allocating");
+    check(!frame.menuItemAt(60, 10), "A hit outside the rows returns no row");
+}
+
+void paletteInspectionDoesNotAllocate() {
+    const auto roles = [] {
+        RejectAllocations reject(0);
+        return paletteRoles();
+    }();
+    check(rejectedAllocations == 0 && roles.size() == 16, "All palette roles are available without allocating");
+}
+
+void paletteContrastContainsAllocationFailure() {
+    const auto contrast = [] {
+        RejectAllocations reject(0);
+        return checkPaletteContrast(Palette{});
+    }();
+    check(rejectedAllocations == 1 && contrast.status == Status::failed && !contrast.get(),
+          "Contrast inspection distinguishes a failed inspection from a passing palette");
+}
+
+struct ThrowingAppearance : Appearance {
+    std::string_view onName() const override { return "throwing appearance"; }
+    Palette onPalette() const override { throw std::runtime_error("palette callback failed"); }
+    int onRadius() const override { return 0; }
+    TextFieldLayout onArrangeTextField(int, const TextFieldHeights&, float) const override {
+        throw std::runtime_error("text field arrangement failed");
+    }
+    int onButtonHeight(int line, float) const override { return line; }
+    int onButtonPadding(float) const override { return 0; }
+};
+
+void appearanceDirectlyContainsCallbackFailure() {
+    const ThrowingAppearance appearance;
+    const auto palette = appearance.palette(ThemeVariant::light());
+    check(palette.status == Status::failed && !palette.get(),
+          "The inherited variant method contains failure from the base palette hook");
+    const auto layout = appearance.arrangeTextField(80, {}, 1.f, Density::compact);
+    check(layout.status == Status::failed && !layout.get(),
+          "The inherited density method contains failure from the base arrangement hook");
+    const auto presentation = test::requireValue(appearance.componentPresentation(Density::compact));
+    check(presentation.gap == 4 && presentation.disabledSuffix == u" (disabled)",
+          "Inherited presentation preserves compact spacing and default wording");
+}
+
+#ifdef ISODUO_TEST_FONT_CATALOG
+void fontQueriesContainAllocationFailure() {
+    const auto initial = [] {
+        RejectAllocations reject(0);
+        return systemFontCatalog();
+    }();
+    // A system without eligible fonts can produce an empty snapshot without allocating.
+    if (rejectedAllocations != 0)
+        check(initial.status == Status::failed && !initial.get(), "Initial catalog allocation fails as a query");
+    const auto* catalog = test::requireValue(systemFontCatalog());
+    check(catalog == test::requireValue(systemFontCatalog()), "A successful snapshot remains available");
+    PresentationSettings settings;
+    settings.fontFamily.assign(128, u'x');
+    const auto failed = [&] {
+        RejectAllocations reject(0);
+        return catalog->resolve(settings);
+    }();
+    check(rejectedAllocations == 1 && failed.status == Status::failed && !failed.get(),
+          "Font resolution distinguishes allocation failure from an unavailable family");
+    const auto resolved = test::requireValue(catalog->resolve(settings));
+    check(!resolved.requestedAvailable && resolved.requested == settings.fontFamily,
+          "An unavailable family remains a successful resolution with a fallback");
+}
+#endif
+
+struct ThrowingMeasure final : TextMeasure {
+    TextRun measureText(std::u16string_view, int) override { throw std::bad_alloc{}; }
+    int measureLineHeight(int) override { throw 5; }
+};
+
+struct EmptyMeasure final : TextMeasure {
+    TextRun measureText(std::u16string_view, int) override { return {}; }
+    int measureLineHeight(int pixels) override { return pixels; }
+};
+
+void arrangeClassifiesCustomAppearance() {
+    const ThrowingAppearance appearance;
+    auto ui = test::createUi();
+    const auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    EmptyMeasure measure;
+    ScrollState scroll;
+    auto frame = arrange(layout::component(field), *ui, appearance, measure, 100, 100, 1.f, scroll);
+    const auto& stop = ui->stopReason();
+    check(frame.result.status == Status::failed && frame.items.empty() && stop &&
+          stop->kind == StopReasonKind::applicationException && stop->where == "Appearance::arrangeTextField" &&
+          stop->message == "text field arrangement failed", "Arrange retains the custom appearance's origin");
+    const auto result = ui->effectivePalette(appearance, ThemeVariant::light());
+    check(result.status == Status::failed && !result.get() && stop->where == "Appearance::arrangeTextField",
+          "A stopped UI preserves the first appearance failure");
+}
+
+void nestedPaletteFailureStaysWithItsUi() {
+    struct NestedAppearance final : ThrowingAppearance {
+        Ui& otherUi;
+        ComponentPresentation presentation;
+        mutable bool innerFailed = false;
+
+        explicit NestedAppearance(Ui& other) : otherUi(other) {
+            presentation.noOptions.assign(128, u'x');
+        }
+        const ComponentPresentation* onComponentPresentation() const override {
+            const ThrowingAppearance inner;
+            innerFailed = otherUi.effectivePalette(inner, ThemeVariant::light()).status == Status::failed;
+            // Returning the pointer succeeds. The framework then copies the fallback presentation.
+            allocationsBeforeFailure = 0;
+            rejectOnce = true;
+            return &presentation;
+        }
+    };
+
+    auto inner = test::createUi();
+    auto outer = test::createUi();
+    NestedAppearance appearance(*inner);
+    const auto field = test::requireValue(outer->addTextField({.id = "field"}));
+    const auto page = layout::component(field);
+    EmptyMeasure measure;
+    ScrollState scroll;
+    const auto frame = [&] {
+        RejectAllocations reject(-1);
+        return arrange(page, *outer, appearance, measure, 100, 100, 1.f, scroll);
+    }();
+    const auto& innerStop = inner->stopReason();
+    check(appearance.innerFailed && innerStop && innerStop->kind == StopReasonKind::applicationException &&
+          innerStop->where == "Appearance::palette" && innerStop->message == "palette callback failed",
+          "The nested palette query stops its own UI with the original reason");
+    const auto& outerStop = outer->stopReason();
+    check(rejectedAllocations == 1 && frame.result.status == Status::failed && frame.items.empty() &&
+          outerStop && outerStop->kind == StopReasonKind::internalError,
+          "The framework copy failure stops the outer UI with its own classification");
+}
+
+void frameFindDoesNotCopyTheHandle() {
+    auto ui = test::createUi();
+    const std::string id(128, 'b');
+    const auto button = test::requireValue(ui->addButton({.id = id}));
+    EmptyMeasure measure;
+    ScrollState scroll;
+    const auto frame = arrange(layout::component(button), *ui, webAppearance(), measure, 100, 100, 1.f, scroll);
+    const Placement* found = nullptr;
+    try {
+        RejectAllocations reject(0);
+        found = frame.find(button);
+    } catch (const std::bad_alloc&) {
+        check(false, "Looking up a typed handle must not allocate");
+    }
+    check(rejectedAllocations == 0 && found && found->id == id, "Find borrows the placement for this handle");
+}
+
+struct ThrowingClipboard final : Clipboard {
+    bool writeText(std::u16string_view) override { throw 1; }
+    Query<std::u16string> readText() override { throw 2; }
+};
+
+void clipboardDefaultsContainExceptions() {
+    ThrowingClipboard host;
+    Clipboard& clipboard = host;
+    try {
+        check(!clipboard.writeRich(u"plain", "opaque"), "A thrown plain write fails the default rich write");
+        check(clipboard.read().status == Status::failed, "A thrown read returns failed");
+        const auto rich = [&] {
+            RejectAllocations reject(0);
+            return clipboard.readRich();
+        }();
+        check(rich.status == Status::notSupported, "The default reports no rich payload");
+    } catch (int) {
+        check(false, "A clipboard callback exception crossed the public boundary");
+    }
+    check(rejectedAllocations == 0, "The absent payload path never allocates");
+}
+
+void visibleEditTextRejectsInvalidComposition() {
+    EditSession session;
+    session.text.assign(128, u'a');
+    session.composing = true;
+    session.selection = {0, 129};
+    check(session.visible().status == Status::invalidValue, "An out-of-range composition selection is a usage error");
+}
+
+void visibleEditTextReportsAllocationFailure() {
+    EditSession session;
+    session.text.assign(128, u'a');
+    const auto visible = [&] {
+        RejectAllocations reject(0);
+        return session.visible();
+    }();
+    check(rejectedAllocations == 1 && visible.status == Status::failed && !visible.get(),
+          "A visible-text copy reports allocation failure");
+}
+
+void diagnosticsAllocationFailureLeavesLogIntact() {
+    const auto creation = [] {
+        RejectAllocations reject(0);
+        return Diagnostics::create();
+    }();
+    check(rejectedAllocations == 1 && creation.status == Status::failed && !creation.get(),
+          "Failed diagnostics creation returns no log");
+    const auto log = test::requireValue(Diagnostics::create(1));
+    RenderDiagnostic observation;
+    observation.nativeCode = 73;
+    check(bool(log->record(observation)), "Start with one retained record");
+    RenderDiagnostic failure;
+    failure.nativeMessage.assign(128, 'x');
+    for (bool first : {false, true}) {
+        const auto result = [&] {
+            RejectAllocations reject(0);
+            return first ? log->recordFailure(failure) : log->record(failure);
+        }();
+        check(rejectedAllocations == 1 && result.status == Status::failed, "A failed record returns failed");
+        check(!log->firstFailure() && log->recent().size() == 1 && log->recent().front().nativeCode == 73,
+              "A failed record preserves the first failure and the bounded recent log");
+    }
+}
+
+void standaloneMeasurementReturnsFailure() {
+    ThrowingMeasure measure;
+    TextMeasure& metrics = measure;
+    check(metrics.measure(u"a", 12, FontStyle{.bold = true}).status == Status::failed,
+          "Styled default measurement contains the exception from the unstyled hook");
+    check(metrics.measureApart(u"a", 12, {}).status == Status::failed,
+          "Default apart measurement preserves failure through both forwards");
+    check(metrics.lineHeight(12).status == Status::failed, "Line height contains a non-standard callback exception");
+    check(wrap(metrics, u"abcdef", 12, 40).status == Status::failed, "Wrapping reports a callback failure");
+    check(wrapMarked(metrics, u"abcdef", 12, 40).status == Status::failed, "Marked wrapping reports a callback failure");
+    check(wrapLines(metrics, u"abcdef", 12, 40).status == Status::failed, "Line wrapping reports a callback failure");
+}
+
+void wrappingContainsAllocationFailure() {
+    EmptyMeasure empty;
+    auto result = [&] {
+        RejectAllocations reject(0);
+        return wrap(empty, {}, 12, 40);
+    }();
+    check(rejectedAllocations == 1 && result.status == Status::failed && !result.get(),
+          "Wrapping also reports framework allocation failure");
+}
+
+void builderFailurePropagatesThroughComposition() {
+    auto scroll = [] {
+        RejectAllocations reject(0);
+        return layout::scroll(layout::Node{});
+    }();
+    check(rejectedAllocations == 1 && scroll.status == Status::failed, "Scroll reports allocation failure");
+    check(layout::column({std::move(scroll)}).status == Status::failed, "Composition reports a failed child");
+    auto modal = [] {
+        RejectAllocations reject(0);
+        return layout::modal(layout::Node{}, layout::Node{}, {});
+    }();
+    check(rejectedAllocations == 1 && modal.status == Status::failed, "Single-dialog modal reports allocation failure");
+    const auto children = {layout::Node{}};
+    auto column = [&] {
+        RejectAllocations reject(0);
+        return layout::column(children);
+    }();
+    check(rejectedAllocations == 1 && column.status == Status::failed, "List construction reports allocation failure");
+    const auto composed = layout::column({layout::Node{}});
+    auto copiedScroll = [&] {
+        RejectAllocations reject(0);
+        return layout::scroll(composed);
+    }();
+    check(rejectedAllocations == 1 && copiedScroll.status == Status::failed, "Scroll catches failure when copying a child");
+    check(composed.status == Status::ok && composed.children.size() == 1, "A failed copy leaves its input intact");
+
+    auto created = Ui::create();
+    check(bool(created), "UI creation succeeds");
+    auto& ui = **created.get();
+    ThrowingMeasure measure;
+    ScrollState page;
+    auto frame = arrange(column, ui, webAppearance(), measure, 100, 100, 1.f, page);
+    check(frame.result.status == Status::failed && frame.items.empty(), "A failed node yields an empty failed frame");
+    check(ui.stopReason() && ui.stopReason()->kind == StopReasonKind::internalError,
+          "A failed builder used by arrange records a framework failure");
+}
+
+void arrangeClassifiesCustomMeasurement() {
+    auto created = Ui::create();
+    check(bool(created), "UI creation succeeds");
+    auto& ui = **created.get();
+    auto label = ui.addLabel({.id = "label", .value = u"Label"});
+    check(bool(label), "Label creation succeeds");
+    ThrowingMeasure measure;
+    ScrollState scroll;
+    auto frame = arrange(layout::component(*label.get()), ui, webAppearance(), measure, 100, 100, 1.f, scroll);
+    check(frame.result.status == Status::failed && frame.items.empty(), "Measurement failure returns an empty frame");
+    const auto& stop = ui.stopReason();
+    check(stop && stop->kind == StopReasonKind::applicationException && stop->where == "TextMeasure::lineHeight" &&
+          stop->message.empty(), "The nonstandard measurement exception records its original site and no message");
+}
+}
+
+void synchronousSourceStopEndsFieldAction(bool replacingSource) {
+    std::function<void()> changed;
+    int oldDisconnects = 0;
+    int newDisconnects = 0;
+    int notifications = 0;
+    auto ui = test::createUi();
+    const auto text = test::requireValue(ui->addTextField({.id = "source"}));
+    const auto checkbox = test::requireValue(ui->addCheckbox({.id = "field"}));
+    bool rejectRead = false;
+    auto readText = [&] {
+        if (rejectRead) throw std::runtime_error("source read failed");
+        return std::u16string(u"Ready");
+    };
+    const std::function<void()> ignoreDisconnect = [] {};
+    auto subscribeText = [&](std::function<void()> callback) {
+        changed = std::move(callback);
+        return ignoreDisconnect;
+    };
+    Source<std::u16string> textSource{readText, subscribeText};
+    check(bool(text.connectSource(std::move(textSource))), "Connect the triggering source");
+    const std::function<void()> disconnectOriginal = [&] { ++oldDisconnects; };
+    Source<bool> original{[] { return false; }, [&](std::function<void()>) { return disconnectOriginal; }};
+    check(bool(checkbox.connectSource(std::move(original))), "Connect the original checkbox source");
+    check(bool(checkbox.connectConfirmed([&](const auto&) {
+        changed();
+        return Result{};
+    })), "Bind a write that fires the source notification");
+    check(bool(ui->onChange([&] { ++notifications; })), "Observe subsequent change notifications");
+    rejectRead = true;
+    Result result;
+    if (replacingSource) {
+        const std::function<void()> disconnectReplacement = [&] { ++newDisconnects; };
+        auto subscribeReplacement = [&](std::function<void()>) {
+            changed();
+            return disconnectReplacement;
+        };
+        Source<bool> replacement{[] { return true; }, subscribeReplacement};
+        result = checkbox.connectSource(std::move(replacement));
+    } else {
+        result = checkbox.confirm();
+    }
+    check(result.status == Status::failed && ui->stopReason() &&
+          ui->stopReason()->message == "source read failed", "Retain the first stop caused by the source notification");
+    check(notifications == 0 && oldDisconnects == 0 && newDisconnects == 0,
+          "A field action never calls another application callback after the stop");
+    ui.reset();
+    check(oldDisconnects == 1 && newDisconnects == static_cast<int>(replacingSource),
+          "Disposal disconnects the original registration and any interrupted replacement");
+}
+
+void stopDuringRetirementSkipsQueuedUnsubscribe() {
+    int laterDisconnects = 0;
+    auto ui = test::createUi();
+    const auto later = test::requireValue(ui->addCheckbox({.id = "later"}));
+    const auto first = test::requireValue(ui->addCheckbox({.id = "first"}));
+    const auto button = test::requireValue(ui->addButton({.id = "retire"}));
+    const std::function<void()> disconnectLater = [&] { ++laterDisconnects; };
+    const std::function<void()> disconnectFirst = [] { throw std::runtime_error("first unsubscribe failed"); };
+    Source<bool> laterSource{[] { return false; }, [&](std::function<void()>) { return disconnectLater; }};
+    Source<bool> firstSource{[] { return false; }, [&](std::function<void()>) { return disconnectFirst; }};
+    check(bool(later.connectSource(std::move(laterSource))), "Install the queued unsubscribe");
+    check(bool(first.connectSource(std::move(firstSource))), "Install the throwing unsubscribe");
+    check(bool(button.bind([&] {
+        check(bool(later.remove()) && bool(first.remove()), "Queue both retirements");
+        return Result{};
+    })), "Bind the removal command");
+    const auto result = ui->semantics().perform({"retire"}, Verb::invoke);
+    check(result.status == Status::failed && ui->stopReason() &&
+          ui->stopReason()->message == "first unsubscribe failed", "The first unsubscribe stops the UI");
+    check(laterDisconnects == 0, "A pending unsubscribe does not run after the stop");
+    ui.reset();
+    check(laterDisconnects == 1, "Disposal still releases the pending registration");
+}
+
+void richWritePreparationIsInternal() {
+    for (int allowed = 0; allowed < 4; ++allowed) {
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addTextField({.id = "rich", .multiline = true, .rich = true}));
+        const RichText document{std::u16string(120, u'a'), {{.start = 0, .length = 20, .bold = true}}};
+        auto read = [&] { return document; };
+        check(bool(field.connectRichSource({read, test::ignoreNotifications})), "Connect the rich document");
+        bool called = false;
+        check(bool(field.connectRichConfirmed([&](const auto&) { called = true; return Result{}; })),
+              "Connect the confirmed rich write");
+        const auto result = [&] {
+            RejectAllocations reject(allowed, true);
+            return field.confirm();
+        }();
+        check(rejectedAllocations == 1 && !called && result.status == Status::failed,
+              "Inject a failure while preparing the write, before applying it");
+        check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+              "Rich write preparation failures are framework errors");
+    }
+}
+
+void listPreflightUsesNotifiedSelection() {
+    int reads = 0;
+    std::function<void()> changed;
+    std::optional<OptionValue> selection{OptionValue{"first"}};
+    auto ui = test::createUi();
+    const auto list = test::requireValue(ui->addList({.id = "list"}, {{{"first"}, u"First"}}));
+    auto read = [&] { ++reads; return selection; };
+    auto subscribe = [&](std::function<void()> callback) {
+        changed = std::move(callback);
+        return test::ignoreNotifications({});
+    };
+    Source<std::optional<OptionValue>> source{read, subscribe};
+    check(bool(list.connectSource(std::move(source))), "Connect the initial selection");
+    reads = 0;
+    check(list.setItems({}).status == Status::invalidValue && reads == 0,
+          "Reject dropping the connected selection without reading it again");
+    selection.reset();
+    changed();
+    check(reads == 1, "A source notification refreshes the selection used by validation");
+    check(bool(list.setItems({})) && reads == 1, "Allow replacing unselected items using the refreshed selection");
+}
+
+int main() {
+    std::set_terminate([] {
+        std::fprintf(stderr, "Unexpected std::terminate in public API failure tests (%d rejected allocations)\n",
+                     rejectedAllocations);
+        std::_Exit(EXIT_FAILURE);
+    });
+    const test::Case cases[] = {
+        {"Checked query access", queryAccessChecksStatusAndPresence},
+        {"Checked semantic subscription", semanticSubscriptionReportsFailure},
+        {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
+        {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
+        {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
+        {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
+        {"Source stop ends synchronous replacement", [] { synchronousSourceStopEndsFieldAction(true); }},
+        {"Source stop ends queued retirements", stopDuringRetirementSkipsQueuedUnsubscribe},
+        {"Validated operation rechecks the target after capture", validatedOperationRechecksTargetAfterCapture},
+        {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
+        {"Nonallocating menu hit", menuHitDoesNotAllocate},
+        {"Nonallocating palette inspection", paletteInspectionDoesNotAllocate},
+        {"Standalone appearance callback failure", appearanceDirectlyContainsCallbackFailure},
+        {"Custom appearance failure during arrange", arrangeClassifiesCustomAppearance},
+        {"Allocation-free frame lookup", frameFindDoesNotCopyTheHandle},
+        {"Clipboard default and custom callbacks", clipboardDefaultsContainExceptions},
+        {"Invalid visible composition", visibleEditTextRejectsInvalidComposition},
+        {"Standalone measurement failure", standaloneMeasurementReturnsFailure},
+        {"Custom measurement failure during arrange", arrangeClassifiesCustomMeasurement},
+    };
+    const test::Case allocationCases[] = {
+        {"UI allocation failure", creationReturnsFailureWithoutAllocating},
+        {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
+        {"Rich write preparation is internal", richWritePreparationIsInternal},
+        {"Source notification contains framework allocation failure", [] {
+            std::function<void()> changed;
+            auto ui = test::createUi();
+            const auto text = test::requireValue(ui->addTextField({.id = "text"}));
+            bool inject = false;
+            int reads = 0;
+            check(bool(text.connectSource({[&] {
+                ++reads;
+                std::u16string value(inject ? 256 : 128, u'a');
+                if (inject) allocationsBeforeFailure = 0;
+                return value;
+            }, [&](std::function<void()> notification) {
+                changed = std::move(notification);
+                return [] {};
+            }})), "Connect an application text source");
+            inject = true;
+            {
+                RejectAllocations reject(-1, true);
+                changed();
+                check(rejectedAllocations == 1, "Reject allocation during the source notification");
+            }
+            check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+                  "Framework failure during a source notification stops the UI");
+            const auto priorReads = reads;
+            changed();
+            check(reads == priorReads, "A stopped UI ignores source notifications");
+        }},
+        {"Paste allocation failure", pasteContainsAllocationFailure},
+        {"Visible composition allocation failure", compositionContainsAllocationFailure},
+        {"Rich text style allocation failure", styleContainsAllocationFailure},
+        {"Menu ID allocation failure", menuIdsContainAllocationFailure},
+        {"Palette contrast allocation failure", paletteContrastContainsAllocationFailure},
+        {"Nested palette failure stays with its UI", nestedPaletteFailureStaysWithItsUi},
+#ifdef ISODUO_TEST_FONT_CATALOG
+        {"Font catalog and resolution allocation failure", fontQueriesContainAllocationFailure},
+#endif
+        {"Edit session visible text failure", visibleEditTextReportsAllocationFailure},
+        {"Diagnostics allocation failure", diagnosticsAllocationFailureLeavesLogIntact},
+        {"Wrapping allocation failure", wrappingContainsAllocationFailure},
+        {"Layout builder allocation failure", builderFailurePropagatesThroughComposition},
+    };
+    int result = test::run("Public API allocation failure", allocationCases);
+    test::checks = 0;
+    result |= test::run("Public API failure", cases);
+    return result;
+}

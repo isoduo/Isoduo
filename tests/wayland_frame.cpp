@@ -10,7 +10,7 @@ using namespace isoduo;
 using namespace isoduo::detail;
 
 int main(int argc, char** argv) {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto field = ui.addTextField({.id = "field"}).value.value();
     DesktopConfig config;

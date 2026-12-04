@@ -5,6 +5,9 @@
 // goes: it clamps the scroll offset and each text field's display offset before placing anything.
 #include "isoduo/appearance.hpp"
 #include "isoduo/core.hpp"
+#include <initializer_list>
+#include <thread>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,24 +27,39 @@ struct FontStyle {
     bool bold = false, italic = false;
     bool operator==(const FontStyle&) const = default;
 };
+namespace detail { class LayoutMeasure; class ShapedMeasure; }
 class TextMeasure {
 public:
     virtual ~TextMeasure() = default;
-    virtual TextRun measure(std::u16string_view text, int pixels) = 0;
-    // The same for bold and/or italic text. A backend that cannot tell the styles apart keeps the default.
-    virtual TextRun measure(std::u16string_view text, int pixels, FontStyle style) { (void)style; return measure(text, pixels); }
+    // Direct calls return failed if measurement throws. During arrange, a custom measurement
+    // exception returns an empty failed frame and stops the affected UI.
+    [[nodiscard]] Query<TextRun> measure(std::u16string_view text, int pixels) noexcept;
+    [[nodiscard]] Query<TextRun> measure(std::u16string_view text, int pixels, FontStyle style) noexcept;
+    [[nodiscard]] Query<TextRun> measureApart(std::u16string_view text, int pixels, FontStyle style) noexcept;
+    [[nodiscard]] Query<int> lineHeight(int pixels) noexcept;
+protected:
+    TextMeasure() = default;
+    virtual TextRun measureText(std::u16string_view text, int pixels) = 0;
+    // A backend that cannot tell the styles apart keeps the default.
+    virtual TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle) { return measureText(text, pixels); }
     // The same line shaped for letters that will be drawn apart (per-character justification): optional ligatures
     // (liga, clig) are off so every character is its own cluster, kerning and the font's spacing stay on. A backend
     // without ligatures keeps the default.
-    virtual TextRun measureApart(std::u16string_view text, int pixels, FontStyle style) { return measure(text, pixels, style); }
-    virtual int lineHeight(int pixels) = 0;
+    virtual TextRun measureTextApart(std::u16string_view text, int pixels, FontStyle style) { return measureStyledText(text, pixels, style); }
+    virtual int measureLineHeight(int pixels) = 0;
+private:
+    friend class detail::LayoutMeasure;
+    friend class detail::ShapedMeasure;
+    explicit TextMeasure(bool framework) noexcept : framework_(framework) {}
+    bool framework_ = false;
 };
 // Breaks at '\n' and before the first character that would overflow width (CJK-friendly).
-std::vector<std::u16string> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width);
+// Standalone wrapping returns failed without partial lines if allocation or measurement fails.
+[[nodiscard]] Query<std::vector<std::u16string>> wrap(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept;
 
 // A wrapped piece of text; soft means the next piece continues the same paragraph (no LF between them).
 struct WrappedLine { std::u16string text; bool soft = false; };
-std::vector<WrappedLine> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width);
+[[nodiscard]] Query<std::vector<WrappedLine>> wrapMarked(TextMeasure& measure, std::u16string_view text, int pixels, int width) noexcept;
 
 // A justified or distributed line is drawn in pieces, each at its own x: offsets are UTF-16 offsets
 // relative to the start of the line, x is physical pixels from the line's start (the start the line's
@@ -94,8 +112,8 @@ struct TextFieldView {
 // Wraps like wrap() and measures each resulting line, keeping UTF-16 offsets.
 // With spans (a rich text field's styled runs, offsets into text) every run is measured in its own style, so
 // wrapping and caret stops follow the real widths of bold and italic text.
-std::vector<TextFieldLine> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width,
-                                  const std::vector<StyleSpan>* spans = nullptr);
+[[nodiscard]] Query<std::vector<TextFieldLine>> wrapLines(TextMeasure& measure, std::u16string_view text, int pixels, int width,
+                                                         const std::vector<StyleSpan>* spans = nullptr) noexcept;
 
 struct ScrollState {
     int offset = 0; // physical pixels, clamped by every arrange
@@ -120,25 +138,72 @@ struct Node {
     int drawingHeight = 0;
     int verticalHeight = 0;      // component: height in DIP of a vertical-writing label; 0 = columns never wrap
     std::vector<Node> children;
+    std::u16string_view validationError = {}; // diagnostic text for an invalid argument to a layout builder
+    Status status = Status::ok;  // failed if building this subtree could not complete
 };
-Node component(ComponentHandle component, int textSize = 0);
-Node column(std::vector<Node> children, int gap = 12, int padding = 0);
-Node row(std::vector<Node> children, int gap = 12);  // buttons keep natural width, others share the rest
-Node grid(std::vector<Node> children, int minColumn, int gap = 16);
-Node scroll(Node child);  // fills available space, using arrange's scroll state
-Node scroll(Node child, ScrollState& state, int height); // bounded nested viewport in DIP
-Node scrollText(LabelHandle label, ScrollState& state, int height);
+// Builder allocation failure is recorded in Node::status and propagates through composition.
+// Passing a failed tree to arrange() returns an empty failed Frame and stops that Ui.
+Node component(const ComponentHandle& component, int textSize = 0) noexcept;
+Node component(ComponentHandle&& component, int textSize = 0) noexcept;
+template<class Handle> requires std::is_constructible_v<ComponentHandle, const Handle&>
+Node component(const Handle& handle, int textSize = 0) noexcept try {
+    return component(ComponentHandle{handle}, textSize);
+} catch (...) {
+    Node failure;
+    failure.status = Status::failed;
+    return failure;
+}
+Node column(std::vector<Node>&& children, int gap = 12, int padding = 0) noexcept;
+Node column(std::span<const Node> children, int gap = 12, int padding = 0) noexcept;
+inline Node column(std::initializer_list<Node> children, int gap = 12, int padding = 0) noexcept {
+    return column(std::span<const Node>(children.begin(), children.size()), gap, padding);
+}
+// Buttons keep natural width, others share the rest.
+Node row(std::vector<Node>&& children, int gap = 12) noexcept;
+Node row(std::span<const Node> children, int gap = 12) noexcept;
+inline Node row(std::initializer_list<Node> children, int gap = 12) noexcept {
+    return row(std::span<const Node>(children.begin(), children.size()), gap);
+}
+Node grid(std::vector<Node>&& children, int minColumn, int gap = 16) noexcept;
+Node grid(std::span<const Node> children, int minColumn, int gap = 16) noexcept;
+inline Node grid(std::initializer_list<Node> children, int minColumn, int gap = 16) noexcept {
+    return grid(std::span<const Node>(children.begin(), children.size()), minColumn, gap);
+}
+// Fills available space, using arrange's scroll state.
+Node scroll(Node&& child) noexcept;
+Node scroll(const Node& child) noexcept;
+// A bounded viewport requires a positive height in DIP. These builders record invalid heights for arrange().
+Node scroll(Node&& child, ScrollState& state, int height) noexcept;
+Node scroll(const Node& child, ScrollState& state, int height) noexcept;
+Node scrollText(const LabelHandle& label, ScrollState& state, int height) noexcept;
+Node drawingArea(const DrawingAreaHandle& area, int height) noexcept;
 // A label whose height the application gives (DIP). While the label is in vertical writing mode its text
 // fills columns of that height from right to left, and its width follows from the number of columns; when
 // the columns are wider than the space offered, the label scrolls sideways by itself (initially showing
 // the right end, where the text starts). In horizontal writing mode it lays out as an ordinary label.
-Node drawingArea(DrawingAreaHandle area, int height);
-Node verticalText(LabelHandle label, int height);
-Node pinned(Node header, Node content); // fixed header above a scroll region
-Node stack(std::vector<Node> children); // later children are painted and hit above earlier children
+// A negative height is recorded as an error for arrange().
+Node verticalText(const LabelHandle& label, int height) noexcept;
+// Fixed header above a scroll region.
+Node pinned(Node&& header, Node&& content) noexcept;
+Node pinned(const Node& header, const Node& content) noexcept;
+// Later children are painted and hit above earlier children.
+Node stack(std::vector<Node>&& children) noexcept;
+Node stack(std::span<const Node> children) noexcept;
+inline Node stack(std::initializer_list<Node> children) noexcept {
+    return stack(std::span<const Node>(children.begin(), children.size()));
+}
 struct DialogLayout { DialogHandle dialog; Node content; };
-Node modal(Node background, std::vector<DialogLayout> dialogs);
-Node modal(Node background, Node content, DialogHandle dialog);
+Node modal(Node&& background, std::vector<DialogLayout>&& dialogs) noexcept;
+Node modal(Node&& background, std::span<const DialogLayout> dialogs) noexcept;
+Node modal(const Node& background, std::span<const DialogLayout> dialogs) noexcept;
+inline Node modal(Node&& background, std::initializer_list<DialogLayout> dialogs) noexcept {
+    return modal(std::move(background), std::span<const DialogLayout>(dialogs.begin(), dialogs.size()));
+}
+inline Node modal(const Node& background, std::initializer_list<DialogLayout> dialogs) noexcept {
+    return modal(background, std::span<const DialogLayout>(dialogs.begin(), dialogs.size()));
+}
+Node modal(Node&& background, Node&& content, const DialogHandle& dialog) noexcept;
+Node modal(const Node& background, const Node& content, const DialogHandle& dialog) noexcept;
 }
 using DialogLayout = layout::DialogLayout;
 
@@ -233,45 +298,58 @@ struct Frame {
     Rect modalPanel;
     Rect viewport, track, thumb;  // scroll region and its bar; thumb empty when nothing scrolls
     int extent = 0, maximum = 0, offset = 0;
-    const Placement* find(const TextFieldHandle& handle) const;
-    const Placement* find(const ButtonHandle& handle) const;
-    const Placement* find(const LabelHandle& handle) const;
-    const Placement* find(const CheckboxHandle& handle) const;
-    const Placement* find(const RadioGroupHandle& handle) const;
-    const Placement* find(const SliderHandle& handle) const;
-    const Placement* find(const DrawingAreaHandle& handle) const;
-    const Placement* find(const ProgressHandle& handle) const;
-    const Placement* find(const DropdownHandle& handle) const;
-    const Placement* find(const TabsHandle& handle) const;
-    const Placement* find(const NavigationListHandle& handle) const;
-    const Placement* find(const ListHandle& handle) const;
+    const Placement* find(const TextFieldHandle& handle) const noexcept;
+    const Placement* find(const ButtonHandle& handle) const noexcept;
+    const Placement* find(const LabelHandle& handle) const noexcept;
+    const Placement* find(const CheckboxHandle& handle) const noexcept;
+    const Placement* find(const RadioGroupHandle& handle) const noexcept;
+    const Placement* find(const SliderHandle& handle) const noexcept;
+    const Placement* find(const DrawingAreaHandle& handle) const noexcept;
+    const Placement* find(const ProgressHandle& handle) const noexcept;
+    const Placement* find(const DropdownHandle& handle) const noexcept;
+    const Placement* find(const TabsHandle& handle) const noexcept;
+    const Placement* find(const NavigationListHandle& handle) const noexcept;
+    const Placement* find(const ListHandle& handle) const noexcept;
     std::optional<std::size_t> optionAt(const Placement& item, int x, int y) const;
-    const Placement* hit(int x, int y) const;        // topmost focusable-or-label item under the point; never the context menu
+    // Topmost item under the point, excluding context menus. A miss returns notFound.
+    [[nodiscard]] Query<const Placement*> hit(int x, int y) const noexcept;
     const Placement* menuPanel() const;             // the open context menu's overlay
     bool menuContains(int x, int y) const;          // inside the open menu's panel
-    std::optional<std::string> menuItemAt(int x, int y) const;  // id of the row under the point (separators included)
-    // Apply an input-driven scroll to a region in this frame. Returns true only when it moved.
-    bool scrollTo(Ui& ui, ScrollState& state, int requestedOffset) const;
+    // The row under the point, including separators. The pointer is valid while this frame's
+    // overlay storage remains intact. A point outside the rows returns nullptr.
+    const MenuRow* menuItemAt(int x, int y) const & noexcept;
+    const MenuRow* menuItemAt(int x, int y) const && = delete;
+    // Apply input to this frame. The query value is true when the input changed the UI and false
+    // when it was a no-op. Check the query status for rejected or failed input.
+    [[nodiscard]] Query<bool> scrollTo(Ui& ui, ScrollState& state, int requestedOffset) const noexcept;
     // Use a region from this frame without dereferencing its possibly retired component's state.
-    bool scrollTo(Ui& ui, const ScrollRegion& region, int requestedOffset) const;
+    [[nodiscard]] Query<bool> scrollTo(Ui& ui, const ScrollRegion& region, int requestedOffset) const noexcept;
     // Route a wheel step at window coordinates; delta is in physical pixels, positive upwards.
     // With sidewaysOnly (Shift held), only sideways-scrolling labels take the step; a vertical wheel step down
     // on a vertical-writing label moves toward the end of the text.
-    bool wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly = false) const;
+    [[nodiscard]] Query<bool> wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly = false) const noexcept;
     // Route a horizontal wheel step (delta in physical pixels, positive to the right) to a sideways-scrolling label.
-    bool hwheel(Ui& ui, int x, int y, int delta) const;
-    unsigned textOffset(const TextFieldHandle& handle, int x) const;  // text field caret offset for a pointer x
+    [[nodiscard]] Query<bool> hwheel(Ui& ui, int x, int y, int delta) const noexcept;
+    unsigned textOffset(const TextFieldHandle& handle, int x) const noexcept;  // text field caret offset for a pointer x
     // Multi-line text fields: caret offset for a pointer position. Above or below the lines it clamps to
     // the first or last visible line.
-    unsigned textOffset(const TextFieldHandle& handle, int x, int y) const;
+    unsigned textOffset(const TextFieldHandle& handle, int x, int y) const noexcept;
     // Extend the text field's selection to the pointer, as a drag does. Outside the top or bottom edge the
     // text field also scrolls one line toward the pointer; hosts repeat this on a timer. True if anything changed.
-    bool selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y) const;
-    const detail::UiState* ownerState = nullptr; // identity only; never dereferenced
+    [[nodiscard]] Query<bool> selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y) const noexcept;
     int offsetForThumb(int thumbTop) const;       // scroll offset when the thumb top is dragged here
+    Result result = {};
+private:
+    friend class detail::UiState;
+    detail::UiState* ownerState_ = nullptr;
+    std::weak_ptr<void> ownerLifetime_;
+    std::thread::id ownerThread_;
 };
 // reveal: when not empty, scroll so that the component with this id is fully visible (top-aligned if taller).
 // Updates each focused text field's display offset in ui so its caret stays visible.
+// Before layout, checks the tree in child order. For the first invalid node or missing component,
+// returns an empty Frame with an invalidValue result and reports one usage diagnostic. A successful
+// frame has an ok result. An internal framework error stops the UI and returns an empty failed frame.
 Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, TextMeasure& measure,
               int width, int height, float scale, ScrollState& scroll, std::string_view reveal = {});
 }

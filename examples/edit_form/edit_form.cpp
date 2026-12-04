@@ -1,3 +1,4 @@
+#include "../require_query.hpp"
 #include "edit_form.hpp"
 #include <algorithm>
 #include <cmath>
@@ -44,7 +45,8 @@ Ids defaultIds() {
 
 Form::Form(Ids ids, bool pages, std::function<FontResolution(std::u16string_view)> resolveFont,
            std::optional<std::vector<FontFamily>> fontFamilies)
-    : ids_(std::move(ids)), applied_(initialName), resolveFont_(std::move(resolveFont)), pages_(pages), ui() {
+    : ids_(std::move(ids)), applied_(initialName), resolveFont_(std::move(resolveFont)), pages_(pages),
+      uiOwner_(example::createUi()), ui(*uiOwner_) {
     const auto& i = ids_;
     handles.title = ui.addLabel({.id = i.title, .value = u"Edit Form"}).value.value();
     handles.intro = ui.addLabel({.id = i.intro}).value.value();
@@ -92,8 +94,8 @@ Form::Form(Ids ids, bool pages, std::function<FontResolution(std::u16string_view
     handles.volume.connectSource({[this] { return volumeApplied_; }, [this](std::function<void()> changed) {
         volumeChanged_ = std::move(changed); return [this] { volumeChanged_ = {}; };
     }});
-    auto titleId = handles.title.describe()->id;
-    auto titleText = handles.title.describe()->value;
+    auto titleId = example::requireValue(handles.title.describe()).id;
+    auto titleText = example::requireValue(handles.title.describe()).value;
     handles.title.connectSource([this, titleId, titleText] {
         return clipPaddingId_ == titleId ? clipPaddingText_ : titleText;
     });
@@ -105,7 +107,7 @@ Form::Form(Ids ids, bool pages, std::function<FontResolution(std::u16string_view
     }});
     handles.state.connectSource([this] {
         std::u16string state = mode_ == Mode::readOnly ? u"Name Read-Only" : mode_ == Mode::disabled ? u"Data area disabled" : u"Normal";
-        if (handles.name.describe()->invalid) state += u" · Invalid name";
+        if (example::requireValue(handles.name.describe()).invalid) state += u" · Invalid name";
         if (handles.name.sourceConflict().value.value_or(false)) state += u" · Source updated";
         return u"State: " + state;
     });
@@ -124,13 +126,13 @@ Form::Form(Ids ids, bool pages, std::function<FontResolution(std::u16string_view
         if (value->id == "south") return u"South";
         return u"Unknown";
     };
-    handles.draft.connectSource([this, modeName, regionName, number] { return u"Current draft: " + *handles.name.draft() +
-        u" / Notices: " + (*handles.notices.draft() ? u"On" : u"Off") + u" / Mode: " + modeName(*handles.mode.draft()) + u" / Region: " + regionName(*handles.region.draft()) + u" / Volume: " + number(*handles.volume.draft()); });
+    handles.draft.connectSource([this, modeName, regionName, number] { return u"Current draft: " + example::requireValue(handles.name.draft()) +
+        u" / Notices: " + (example::requireValue(handles.notices.draft()) ? u"On" : u"Off") + u" / Mode: " + modeName(example::requireValue(handles.mode.draft())) + u" / Region: " + regionName(example::requireValue(handles.region.draft())) + u" / Volume: " + number(example::requireValue(handles.volume.draft())); });
     handles.result.connectSource([this, modeName, regionName, number] { return u"Last applied: " + applied_ +
         u" / Notices: " + (noticesApplied_ ? u"On" : u"Off") + u" / Mode: " + modeName(modeApplied_) + u" / Region: " + regionName(regionApplied_) + u" / Volume: " + number(volumeApplied_); });
     handles.count.connectSource([this] { auto n = std::to_string(applies_); return u"Apply count: " + std::u16string(n.begin(), n.end()); });
     handles.name.onBlur([this] { validate(); });
-    ui.onChange([this] { if (handles.name.describe()->invalid) validate(); refreshConflict(); });
+    ui.onChange([this] { if (example::requireValue(handles.name.describe()).invalid) validate(); refreshConflict(); });
     ui.connectConfirmation(handles.apply, {handles.name, handles.notices, handles.mode, handles.region, handles.volume}, [this](const auto& changes) { return apply(changes); });
     bindAction(handles.normal, [this] { setMode(Mode::normal); return Result{}; });
     bindAction(handles.readOnly, [this] { setMode(Mode::readOnly); return Result{}; });
@@ -165,8 +167,8 @@ Form::Form(Ids ids, bool pages, std::function<FontResolution(std::u16string_view
         const auto prefix = i.title + ".pages.";
         list = std::make_unique<listPage::Page>(&ui, &scroll, prefix + "v02.");
         handles.v03Title = ui.addLabel({.id = prefix + "v03.title", .value = u"Confirmation and Help"}).value.value();
-        auto v03TitleId = handles.v03Title.describe()->id;
-        auto v03TitleText = handles.v03Title.describe()->value;
+        auto v03TitleId = example::requireValue(handles.v03Title.describe()).id;
+        auto v03TitleText = example::requireValue(handles.v03Title.describe()).value;
         handles.v03Title.connectSource([this, v03TitleId, v03TitleText] {
             return clipPaddingId_ == v03TitleId ? clipPaddingText_ : v03TitleText;
         });
@@ -205,7 +207,7 @@ Form::Form(Ids ids, bool pages, std::function<FontResolution(std::u16string_view
         handles.dialogOpen = ui.addButton({.id = prefix + "v03.open", .label = u"Reset progress..."}).value.value();
         handles.dialogTemporary = ui.addButton({.id = prefix + "v03.temporary", .label = u"Temporary opener..."}).value.value();
         handles.dialogResult = ui.addLabel({.id = prefix + "v03.result"}).value.value();
-        auto dialogResultId = handles.dialogResult.describe()->id;
+        auto dialogResultId = example::requireValue(handles.dialogResult.describe()).id;
         handles.dialogResult.connectSource([this, dialogResultId] {
             if (clipPaddingId_ == dialogResultId) return clipPaddingText_;
             auto count = std::to_string(dialogConfirmations_);
@@ -355,13 +357,13 @@ Result Form::bindAction(ButtonHandle button, std::function<Result()> action) {
     auto semantic = button.describe();
     if (!semantic) return {semantic.status, semantic.message};
     auto result = button.bind(action);
-    if (result) fixtureActions_.insert_or_assign(semantic->id, std::move(action));
+    if (result) fixtureActions_.insert_or_assign(example::requireValue(semantic).id, std::move(action));
     return result;
 }
 Result Form::restoreFixtureAction(ButtonHandle button) const {
     auto semantic = button.describe();
     if (!semantic) return {semantic.status, semantic.message};
-    auto found = fixtureActions_.find(semantic->id);
+    auto found = fixtureActions_.find(example::requireValue(semantic).id);
     if (found != fixtureActions_.end()) return button.bind(found->second);
     if (list) return list->restoreFixtureAction(button);
     return {Status::notFound, u"No original fixture action"};
@@ -369,11 +371,11 @@ Result Form::restoreFixtureAction(ButtonHandle button) const {
 Result Form::setClipPadding(LabelHandle label, std::u16string text) {
     auto semantic = label.describe();
     if (!semantic) return {semantic.status, semantic.message};
-    auto id = semantic->id;
-    if (list && (id == list->handles.title.describe()->id || id == list->handles.detail.describe()->id))
+    auto id = example::requireValue(semantic).id;
+    if (list && (id == example::requireValue(list->handles.title.describe()).id || id == example::requireValue(list->handles.detail.describe()).id))
         return list->setClipPadding(label, std::move(text));
-    if (id != handles.title.describe()->id && id != handles.intro.describe()->id &&
-        (!pages_ || (id != handles.v03Title.describe()->id && id != handles.dialogResult.describe()->id && id != handles.v04Title.describe()->id)))
+    if (id != example::requireValue(handles.title.describe()).id && id != example::requireValue(handles.intro.describe()).id &&
+        (!pages_ || (id != example::requireValue(handles.v03Title.describe()).id && id != example::requireValue(handles.dialogResult.describe()).id && id != example::requireValue(handles.v04Title.describe()).id)))
         return {Status::invalidValue, u"Unknown clipping fixture label"};
     const bool affectsIntro = clipPaddingId_ == ids_.intro || id == ids_.intro;
     clipPaddingId_ = std::move(id); clipPaddingText_ = std::move(text);
@@ -388,7 +390,7 @@ void Form::clearClipPadding() {
 }
 
 bool Form::validate() {
-    bool valid = !blank(*handles.name.draft());
+    bool valid = !blank(example::requireValue(handles.name.draft()));
     handles.name.setError(valid ? u"" : requiredName);
     return valid;
 }
@@ -445,7 +447,7 @@ void Form::updateRegionSource(OptionValue value) {
     regionApplied_ = std::move(value); if (regionChanged_) regionChanged_(); refreshConflict();
 }
 void Form::setupDrawings(const std::string& prefix) {
-    handles.chart = *ui.addDrawingArea({.id = prefix + "v03.chart", .label = u"Progress chart"});
+    handles.chart = example::requireValue(ui.addDrawingArea({.id = prefix + "v03.chart", .label = u"Progress chart"}));
     handles.chart.onDraw([this](const DrawingEnvironment& env) {
         auto panel = env.roundedRect({0, 0, env.size().w, env.size().h}, 4, env.palette().panel);
         if (!panel) return panel;
@@ -472,7 +474,7 @@ void Form::setupDrawings(const std::string& prefix) {
         auto redraw = handles.chart.requestRedraw();
         return redraw && chartValue_ != target ? handles.chart.requestFrame() : redraw;
     });
-    handles.indicator = *ui.addDrawingArea({.id = prefix + "v03.indicator", .label = u"Activity indicator"});
+    handles.indicator = example::requireValue(ui.addDrawingArea({.id = prefix + "v03.indicator", .label = u"Activity indicator"}));
     handles.indicator.onDraw([this](const DrawingEnvironment& env) {
         auto panel = env.roundedRect({0, 0, env.size().w, env.size().h}, 4, env.palette().panel);
         if (!panel) return panel;
@@ -498,7 +500,7 @@ void Form::setupDrawings(const std::string& prefix) {
         return !indicatorPaused_ && ui.motionPreference() == MotionPreference::noPreference
             ? handles.indicator.requestFrame() : handles.indicator.cancelFrame();
     };
-    handles.pauseIndicator = *ui.addButton({.id = prefix + "v03.pause", .label = u"Pause / resume"});
+    handles.pauseIndicator = example::requireValue(ui.addButton({.id = prefix + "v03.pause", .label = u"Pause / resume"}));
     bindAction(handles.pauseIndicator, [this, scheduleIndicator] {
         indicatorPaused_ = !indicatorPaused_;
         return scheduleIndicator();
@@ -529,10 +531,10 @@ void Form::updateProgress(int value) {
     if (progressChanged_) progressChanged_();
 }
 void Form::refreshConflict() {
-    handles.noticesLatest.enable(mode_ != Mode::disabled && handles.notices.describe()->sourceConflict);
-    handles.modeLatest.enable(mode_ != Mode::disabled && handles.mode.describe()->sourceConflict);
-    handles.regionLatest.enable(mode_ != Mode::disabled && handles.region.describe()->sourceConflict);
-    handles.volumeLatest.enable(mode_ != Mode::disabled && handles.volume.describe()->sourceConflict);
+    handles.noticesLatest.enable(mode_ != Mode::disabled && example::requireValue(handles.notices.describe()).sourceConflict);
+    handles.modeLatest.enable(mode_ != Mode::disabled && example::requireValue(handles.mode.describe()).sourceConflict);
+    handles.regionLatest.enable(mode_ != Mode::disabled && example::requireValue(handles.region.describe()).sourceConflict);
+    handles.volumeLatest.enable(mode_ != Mode::disabled && example::requireValue(handles.volume.describe()).sourceConflict);
     handles.latest.enable(mode_ != Mode::disabled && mode_ != Mode::readOnly && handles.name.sourceConflict().value.value_or(false));
 }
 void Form::setMode(Mode mode) {
@@ -584,13 +586,13 @@ layout::Node Form::page() const {
              360, 32),
     }, 16, 24));
     if (!pages_) return form;
-    auto active = *handles.tabs.active();
+    auto active = example::requireValue(handles.tabs.active());
     layout::Node content;
     if (active.id == "v01") content = std::move(form);
     else if (active.id == "v02") content = list->page();
     else if (active.id == "v04") {
         std::vector<Node> items;
-        bool clippingFixture = clipPaddingId_ == handles.v04Title.describe()->id;
+        bool clippingFixture = clipPaddingId_ == example::requireValue(handles.v04Title.describe()).id;
         if (clippingFixture) items.push_back(column({}, 0, 700));
         items.push_back(component(handles.v04Title, 24));
         items.push_back(component(handles.font));

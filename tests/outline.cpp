@@ -52,7 +52,8 @@ const std::vector<Subject> subjects{
 };
 
 struct Page {
-    Ui ui;
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
     std::vector<ComponentHandle> handles;
     Page() {
         auto text = ui.addTextField({.id = "text", .label = u"Name"}).value.value();
@@ -97,14 +98,14 @@ void sweep(Check&& perSubject) {
             auto settings = page.ui.presentation(); settings.variant = variant;
             check(bool(page.ui.setPresentation(settings)), "dark/light accepted");
             auto frame = page.frame(*appearance);
-            auto palette = appearance->palette(variant);
+            auto palette = test::requireValue(appearance->palette(variant));
             for (const auto& subject : subjects) {
                 auto found = std::find_if(frame.items.begin(), frame.items.end(), [&](const auto& i) { return i.id == subject.id; });
                 const Placement* item = found == frame.items.end() ? nullptr : &*found;
                 check(item != nullptr, (subject.id + " is arranged").c_str());
                 auto semantics = detail::access(page.ui).describe(subject.id);
                 check(semantics.has_value(), (subject.id + " has semantics").c_str());
-                auto label = std::string(appearance->name()) + " " + variant.name + " " + subject.id;
+                auto label = std::string(test::requireValue(appearance->name())) + " " + variant.name + " " + subject.id;
                 perSubject(page, *appearance, palette, subject, *item, *semantics, label);
             }
         }
@@ -162,7 +163,7 @@ void alignedFieldsFollowTheFocusIndicatorRule() {
         auto frame = page.frame(*a);
         auto& state = detail::access(page.ui);
         state.setSystemKeyboardCues(false);
-        auto p = a->palette(ThemeVariant::light());
+        auto p = test::requireValue(a->palette(ThemeVariant::light()));
         for (const auto* id : {"text_center", "text_right", "note_center", "note_right"}) {
             auto item = std::find_if(frame.items.begin(), frame.items.end(), [&](const auto& i) { return i.id == id; });
             auto sem = state.describe(id);
@@ -201,7 +202,7 @@ void progressTrackFollowsWhetherAValueIsShown() {
             Page page;
             auto settings = page.ui.presentation(); settings.variant = variant; page.ui.setPresentation(settings);
             auto frame = page.frame(*a);
-            auto p = a->palette(variant);
+            auto p = test::requireValue(a->palette(variant));
             for (const auto* id : {"progress_empty", "progress_value"}) {
                 auto item = std::find_if(frame.items.begin(), frame.items.end(), [&](const auto& i) { return i.id == id; });
                 auto sem = detail::access(page.ui).describe(id);
@@ -220,7 +221,7 @@ void anOverrideOfOutlineReachesThePaintedEdges() {
     const Color custom{40, 40, 40};
     check(bool(page.ui.setPaletteOverrides({{"Minimal Web", ThemeVariant::light(), "outline", custom}})), "outline override accepted");
     auto frame = page.frame(webAppearance());
-    auto palette = *page.ui.effectivePalette(webAppearance(), ThemeVariant::light());
+    auto palette = test::requireValue(page.ui.effectivePalette(webAppearance(), ThemeVariant::light()));
     check(palette.outline == custom, "effective palette carries the override");
     for (const auto& subject : subjects) {
         if (!subject.outlined) continue;
@@ -229,7 +230,7 @@ void anOverrideOfOutlineReachesThePaintedEdges() {
         check(item != frame.items.end() && sem, "subject arranged");
         check(paint(page, webAppearance(), *item, *sem).has(custom), (subject.id + ": paints the overridden outline").c_str());
     }
-    check(!webAppearance().palette().outline.r || webAppearance().palette().outline != custom, "built-in value is untouched");
+    check(!test::requireValue(webAppearance().palette()).outline.r || test::requireValue(webAppearance().palette()).outline != custom, "built-in value is untouched");
 }
 }
 int main() {

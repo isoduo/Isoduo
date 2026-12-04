@@ -8,7 +8,7 @@ using test::check;
 
 namespace {
 void runChecks() {
-    Ui ui;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, {});
     check(created.desktop != nullptr, "Create the desktop");
@@ -33,9 +33,38 @@ void runChecks() {
     check(nested.status == Status::busy, "A nested run is refused and the outer loop continues");
     check(desktop.run().status == Status::notFound, "A completed desktop cannot run again");
 }
+
+void usageDiagnostics() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    check(bool(ui.addButton({.id = "save", .label = u"Save"})), "Create a named button");
+    ScrollState scroll;
+    std::vector<RenderDiagnostic> received;
+    DesktopConfig config;
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.kind == DiagnosticKind::usageError) received.push_back(event);
+    };
+    auto created = Desktop::create(ui, webAppearance(), [] { return layout::column({}); }, scroll, config);
+    check(created.desktop != nullptr, "Create the desktop");
+    auto& desktop = *created.desktop;
+    Status rejection = Status::ok;
+    check(bool(desktop.post([&] {
+        rejection = ui.addLabel({.id = "save"}).status;
+        desktop.close();
+    })), "Post an invalid creation");
+    check(desktop.run().status == Status::ok, "The desktop runs to normal close");
+    check(rejection == Status::invalidValue, "The hosted UI refuses the duplicate");
+    check(received.size() == 1, "The receiver gets exactly one usage diagnostic");
+    check(received[0].uiEnvironment == &ui, "The diagnostic identifies its Ui");
+    check(received[0].componentId == "save" && received[0].operationId.find("addLabel") != std::string::npos,
+          "The diagnostic identifies the rejected component and operation");
+    check(ui.diagnostics().size() == 1 && ui.diagnostics().back().ends_with(received[0].nativeMessage),
+          "The hosted and headless diagnostic channels describe the same failure");
+    check(ui.addLabel({.id = "save"}).status == Status::invalidValue, "A detached Ui still rejects the duplicate");
+    check(ui.diagnostics().size() == 2 && received.size() == 1, "Closing detaches the diagnostic receiver");
+}
 }
 
 int main() {
-    const test::Case cases[] = {{"desktop run checks", runChecks}};
+    const test::Case cases[] = {{"desktop run checks", runChecks}, {"host receives usage diagnostics", usageDiagnostics}};
     return test::run("desktop run", cases);
 }

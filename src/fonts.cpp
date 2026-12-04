@@ -60,7 +60,18 @@ bool usable(const detail::FontFile& file, bool& eligible) {
 }
 // styled[family][slot]: the family's real face for bold (slot bit 0) and italic (slot bit 1) text; a slot is empty
 // when the family has no such file, and then the text backend synthesizes the look from the regular face.
-struct Snapshot { std::vector<FontFamily> families; std::map<std::u16string,detail::FontFile> files; std::map<std::u16string,std::array<detail::FontFile,4>> styled; std::set<std::u16string> valid; bool available=false; HRESULT error=S_OK; };
+struct Snapshot {
+    std::vector<FontFamily> families;
+    std::map<std::u16string,detail::FontFile> files;
+    std::map<std::u16string,std::array<detail::FontFile,4>> styled;
+    std::set<std::u16string> valid;
+    bool available=false;
+    HRESULT error=S_OK;
+
+    Snapshot() = default;
+    // MSVC's node-based containers can allocate a sentinel during a move.
+    Snapshot(Snapshot&&) noexcept(false) = default;
+};
 const Snapshot& snapshot() {
  static const Snapshot value=[] {
     Snapshot out; ComPtr<IDWriteFactory6> factory; ComPtr<IDWriteFontSet1> set;
@@ -120,7 +131,7 @@ const Snapshot& snapshot() {
 bool FontCatalog::contains(std::u16string_view key) const noexcept {
  return std::any_of(families_.begin(),families_.end(),[&](const auto& f){return f.key==key;});
 }
-FontResolution FontCatalog::resolve(const PresentationSettings& settings) const {
+FontResolution FontCatalog::resolveImpl(const PresentationSettings& settings) const {
     FontResolution result;
     result.requested=settings.fontFamily;
     result.requestedAvailable=settings.fontFamily.empty() || contains(settings.fontFamily);
@@ -168,7 +179,11 @@ FontFile systemFontFile(std::u16string_view family) {
  return std::filesystem::exists(path,error)?FontFile{path,0}:FontFile{};
 }
 }
-const FontCatalog& systemFontCatalog() {
+Query<const FontCatalog*> systemFontCatalog() noexcept {
+    try { return {Status::ok, {}, &detail::FontCatalogAccess::system()}; }
+    catch (...) { return {Status::failed, {}, {}}; }
+}
+const FontCatalog& detail::FontCatalogAccess::system() {
  static const FontCatalog catalog=[] { FontCatalog result; result.families_=snapshot().families; return result; }(); return catalog;
 }
 }

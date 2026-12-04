@@ -23,7 +23,9 @@ struct UiState::Internals {
     template <class Map> static void retire(UiState& ui, Map& fields, const Id& id) {
         auto entry = fields.extract(id);
         if (!entry.empty() && entry.mapped().disconnect) {
-            try { entry.mapped().disconnect(); } catch (...) { ui.stopped_ = true; }
+            try { entry.mapped().disconnect(); } catch (...) {
+                ui.stop("Internals::retire: unsubscribe", std::current_exception());
+            }
         }
     }
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
@@ -49,8 +51,8 @@ struct UiState::Internals {
     static Result deleteSelection(UiState& ui, std::string_view id) { return ui.deleteSelection(id); }
 };
 Palette ComponentPaint::palette() const { return ui.effectivePalette(appearance); }
-ComponentPresentation ComponentPaint::presentation() const { return appearance.componentPresentation(ui.presentation().density); }
-ComponentPresentation ComponentLayout::presentation() const { return appearance.componentPresentation(ui.presentation().density); }
+ComponentPresentation ComponentPaint::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
+ComponentPresentation ComponentLayout::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
 // The width a line of text keeps when it starts at `textX` instead of at its natural `gap` (a ring pushes text inward) and `trailing`
 // pixels stay free on the right.
 static int roomAfter(int width, int trailing, int textX, int gap) { return std::max(0, width - trailing - (textX - gap)); }
@@ -89,11 +91,11 @@ bool supports(ComponentState state, std::initializer_list<ComponentState> states
     return std::find(states.begin(), states.end(), state) != states.end();
 }
 using S = ComponentState;
-std::vector<Line> block(TextMeasure& measure, std::u16string_view text, int size, int width) {
+std::vector<Line> block(LayoutMeasure& measure, std::u16string_view text, int size, int width) {
     std::vector<Line> lines;
     if (text.empty()) return lines;
     int y = 0, height = measure.lineHeight(size);
-    for (auto& value : wrap(measure, text, size, width)) {
+    for (auto& value : wrapStyled(measure, text, size, width, {})) {
         lines.push_back({{0, y, width, height}, std::move(value)});
         y += height;
     }
@@ -106,7 +108,7 @@ int heightOf(const std::vector<Line>& lines) {
 // the glyphs occupy: x is where the (aligned) text starts, y its top inside the row, h the font's line
 // height. A left-aligned line keeps the full width as before; the others are as wide as their text.
 struct Flowed { std::vector<Line> lines; int height = 0; };
-Flowed flowedBlock(TextMeasure& measure, std::u16string_view text, int size, int width, const Component& control, float scale, TextAlign align) {
+Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, int width, const Component& control, float scale, TextAlign align) {
     Flowed out;
     if (text.empty()) return out;
     const int line = measure.lineHeight(size), row = textRow(line, control.lineSpacing), gap = paragraphGap(control, scale);
@@ -141,7 +143,7 @@ std::u16string commandTitle(const ComponentLayout& c) {
 int scaled(float scale, int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); }
 // A command's side padding never falls below the focus ring's thickness, so the ring cannot reach the title.
 int commandPadding(const ComponentLayout& c) {
-    return std::max(c.appearance.buttonPadding(c.scale, c.ui.presentation().density), focusRingWidth(c.ui, c.appearance, c.scale));
+    return std::max(AppearanceCalls(c.appearance, c.ui).buttonPadding(c.scale, c.ui.presentation().density), focusRingWidth(c.ui, c.appearance, c.scale));
 }
 int commandWidth(const ComponentLayout& c) {
     return static_cast<int>(std::ceil(c.measure.measure(commandTitle(c), c.placement.textSize).width)) + 2 * commandPadding(c);
@@ -149,7 +151,7 @@ int commandWidth(const ComponentLayout& c) {
 // The height of a button-like box around `content` pixels of title and indicator: the appearance's height, never
 // less than the content plus a ring's thickness above and below it.
 int commandHeight(const UiState& ui, const Appearance& appearance, float scale, int textHeight, int content) {
-    return std::max(appearance.buttonHeight(textHeight, scale, ui.presentation().density), content + 2 * focusRingWidth(ui, appearance, scale));
+    return std::max(AppearanceCalls(appearance, ui).buttonHeight(textHeight, scale, ui.presentation().density), content + 2 * focusRingWidth(ui, appearance, scale));
 }
 // The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
 Rect commandBox(const ComponentPaint& c, int indicator) {
@@ -301,7 +303,7 @@ public:
             return it == errors.end() ? std::u16string{} : it->second;
         }
         auto& providers = UiState::Internals::providers(ui);
-        if (auto it = providers.find(c.id); it != providers.end()) return it->second.read();
+        if (auto it = providers.find(c.id); it != providers.end()) return ui.readSource(it->second.read, "Label::displayText: read");
         return std::nullopt;
     }
     bool acceptsTextProvider() const override { return true; }
@@ -409,7 +411,7 @@ public:
     }
     void paint(ComponentPaint& c) const override {
         if (c.focusVisible) {  // a scrolling text: the ring frames its viewport, the text slides under the band, never over it
-            const auto shape = c.focusRing(c.placement.clip, scaled(c.scale, c.appearance.radius()), c.backdrop(), c.semantics.invalid);
+            const auto shape = c.focusRing(c.placement.clip, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
             c.clip(shape.inner);
         }
         if (c.placement.vertical) paintVertical(c, c.palette().text);
@@ -610,7 +612,7 @@ public:
         if (!control.enabled) name += c.presentation().disabledSuffix;
         int caption = p.captionSize = std::max(1, p.textSize * 7 / 8);
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        auto probe = c.appearance.arrangeTextField(c.width, {line, line, line, line}, c.scale, c.ui.presentation().density);
+        auto probe = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {line, line, line, line}, c.scale, c.ui.presentation().density);
         keepRingRoom(probe, ring);
         auto label = block(c.measure, name, caption, probe.label.w);
         auto descriptionText = semantics.description;
@@ -623,7 +625,7 @@ public:
         const int row = textRow(line, control.lineSpacing);
         // A fixed number of lines: every row, plus room for a paragraph gap between each pair of them.
         const int editorHeight = control.multiline ? row * static_cast<int>(control.visibleLines) + paragraphGap(control, c.scale) * static_cast<int>(control.visibleLines - 1) : row;
-        p.textField = c.appearance.arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, c.ui.presentation().density);
+        p.textField = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, c.ui.presentation().density);
         keepRingRoom(p.textField, ring);
         auto anchor = [](std::vector<Line>& lines, Rect at) { for (auto& l : lines) { l.bounds.x += at.x; l.bounds.y += at.y; } };
         anchor(label, p.textField.label); anchor(description, p.textField.description); anchor(error, p.textField.error);
@@ -631,7 +633,7 @@ public:
         p.bounds = {0, 0, c.width, p.textField.height};
         const auto* session = c.ui.edit(control.id);
         if (control.multiline) { arrangeLines(c, line, row); return; }
-        p.run = c.measure.measure(session->visible(), p.textSize);
+        p.run = c.measure.measure(compositionText(*session), p.textSize);
         p.textTop = (row - line) / 2;
         float offset = c.ui.textOffset(control.id) * c.scale;
         if (c.ui.focused() != control.id) {
@@ -671,7 +673,7 @@ public:
         if (!c.settle) return;  // a measurement probe only needs the fixed height
         const int slack = scaled(c.scale, c.presentation().inset);  // room for a caret at a line end
         const int wrapWidth = std::max(1, view.text.w - slack);
-        const auto visibleText = c.ui.edit(c.control.id)->visible();
+        const auto visibleText = compositionText(*c.ui.edit(c.control.id));
         if (c.control.rich) {  // wrap and measure every run in its own face
             const auto styles = c.ui.visibleStyleSpans(c.control.id);
             view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, &styles);
@@ -726,7 +728,7 @@ public:
             c.rounded(view.thumb, view.thumb.w / 2, enabled ? p.outline : p.border);  // a control edge: outline when usable
         }
         c.clip(view.text);
-        const auto text = session->visible();
+        const auto text = compositionText(*session);
         const unsigned first = session->begin();
         const unsigned last = session->composing ? first + static_cast<unsigned>(session->preedit.size()) : session->end();
         const unsigned endLine = static_cast<unsigned>(std::min<std::size_t>(view.first + view.visible, view.lines.size()));
@@ -783,7 +785,7 @@ public:
         auto d = [&](int value) { return scaled(c.scale, value); };
         auto surface = offset(f.surface, item.bounds), editor = offset(f.editor, item.bounds);
         bool focused = semantics.focused, enabled = semantics.enabled, cue = c.focusVisible;
-        const int radius = d(c.appearance.radius()), thin = d(c.presentation().thin);
+        const int radius = d(AppearanceCalls(c.appearance, c.ui).radius()), thin = d(c.presentation().thin);
         const Color fill = enabled ? p.surface : p.background;
         // The edge identifies the field: outline when usable, the light divider color when disabled, error when invalid.
         const Color edge = semantics.invalid ? p.error : enabled ? p.outline : p.border;
@@ -814,7 +816,7 @@ public:
                 else marked(c, PaintRole::selection, [&] { c.fill({at(first), editor.y, at(last) - at(first), editor.h}, p.selection); });
             }
         }
-        c.text(session->visible(), item.textSize, item.caretX(0), editor.y + item.textTop, enabled ? p.text : p.muted);
+        c.text(compositionText(*session), item.textSize, item.caretX(0), editor.y + item.textTop, enabled ? p.text : p.muted);
         if (focused && c.windowFocused && enabled) marked(c, PaintRole::caret, [&] { c.fill({at(session->visibleCaret()), editor.y, d(c.presentation().thin) + 1, editor.h}, p.accent); });
     }
     bool selectsText() const override { return true; }
@@ -841,7 +843,7 @@ public:
         int line = c.measure.lineHeight(p.textSize);
         int w = std::min(c.width, commandWidth(c));
         int room = std::max(1, w - 2 * commandPadding(c));
-        auto lines = wrap(c.measure, commandTitle(c), p.textSize, room);
+        auto lines = wrapStyled(c.measure, commandTitle(c), p.textSize, room, {});
         int textHeight = static_cast<int>(lines.size()) * line;
         int h = commandHeight(c.ui, c.appearance, c.scale, textHeight, std::max(textHeight, indicatorPx(c.ui, c.appearance, c.scale)));
         p.bounds = {0, 0, w, h};
@@ -857,7 +859,7 @@ public:
         auto p = c.palette();
         auto d = [&](int value) { return scaled(c.scale, value); };
         bool focused = c.focusVisible, enabled = c.semantics.enabled;
-        const int radius = d(c.appearance.radius());
+        const int radius = d(AppearanceCalls(c.appearance, c.ui).radius());
         const Color fill = enabled ? p.surface : p.background;
         const Rect box = commandBox(c, indicatorPx(c.ui, c.appearance, c.scale));
         const auto shape = focused ? c.focusRing(box, radius, fill, c.semantics.invalid)
@@ -978,7 +980,7 @@ public:
     void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
 protected:
     int indicatorPx(const UiState& ui, const Appearance& appearance, float scale) const override {
-        return scaled(scale, appearance.componentPresentation(ui.presentation().density).indicator);
+        return scaled(scale, AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density).indicator);
     }
 };
 class RadioGroup final : public ComponentType {
@@ -1054,7 +1056,7 @@ public:
             int x = r.x + std::max(scaled(c.scale, c.presentation().gapSmall), focusRingWidth(c.ui, c.appearance, c.scale)), y = r.y + (r.h - size) / 2;
             Rect shown = r; int shownRadius = 0;  // what hover covers: the row, or what the ring leaves of it
             if (framed == i) {
-                const auto shape = c.focusRing(r, scaled(c.scale, c.appearance.radius()), c.backdrop(), c.semantics.invalid);
+                const auto shape = c.focusRing(r, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
                 shown = shape.inner; shownRadius = shape.innerRadius;
             }
             if (c.hovered(option.value)) c.hover(shown, shownRadius);
@@ -1090,6 +1092,11 @@ public:
     }
 };
 class List final : public ComponentType {
+    static std::u16string rowText(const OptionSnapshot& item, const ComponentPresentation& presentation) {
+        auto text = (item.selected ? presentation.selectedMarker : presentation.unselectedMarker) + item.label;
+        if (!item.enabled) text += presentation.disabledSuffix;
+        return text;
+    }
 public:
     void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::lists(ui), id); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::candidate}); }
@@ -1115,7 +1122,7 @@ public:
         return {};
     }
     void menuRowChosen(UiState& ui, const std::string& id, const OptionValue& item) const override {
-        (void)std::get<ListHandle>(ui.layoutHandle(id)).select(item);
+        (void)UiState::selectListItem(std::get<ListHandle>(ui.layoutHandle(id)), item);
         auto& lists = UiState::Internals::lists(ui);
         if (auto list = lists.find(id); list != lists.end()) list->second.cursor = item;
     }
@@ -1129,7 +1136,13 @@ public:
         auto& lists = UiState::Internals::lists(ui);
         auto it = lists.find(c.id);
         if (it == lists.end()) return;
-        const auto& f = it->second; auto value = f.source.read ? f.source.read() : std::optional<OptionValue>{};
+        const auto& f = it->second;
+        std::optional<OptionValue> value;
+        if (f.source.read) {
+            auto read = ui.readSource(f.source.read, "List::describe: read");
+            if (!read) return;
+            value = std::move(*read);
+        }
         s.candidate = f.cursor;
         for (const auto& item : f.items) {
             bool selected = value && *value == item.value;
@@ -1161,7 +1174,7 @@ public:
         UiState::OperationScope operation(&c.ui);
         auto& lists = UiState::Internals::lists(c.ui);
         auto previous = lists.at(c.ref.id).cursor;
-        auto result = list.select(*c.ref.item);
+        auto result = UiState::selectListItem(list, *c.ref.item);
         if (auto it = lists.find(c.ref.id); it != lists.end()) it->second.cursor = previous;
         return result;
     }
@@ -1184,9 +1197,7 @@ public:
         }
         for (const auto& item : s.items) {
             p.options.push_back({0, y, c.width, row});
-            auto text = (item.selected ? c.presentation().selectedMarker : c.presentation().unselectedMarker) + item.label;
-            if (!item.enabled) text += c.presentation().disabledSuffix;
-            p.lines.push_back({{textX, y + (row - line) / 2, roomAfter(c.width, scaled(c.scale, c.presentation().bodySpacing), textX, scaled(c.scale, c.presentation().gap)), line}, std::move(text)});
+            p.lines.push_back({{textX, y + (row - line) / 2, roomAfter(c.width, scaled(c.scale, c.presentation().bodySpacing), textX, scaled(c.scale, c.presentation().gap)), line}, rowText(item, c.presentation())});
             y += row;
         }
         p.bounds = {0, 0, c.width, y};
@@ -1194,8 +1205,11 @@ public:
     void paint(ComponentPaint& c) const override {
         auto palette = c.palette(); const auto& p = c.placement;
         paintLines(c, p.labelLines, p.textSize, c.semantics.enabled ? palette.text : palette.muted);
-        if (c.semantics.items.empty()) { paintLines(c, p.lines, p.textSize, palette.muted); return; }
-        for (std::size_t i = 0; i < p.options.size(); ++i) {
+        if (p.options.empty()) paintLines(c, p.lines, p.textSize, palette.muted);
+        // The desktop can keep this geometry after the live collection changes.
+        const auto rows = std::min(p.options.size(), c.semantics.items.size());
+        const auto presentation = c.presentation();
+        for (std::size_t i = 0; i < rows; ++i) {
             const auto& item = c.semantics.items[i]; const auto& row = p.options[i];
             // Avoid shaping and submitting text for rows entirely outside the viewport.
             const auto visible = intersect(row, p.clip);
@@ -1203,13 +1217,14 @@ public:
             // The ring frames the candidate row; the selected row keeps its selection color inside it.
             Rect shown = row; int shownRadius = 0;
             if (c.focusVisible && c.semantics.candidate == item.value) {
-                const auto shape = c.focusRing(row, scaled(c.scale, c.appearance.radius()), c.backdrop(), c.semantics.invalid);
+                const auto shape = c.focusRing(row, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
                 shown = shape.inner; shownRadius = shape.innerRadius;
             }
             if (item.selected) marked(c, PaintRole::selection, [&] { if (shownRadius > 0) c.rounded(shown, shownRadius, palette.selection); else c.fill(shown, palette.selection); });
             if (c.hovered(item.value)) c.hover(shown, shownRadius);
-            const auto& line = p.lines[i];
-            c.text(line.text, p.textSize, line.bounds.x, line.bounds.y, item.enabled && c.semantics.enabled ? palette.text : palette.muted);
+            const auto bounds = p.lines[i].bounds;
+            c.text(rowText(item, presentation), p.textSize, bounds.x, bounds.y,
+                   item.enabled && c.semantics.enabled ? palette.text : palette.muted);
         }
     }
     bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && (key.key == Key::space || arrowKey(key.key)); }
@@ -1218,14 +1233,14 @@ public:
         auto& f = UiState::Internals::lists(ui).at(ui.focused());
         auto handle = ui.layoutHandle(ui.focused());
         auto& list = std::get<ListHandle>(handle);
-        if (key.key == Key::space) return f.cursor ? list.select(*f.cursor) : Result{};
+        if (key.key == Key::space) return f.cursor ? UiState::selectListItem(list, *f.cursor) : Result{};
         if (!arrowKey(key.key)) return {};
         int n = static_cast<int>(f.items.size());
         int current = -1;
         for (int i = 0; i < n; ++i) if (f.cursor && f.items[i].value == *f.cursor) { current = i; break; }
         int step = key.key == Key::up || key.key == Key::left || key.key == Key::end ? -1 : 1;
         int start = key.key == Key::home ? 0 : key.key == Key::end ? n - 1 : current < 0 ? (step > 0 ? 0 : n - 1) : current + step;
-        for (int i = start; i >= 0 && i < n; i += step) if (f.items[i].enabled) return list.select(f.items[i].value);
+        for (int i = start; i >= 0 && i < n; i += step) if (f.items[i].enabled) return UiState::selectListItem(list, f.items[i].value);
         return {};
     }
     void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override {
@@ -1235,7 +1250,7 @@ public:
     Result pointerUp(UiState& ui, const PointerRelease& release) const override {
         const auto& items = UiState::Internals::lists(ui).at(release.id).items;
         if (!release.pressedValue || !release.option || *release.option >= items.size() || items[*release.option].value != *release.pressedValue) return {};
-        return std::get<ListHandle>(ui.layoutHandle(release.id)).select(*release.pressedValue);
+        return UiState::selectListItem(std::get<ListHandle>(ui.layoutHandle(release.id)), *release.pressedValue);
     }
 };
 class Dropdown final : public ComponentType {
@@ -1290,7 +1305,7 @@ public:
         // The box (and its ring) frames the name, the value row and any error text: all of it keeps a ring's thickness
         // from the edge, focused or not.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        int line = c.measure.lineHeight(p.textSize), row = std::max(c.appearance.buttonHeight(line, c.scale, c.ui.presentation().density), line + 2 * ring);
+        int line = c.measure.lineHeight(p.textSize), row = std::max(AppearanceCalls(c.appearance, c.ui).buttonHeight(line, c.scale, c.ui.presentation().density), line + 2 * ring);
         p.lines.push_back({{ring, ring, std::max(0, c.width - 2 * ring), line}, s.name + (s.enabled ? u"" : c.presentation().disabledSuffix)});
         const int valueX = std::max(scaled(c.scale, c.presentation().gap), ring);
         p.lines.push_back({{valueX, ring + line + (row - line) / 2, roomAfter(c.width, scaled(c.scale, c.presentation().bodySpacing), valueX, scaled(c.scale, c.presentation().gap)), line}, s.value.empty() ? c.presentation().noSelection : s.value});
@@ -1306,21 +1321,19 @@ public:
         if (c.placement.dropdownPanel) {
             c.clip(bounds);
             c.fill(bounds, palette.surface);
-            if (c.semantics.items.empty()) {
-                paintLines(c, c.placement.lines, c.placement.textSize, palette.muted);
-                return;
-            }
-            for (std::size_t i = 0; i < c.placement.options.size(); ++i) {
+            if (c.placement.options.empty()) paintLines(c, c.placement.lines, c.placement.textSize, palette.muted);
+            for (std::size_t i = 0; i < c.placement.options.size() &&
+                 c.placement.optionStart + i < c.semantics.items.size(); ++i) {
                 const auto& o = c.semantics.items[c.placement.optionStart + i];
                 const auto& r = c.placement.options[i];
                 if (c.semantics.candidate && *c.semantics.candidate == o.value) marked(c, PaintRole::selection, [&] { c.fill(r, palette.selection); });
                 if (c.hovered(o.value)) c.hover(r);
                 const auto& line = c.placement.lines[i];
-                c.text(o.enabled ? line.text : line.text + c.presentation().disabledSuffix, c.placement.textSize, line.bounds.x, line.bounds.y, o.enabled ? palette.text : palette.muted);
+                c.text(o.enabled ? o.label : o.label + c.presentation().disabledSuffix, c.placement.textSize, line.bounds.x, line.bounds.y, o.enabled ? palette.text : palette.muted);
             }
             return;
         }
-        const int radius = scaled(c.scale, c.appearance.radius());
+        const int radius = scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius());
         const auto shape = c.focusVisible ? c.focusRing(bounds, radius, palette.surface, c.semantics.invalid)
             : c.frame(bounds, radius, scaled(c.scale, c.presentation().inset), c.semantics.invalid ? palette.error : c.semantics.enabled ? palette.outline : palette.border, palette.surface,
                       c.semantics.invalid ? PaintRole::errorIndicator : PaintRole::content);
@@ -1418,7 +1431,7 @@ public:
         // The ring frames the title and the track, so both keep a ring's thickness from its edge; the track also leaves room
         // for the enlarged thumb at its ends. All of it is reserved whether or not the slider is focused.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        const int thumb = scaled(c.scale, c.appearance.componentPresentation().bodySpacing);
+        const int thumb = scaled(c.scale, AppearanceCalls(c.appearance, c.ui).componentPresentation().bodySpacing);
         int line = c.measure.lineHeight(p.textSize), trackHeight = scaled(c.scale, c.presentation().sliderHeight);
         const int pad = std::max(scaled(c.scale, c.presentation().sliderPad), ring + (thumb + 1) / 2);
         auto title = semantics.name + u": " + semantics.value + (semantics.enabled ? u"" : c.presentation().disabledSuffix);
@@ -1436,7 +1449,7 @@ public:
         if (c.focusVisible) {  // the ring frames the title and the track; error text stays outside it
             const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
             c.focusRing({item.bounds.x, item.bounds.y, item.bounds.w, item.sliderTrack.y + item.sliderTrack.h + ring - item.bounds.y},
-                         scaled(c.scale, c.appearance.radius()), c.backdrop(), c.semantics.invalid);
+                         scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
         }
         paintLines(c, item.lines, item.textSize, c.semantics.enabled ? palette.text : palette.muted);
         paintErrors(c, item.errorLines, item.textSize, palette.error);
@@ -1452,7 +1465,7 @@ public:
             // tick, and a value change from the user's own input slides it to the new tick (#75).
             if (const auto animated = c.ui.sliderAnimatedRatio(item.id)) x = track.x + static_cast<int>(std::lround(track.w * *animated));
             else if (const auto held = c.ui.sliderHeldX(item.id)) x = std::clamp(*held, track.x, track.x + track.w);
-            int size = scaled(c.scale, c.focusVisible ? c.appearance.componentPresentation().bodySpacing : c.appearance.componentPresentation().rowPadding);
+            int size = scaled(c.scale, c.focusVisible ? AppearanceCalls(c.appearance, c.ui).componentPresentation().bodySpacing : AppearanceCalls(c.appearance, c.ui).componentPresentation().rowPadding);
             Rect thumb{x - size / 2, track.y + (track.h - size) / 2, size, size};
             c.rounded(thumb, size / 2, c.semantics.enabled ? palette.accent : palette.muted);
             if (c.hovered()) c.hover(thumb, size / 2);  // anywhere on the slider marks the thumb
@@ -1542,7 +1555,9 @@ public:
         if (it == progresses.end()) return;
         s.readOnly = true;
         if (it->second.source.read) {
-            int displayed = std::clamp(it->second.source.read(), 0, 100);
+            auto read = ui.readSource(it->second.source.read, "Progress::describe: read");
+            if (!read) return;
+            int displayed = std::clamp(*read, 0, 100);
             s.numericValue = displayed;
             s.value = numberText(displayed) + u"%";
         }
@@ -1600,7 +1615,7 @@ public:
         // A tab is tall enough for its ring, and its label starts a ring's thickness from the edge, focused or not.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
         const int lineHeight = c.measure.lineHeight(c.placement.textSize);
-        int height = std::max(c.appearance.buttonHeight(lineHeight, c.scale, c.ui.presentation().density), lineHeight + 2 * ring);
+        int height = std::max(AppearanceCalls(c.appearance, c.ui).buttonHeight(lineHeight, c.scale, c.ui.presentation().density), lineHeight + 2 * ring);
         c.placement.labelLines = block(c.measure, semantics.name, c.placement.textSize, c.width);
         int top = heightOf(c.placement.labelLines);
         if (top) top += scaled(c.scale, c.presentation().gapSmall);
@@ -1632,7 +1647,7 @@ public:
             const Color tabFill = option.selected ? palette.selection : palette.surface;
             ComponentPaint::RingShape shape{rect, 0, 0};
             const bool framed = c.focusVisible && c.semantics.candidate && *c.semantics.candidate == option.value;
-            if (framed) shape = c.focusRing(rect, scaled(c.scale, c.appearance.radius()), tabFill, c.semantics.invalid);
+            if (framed) shape = c.focusRing(rect, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), tabFill, c.semantics.invalid);
             marked(c, option.selected ? PaintRole::selection : PaintRole::content, [&] { if (framed) c.rounded(shape.inner, shape.innerRadius, tabFill); else c.fill(rect, tabFill); });
             if (c.hovered(option.value)) c.hover(shape.inner, shape.innerRadius);
             if (option.selected) {
@@ -1693,7 +1708,7 @@ public:
     void arrange(ComponentLayout& c) const override {
         auto semantic = *c.ui.describe(c.control.id);
         int line = c.measure.lineHeight(c.placement.textSize);
-        bool material = c.appearance.name() == "Material-inspired";
+        bool material = AppearanceCalls(c.appearance, c.ui).name() == "Material-inspired";
         int padding = material ? 32 : 16;
         if (c.ui.presentation().density == Density::compact) padding /= 2;
         int height = std::max({scaled(c.scale, 24), line + scaled(c.scale, padding), line + 2 * focusRingWidth(c.ui, c.appearance, c.scale)});
@@ -1708,7 +1723,7 @@ public:
     }
     void paint(ComponentPaint& c) const override {
         auto palette = c.palette();
-        bool material = c.appearance.name() == "Material-inspired";
+        bool material = AppearanceCalls(c.appearance, c.ui).name() == "Material-inspired";
         c.fill(c.placement.bounds, material ? palette.surface : palette.panel);
         if (!material) c.fill({c.placement.bounds.x+c.placement.bounds.w-scaled(c.scale,1), c.placement.bounds.y, scaled(c.scale,1), c.placement.bounds.h}, palette.border);
         for (std::size_t i=0; i<c.placement.options.size(); ++i) {
@@ -1781,7 +1796,7 @@ std::map<ComponentKind, const ComponentType*>& testTypes() {
 }
 int focusRingWidth(const UiState& ui, const Appearance& appearance, float scale) {
     const auto& settings = ui.presentation();
-    return scaled(scale, settings.focusRingWidth.value_or(appearance.componentPresentation(settings.density).focus));
+    return scaled(scale, settings.focusRingWidth.value_or(AppearanceCalls(appearance, ui).componentPresentation(settings.density).focus));
 }
 int ComponentPaint::ringRadius(int own) const {
     const auto& radius = ui.presentation().focusRingRadius;
@@ -1840,9 +1855,10 @@ const ComponentType& componentType(ComponentKind kind) {
     if (const auto* type = findComponentType(kind)) return *type;
     throw std::invalid_argument("Unknown component type");
 }
-ScopedComponentType::ScopedComponentType(ComponentKind kind, const ComponentType& type) : kind_(kind) {
-    if (types().contains(kind) || !testTypes().emplace(kind, &type).second)
+ScopedComponentType::ScopedComponentType(ComponentKind kind, const ComponentType& type)
+    : registry_(testTypes()), kind_(kind) {
+    if (types().contains(kind) || !registry_.emplace(kind, &type).second)
         throw std::invalid_argument("Component type already registered");
 }
-ScopedComponentType::~ScopedComponentType() { testTypes().erase(kind_); }
+ScopedComponentType::~ScopedComponentType() { registry_.erase(kind_); }
 }

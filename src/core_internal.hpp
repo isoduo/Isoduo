@@ -6,18 +6,28 @@
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "animation.hpp"
+#include "appearance_calls.hpp"
 #include "word_break.hpp"
 #include <array>
 #include <atomic>
+#include <exception>
+#include <list>
 #include <map>
 #include <set>
+#include <source_location>
 #include <thread>
 #include <type_traits>
 #include <utility>
 
 namespace isoduo {
+class Desktop;
+struct RenderDiagnostic;
 using Id = std::string;
 namespace detail {
+std::u16string compositionText(const EditSession& session);
+inline const char* stopReasonCode(StopReasonKind kind) noexcept {
+    return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
+}
 struct DrawingTextLayout {
     std::vector<std::u16string> lines;
     int pixels = 0, lineHeight = 0;
@@ -25,7 +35,38 @@ struct DrawingTextLayout {
     FontStyle face{};
     float width = 0;
 };
-std::vector<std::u16string> wrapStyled(TextMeasure&, std::u16string_view, int pixels, int width, FontStyle);
+class LayoutMeasure {
+public:
+    explicit LayoutMeasure(TextMeasure& measure, UiState* ui = nullptr) noexcept : measure_(measure), ui_(ui) {}
+    TextRun measure(std::u16string_view text, int pixels) {
+        return invoke("TextMeasure::measure", [&] { return measure_.measureText(text, pixels); });
+    }
+    TextRun measure(std::u16string_view text, int pixels, FontStyle style) {
+        return invoke("TextMeasure::measure", [&] { return measure_.measureStyledText(text, pixels, style); });
+    }
+    TextRun measureApart(std::u16string_view text, int pixels, FontStyle style) {
+        return invoke("TextMeasure::measureApart", [&] { return measure_.measureTextApart(text, pixels, style); });
+    }
+    int lineHeight(int pixels) {
+        return invoke("TextMeasure::lineHeight", [&] { return measure_.measureLineHeight(pixels); });
+    }
+private:
+    template<class Body> std::invoke_result_t<Body&> invoke(const char* where, Body&& body) {
+        if (!ui_ || measure_.framework_) return body();
+        try {
+            return body();
+        } catch (...) {
+            stopApplicationCallback(*ui_, where);
+            throw;
+        }
+    }
+    TextMeasure& measure_;
+    UiState* ui_;
+};
+std::vector<std::u16string> wrapStyled(LayoutMeasure&, std::u16string_view, int pixels, int width, FontStyle);
+std::vector<WrappedLine> wrapMarked(LayoutMeasure&, std::u16string_view, int pixels, int width);
+std::vector<TextFieldLine> wrapLines(LayoutMeasure&, std::u16string_view, int pixels, int width,
+                                     const std::vector<StyleSpan>* spans = nullptr);
 struct TextHit { unsigned offset = 0; bool upstream = false; };
 // A component as the framework keeps it: the application's configuration plus its component type (#96). The public
 // ComponentConfig names no type; Ui::add_x sets it, and a component created as data (the UiState constructor,
@@ -38,21 +79,61 @@ struct Component : ComponentConfig {
 bool validTextControl(const Component& control);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
+    friend void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
     friend class HostClaim;
+    friend class DesktopHost;
+    friend class isoduo::Desktop;
+    friend Frame isoduo::arrange(const layout::Node&, Ui&, const Appearance&, TextMeasure&,
+                                 int, int, float, ScrollState&, std::string_view);
     std::atomic_flag hostClaimed_{};
     void resetHost();
     friend class isoduo::SemanticTree;
 public:
     using Action = std::function<Result()>;
+    void injectButtonBindFailure(void (*failure)()) noexcept { buttonBindFailure_ = failure; }
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
-        explicit OperationScope(UiState* state);
-        ~OperationScope();
+        explicit OperationScope(UiState* state, bool deferCapture = false);
+        ~OperationScope() noexcept(false);
         OperationScope(const OperationScope&) = delete;
         OperationScope& operator=(const OperationScope&) = delete;
+
+        // Snapshot readers can reenter the UI. Check the same component and
+        // its current preconditions again after an outermost capture.
+        template <class Validate>
+        Result beginValidated(std::string_view id, Validate&& validate) {
+            auto result = validate();
+            if (!result || !state_ || active_) return result;
+            std::weak_ptr<void> lifetime;
+            if (willCapture()) {
+                const auto component = state_->componentLifetimes_.find(id);
+                if (component == state_->componentLifetimes_.end()) return {Status::notFound, std::u16string(componentGone)};
+                lifetime = component->second;
+            }
+            if (!enter()) return result;
+            if (state_->stopped()) return {Status::failed, u"UI is stopped"};
+            const auto current = state_->componentLifetimes_.find(id);
+            if (current == state_->componentLifetimes_.end() ||
+                lifetime.owner_before(current->second) || current->second.owner_before(lifetime))
+                return {Status::notFound, std::u16string(componentGone)};
+            return validate();
+        }
+
+        template <class Validate>
+        Result beginConfigured(std::string_view id, Validate&& validate, bool readOnly = false) {
+            if (!state_) return {Status::wrongThread, u"Operation requires the UI thread"};
+            return beginValidated(id, [&] {
+                if (auto access = state_->configurationAccess(id, readOnly); !access) return access;
+                return validate();
+            });
+        }
     private:
+        bool willCapture() const;
+        bool enter();
         UiState* state_;
+        int uncaught_;
+        bool active_ = false;
     };
     // The notFound texts of a handle whose lifetime has ended. Each operation keeps the text it has always given (#94
     // decision 7): component handles, context menus and most others say componentGone, dialogs and tooltips uiGone,
@@ -64,24 +145,77 @@ public:
     // handle whose lifetime has ended (its Ui is gone, its component removed, a tooltip's source removed) runs nothing and
     // answers notFound with `gone`. R is the operation's own return type (Result or a Query). A typed handle operation
     // is written as `return detail::UiState::operate(*this, [&]() -> Result { ... });`.
-    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
-    static R operate(const Handle& handle, Body&& body, std::u16string_view gone = componentGone) {
-        const bool alive = !handle.lifetime_.expired();
-        OperationScope operation(alive ? handle.ui_ : nullptr);
-        bool pending = false;
-        if constexpr (std::is_constructible_v<ComponentHandle, Handle>)
-            pending = alive && std::this_thread::get_id() == handle.ui_->owner_ && handle.ui_->removalPending(handle.id_);
-        if (!alive || pending) {
-            R answer;
-            answer.status = Status::notFound;
-            answer.message = std::u16string(gone);
-            return answer;
+    // Return a default failure without allocating in the exception path.
+    template <class Body, class R = std::invoke_result_t<Body&>>
+    static R publicOperation(UiState* state, Body&& body,
+                             std::source_location site = std::source_location::current()) {
+        const bool owner = state && std::this_thread::get_id() == state->owner_;
+        auto hasStopped = [&] { return owner && state->stopped(); };
+        auto failed = []() -> R {
+            if constexpr (requires(R result) { result.status = Status::failed; }) {
+                R result{};
+                result.status = Status::failed;
+                return result;
+            } else if constexpr (!std::is_void_v<R>) {
+                return R{};
+            }
+        };
+        if constexpr (!std::is_void_v<R>)
+            if (hasStopped()) return failed();
+        try {
+            if constexpr (std::is_void_v<R>) {
+                body();
+            } else {
+                auto result = body();
+                if constexpr (requires { result.status; })
+                    if (hasStopped() && result.status != Status::failed) return failed();
+                return result;
+            }
+        } catch (...) {
+            if (owner) state->stop(StopReasonKind::internalError, site.function_name(), std::current_exception());
+            return failed();
         }
-        if constexpr (std::is_same_v<R, Result>) {
-            if (auto access = handle.ui_->mutationAccess(); !access) return access;
-        }
-        return body();
     }
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
+    static R operate(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
+                     std::source_location site = std::source_location::current()) {
+        return operateHandle(handle, std::forward<Body>(body), gone, site, true);
+    }
+    // The body owns the operation scope and starts capture after validation.
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
+    static R operateUnscoped(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
+                             std::source_location site = std::source_location::current()) {
+        return operateHandle(handle, std::forward<Body>(body), gone, site, false);
+    }
+private:
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
+    static R operateHandle(const Handle& handle, Body&& body, std::u16string_view gone,
+                           std::source_location site, bool capture) {
+        const bool alive = !handle.lifetime_.expired();
+        auto* state = alive ? handle.ui_ : nullptr;
+        return publicOperation(state, [&]() -> R {
+            OperationScope operation(capture ? state : nullptr);
+            if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
+                R answer{};
+                answer.status = Status::failed;
+                return answer;
+            }
+            bool pending = false;
+            if constexpr (std::is_constructible_v<ComponentHandle, Handle>)
+                pending = alive && std::this_thread::get_id() == state->owner_ && state->removalPending(handle.id_);
+            if (!alive || pending) {
+                R answer;
+                answer.status = Status::notFound;
+                answer.message = std::u16string(gone);
+                return answer;
+            }
+            if constexpr (std::is_same_v<R, Result>) {
+                if (auto access = state->mutationAccess(); !access) return access;
+            }
+            return body();
+        }, site);
+    }
+public:
     explicit UiState(std::vector<Component> controls);
     ~UiState();
     // Called only by Ui::add_x (through addComponent in core.cpp), which builds `control` with the matching kind (#96).
@@ -93,13 +227,14 @@ public:
     SliderHandle addSlider(Component control, SliderRange range);
     DrawingAreaHandle addDrawingArea(Component control);
     void invalidateDrawings();
-    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, TextMeasure& measure);
+    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
+    void deliverDrawingUsageDiagnostics();
     ProgressHandle addProgress(Component control);
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
     NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
-    Result activateTab(const Id& id, OptionValue page);
-    Result focusPage(const Id& id, OptionValue page);
+    Result activateTab(const Id& id, OptionValue page, std::string_view usageOperation = {});
+    Result focusPage(const Id& id, OptionValue page, std::string_view usageOperation = {});
     Result addPageMember(const Id& id, OptionValue page, ComponentHandle member);
     Result enablePage(const Id& id, const OptionValue& page, bool enabled);
     Result onPageChange(const Id& id, std::function<void(OptionValue, OptionValue)> callback);
@@ -107,6 +242,7 @@ public:
     Query<ComponentSnapshot> handleDescribe(std::string_view id) const;
     Result focusError(const Id& id);
     ListHandle addList(Component control, std::vector<OptionItem> items);
+    static Result selectListItem(const ListHandle& handle, OptionValue value, std::string_view usageOperation = {});
     TooltipHandle addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs);
     void tooltipTime(std::uint64_t now);
     void tooltipClock(std::function<std::uint64_t()> clock) { tooltipClock_ = std::move(clock); }
@@ -136,6 +272,8 @@ public:
     bool dropdownReveal(const Id& id) { return std::exchange(dropdowns_.at(id).reveal, false); }
     void popupScrolled() { if (invalidate_) invalidate_(); }
     DialogHandle addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name);
+    NodeRef semanticParent(const NodeRef& ref) const;
+    std::optional<std::string_view> dialogFor(std::string_view id) const;
     Result openDialog(const Id& id, const ComponentHandle* opener);
     Result settleDialog(const Id& id, bool confirmed);
     void closePopup();
@@ -183,12 +321,12 @@ public:
     std::optional<double> sliderAnimatedRatio(std::string_view id) const;
     // Pointer x the thumb is drawn at while the pointer holds it (a drag, or any press with motion off).
     std::optional<int> sliderHeldX(std::string_view id) const;
-    Result resetToSource(const Id& id);
-    Result useLatest(const Id& id);
+    Result resetToSource(const Id& id, std::string_view usageOperation = {});
+    Result useLatest(const Id& id, std::string_view usageOperation = {});
     Result connectWrite(const Id& id, std::function<Result(const Change<TextFieldHandle>&)> write, bool immediate);
     Result connectRichWrite(const Id& id, std::function<Result(const Change<TextFieldHandle, RichText>&)> write, bool immediate);
     bool isRich(std::string_view id) const;
-    Result confirm(const Id& id);
+    Result confirm(const Id& id, std::string_view usageOperation = {});
     ComponentHandle layoutHandle(std::string_view id);
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
     bool retiredComponent(const ComponentHandle& handle) const;
@@ -227,7 +365,10 @@ public:
                 confirmationMembers_.size(), pendingRemovals_.size()};
     }
     const Component* find(std::string_view id) const;
-    bool registerable(std::string_view id);
+    Result validateCreationId(std::string_view id) const;
+    Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {},
+                       bool writeDebugOutput = true);
+    void onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback);
     void seedTestControls(std::vector<Component> controls);
     std::map<Id, std::string, std::less<>> overlayIds;
     std::map<Id, Id, std::less<>> tooltipIds;
@@ -245,12 +386,12 @@ public:
     // Current display text: field content, or label text (bound provider wins over static value).
     std::u16string text(std::string_view id) const;
     EditSession* edit(std::string_view id);
-    Result setValue(std::string_view id, std::u16string value);
+    Result setValue(std::string_view id, std::u16string value, std::string_view usageOperation = {});
     Result invoke(std::string_view id);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value) const;
 
-    void bind(Id id, Action action);
+    void bind(Id id, Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
     void onChange(std::function<void()> callback) { changed_ = std::move(callback); }
     // Host requests a new frame when a source notification changes the view.
     Result setPresentation(const PresentationSettings& settings);
@@ -274,6 +415,7 @@ public:
     // The single color entry for painting: built-in palette of this appearance for the current
     // theme variant (or an explicit one), with the override list applied.
     Palette effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const;
+    Query<Palette> queryPalette(const Appearance& appearance, const ThemeVariant& variant);
     Palette effectivePalette(const Appearance& appearance) const { return effectivePalette(appearance, presentation_.variant); }
     void bindAppearance(const Appearance* appearance) { boundAppearance_ = appearance; }
     const Appearance* boundAppearance() const { return boundAppearance_; }
@@ -318,10 +460,10 @@ public:
     // C03 text field operations. Keyboard, pointer and these semantic calls share admission rules.
     // Offsets are UTF-16 and never split a surrogate pair. Each successful edit is one undo entry.
     Result textInput(std::u16string_view text);  // committed characters for the focused field
-    Result select(std::string_view id, unsigned anchor, unsigned caret);
+    Result select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage = false);
     Result undo(std::string_view id);
     Result redo(std::string_view id);
-    Result paste(std::string_view id, std::u16string_view text);
+    Result paste(std::string_view id, std::u16string_view text, std::string_view usageOperation = {});
     Result pasteClipboard(std::string_view id);  // Ctrl+V: styles come along when the clipboard holds a matching payload
     Result copy(std::string_view id);  // writes the selection to the clipboard
     Result cut(std::string_view id);
@@ -350,7 +492,7 @@ public:
     Result selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream);
     // Multi-line configuration and view position, shared by the typed handle and the semantic verb.
     Result setVisibleLines(std::string_view id, unsigned lines);
-    Result setScrollLine(std::string_view id, unsigned first);
+    Result setScrollLine(std::string_view id, unsigned first, bool reportUsage = false);
     Query<unsigned> scrollLine(std::string_view id) const;
     // Text flow (#80), labels and text fields; shared by the typed handles and the semantic verbs.
     Result setTextAlign(std::string_view id, TextAlign align);
@@ -362,9 +504,9 @@ public:
     Result setWordSegmentation(std::string_view id, WordSegmentation mode);
     Query<WordSegmentation> wordSegmentation(std::string_view id) const;
     Query<WordSegmentation> wordSegmentationInUse(std::string_view id) const;
-    Query<TextSpan> wordAt(std::string_view id, unsigned offset) const;
-    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset) const;
-    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward) const;
+    Query<TextSpan> wordAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
+    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
+    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward, std::string_view usageOperation = {});
     // The UIA word and paragraph unit boundaries of a field's committed text (empty for anything that is not a text field).
     std::vector<unsigned> wordUnitBoundaries(std::string_view id) const;
     std::vector<unsigned> paragraphBoundaries(std::string_view id) const;
@@ -399,11 +541,11 @@ public:
     // layer, Ctrl+B/I/U and any menu: they all run these same functions.
     Result setRichValue(std::string_view id, RichText value);
     Query<RichText> richValue(std::string_view id) const;
-    Result setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change);
-    Result toggleStyle(std::string_view id, StyleAttribute attribute);  // selection, or the typing style at a caret
-    Result applyStyle(std::string_view id, const StyleChange& change);  // selection, or the typing style at a caret
+    Result setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change, std::string_view usageOperation = {});
+    Result toggleStyle(std::string_view id, StyleAttribute attribute, std::string_view usageOperation = {});
+    Result applyStyle(std::string_view id, const StyleChange& change, std::string_view usageOperation = {});
     Query<TextStyle> typingStyle(std::string_view id) const;
-    Result setTypingStyle(std::string_view id, TextStyle style);
+    Result setTypingStyle(std::string_view id, TextStyle style, std::string_view usageOperation = {});
     Result setColors(std::string_view id, std::vector<NamedColor> colors);
     Query<std::vector<NamedColor>> colors(std::string_view id) const;
     // The committed spans of a rich field (null for others) and the spans of the visible text, which an
@@ -413,10 +555,30 @@ public:
     // The color of a name for the current theme variant, nullopt for an empty or unknown name.
     std::optional<Color> namedColor(std::string_view id, std::string_view name) const;
     bool modal() const { return modal_; }
-    bool stopped() const { return stopped_; }
+    bool stopped() const noexcept { return bool(stopReason_); }
+    std::shared_ptr<const std::atomic<bool>> stopAdmission() const noexcept { return stopAdmission_; }
+    const std::shared_ptr<const StopReason>& stopReason() const noexcept { return stopReason_; }
+    template <class T>
+    std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
+        if (stopped()) return std::nullopt;
+        try {
+            auto value = read();
+            if (stopped()) return std::nullopt;
+            return value;
+        } catch (...) {
+            // Read-only queries may detect a failure on the same, live UI-thread-owned state.
+            const_cast<UiState&>(*this).stop(where, std::current_exception());
+            return std::nullopt;
+        }
+    }
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
+    void bindFrameOwner(Frame& frame) noexcept {
+        frame.ownerState_ = this;
+        frame.ownerLifetime_ = lifetime_;
+        frame.ownerThread_ = owner_;
+    }
     void rendererFailed(bool failed);
     // ---- Context menu (src/context_menu.cpp). One menu is open per window; it never changes focus_.
     struct MenuEntry { std::string id; std::u16string label, hint; bool enabled = true, separator = false; char16_t accessKey = 0; };
@@ -452,6 +614,17 @@ public:
     std::optional<Query<NodeSnapshot>> menuNode(const NodeRef& ref);
     std::optional<std::vector<NodeRef>> menuChildren(const NodeRef& parent) const;
 private:
+    template<class Body, class R = std::invoke_result_t<Body&>>
+    R clipboardCallback(std::string_view where, Body&& body) {
+        if (clipboard_->framework_) return body();
+        try {
+            return body();
+        } catch (...) {
+            stop(where, std::current_exception());
+            if constexpr (std::is_same_v<R, bool>) return false;
+            else return {Status::failed, {}, {}};
+        }
+    }
     friend class ::isoduo::ContextMenuHandle;
     friend class ::isoduo::TabsHandle;
     friend class ::isoduo::NavigationListHandle;
@@ -467,6 +640,10 @@ private:
     friend class ::isoduo::ListHandle;
     friend class ::isoduo::DialogHandle;
     friend class ::isoduo::TooltipHandle;
+    std::function<void(RenderDiagnostic)> usageDiagnostic_;
+    std::vector<RenderDiagnostic> drawingUsageDiagnostics_;
+    Result textPositionAccess(std::string_view id, unsigned offset, std::string_view usageOperation);
+    Result invalidTextOffset(std::string_view id, std::string_view usageOperation);
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
     // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
@@ -487,12 +664,12 @@ private:
     // The data connection of every field that writes back to the application (#94): text field, checkbox, radio group,
     // dropdown and slider. One copy of the state and of the rules on it; the public connect_*, confirm, useLatest and
     // draft keep their names and parameters. Change is the field's public change record (Change<TextFieldHandle>, Change<CheckboxHandle>, ...).
-    template <class ChangeType> struct FieldConnection {
+    template <class ChangeType, class Write = std::function<Result(const ChangeType&)>> struct FieldConnection {
         using Change = ChangeType;
         bool connected = false;            // the source has delivered a valid value
         bool submitting = false;           // a write of this field is running
         bool confirmationMember = false;  // a confirmation group's button writes it
-        std::function<Result(const Change&)> immediate, confirmed;
+        Write immediate, confirmed;
         std::function<void()> disconnect;
         // How the value gets written: an immediate or a confirmed write, or a confirmation group.
         bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
@@ -505,7 +682,15 @@ private:
         // Whether the field may join a confirmation group: a source and no write timing yet.
         bool joinable() const { return connected && !hasWriteTiming(); }
     };
-    struct Field : FieldConnection<Change<TextFieldHandle>> {
+    using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
+    using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
+    struct TextWrite {
+        std::variant<PlainTextWrite, RichTextWrite> callback;
+        explicit operator bool() const {
+            return std::visit([](const auto& write) { return bool(write); }, callback);
+        }
+    };
+    struct Field : FieldConnection<Change<TextFieldHandle>, TextWrite> {
         EditSession session;
         std::vector<Snapshot> past, future;  // field history; never shared between fields
         float offset = 0;
@@ -568,6 +753,7 @@ private:
         std::vector<OptionItem> items;
         Source<std::optional<OptionValue>> source;
         std::optional<OptionValue> cursor;
+        std::optional<OptionValue> notifiedSelection;
         bool writing = false;
         std::function<Result(const Change<ListHandle>&)> immediate;
         std::function<void()> disconnect;
@@ -634,7 +820,7 @@ private:
     Id activeDialog_;
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
-    Result selectDropdown(const Id& id, OptionValue value);
+    Result selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void dropdownSourceChanged(const Id& id);
     struct NumericField : FieldConnection<Change<SliderHandle>> {
         SliderRange range;
@@ -660,8 +846,10 @@ private:
         }(static_cast<ConfirmField*>(nullptr));
     }
     // The write paths the checkbox, radio group, dropdown and slider share (a text field adds history and composition).
-    template <class Connection> static Result connectFieldWrite(Connection& field, std::function<Result(const typename Connection::Change&)> write, bool immediate);
-    template <class Handle> Result confirmField(const Handle& handle);
+    template <class Connection, class Write> Result connectFieldWrite(const Id& id, Connection& field,
+        Write write, bool immediate);
+    template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);
+    template <class Handle> Result useLatestField(const Handle& handle, std::string_view operationName);
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
     // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new
     // source's subscribe runs first, before anything changes: if it throws, `installed` and `disconnect` keep the old
@@ -669,8 +857,9 @@ private:
     // cancelled and the new source installed. A notification the subscribe fires before returning sees the old source.
     template <class Installed, class Subscribe>
     Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe);
-    // The first read of a source replaceSource installed. The old connection is gone by then, so a throwing read stops the Ui.
-    template <class Read> Result readInstalledSource(Read&& read);
+    std::list<std::function<void()>> deferredDisconnects_;
+    std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
+                                             void (UiState::*changed)(const Id&) = nullptr);
     struct ProgressField { Source<int> source; std::function<void()> disconnect; };
     struct DrawingPrimitive {
         Rect rect, clip;
@@ -694,11 +883,13 @@ private:
     std::map<Id, DrawingAreaState, std::less<>> drawings_;
     std::map<Id, ProgressField, std::less<>> progresses_;
     void numericSourceChanged(const Id& id);
-    Result selectOption(const Id& id, OptionValue value);
+    Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void optionSourceChanged(const Id& id);
-    Result toggleCheckbox(const Id& id);
+    void listSourceChanged(const Id& id);
+    Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
     void boolSourceChanged(const Id& id);
-    std::map<Id, Action, std::less<>> actions_;
+    struct BoundAction { Action callback; StopReasonKind failureKind; };
+    std::map<Id, BoundAction, std::less<>> actions_;
     std::set<Id, std::less<>> confirmationButtons_;
     std::map<Id, std::shared_ptr<void>, std::less<>> componentLifetimes_;
     std::shared_ptr<void> componentLifetime(const Id& id) {
@@ -766,23 +957,27 @@ private:
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
     unsigned countClick(const Id& id, int x, int y);
-    Result selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm);
+    Result selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm,
+                      std::string_view usageOperation = {});
     Result focusable(const Component& control) const;
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;
-    Result writable(std::string_view id, Field*& field);
-    Result richWritable(std::string_view id, Field*& field);
+    Result writable(std::string_view id, Field*& field, std::string_view usageOperation = {});
+    Result richWritable(std::string_view id, Field*& field, std::string_view usageOperation = {});
     Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
-                         const std::vector<StyleSpan>* insertedSpans);
+                        const std::vector<StyleSpan>* insertedSpans);
+    Result validateTextValue(std::string_view id, std::u16string_view value, std::string_view usageOperation);
+    Result commitReplacement(std::string_view id, Field& field, unsigned first, unsigned last, unsigned length,
+                             std::u16string next, const std::vector<StyleSpan>* insertedSpans,
+                             std::optional<Selection> undoSelection = {});
     Result commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans);
     TextStyle insertionStyle(const Field& field, unsigned first, unsigned last) const;
     bool sourceMatches(const Field& field) const { return field.session.text == field.sourceValue && field.spans == field.sourceSpans; }
     Result finishEdit(std::string_view id, Field& field);
-    Result submitField(std::string_view id, Field& field,
-                        const std::function<Result(const Change<TextFieldHandle>&)>& write, bool command);
+    Result submitField(std::string_view id, Field& field, const TextWrite& write, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out
@@ -804,21 +999,33 @@ private:
     // A subscription ends on replacement, at the component's removal safe point, or with ~UiState.
     struct TextProvider { std::function<std::u16string()> read; std::function<void()> disconnect; };
     std::map<Id, TextProvider, std::less<>> providers_;
-    bool modal_ = false, stopped_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
+    void stop(std::string_view where, std::exception_ptr exception) noexcept;
+    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
+    // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.
+    std::shared_ptr<std::atomic<bool>> stopAdmission_ = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<const StopReason> stopReason_;
+    void (*buttonBindFailure_)() = nullptr;
+    bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };
 // Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.
 class HostClaim {
 public:
     explicit HostClaim(Ui& ui);
     HostClaim(HostClaim&& other) noexcept : state_(std::exchange(other.state_, nullptr)) {}
-    ~HostClaim() { release(); }
+    ~HostClaim();
     Status status() const { return state_ ? Status::ok : Status::busy; }
     UiState& state() const { return *state_; }
+    void stop(std::string_view where, std::exception_ptr exception) noexcept { state_->stop(where, exception); }
+    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
+        state_->stop(kind, where, exception);
+    }
     void release();
 private:
     UiState* state_;
 };
-const Placement* findPlacement(const Frame& frame, std::string_view id);
+const Placement* findPlacement(const Frame& frame, std::string_view id) noexcept;
+const Placement* hitPlacement(const Frame& frame, int x, int y);
+void outputStandaloneUsage(const char* message) noexcept;
 unsigned placementTextOffset(const Frame& frame, std::string_view id, int x);
 // The caret position a pointer at (x, y) means; y only matters for multi-line fields.
 TextHit placementTextHit(const Frame& frame, std::string_view id, int x, int y);

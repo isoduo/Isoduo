@@ -59,7 +59,7 @@ void darkNewComponentSweep() {
         test::check(bool(demo.nav.select({"items"})), "open items page");
         auto& state = detail::access(demo.ui);
         test::FakeMeasure measure; ScrollState scroll;
-        auto palette = appearance->palette(ThemeVariant::dark());
+        auto palette = test::requireValue(appearance->palette(ThemeVariant::dark()));
         std::vector<std::string> visited;
         auto sweep = [&] {
             auto frame = arrange(demo.page(), demo.ui, *appearance, measure, 960, 720, 1.f, scroll);
@@ -149,21 +149,21 @@ void semanticNavigationPages() {
             auto roots = tree.children({});
             test::check(bool(roots), "settings semantic roots available");
             auto hasRoot = [&](const char* id) {
-                return std::any_of(roots->begin(), roots->end(), [&](const auto& ref) { return ref.id == id; });
+                return std::any_of(test::requireValue(roots).begin(), test::requireValue(roots).end(), [&](const auto& ref) { return ref.id == id; });
             };
             auto nav = tree.get({"app.nav"});
-            test::check(hasRoot("app.nav") && hasRoot("app.page_title") && nav && nav->role == Role::list,
+            test::check(hasRoot("app.nav") && hasRoot("app.page_title") && nav && test::requireValue(nav).role == Role::list,
                         "navigation and page title are enumerated");
             auto options = tree.children({"app.nav"});
-            test::check(options && options->size() == 4, "all four pages are enumerated");
+            test::check(options && test::requireValue(options).size() == 4, "all four pages are enumerated");
             for (const char* option : pages) {
                 auto item = tree.get({"app.nav", OptionValue{option}});
-                test::check(item && item->role == Role::listItem && item->selected == (std::string_view(page) == option),
+                test::check(item && test::requireValue(item).role == Role::listItem && test::requireValue(item).selected == (std::string_view(page) == option),
                             "navigation item exposes selection");
             }
             for (const char* id : members) {
                 auto node = tree.get({id});
-                test::check(hasRoot(id) && node && node->hidden == (std::string_view(page) != "general"),
+                test::check(hasRoot(id) && node && test::requireValue(node).hidden == (std::string_view(page) != "general"),
                             "general member is enumerated and hidden on other pages");
             }
         }
@@ -173,28 +173,28 @@ void semanticItemsAndDialogs() {
     settingsDemo::Demo demo; auto& tree = demo.ui.semantics();
     auto contains = [&](const char* dialog, const char* member) {
         auto children = tree.children({dialog});
-        return children && std::any_of(children->begin(), children->end(), [&](const auto& ref) { return ref.id == member; });
+        return children && std::any_of(test::requireValue(children).begin(), test::requireValue(children).end(), [&](const auto& ref) { return ref.id == member; });
     };
     test::check(contains("items.dialog", "items.dialog.name") && !contains("items.dialog", "items.delete_dialog.confirm") &&
                 contains("items.delete_dialog", "items.delete_dialog.confirm") && !contains("items.delete_dialog", "items.dialog.name"),
                 "semantic dialogs contain only their own members");
     test::check(bool(demo.nav.select({"items"})) && bool(demo.itemsAdd.invoke()), "open Items editor");
-    test::check(tree.get({"items.dialog"})->name == u"Add Item", "add dialog uses its title as the accessible name");
-    test::check(!tree.get({"items.dialog"})->hidden && !tree.get({"items.dialog.name"})->hidden &&
-                tree.get({"items.delete_dialog"})->hidden && tree.get({"items.delete_dialog.confirm"})->hidden &&
-                tree.get({"items.list"})->blockedByModal, "editor semantics expose modal and hidden peer dialog");
+    test::check(test::requireValue(tree.get({"items.dialog"})).name == u"Add Item", "add dialog uses its title as the accessible name");
+    test::check(!test::requireValue(tree.get({"items.dialog"})).hidden && !test::requireValue(tree.get({"items.dialog.name"})).hidden &&
+                test::requireValue(tree.get({"items.delete_dialog"})).hidden && test::requireValue(tree.get({"items.delete_dialog.confirm"})).hidden &&
+                test::requireValue(tree.get({"items.list"})).blockedByModal, "editor semantics expose modal and hidden peer dialog");
     test::check(bool(demo.itemDialog.settle(false)) && bool(demo.itemsList.select({"T001"})) && bool(demo.itemsDelete.invoke()),
                 "open Items delete confirmation");
-    test::check(tree.get({"items.delete_dialog"})->name == u"Delete Item", "delete dialog uses its title as the accessible name");
-    test::check(tree.get({"items.dialog"})->hidden && tree.get({"items.dialog.name"})->hidden &&
-                !tree.get({"items.delete_dialog"})->hidden && !tree.get({"items.delete_dialog.confirm"})->hidden,
+    test::check(test::requireValue(tree.get({"items.delete_dialog"})).name == u"Delete Item", "delete dialog uses its title as the accessible name");
+    test::check(test::requireValue(tree.get({"items.dialog"})).hidden && test::requireValue(tree.get({"items.dialog.name"})).hidden &&
+                !test::requireValue(tree.get({"items.delete_dialog"})).hidden && !test::requireValue(tree.get({"items.delete_dialog.confirm"})).hidden,
                 "semantic visibility follows the active Items dialog");
 }
 
 // #78: accent choice on the appearance page, backed by Ui palette overrides.
 bool accentHas(const settingsDemo::Demo& demo, const Appearance& appearance, const ThemeVariant& variant, Color expectedAccent) {
     auto palette = demo.ui.effectivePalette(appearance, variant);
-    return palette && palette->accent == expectedAccent;
+    return palette && test::requireValue(palette).accent == expectedAccent;
 }
 void accentChoicesPassContrastEverywhere() {
     const char* ids[] = {"default", "green", "orange"};
@@ -202,15 +202,15 @@ void accentChoicesPassContrastEverywhere() {
         settingsDemo::Demo demo; demo.nav.select({"appearance"});
         auto& tree = demo.ui.semantics();
         auto options = tree.children({"appearance.accent"});
-        test::check(options && options->size() == 3, "accent dropdown has default, green and orange");
+        test::check(options && test::requireValue(options).size() == 3, "accent dropdown has default, green and orange");
         test::check(bool(tree.perform({"appearance.accent", OptionValue{id}}, Verb::select)), "select accent");
-        test::check(demo.accentId() == id && tree.get({"appearance.accent", OptionValue{id}})->selected, "selection is reflected");
+        test::check(demo.accentId() == id && test::requireValue(tree.get({"appearance.accent", OptionValue{id}})).selected, "selection is reflected");
         for (const auto* appearance : {&webAppearance(), &materialAppearance()})
             for (const auto& variant : {ThemeVariant::light(), ThemeVariant::dark()}) {
                 auto palette = demo.ui.effectivePalette(*appearance, variant);
-                test::check(palette && checkPaletteContrast(*palette).empty(), (std::string("accent ") + id + " passes contrast for " + std::string(appearance->name()) + " " + variant.name).c_str());
-                auto builtIn = appearance->palette(variant); builtIn.focus = builtIn.focusColor();  // the effective palette has its ring color settled
-                bool unchanged = palette && *palette == builtIn;
+                test::check(palette && test::requireValue(checkPaletteContrast(test::requireValue(palette))).empty(), (std::string("accent ") + id + " passes contrast for " + std::string(test::requireValue(appearance->name())) + " " + variant.name).c_str());
+                auto builtIn = test::requireValue(appearance->palette(variant)); builtIn.focus = builtIn.focusColor();  // the effective palette has its ring color settled
+                bool unchanged = palette && test::requireValue(palette) == builtIn;
                 test::check(unchanged == (std::string(id) == "default"), "default leaves built-in colors, other choices change them");
             }
     }
@@ -233,12 +233,12 @@ void accentChoiceRepaintsThePageInTheChosenColor() {
             return colors;
         };
         auto has = [](const auto& colors, Color c) { return std::any_of(colors.begin(), colors.end(), [&](const auto& e) { return e.second == c; }); };
-        auto builtin = appearance->palette(ThemeVariant::dark());
+        auto builtin = test::requireValue(appearance->palette(ThemeVariant::dark()));
         test::check(has(painted(), builtin.accent), "built-in accent paints before any choice");
         test::check(bool(tree.perform({"appearance.accent", OptionValue{"green"}}, Verb::select)), "choose green");
         auto chosen = demo.ui.effectivePalette(*appearance, ThemeVariant::dark());
         auto colors = painted();
-        test::check(chosen && chosen->accent != builtin.accent && has(colors, chosen->accent) && !has(colors, builtin.accent), "next frame paints the green accent instead of the built-in one");
+        test::check(chosen && test::requireValue(chosen).accent != builtin.accent && has(colors, test::requireValue(chosen).accent) && !has(colors, builtin.accent), "next frame paints the green accent instead of the built-in one");
         test::check(bool(tree.perform({"appearance.accent", OptionValue{"default"}}, Verb::select)) && has(painted(), builtin.accent), "default restores the built-in accent");
     }
 }
@@ -268,14 +268,14 @@ void focusRingControlsAreOnTheAppearancePageWithTheirDefaults() {
     settingsDemo::Demo demo; demo.nav.select({"appearance"});
     auto& tree = demo.ui.semantics();
     auto mode = tree.get({"appearance.focus_mode"}); auto modes = tree.children({"appearance.focus_mode"});
-    test::check(mode && mode->role == Role::dropdown && mode->name == u"Focus Indicator" && modes && modes->size() == 3, "the mode dropdown offers automatic, always and never");
-    test::check(tree.get({"appearance.focus_mode", OptionValue{"automatic"}})->selected, "automatic is selected by default");
+    test::check(mode && test::requireValue(mode).role == Role::dropdown && test::requireValue(mode).name == u"Focus Indicator" && modes && test::requireValue(modes).size() == 3, "the mode dropdown offers automatic, always and never");
+    test::check(test::requireValue(tree.get({"appearance.focus_mode", OptionValue{"automatic"}})).selected, "automatic is selected by default");
     auto width = tree.get({"appearance.focus_width"});
-    test::check(width && width->role == Role::slider && width->name == u"Focus Ring Width" && width->numericValue == 3 && width->range && width->range->minimum == 2 && width->range->maximum == 6, "the thickness slider is 2-6 and shows the appearance's 3 DIP");
+    test::check(width && test::requireValue(width).role == Role::slider && test::requireValue(width).name == u"Focus Ring Width" && test::requireValue(width).numericValue == 3 && test::requireValue(width).range && test::requireValue(width).range->minimum == 2 && test::requireValue(width).range->maximum == 6, "the thickness slider is 2-6 and shows the appearance's 3 DIP");
     auto same = tree.get({"appearance.focus_radius_same"});
-    test::check(same && same->role == Role::checkbox && same->checked == std::optional<bool>(true), "the radius is 'same as the component' by default");
+    test::check(same && test::requireValue(same).role == Role::checkbox && test::requireValue(same).checked == std::optional<bool>(true), "the radius is 'same as the component' by default");
     auto color = tree.get({"appearance.focus_color"});
-    test::check(color && color->name == u"Focus Ring Color" && tree.children({"appearance.focus_color"})->size() == 3 && tree.get({"appearance.focus_color", OptionValue{"default"}})->selected, "the color dropdown offers default, green and orange");
+    test::check(color && test::requireValue(color).name == u"Focus Ring Color" && test::requireValue(tree.children({"appearance.focus_color"})).size() == 3 && test::requireValue(tree.get({"appearance.focus_color", OptionValue{"default"}})).selected, "the color dropdown offers default, green and orange");
     const auto& presentation = demo.ui.presentation();
     test::check(presentation.focusIndicator == FocusIndicatorMode::automatic && !presentation.focusRingWidth && !presentation.focusRingRadius && demo.focusColorId() == "default", "nothing is set by default: the settings are empty");
     auto order = detail::access(demo.ui).focusOrder();
@@ -289,8 +289,8 @@ void theFocusRingControlsApplyToThePresentation() {
     test::check(bool(tree.perform({"appearance.focus_mode", OptionValue{"always"}}, Verb::select)) && demo.ui.presentation().focusIndicator == FocusIndicatorMode::always, "the mode dropdown sets always");
     test::check(bool(tree.perform({"appearance.focus_mode", OptionValue{"never"}}, Verb::select)) && demo.ui.presentation().focusIndicator == FocusIndicatorMode::never, "and never");
     test::check(bool(tree.perform({"appearance.focus_mode", OptionValue{"automatic"}}, Verb::select)) && demo.ui.presentation().focusIndicator == FocusIndicatorMode::automatic, "and automatic");
-    test::check(bool(tree.perform({"appearance.focus_width"}, Verb::setValue, 5)) && demo.ui.presentation().focusRingWidth == 5 && tree.get({"appearance.focus_width"})->numericValue == 5, "the slider sets the thickness");
-    test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && demo.ui.presentation().focusRingRadius.has_value() && *tree.get({"appearance.focus_radius_same"})->checked == false, "unchecking 'same as the component' sets a radius");
+    test::check(bool(tree.perform({"appearance.focus_width"}, Verb::setValue, 5)) && demo.ui.presentation().focusRingWidth == 5 && test::requireValue(tree.get({"appearance.focus_width"})).numericValue == 5, "the slider sets the thickness");
+    test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && demo.ui.presentation().focusRingRadius.has_value() && *test::requireValue(tree.get({"appearance.focus_radius_same"})).checked == false, "unchecking 'same as the component' sets a radius");
     test::check(bool(tree.perform({"appearance.focus_radius"}, Verb::setValue, 20)) && demo.ui.presentation().focusRingRadius == 20, "and the radius slider sets it");
     test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && !demo.ui.presentation().focusRingRadius, "checking it again clears the radius");
     test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && demo.ui.presentation().focusRingRadius == 20, "and unchecking again brings the last radius back");
@@ -317,9 +317,9 @@ void uncheckingSameAsTheComponentStartsFromTheAppearancesOwnRadius() {
     for (const Appearance* appearance : {&webAppearance(), &materialAppearance()}) {
         settingsDemo::Demo demo; demo.nav.select({"appearance"}); demo.ui.bindAppearance(appearance);
         auto& tree = demo.ui.semantics();
-        const auto where = std::string(appearance->name());
-        test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && demo.ui.presentation().focusRingRadius == appearance->radius(), (where + ": the first unchecking starts at the appearance's own radius").c_str());
-        test::check(tree.get({"appearance.focus_radius"})->numericValue == appearance->radius(), (where + ": and the slider shows it").c_str());
+        const auto where = std::string(test::requireValue(appearance->name()));
+        test::check(bool(tree.perform({"appearance.focus_radius_same"}, Verb::toggle)) && demo.ui.presentation().focusRingRadius == test::requireValue(appearance->radius()), (where + ": the first unchecking starts at the appearance's own radius").c_str());
+        test::check(test::requireValue(tree.get({"appearance.focus_radius"})).numericValue == test::requireValue(appearance->radius()), (where + ": and the slider shows it").c_str());
         tree.perform({"appearance.focus_radius"}, Verb::setValue, 11);
         tree.perform({"appearance.focus_radius_same"}, Verb::toggle); tree.perform({"appearance.focus_radius_same"}, Verb::toggle);
         test::check(demo.ui.presentation().focusRingRadius == 11, (where + ": after that the last chosen value is kept").c_str());
@@ -331,42 +331,42 @@ void theIndicatorOffDisablesTheOtherThreeAndKeepsTheirValues() {
     tree.perform({"appearance.focus_width"}, Verb::setValue, 5);
     tree.perform({"appearance.focus_radius_same"}, Verb::toggle); tree.perform({"appearance.focus_radius"}, Verb::setValue, 12);
     tree.perform({"appearance.focus_color", OptionValue{"green"}}, Verb::select);
-    for (const char* id : {"appearance.focus_width", "appearance.focus_radius_same", "appearance.focus_radius", "appearance.focus_color"}) test::check(tree.get({id})->enabled, (std::string(id) + " is enabled while the indicator shows").c_str());
+    for (const char* id : {"appearance.focus_width", "appearance.focus_radius_same", "appearance.focus_radius", "appearance.focus_color"}) test::check(test::requireValue(tree.get({id})).enabled, (std::string(id) + " is enabled while the indicator shows").c_str());
     test::check(bool(tree.perform({"appearance.focus_mode", OptionValue{"never"}}, Verb::select)), "choose never");
-    for (const char* id : {"appearance.focus_width", "appearance.focus_radius_same", "appearance.focus_radius", "appearance.focus_color"}) test::check(!tree.get({id})->enabled, (std::string(id) + " is disabled with the indicator off").c_str());
+    for (const char* id : {"appearance.focus_width", "appearance.focus_radius_same", "appearance.focus_radius", "appearance.focus_color"}) test::check(!test::requireValue(tree.get({id})).enabled, (std::string(id) + " is disabled with the indicator off").c_str());
     test::check(!tree.perform({"appearance.focus_width"}, Verb::setValue, 4) && demo.ui.presentation().focusRingWidth == 5, "a disabled control cannot be driven");
-    test::check(tree.get({"appearance.focus_width"})->numericValue == 5 && tree.get({"appearance.focus_radius"})->numericValue == 12 && tree.get({"appearance.focus_color", OptionValue{"green"}})->selected &&
-                *tree.get({"appearance.focus_radius_same"})->checked == false, "their values stay");
+    test::check(test::requireValue(tree.get({"appearance.focus_width"})).numericValue == 5 && test::requireValue(tree.get({"appearance.focus_radius"})).numericValue == 12 && test::requireValue(tree.get({"appearance.focus_color", OptionValue{"green"}})).selected &&
+                *test::requireValue(tree.get({"appearance.focus_radius_same"})).checked == false, "their values stay");
     test::check(demo.ui.presentation().focusRingWidth == 5 && demo.ui.presentation().focusRingRadius == 12 && demo.focusColorId() == "green", "so do the presentation settings and the palette");
     test::check(bool(tree.perform({"appearance.focus_mode", OptionValue{"always"}}, Verb::select)), "choose always");
-    for (const char* id : {"appearance.focus_width", "appearance.focus_radius_same", "appearance.focus_radius", "appearance.focus_color"}) test::check(tree.get({id})->enabled, (std::string(id) + " is back").c_str());
-    test::check(tree.get({"appearance.focus_width"})->numericValue == 5 && tree.get({"appearance.focus_radius"})->numericValue == 12 && tree.get({"appearance.focus_color", OptionValue{"green"}})->selected, "with the values they had");
+    for (const char* id : {"appearance.focus_width", "appearance.focus_radius_same", "appearance.focus_radius", "appearance.focus_color"}) test::check(test::requireValue(tree.get({id})).enabled, (std::string(id) + " is back").c_str());
+    test::check(test::requireValue(tree.get({"appearance.focus_width"})).numericValue == 5 && test::requireValue(tree.get({"appearance.focus_radius"})).numericValue == 12 && test::requireValue(tree.get({"appearance.focus_color", OptionValue{"green"}})).selected, "with the values they had");
 }
 void ringColorsPassThreeToOneEverywhereAndFollowTheAccentByDefault() {
     for (const char* id : {"default", "green", "orange"}) {
         settingsDemo::Demo demo; demo.nav.select({"appearance"});
         auto& tree = demo.ui.semantics();
-        test::check(bool(tree.perform({"appearance.focus_color", OptionValue{id}}, Verb::select)) && demo.focusColorId() == id && tree.get({"appearance.focus_color", OptionValue{id}})->selected, "select the ring color");
+        test::check(bool(tree.perform({"appearance.focus_color", OptionValue{id}}, Verb::select)) && demo.focusColorId() == id && test::requireValue(tree.get({"appearance.focus_color", OptionValue{id}})).selected, "select the ring color");
         for (const auto* appearance : {&webAppearance(), &materialAppearance()})
             for (const auto& variant : {ThemeVariant::light(), ThemeVariant::dark()}) {
                 auto palette = demo.ui.effectivePalette(*appearance, variant);
-                const std::string where = std::string(id) + " " + std::string(appearance->name()) + " " + variant.name;
-                test::check(palette && checkPaletteContrast(*palette).empty(), (where + " passes every contrast rule").c_str());
-                for (auto surface : {palette->background, palette->panel, palette->surface})
-                    test::check(contrastRatio(palette->focusColor(), surface) >= 3.0, (where + " ring is 3:1 on every surface").c_str());
-                test::check((palette->focusColor() == appearance->palette(variant).focusColor()) == (std::string(id) == "default"), (where + ": default leaves the ring on the accent, the others change it").c_str());
+                const std::string where = std::string(id) + " " + std::string(test::requireValue(appearance->name())) + " " + variant.name;
+                test::check(palette && test::requireValue(checkPaletteContrast(test::requireValue(palette))).empty(), (where + " passes every contrast rule").c_str());
+                for (auto surface : {test::requireValue(palette).background, test::requireValue(palette).panel, test::requireValue(palette).surface})
+                    test::check(contrastRatio(test::requireValue(palette).focusColor(), surface) >= 3.0, (where + " ring is 3:1 on every surface").c_str());
+                test::check((test::requireValue(palette).focusColor() == test::requireValue(appearance->palette(variant)).focusColor()) == (std::string(id) == "default"), (where + ": default leaves the ring on the accent, the others change it").c_str());
             }
     }
     settingsDemo::Demo demo;
     test::check(bool(demo.setAccent("green")), "choose a green accent");
     auto palette = demo.ui.effectivePalette(webAppearance(), ThemeVariant::light());
-    test::check(palette->focus == focusGreenLightWeb && palette->focus == palette->accent, "with the default ring color the ring follows the accent");
+    test::check(test::requireValue(palette).focus == focusGreenLightWeb && test::requireValue(palette).focus == test::requireValue(palette).accent, "with the default ring color the ring follows the accent");
     test::check(bool(demo.setFocusColor("orange")), "choose an orange ring");
     palette = demo.ui.effectivePalette(webAppearance(), ThemeVariant::light());
-    test::check(palette->focus == focusOrangeLightWeb && palette->accent == focusGreenLightWeb, "an own ring color is not dragged along by the accent");
+    test::check(test::requireValue(palette).focus == focusOrangeLightWeb && test::requireValue(palette).accent == focusGreenLightWeb, "an own ring color is not dragged along by the accent");
     test::check(bool(demo.setFocusColor("default")), "back to the default ring color");
     palette = demo.ui.effectivePalette(webAppearance(), ThemeVariant::light());
-    test::check(palette->focus == focusGreenLightWeb, "and the ring follows the accent again");
+    test::check(test::requireValue(palette).focus == focusGreenLightWeb, "and the ring follows the accent again");
 }
 void ringColorsPaintTheFocusIndicator() {
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
@@ -382,8 +382,8 @@ void ringColorsPaintTheFocusIndicator() {
         auto semantic = state.describe("appearance.reset");
         DarkProbe paint(state, *placed, *semantic, *appearance, 1.f, true);
         detail::componentType(semantic->kind).paint(paint);
-        const auto orange = demo.ui.effectivePalette(*appearance, demo.ui.presentation().variant)->focusColor();
-        test::check(paint.has(orange, detail::PaintRole::focusIndicator) && orange != appearance->palette(ThemeVariant::light()).accent, "the ring is painted in the chosen color");
+        const auto orange = test::requireValue(demo.ui.effectivePalette(*appearance, demo.ui.presentation().variant)).focusColor();
+        test::check(paint.has(orange, detail::PaintRole::focusIndicator) && orange != test::requireValue(appearance->palette(ThemeVariant::light())).accent, "the ring is painted in the chosen color");
     }
 }
 void theFocusRingSettingsAreHistorySavedStateAndReset() {
@@ -392,14 +392,14 @@ void theFocusRingSettingsAreHistorySavedStateAndReset() {
     test::check(!demo.isDirty(), "clean before the choices");
     test::check(bool(tree.perform({"appearance.focus_color", OptionValue{"green"}}, Verb::select)) && demo.isDirty() && demo.document().focusColor == "green", "the color dirties the document and is part of it");
     test::check(bool(tree.perform({"appearance.focus_mode", OptionValue{"never"}}, Verb::select)) && demo.document().presentation.focusIndicator == FocusIndicatorMode::never, "so does the mode");
-    test::check(bool(detail::access(demo.ui).keyDown({.ctrl=true, .letter=u'Z'})) && demo.ui.presentation().focusIndicator == FocusIndicatorMode::automatic && tree.get({"appearance.focus_width"})->enabled, "undo restores the mode, and the controls follow");
+    test::check(bool(detail::access(demo.ui).keyDown({.ctrl=true, .letter=u'Z'})) && demo.ui.presentation().focusIndicator == FocusIndicatorMode::automatic && test::requireValue(tree.get({"appearance.focus_width"})).enabled, "undo restores the mode, and the controls follow");
     test::check(bool(detail::access(demo.ui).keyDown({.ctrl=true, .letter=u'Z'})) && demo.focusColorId() == "default" && demo.ui.paletteOverrides().empty(), "undo restores the ring color");
     test::check(bool(detail::access(demo.ui).keyDown({.ctrl=true, .letter=u'Y'})) && demo.focusColorId() == "green" && bool(detail::access(demo.ui).keyDown({.ctrl=true, .letter=u'Y'})) &&
-                demo.ui.presentation().focusIndicator == FocusIndicatorMode::never && !tree.get({"appearance.focus_width"})->enabled, "redo reapplies both");
+                demo.ui.presentation().focusIndicator == FocusIndicatorMode::never && !test::requireValue(tree.get({"appearance.focus_width"})).enabled, "redo reapplies both");
     tree.perform({"appearance.focus_mode", OptionValue{"always"}}, Verb::select); tree.perform({"appearance.focus_width"}, Verb::setValue, 6);
     tree.perform({"appearance.focus_color", OptionValue{"orange"}}, Verb::select);
     test::check(bool(tree.perform({"appearance.reset"}, Verb::invoke)) && demo.ui.presentation() == PresentationSettings{} && demo.focusColorId() == "default" && demo.accentId() == "default" && demo.ui.paletteOverrides().empty(), "reset appearance resets the focus settings and the ring color too");
-    test::check(!demo.ui.presentation().focusRingWidth && *tree.get({"appearance.focus_radius_same"})->checked && tree.get({"appearance.focus_width"})->numericValue == 3, "the controls show the defaults again");
+    test::check(!demo.ui.presentation().focusRingWidth && *test::requireValue(tree.get({"appearance.focus_radius_same"})).checked && test::requireValue(tree.get({"appearance.focus_width"})).numericValue == 3, "the controls show the defaults again");
     test::check(bool(detail::access(demo.ui).keyDown({.ctrl=true, .letter=u'Z'})) && demo.focusColorId() == "orange" && demo.ui.presentation().focusRingWidth == 6, "reset is one history step");
 }
 // Review item 1: a slider drag is one undo step, and undoing while the slider keeps the focus ends that step for every slider
@@ -426,10 +426,10 @@ void loadingADocumentAppliesTheFocusRingSettings() {
     demo.loadDocument(document); demo.nav.select({"appearance"});
     auto& tree = demo.ui.semantics();
     test::check(demo.ui.presentation().focusIndicator == FocusIndicatorMode::never && demo.ui.presentation().focusRingWidth == 4 && demo.ui.presentation().focusRingRadius == 9, "the presentation settings are applied");
-    test::check(demo.focusColorId() == "orange" && demo.ui.effectivePalette(webAppearance(), ThemeVariant::light())->focus == focusOrangeLightWeb, "the ring color is applied");
-    test::check(tree.get({"appearance.focus_mode", OptionValue{"never"}})->selected && tree.get({"appearance.focus_width"})->numericValue == 4 && tree.get({"appearance.focus_radius"})->numericValue == 9 &&
-                *tree.get({"appearance.focus_radius_same"})->checked == false && tree.get({"appearance.focus_color", OptionValue{"orange"}})->selected, "the controls show them");
-    test::check(!tree.get({"appearance.focus_width"})->enabled, "and the indicator being off disables the ring width slider");
+    test::check(demo.focusColorId() == "orange" && test::requireValue(demo.ui.effectivePalette(webAppearance(), ThemeVariant::light())).focus == focusOrangeLightWeb, "the ring color is applied");
+    test::check(test::requireValue(tree.get({"appearance.focus_mode", OptionValue{"never"}})).selected && test::requireValue(tree.get({"appearance.focus_width"})).numericValue == 4 && test::requireValue(tree.get({"appearance.focus_radius"})).numericValue == 9 &&
+                *test::requireValue(tree.get({"appearance.focus_radius_same"})).checked == false && test::requireValue(tree.get({"appearance.focus_color", OptionValue{"orange"}})).selected, "the controls show them");
+    test::check(!test::requireValue(tree.get({"appearance.focus_width"})).enabled, "and the indicator being off disables the ring width slider");
 }
 
 // #84: the appearance page's checkbox is the user's way to turn justified text off (WCAG 1.4.8).
@@ -437,17 +437,17 @@ void theJustifyLeftCheckboxSwitchesThePresentationSetting() {
     settingsDemo::Demo demo; demo.nav.select({"appearance"});
     auto& tree = demo.ui.semantics();
     auto box = tree.get({"appearance.justify_left"});
-    test::check(box && box->role == Role::checkbox && box->name == u"Align Justified Text to the Left" && box->checked == std::optional<bool>(false), "the checkbox is there and off");
+    test::check(box && test::requireValue(box).role == Role::checkbox && test::requireValue(box).name == u"Align Justified Text to the Left" && test::requireValue(box).checked == std::optional<bool>(false), "the checkbox is there and off");
     auto order = detail::access(demo.ui).focusOrder();
     auto at = [&](const char* id) { return std::find(order.begin(), order.end(), std::string(id)) - order.begin(); };
     test::check(at("appearance.compact") < at("appearance.justify_left") && at("appearance.justify_left") < at("appearance.accent"), "it follows the compact checkbox in tab order");
     test::check(!demo.ui.presentation().justifyAsLeft, "off by default");
     test::check(bool(tree.perform({"appearance.justify_left"}, Verb::toggle)) && demo.ui.presentation().justifyAsLeft, "toggling turns the presentation setting on");
-    test::check(*tree.get({"appearance.justify_left"})->checked, "and the checkbox shows it");
+    test::check(*test::requireValue(tree.get({"appearance.justify_left"})).checked, "and the checkbox shows it");
     test::check(bool(detail::access(demo.ui).keyDown({.ctrl=true,.letter=u'Z'})) && !demo.ui.presentation().justifyAsLeft, "it is one undo step");
     test::check(bool(tree.perform({"appearance.justify_left"}, Verb::toggle)) && bool(tree.perform({"appearance.reset"}, Verb::invoke)) && !demo.ui.presentation().justifyAsLeft, "reset appearance turns it off");
     // The License text is long English and stays left-aligned, whatever the setting.
-    test::check(tree.get({"about.license_text"})->textAlign == TextAlign::left, "the About license text stays left-aligned");
+    test::check(test::requireValue(tree.get({"about.license_text"})).textAlign == TextAlign::left, "the About license text stays left-aligned");
 }
 void accentFollowsTheExistingAppearanceControlsInTabOrder() {
     settingsDemo::Demo demo; demo.nav.select({"appearance"});
@@ -457,14 +457,14 @@ void accentFollowsTheExistingAppearanceControlsInTabOrder() {
 }
 void exercise() {
     settingsDemo::Demo demo;
-    test::check(demo.nav.selected()->id == "general", "general selected initially");
+    test::check(test::requireValue(demo.nav.selected()).id == "general", "general selected initially");
     auto navigation = demo.ui.semantics().get({"app.nav"});
     auto pages = demo.ui.semantics().children({"app.nav"});
-    test::check(navigation && navigation->role == Role::list && pages && pages->size() == 4,
+    test::check(navigation && test::requireValue(navigation).role == Role::list && pages && test::requireValue(pages).size() == 4,
                 "semantic navigation exposes the four demo pages");
-    for (const auto& page : *pages) {
+    for (const auto& page : test::requireValue(pages)) {
         auto node = demo.ui.semantics().get(page);
-        test::check(node && node->role == Role::listItem && node->selected == (page.item->id == "general"),
+        test::check(node && test::requireValue(node).role == Role::listItem && test::requireValue(node).selected == (page.item->id == "general"),
                     "semantic page items identify the selected page");
     }
     auto itemsProbe = demo.ui.addLabel({.id="probe.items"}).value.value();
@@ -477,13 +477,13 @@ void exercise() {
         auto field = demo.ui.semantics().get({"general.name"});
         auto itemsField = demo.ui.semantics().get({"items.search"});
         auto item = demo.ui.semantics().get({"app.nav", OptionValue{page}});
-        test::check(field && field->hidden == (std::string_view(page) != "general") && item && item->selected,
+        test::check(field && test::requireValue(field).hidden == (std::string_view(page) != "general") && item && test::requireValue(item).selected,
                     "semantic tree reflects navigation and hidden general members");
-        test::check(itemsField && itemsField->hidden == (std::string_view(page) != "items"),
+        test::check(itemsField && test::requireValue(itemsField).hidden == (std::string_view(page) != "items"),
                     "semantic tree hides the Items field outside its page");
         for (const auto& [id, memberPage] : {std::pair{"probe.items", "items"}, std::pair{"probe.appearance", "appearance"}, std::pair{"probe.about", "about"}}) {
             auto member = demo.ui.semantics().get({id});
-            test::check(member && member->hidden == (std::string_view(page) != memberPage), "non-current page member is hidden");
+            test::check(member && test::requireValue(member).hidden == (std::string_view(page) != memberPage), "non-current page member is hidden");
         }
     }
     test::check(bool(demo.nav.select({"general"})), "restore general page");
@@ -500,11 +500,11 @@ void exercise() {
     demo.name.focus();
     demo.name.setValue(u"\u5de5\u4f5c\u7ad9 A");
     detail::access(demo.ui).keyDown({.key=Key::tab});
-    test::check(!demo.name.describe()->sourceConflict, "confirmed name agrees with source");
+    test::check(!test::requireValue(demo.name.describe()).sourceConflict, "confirmed name agrees with source");
     test::check(bool(demo.name.focus()), "name can be edited again");
     test::check(bool(demo.name.setValue(u"\u5de5\u4f5c\u7ad9 B")), "second edit succeeds");
     detail::access(demo.ui).keyDown({.key=Key::tab});
-    test::check(!demo.name.describe()->sourceConflict, "second confirmation agrees with source");
+    test::check(!test::requireValue(demo.name.describe()).sourceConflict, "second confirmation agrees with source");
     demo.volume.setValue(45);
     demo.volume.focus();
     detail::access(demo.ui).keyDown({.key=Key::tab});
@@ -522,7 +522,7 @@ void exercise() {
         for (const char* page : {"general", "items", "appearance", "about"}) {
             demo.nav.select({page});
             auto semantic = demo.nav.describe();
-            RoleProbe probe(detail::access(demo.ui), *item, *semantic, *appearance, 1, true);
+            RoleProbe probe(detail::access(demo.ui), *item, test::requireValue(semantic), *appearance, 1, true);
             detail::componentType(ComponentKind::navigationList).paint(probe);
             test::check(probe.selected && probe.focused, "selected and focused rows carry draw roles");
         }
@@ -554,47 +554,47 @@ void exercise() {
     }
     demo.nav.select({"about"});
     demo.nav.select({"items"});
-    test::check(demo.itemsList.describe()->items.size() == 20, "items page starts with twenty entries");
+    test::check(test::requireValue(demo.itemsList.describe()).items.size() == 20, "items page starts with twenty entries");
     demo.itemsSearch.setValue(u"Template 0");
-    test::check(demo.itemsList.describe()->items.size()==7, "search matches seven numbered templates");
+    test::check(test::requireValue(demo.itemsList.describe()).items.size()==7, "search matches seven numbered templates");
     demo.itemsSearch.setValue(u"XYZ");
-    test::check(demo.itemsList.describe()->items.empty(), "unmatched search is empty");
+    test::check(test::requireValue(demo.itemsList.describe()).items.empty(), "unmatched search is empty");
     demo.itemsSearch.setValue(u"Shared");
-    test::check(demo.itemsList.describe()->items.size() == 2, "search filters duplicate names");
+    test::check(test::requireValue(demo.itemsList.describe()).items.size() == 2, "search filters duplicate names");
     demo.itemsSearch.setValue(u"");
     test::check(bool(demo.itemsAdd.invoke()), "open add item");
-    test::check(bool(*demo.itemDialog.isOpen()), "item dialog opens");
+    test::check(bool(test::requireValue(demo.itemDialog.isOpen())), "item dialog opens");
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
         test::FakeMeasure measure; ScrollState scroll;
         auto frame=arrange(demo.page(), demo.ui, *appearance, measure, 960, 720, 1, scroll);
         test::check(frame.modal && frame.find(demo.itemName), "both appearances arrange the same item dialog");
     }
-    test::check(!demo.itemOk.invoke() && *demo.itemDialog.isOpen(), "empty name keeps dialog open");
-    test::check(detail::access(demo.ui).focused()=="items.dialog.name" && !demo.itemName.describe()->error.empty(), "invalid name is focused with an error");
+    test::check(!demo.itemOk.invoke() && test::requireValue(demo.itemDialog.isOpen()), "empty name keeps dialog open");
+    test::check(detail::access(demo.ui).focused()=="items.dialog.name" && !test::requireValue(demo.itemName.describe()).error.empty(), "invalid name is focused with an error");
     demo.itemName.setValue(u"Workstation A");
     test::check(bool(demo.itemOk.invoke()), "valid item is added");
-    test::check(!*demo.itemDialog.isOpen() && demo.itemsList.describe()->items.size()==21, "new item visible");
+    test::check(!test::requireValue(demo.itemDialog.isOpen()) && test::requireValue(demo.itemsList.describe()).items.size()==21, "new item visible");
     test::check(bool(demo.itemsList.select({"T006"})), "select item for edit");
     demo.itemsList.focus();
-    test::check(bool(detail::access(demo.ui).keyDown({.key=Key::enter})) && *demo.itemDialog.isOpen(), "Enter opens edit");
+    test::check(bool(detail::access(demo.ui).keyDown({.key=Key::enter})) && test::requireValue(demo.itemDialog.isOpen()), "Enter opens edit");
     test::check(demo.itemName.draft().value.value()==u"Shared Template", "edit loads selected name");
     demo.itemName.setValue(u"Changed");
     test::check(bool(demo.itemOk.invoke()), "edit item");
     demo.itemsList.focus();
-    test::check(bool(detail::access(demo.ui).keyDown({.key=Key::del})) && *demo.deleteDialog.isOpen(), "Delete opens confirmation");
+    test::check(bool(detail::access(demo.ui).keyDown({.key=Key::del})) && test::requireValue(demo.deleteDialog.isOpen()), "Delete opens confirmation");
     detail::access(demo.ui).keyDown({.key=Key::escape});
-    test::check(!*demo.deleteDialog.isOpen() && demo.itemsList.describe()->items.size()==21, "Escape cancels deletion");
+    test::check(!test::requireValue(demo.deleteDialog.isOpen()) && test::requireValue(demo.itemsList.describe()).items.size()==21, "Escape cancels deletion");
     detail::access(demo.ui).keyDown({.key=Key::del});
     detail::access(demo.ui).keyDown({.key=Key::tab});
     detail::access(demo.ui).keyDown({.key=Key::space});
     detail::access(demo.ui).keyUp(Key::space);
-    test::check(!*demo.deleteDialog.isOpen() && demo.itemsList.describe()->items.size()==20, "keyboard confirms deletion");
-    test::check(!demo.itemsEdit.describe()->enabled && !demo.itemsDelete.describe()->enabled, "actions disabled with no selection");
+    test::check(!test::requireValue(demo.deleteDialog.isOpen()) && test::requireValue(demo.itemsList.describe()).items.size()==20, "keyboard confirms deletion");
+    test::check(!test::requireValue(demo.itemsEdit.describe()).enabled && !test::requireValue(demo.itemsDelete.describe()).enabled, "actions disabled with no selection");
     demo.itemsSearch.setValue(u"Shared");
     test::check(bool(demo.itemsAdd.invoke()), "add from filtered list");
     demo.itemName.setValue(u"Outside filter");
     test::check(bool(demo.itemOk.invoke()), "filtered add succeeds");
-    test::check(demo.itemsSearch.draft().value.value().empty() && demo.itemsList.describe()->items.size()==21, "filtered add clears search and reveals item");
+    test::check(demo.itemsSearch.draft().value.value().empty() && test::requireValue(demo.itemsList.describe()).items.size()==21, "filtered add clears search and reveals item");
     demo.nav.select({"about"});
     test::check(demo.name.setValue(u"X").status == Status::hidden, "general page hidden");
 }
@@ -619,9 +619,9 @@ void itemSearchCountAndEmptyState() {
             state.onInvalidate({});
             test::check(!redrawCounts.empty() && std::all_of(redrawCounts.begin(), redrawCounts.end(), [&](const auto& value) { return value == c.count; }), "every requested redraw observes the updated count");
             auto list = demo.itemsList.describe();
-            test::check(bool(list) && list->items.size() == (c.query.empty() ? 20 : c.ids.size()), "search returns the expected number of items");
+            test::check(bool(list) && test::requireValue(list).items.size() == (c.query.empty() ? 20 : c.ids.size()), "search returns the expected number of items");
             for (std::size_t i = 0; i < c.ids.size(); ++i)
-                test::check(list->items[i].value.id == c.ids[i], "search preserves the expected item identities");
+                test::check(test::requireValue(list).items[i].value.id == c.ids[i], "search preserves the expected item identities");
             test::FakeMeasure measure; ScrollState scroll;
             auto frame = arrange(demo.page(), demo.ui, *appearance, measure, 960, 720, 1, scroll);
             auto count = std::find_if(frame.items.begin(), frame.items.end(), [](const auto& item) { return item.id == "items.count"; });
@@ -631,7 +631,7 @@ void itemSearchCountAndEmptyState() {
             if (c.query == u"XYZ") {
                 auto* empty = frame.find(demo.itemsList);
                 test::check(empty && empty->options.empty() && empty->lines.size() == 1 && empty->lines[0].text == u"No items", "empty search displays the empty-list message");
-                TextProbe paint(state, *empty, *list, *appearance, 1, false);
+                TextProbe paint(state, *empty, test::requireValue(list), *appearance, 1, false);
                 detail::componentType(ComponentKind::list).paint(paint);
                 test::check(std::find(paint.drawn.begin(), paint.drawn.end(), u"No items") != paint.drawn.end(), "empty-list message is painted");
             }
@@ -689,7 +689,7 @@ void hs01NonHistoryMatrix() {
         {"search",[](auto& d){ d.nav.select({"items"}); d.itemsSearch.setValue(u"ABC"); }},
         {"selection",[](auto& d){ d.nav.select({"items"}); d.itemsList.select({"T003"}); }},
         {"page",[](auto& d){ d.nav.select({"about"}); }},
-        {"candidate",[](auto& d){ d.region.focus(); d.region.open(); detail::access(d.ui).keyDown({.key=Key::down}); test::check(d.region.describe()->candidate == OptionValue{"central"} && *d.region.draft() == OptionValue{"north"}, "candidate moves without confirmation"); d.region.cancel(); }},
+        {"candidate",[](auto& d){ d.region.focus(); d.region.open(); detail::access(d.ui).keyDown({.key=Key::down}); test::check(test::requireValue(d.region.describe()).candidate == OptionValue{"central"} && test::requireValue(d.region.draft()) == OptionValue{"north"}, "candidate moves without confirmation"); d.region.cancel(); }},
         {"save",[](auto& d){ test::check(bool(detail::access(d.ui).invoke("app.save")), "save baseline"); }}
     };
     for (const auto& c : cases) {
@@ -714,11 +714,11 @@ void it03UnchangedEditHasNoHistory() {
     test::check(bool(demo.itemsEdit.invoke()), "open T006");
     demo.itemName.setValue(u"\u5171\u7528\u7bc4\u672c B");
     test::check(bool(demo.itemOk.invoke()), "rename T006");
-    auto items=demo.itemsList.describe()->items;
+    auto items=test::requireValue(demo.itemsList.describe()).items;
     test::check(items[4].label==u"Shared Template" && items[5].label==u"\u5171\u7528\u7bc4\u672c B", "only T006 changed");
     test::check(bool(demo.itemsEdit.invoke()) && bool(demo.itemOk.invoke()), "confirm unchanged edit");
     test::check(bool(state.invoke("app.undo")), "undo changed edit");
-    items=demo.itemsList.describe()->items;
+    items=test::requireValue(demo.itemsList.describe()).items;
     test::check(items[4].label==u"Shared Template" && items[5].label==u"Shared Template", "one undo restores T006");
     test::check(!state.describe("app.undo")->enabled, "unchanged edit adds no history step");
 }
@@ -729,8 +729,8 @@ void hs03ValueEqualityAndSavedName() {
     demo.volume.focus(); demo.volume.setValue(45); demo.nav.focus();
     demo.volume.focus(); demo.volume.setValue(40); demo.nav.focus();
     test::check(title==u"Settings Demo" && !state.describe("app.save")->enabled, "returned volume equals baseline");
-    test::check(bool(state.invoke("app.undo")) && *demo.volume.draft()==45, "undo second focus period");
-    test::check(bool(state.invoke("app.undo")) && *demo.volume.draft()==40, "undo first focus period");
+    test::check(bool(state.invoke("app.undo")) && test::requireValue(demo.volume.draft())==45, "undo second focus period");
+    test::check(bool(state.invoke("app.undo")) && test::requireValue(demo.volume.draft())==40, "undo first focus period");
     test::check(!state.describe("app.undo")->enabled, "exactly two volume steps");
     demo.notices.toggle(); test::check(bool(state.invoke("app.save")), "save changed baseline");
     demo.name.focus(); demo.name.setValue(u"New name"); demo.nav.focus();
@@ -744,23 +744,23 @@ void hs02UndoRedoSequence() {
     settingsDemo::Demo demo; auto& state = detail::access(demo.ui);
     test::check(bool(demo.notices.toggle()) && bool(demo.mode.select({"focus"})), "change notices and mode");
     test::check(bool(state.invoke("app.undo")), "undo mode");
-    test::check(!*demo.notices.draft() && *demo.mode.draft() == OptionValue{"normal"}, "mode undone only");
+    test::check(!test::requireValue(demo.notices.draft()) && test::requireValue(demo.mode.draft()) == OptionValue{"normal"}, "mode undone only");
     test::check(bool(state.invoke("app.undo")), "undo notices");
-    test::check(*demo.notices.draft() && *demo.mode.draft() == OptionValue{"normal"}, "notices undone");
+    test::check(test::requireValue(demo.notices.draft()) && test::requireValue(demo.mode.draft()) == OptionValue{"normal"}, "notices undone");
     test::check(bool(state.invoke("app.redo")), "redo notices");
-    test::check(!*demo.notices.draft() && *demo.mode.draft() == OptionValue{"normal"}, "notices redone");
+    test::check(!test::requireValue(demo.notices.draft()) && test::requireValue(demo.mode.draft()) == OptionValue{"normal"}, "notices redone");
     test::check(bool(demo.region.select({"south"})), "change region");
-    test::check(*demo.region.draft() == OptionValue{"south"} && !state.describe("app.redo")->enabled, "new region clears redo");
+    test::check(test::requireValue(demo.region.draft()) == OptionValue{"south"} && !state.describe("app.redo")->enabled, "new region clears redo");
 }
 
 void historyDeleteRestore() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     demo.nav.select({"items"}); demo.itemsList.select({"T003"}); demo.itemsDelete.invoke();
     test::check(bool(state.invoke("items.delete_dialog.confirm")), "confirm deletion");
-    test::check(demo.itemsList.describe()->items.size()==19, "deleted item absent");
+    test::check(test::requireValue(demo.itemsList.describe()).items.size()==19, "deleted item absent");
     test::check(bool(state.invoke("app.undo")), "undo deletion");
     auto list=demo.itemsList.describe();
-    test::check(list->items.size()==20 && list->items[2].value.id=="T003", "undo restores original identity and order");
+    test::check(test::requireValue(list).items.size()==20 && test::requireValue(list).items[2].value.id=="T003", "undo restores original identity and order");
 }
 
 void historyKeyRepeat() {
@@ -768,24 +768,24 @@ void historyKeyRepeat() {
     demo.notices.toggle(); demo.volume.setValue(45); demo.nav.focus();
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "first undo");
     for (int i=0; i<10; ++i) state.keyDown({.ctrl=true, .repeat=true, .letter=u'Z'});
-    test::check(*demo.volume.draft()==40 && !*demo.notices.draft(), "repeated key does not undo another step");
+    test::check(test::requireValue(demo.volume.draft())==40 && !test::requireValue(demo.notices.draft()), "repeated key does not undo another step");
 }
 
 void historyFieldShortcuts() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     demo.notices.toggle(); demo.name.focus(); demo.name.setValue(u"A");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "field undo");
-    test::check(*demo.notices.draft()==false, "field undo leaves document history alone");
+    test::check(test::requireValue(demo.notices.draft())==false, "field undo leaves document history alone");
     demo.nav.focus(); state.keyUp(Key::other);
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "document undo");
-    test::check(*demo.notices.draft(), "document undo restores previous setting");
+    test::check(test::requireValue(demo.notices.draft()), "document undo restores previous setting");
 }
 
 void historyLimitAndBranch() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     for (int i=0; i<101; ++i) test::check(bool(demo.notices.toggle()), "toggle step");
     for (int i=0; i<100; ++i) test::check(bool(state.invoke("app.undo")), "undo retained step");
-    test::check(!state.describe("app.undo")->enabled && !*demo.notices.draft(), "oldest step is discarded");
+    test::check(!state.describe("app.undo")->enabled && !test::requireValue(demo.notices.draft()), "oldest step is discarded");
     test::check(bool(state.invoke("app.redo")), "redo retained step");
     demo.volume.setValue(45);
     test::check(!state.describe("app.redo")->enabled, "new step clears redo");
@@ -804,20 +804,20 @@ void historyItems() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     demo.nav.select({"items"}); demo.itemsAdd.invoke(); demo.itemName.setValue(u"Station");
     test::check(bool(demo.itemOk.invoke()), "add item");
-    test::check(demo.itemsList.describe()->items.size()==21, "new item visible");
+    test::check(test::requireValue(demo.itemsList.describe()).items.size()==21, "new item visible");
     test::check(bool(state.invoke("app.undo")), "undo item addition");
-    test::check(demo.itemsList.describe()->items.size()==20, "undo removes item");
+    test::check(test::requireValue(demo.itemsList.describe()).items.size()==20, "undo removes item");
     demo.itemsAdd.invoke(); demo.itemName.setValue(u"Next"); demo.itemOk.invoke();
-    test::check(demo.itemsList.describe()->items.back().value.id=="T021", "undo restores next item id");
+    test::check(test::requireValue(demo.itemsList.describe()).items.back().value.id=="T021", "undo restores next item id");
 }
 
 void historyRevertIsUndoable() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     demo.notices.toggle(); demo.volume.setValue(55);
     test::check(bool(state.invoke("app.revert")), "revert restores baseline");
-    test::check(*demo.notices.draft() && *demo.volume.draft()==40, "revert restores all values");
+    test::check(test::requireValue(demo.notices.draft()) && test::requireValue(demo.volume.draft())==40, "revert restores all values");
     test::check(bool(state.invoke("app.undo")), "revert itself can be undone");
-    test::check(!*demo.notices.draft() && *demo.volume.draft()==55, "undo restores changes");
+    test::check(!test::requireValue(demo.notices.draft()) && test::requireValue(demo.volume.draft())==55, "undo restores changes");
 }
 
 void historySaveFocusedName() {
@@ -828,26 +828,26 @@ void historySaveFocusedName() {
     demo.nav.focus();
     test::check(!state.describe("app.save")->enabled, "blur after save remains clean");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "name save keeps history");
-    test::check(*demo.name.draft() == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "undo returns old name");
+    test::check(test::requireValue(demo.name.draft()) == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "undo returns old name");
 }
 
 void historyInvalidSave() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     demo.name.focus(); demo.name.setValue(u""); demo.nav.select({"about"});
     test::check(!state.keyDown({.ctrl=true, .letter=u'S'}), "invalid save is refused");
-    test::check(demo.nav.selected()->id == "general", "invalid save returns to general");
-    test::check(demo.name.describe()->focused && !demo.name.describe()->error.empty(), "invalid field receives focus and error");
+    test::check(test::requireValue(demo.nav.selected()).id == "general", "invalid save returns to general");
+    test::check(test::requireValue(demo.name.describe()).focused && !test::requireValue(demo.name.describe()).error.empty(), "invalid field receives focus and error");
 }
 
 void historyInvalidDraft() {
     settingsDemo::Demo demo;
     auto& state=detail::access(demo.ui);
     demo.name.focus(); demo.name.setValue(u""); demo.nav.focus();
-    test::check(!demo.name.describe()->error.empty(), "invalid draft retains error");
+    test::check(!test::requireValue(demo.name.describe()).error.empty(), "invalid draft retains error");
     test::check(state.describe("app.undo")->enabled, "invalid draft can be discarded with undo");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "undo discards rejected draft");
-    test::check(*demo.name.draft() == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "discard restores document value");
-    test::check(demo.name.describe()->error.empty(), "discard clears error");
+    test::check(test::requireValue(demo.name.draft()) == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "discard restores document value");
+    test::check(test::requireValue(demo.name.describe()).error.empty(), "discard clears error");
 }
 
 void historyTitleNotification() {
@@ -866,7 +866,7 @@ void historySliderGroup() {
     demo.volume.focus(); demo.volume.setValue(45); demo.volume.setValue(50); demo.volume.setValue(55);
     demo.nav.focus();
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "undo slider group");
-    test::check(*demo.volume.draft() == 40, "slider focus period is one history step");
+    test::check(test::requireValue(demo.volume.draft()) == 40, "slider focus period is one history step");
 }
 
 void historyDraftDirty() {
@@ -886,7 +886,7 @@ void historySaveRevert() {
     test::check(!state.describe("app.save")->enabled, "save clears dirty state");
     state.keyUp(Key::other);
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "undo after save");
-    test::check(*demo.notices.draft(), "undo restores original value");
+    test::check(test::requireValue(demo.notices.draft()), "undo restores original value");
     test::check(state.describe("app.save")->enabled, "undo after save is dirty");
 }
 
@@ -895,7 +895,7 @@ void historyToggleUndo() {
     auto& state = detail::access(demo.ui);
     test::check(bool(demo.notices.toggle()), "change notices");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "undo shortcut");
-    test::check(*demo.notices.draft(), "undo restores notices");
+    test::check(test::requireValue(demo.notices.draft()), "undo restores notices");
 }
 void aboutPageContent() {
     settingsDemo::AboutInfo info;
@@ -909,25 +909,25 @@ void aboutPageContent() {
     }
     for (const char* id : {"about.app", "about.framework", "about.build", "about.appearance", "about.renderer", "about.diagnostics", "about.settings_path"}) {
         auto node = tree.get({id});
-        test::check(node && !node->value.empty(), (std::string("About value: ") + id).c_str());
+        test::check(node && !test::requireValue(node).value.empty(), (std::string("About value: ") + id).c_str());
     }
-    test::check(tree.get({"about.renderer"})->value == u"Renderer: GL version — renderer", "renderer reports supplied capabilities");
-    test::check(tree.get({"about.diagnostics"})->value == u"Diagnostics: Off", "diagnostics absent by default");
+    test::check(test::requireValue(tree.get({"about.renderer"})).value == u"Renderer: GL version — renderer", "renderer reports supplied capabilities");
+    test::check(test::requireValue(tree.get({"about.diagnostics"})).value == u"Diagnostics: Off", "diagnostics absent by default");
     info.diagnostics = true;
     settingsDemo::Demo withDiagnostics(info);
-    test::check(withDiagnostics.ui.semantics().get({"about.diagnostics"})->value == u"Diagnostics: Basic (in memory)", "diagnostics present when selected");
-    test::check(tree.get({"about.framework"})->value.find(isoduo::frameworkVersion) != std::u16string::npos, "framework version is shown");
+    test::check(test::requireValue(withDiagnostics.ui.semantics().get({"about.diagnostics"})).value == u"Diagnostics: Basic (in memory)", "diagnostics present when selected");
+    test::check(test::requireValue(tree.get({"about.framework"})).value.find(isoduo::frameworkVersion) != std::u16string::npos, "framework version is shown");
 }
 void aboutVerticalLabel() {
     settingsDemo::AboutInfo info;
     settingsDemo::Demo demo(info);
     test::check(bool(demo.nav.select({"about"})), "open About");
     auto node = demo.ui.semantics().get({"about.vertical"});
-    test::check(node && node->role == Role::label && node->writingMode == WritingMode::vertical, "the About page has a vertical label");
-    test::check(node->value == test::vertical::aboutSample, "the vertical label carries the sample sentence");
+    test::check(node && test::requireValue(node).role == Role::label && test::requireValue(node).writingMode == WritingMode::vertical, "the About page has a vertical label");
+    test::check(test::requireValue(node).value == test::vertical::aboutSample, "the vertical label carries the sample sentence");
     // It shows every kind of piece the rules cover: a sideways word, a bracket, combined digits, a comma and a period.
     std::vector<VerticalForm> forms;
-    for (const auto& segment : detail::segmentVertical(node->value, 3)) forms.push_back(segment.form);
+    for (const auto& segment : detail::segmentVertical(test::requireValue(node).value, 3)) forms.push_back(segment.form);
     for (auto form : {VerticalForm::sideways, VerticalForm::bracket, VerticalForm::combined, VerticalForm::point, VerticalForm::upright})
         test::check(std::find(forms.begin(), forms.end(), form) != forms.end(), "the sample covers every piece form");
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
@@ -936,9 +936,9 @@ void aboutVerticalLabel() {
         auto item = std::find_if(frame.items.begin(), frame.items.end(), [](const auto& p) { return p.id == "about.vertical"; });
         test::check(item != frame.items.end() && item->vertical && item->columnLayout.columns.size() >= 2 && item->bounds.h > 0, "the page lays the label out in columns");
         auto semantic = demo.ui.semantics().get({"about.vertical"});
-        test::check(semantic && semantic->bounds && semantic->name == test::vertical::aboutSample &&
-                    test::vertical::drawnBox(semantic->bounds->x, semantic->bounds->y, semantic->bounds->x + semantic->bounds->w, semantic->bounds->y + semantic->bounds->h,
-                                              0, 0, 960, 720, 200) && *semantic->bounds == intersect(item->bounds, item->clip),
+        test::check(semantic && test::requireValue(semantic).bounds && test::requireValue(semantic).name == test::vertical::aboutSample &&
+                    test::vertical::drawnBox(test::requireValue(semantic).bounds->x, test::requireValue(semantic).bounds->y, test::requireValue(semantic).bounds->x + test::requireValue(semantic).bounds->w, test::requireValue(semantic).bounds->y + test::requireValue(semantic).bounds->h,
+                                              0, 0, 960, 720, 200) && *test::requireValue(semantic).bounds == intersect(item->bounds, item->clip),
                     "the semantic node reports the text in reading order and the box that is drawn"); 
     }
 }
@@ -962,7 +962,7 @@ void aboutLicenses() {
     for (const auto& license : info.licenses) {
         test::check(bool(demo.licenses.select(license.id)), "select license");
         auto text = demo.ui.semantics().get({"about.license_text"});
-        test::check(text && text->value == license.text, "selected license text is exposed");
+        test::check(text && test::requireValue(text).value == license.text, "selected license text is exposed");
     }
 }
 void aboutKeyboardScroll() {
@@ -977,7 +977,7 @@ void aboutKeyboardScroll() {
         state.keyDown({.key=Key::tab});
         test::check(state.focused() == "about.license_text", "overflowing license receives Tab focus");
         auto semantic = demo.ui.semantics().get({"about.license_text"});
-        test::check(semantic && semantic->role == Role::label && semantic->focusable, "license remains semantic text while focusable");
+        test::check(semantic && test::requireValue(semantic).role == Role::label && test::requireValue(semantic).focusable, "license remains semantic text while focusable");
         demo.licenses.focus();
         test::check(bool(demo.ui.semantics().perform({"about.license_text"}, Verb::focus)), "semantic focus reaches overflowing license");
         auto item = std::find_if(frame.items.begin(), frame.items.end(), [](const auto& p) { return p.id == "about.license_text"; });
@@ -1000,7 +1000,7 @@ void aboutKeyboardScroll() {
         shortDemo.nav.select({"about"});
         arrange(shortDemo.page(), shortDemo.ui, *appearance, measure, 960, 720, 1.f, shortDemo.scroll);
         auto shortLabel = shortDemo.ui.semantics().get({"about.license_text"});
-        test::check(shortLabel && !shortLabel->focusable, "fitting license stays out of Tab order");
+        test::check(shortLabel && !test::requireValue(shortLabel).focusable, "fitting license stays out of Tab order");
     }
 }
 // #80: the licence text breathes (line spacing 1.4, 8 DIP between paragraphs) and the appearance preview is centered;
@@ -1010,9 +1010,9 @@ void demoTextFlow() {
     info.licenses = {{{"isoduo"}, u"framework", u"alpha\nbeta"}};
     settingsDemo::Demo demo(info);
     auto& tree = demo.ui.semantics();
-    test::check(tree.get({"about.license_text"})->lineSpacing == 1.4 && tree.get({"about.license_text"})->paragraphSpacing == 8, "licence text: 1.4 spacing, 8 DIP paragraphs");
-    test::check(tree.get({"about.license_text"})->textAlign == TextAlign::left && tree.get({"appearance.preview"})->textAlign == TextAlign::center, "the preview is centered, the licence text stays left");
-    test::check(tree.get({"appearance.preview"})->lineSpacing == 1.0 && tree.get({"appearance.preview"})->paragraphSpacing == 0, "the preview keeps the default spacing");
+    test::check(test::requireValue(tree.get({"about.license_text"})).lineSpacing == 1.4 && test::requireValue(tree.get({"about.license_text"})).paragraphSpacing == 8, "licence text: 1.4 spacing, 8 DIP paragraphs");
+    test::check(test::requireValue(tree.get({"about.license_text"})).textAlign == TextAlign::left && test::requireValue(tree.get({"appearance.preview"})).textAlign == TextAlign::center, "the preview is centered, the licence text stays left");
+    test::check(test::requireValue(tree.get({"appearance.preview"})).lineSpacing == 1.0 && test::requireValue(tree.get({"appearance.preview"})).paragraphSpacing == 0, "the preview keeps the default spacing");
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
         test::FakeMeasure measure;
         demo.nav.select({"about"});
@@ -1029,7 +1029,7 @@ void demoTextFlow() {
                     "the preview text is centered in its label");
     }
     auto top = tree.children({});
-    test::check(top && std::none_of(top->begin(), top->end(), [](const NodeRef& ref) { return ref.id.find("align") != std::string::npos || ref.id.find("spacing") != std::string::npos; }),
+    test::check(top && std::none_of(test::requireValue(top).begin(), test::requireValue(top).end(), [](const NodeRef& ref) { return ref.id.find("align") != std::string::npos || ref.id.find("spacing") != std::string::npos; }),
                 "the settings pages have no alignment or spacing options");
 }
 void failureRetryFlow() {
@@ -1076,7 +1076,7 @@ void closeInvalidName() {
     demo.onClose([&] { ++closed; });
     test::check(bool(demo.name.focus()) && bool(demo.name.setValue(u"")), "empty name draft");
     test::check(!demo.requestClose(), "invalid draft prompts");
-    test::check(!demo.closeSave.invoke() && closed==0 && demo.name.describe()->focused && !demo.name.describe()->error.empty(), "invalid draft remains open and focused");
+    test::check(!demo.closeSave.invoke() && closed==0 && test::requireValue(demo.name.describe()).focused && !test::requireValue(demo.name.describe()).error.empty(), "invalid draft remains open and focused");
 }
 void closeSaveAndLayout() {
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
@@ -1096,7 +1096,7 @@ void closeSaveAndLayout() {
     failed.onClose([&] { ++closed; }); failed.onSave([](const auto&) { return std::u16string(u"disk full"); });
     test::check(bool(failed.volume.setValue(65)) && !failed.requestClose(), "prepare failed save");
     test::check(!failed.closeSave.invoke() && closed==0 && failed.isDirty(), "failed save keeps changes and window");
-    test::check(failed.ui.semantics().get({"app.error_dialog.ok"})->focused, "error dialog available");
+    test::check(test::requireValue(failed.ui.semantics().get({"app.error_dialog.ok"})).focused, "error dialog available");
 }
 void closeItemDraft() {
     settingsDemo::Demo demo;
@@ -1116,11 +1116,11 @@ void closeDialogFlow() {
     test::check(bool(demo.volume.setValue(65)), "dirty volume");
     test::check(!demo.requestClose(), "dirty close is vetoed");
     test::check(demo.closeDialog.isOpen().value == true, "close dialog opened");
-    test::check(demo.ui.semantics().get({"app.close_dialog"})->name == u"Save changes?", "close dialog uses its title as the accessible name");
-    test::check(demo.ui.semantics().get({"app.close_dialog.title"})->value == u"Save changes?", "close title text");
-    test::check(demo.ui.semantics().get({"app.close_dialog.save"})->name == u"Save", "close save label");
-    test::check(demo.ui.semantics().get({"app.close_dialog.discard"})->name == u"Don't Save", "close discard label");
-    test::check(demo.ui.semantics().get({"app.close_dialog.cancel"})->name == u"Cancel", "close cancel label");
+    test::check(test::requireValue(demo.ui.semantics().get({"app.close_dialog"})).name == u"Save changes?", "close dialog uses its title as the accessible name");
+    test::check(test::requireValue(demo.ui.semantics().get({"app.close_dialog.title"})).value == u"Save changes?", "close title text");
+    test::check(test::requireValue(demo.ui.semantics().get({"app.close_dialog.save"})).name == u"Save", "close save label");
+    test::check(test::requireValue(demo.ui.semantics().get({"app.close_dialog.discard"})).name == u"Don't Save", "close discard label");
+    test::check(test::requireValue(demo.ui.semantics().get({"app.close_dialog.cancel"})).name == u"Cancel", "close cancel label");
     test::check(bool(demo.closeCancel.invoke()), "cancel close");
     test::check(!demo.closeDialog.isOpen().value.value() && closed == 0, "cancel keeps application open");
     test::check(!demo.requestClose(), "second request vetoed");
@@ -1163,9 +1163,9 @@ void appearanceFontHistory() {
     auto& tree=demo.ui.semantics();
     auto options=tree.children({"appearance.font"});
     auto defaultFont = tree.get({"appearance.font", OptionValue{"default"}});
-    test::check(defaultFont && defaultFont->name == info.defaultFontLabel && defaultFont->selected,
+    test::check(defaultFont && test::requireValue(defaultFont).name == info.defaultFontLabel && test::requireValue(defaultFont).selected,
                 "The default choice displays the desktop's label");
-    test::check(options && options->size()==151, "default and all 150 families remain semantic options");
+    test::check(options && test::requireValue(options).size()==151, "default and all 150 families remain semantic options");
     test::check(bool(tree.perform({"appearance.font", OptionValue{"family:Consolas"}}, Verb::select)), "select font");
     test::check(demo.ui.presentation().fontFamily == u"Consolas", "font applies");
     test::check(bool(detail::access(demo.ui).keyDown({.ctrl=true,.letter=u'Z'})), "undo font");
@@ -1177,9 +1177,9 @@ void appearanceMissingFont() {
     test::check(bool(demo.setPresentation(settings)), "restore unavailable font");
     demo.nav.select({"appearance"});
     auto node=demo.ui.semantics().get({"appearance.font", OptionValue{"family:NoSuchFont"}});
-    test::check(node && node->selected && node->name == u"NoSuchFont (not installed)", "unavailable font remains selected");
+    test::check(node && test::requireValue(node).selected && test::requireValue(node).name == u"NoSuchFont (not installed)", "unavailable font remains selected");
     auto status=demo.ui.semantics().get({"appearance.font.status"});
-    test::check(status && status->value.find(u"NoSuchFont") != std::u16string::npos, "unavailable font is explained");
+    test::check(status && test::requireValue(status).value.find(u"NoSuchFont") != std::u16string::npos, "unavailable font is explained");
 }
 void appearanceInterleavedHistory() {
     settingsDemo::Demo demo; demo.nav.select({"appearance"});
@@ -1199,23 +1199,23 @@ void itemNoteIsAMultilineField() {
     settingsDemo::Demo demo; demo.nav.select({"items"});
     test::check(bool(demo.itemsAdd.invoke()), "open the add item dialog");
     auto note = demo.ui.semantics().get({"items.dialog.note"});
-    test::check(note && note->role == Role::textField && note->scroll && note->scroll->visibleLines == 3, "the note is a three-line multi-line text field");
+    test::check(note && test::requireValue(note).role == Role::textField && test::requireValue(note).scroll && test::requireValue(note).scroll->visibleLines == 3, "the note is a three-line multi-line text field");
     test::FakeMeasure measure; ScrollState scroll;
     auto frame = arrange(demo.page(), demo.ui, webAppearance(), measure, 960, 720, 1, scroll);
     const auto* placed = frame.find(demo.itemNote);
-    test::check(placed && placed->multiline && placed->view.visible == 3 && placed->textField.editor.h == 3 * measure.lineHeight(placed->textSize), "it is arranged three lines tall");
-    test::check(demo.itemNote.describe()->scroll->visibleLines == 3 && !demo.itemName.describe()->multiline, "the name beside it stays single-line");
+    test::check(placed && placed->multiline && placed->view.visible == 3 && placed->textField.editor.h == 3 * test::requireValue(measure.lineHeight(placed->textSize)), "it is arranged three lines tall");
+    test::check(test::requireValue(demo.itemNote.describe()).scroll->visibleLines == 3 && !test::requireValue(demo.itemName.describe()).multiline, "the name beside it stays single-line");
     demo.itemNote.focus();
-    test::check(bool(detail::access(demo.ui).keyDown({.key = Key::enter})) && *demo.itemDialog.isOpen(), "Enter in the note breaks the line and the dialog stays open");
+    test::check(bool(detail::access(demo.ui).keyDown({.key = Key::enter})) && test::requireValue(demo.itemDialog.isOpen()), "Enter in the note breaks the line and the dialog stays open");
     test::check(demo.itemNote.draft().value.value() == u"\n", "the break is in the draft");
     const std::u16string text = u"first line\nsecond line\n\nfourth";
     test::check(bool(demo.itemNote.setValue(text)) && bool(demo.itemName.setValue(u"Multi")), "a note may hold line breaks");
-    test::check(bool(demo.itemOk.invoke()) && !*demo.itemDialog.isOpen(), "the item is saved");
+    test::check(bool(demo.itemOk.invoke()) && !test::requireValue(demo.itemDialog.isOpen()), "the item is saved");
     auto document = demo.document();
     test::check(document.items.back().name == u"Multi" && document.items.back().note == text, "the saved note keeps its line breaks");
     test::check(bool(demo.itemsList.select(document.items.back().id)), "select it again");
     demo.itemsList.focus();
-    test::check(bool(detail::access(demo.ui).keyDown({.key = Key::enter})) && *demo.itemDialog.isOpen(), "Enter on the list still opens the edit dialog");
+    test::check(bool(detail::access(demo.ui).keyDown({.key = Key::enter})) && test::requireValue(demo.itemDialog.isOpen()), "Enter on the list still opens the edit dialog");
     test::check(demo.itemNote.draft().value.value() == text, "editing loads the note with its breaks");
     test::check(demo.itemNote.setValue(std::u16string(200, u'x') + u"\ny").status == Status::invalidValue, "the 200 character limit still counts a line break");
 }
@@ -1225,16 +1225,16 @@ void itemNoteIsRichWithAStyleBar() {
     settingsDemo::Demo demo; demo.nav.select({"items"});
     test::check(bool(demo.itemsAdd.invoke()), "open the add item dialog");
     auto& tree = demo.ui.semantics();
-    test::check(tree.get({"items.dialog.note"})->rich && !tree.get({"items.dialog.name"})->rich, "the note is rich, the name is not");
-    for (const char* id : {"items.dialog.note.bold", "items.dialog.note.italic", "items.dialog.note.underline"}) test::check(tree.get({id})->role == Role::button, "a style button above the note");
-    test::check(tree.get({"items.dialog.note.color"})->role == Role::dropdown && demo.itemNoteColor.describe()->items.size() == 4, "a color list with default, red, green and blue");
+    test::check(test::requireValue(tree.get({"items.dialog.note"})).rich && !test::requireValue(tree.get({"items.dialog.name"})).rich, "the note is rich, the name is not");
+    for (const char* id : {"items.dialog.note.bold", "items.dialog.note.italic", "items.dialog.note.underline"}) test::check(test::requireValue(tree.get({id})).role == Role::button, "a style button above the note");
+    test::check(test::requireValue(tree.get({"items.dialog.note.color"})).role == Role::dropdown && test::requireValue(demo.itemNoteColor.describe()).items.size() == 4, "a color list with default, red, green and blue");
     test::check(bool(demo.itemNote.setValue(u"重要通知內容")) && bool(demo.itemName.setValue(u"Styled")), "write the note");
     auto& host = detail::access(demo.ui);
     demo.itemNote.focus(); demo.itemNote.select(0, 2);
     // A button press moves the focus to the button; invoking it applies the style and returns the focus.
     host.focus("items.dialog.note.bold");
     test::check(bool(demo.itemNoteBold.invoke()), "press the bold button");
-    auto spans = [&] { return demo.itemNote.richValue()->spans; };
+    auto spans = [&] { return test::requireValue(demo.itemNote.richValue()).spans; };
     test::check(spans() == std::vector<StyleSpan>{{.start = 0, .length = 2, .bold = true}}, "the selection is bold");
     test::check(host.focused() == "items.dialog.note" && host.edit("items.dialog.note")->selection.anchor == 0 && host.edit("items.dialog.note")->selection.caret == 2,
                 "the focus is back in the note and the selection is unchanged");
@@ -1250,26 +1250,26 @@ void itemNoteIsRichWithAStyleBar() {
                 "the selection is red and the focus is back in the note");
     test::check(bool(demo.itemNoteColor.select({"default"})) && spans().size() == 1, "default returns the selection to the normal color");
     demo.itemNoteColor.select({"green"});
-    test::check(bool(demo.itemOk.invoke()) && !*demo.itemDialog.isOpen(), "the item is saved");
+    test::check(bool(demo.itemOk.invoke()) && !test::requireValue(demo.itemDialog.isOpen()), "the item is saved");
     auto document = demo.document();
     test::check(document.items.back().note == u"重要通知內容" && document.items.back().noteSpans.size() == 2 && document.items.back().noteSpans[1].color == "green",
                 "the saved item has the note's text and styles");
     test::check(bool(demo.itemsList.select(document.items.back().id)), "select it again");
     demo.itemsList.focus();
-    test::check(bool(host.keyDown({.key = Key::enter})) && *demo.itemDialog.isOpen(), "Enter on the list opens the edit dialog");
-    test::check(demo.itemNote.richValue()->spans == document.items.back().noteSpans, "editing loads the styles back");
-    test::check(!demo.itemNoteColor.describe()->items.empty() && demo.itemNoteColor.draft()->has_value() && (*demo.itemNoteColor.draft())->id == "default", "the color list starts at default for each opening");
+    test::check(bool(host.keyDown({.key = Key::enter})) && test::requireValue(demo.itemDialog.isOpen()), "Enter on the list opens the edit dialog");
+    test::check(test::requireValue(demo.itemNote.richValue()).spans == document.items.back().noteSpans, "editing loads the styles back");
+    test::check(!test::requireValue(demo.itemNoteColor.describe()).items.empty() && test::requireValue(demo.itemNoteColor.draft()).has_value() && (test::requireValue(demo.itemNoteColor.draft()))->id == "default", "the color list starts at default for each opening");
 }
 // The note's named colors stay readable (WCAG AA 4.5:1) on the field's surface in both appearances and both themes.
 void noteColorsAreReadableInEveryAppearanceAndTheme() {
     settingsDemo::Demo demo; demo.nav.select({"items"}); demo.itemsAdd.invoke();
     auto colors = demo.itemNote.colors();
-    test::check(colors && colors->size() == 3, "red, green and blue");
+    test::check(colors && test::requireValue(colors).size() == 3, "red, green and blue");
     for (const auto* appearance : {&webAppearance(), &materialAppearance()})
         for (const auto& variant : {ThemeVariant::light(), ThemeVariant::dark()}) {
-            if (!appearance->supports(variant)) continue;
-            const auto palette = appearance->palette(variant);
-            for (const auto& color : *colors) {
+            if (!test::requireValue(appearance->supports(variant))) continue;
+            const auto palette = test::requireValue(appearance->palette(variant));
+            for (const auto& color : test::requireValue(colors)) {
                 const auto value = variant == ThemeVariant::dark() ? color.dark : color.light;
                 test::check(contrastRatio(value, palette.surface) >= 4.5, "a named note color is readable on the surface");
                 test::check(contrastRatio(value, palette.selection) >= 3.0, "...and still distinguishable inside a selection");
@@ -1289,13 +1289,13 @@ void sliderDragBasisIsFrozenWhenLayoutMoves() {
         const int mouseX = item->sliderTrack.x + item->sliderTrack.w * 9 / 10;
         test::check(bool(state.pointerDown(item->id)), "press text size");
         state.sliderPointerDown(item->id, mouseX, item->sliderTrack);
-        const int pressed = *demo.textSize.draft();
+        const int pressed = test::requireValue(demo.textSize.draft());
         std::vector<int> seen{pressed}; std::vector<int> trackX{item->sliderTrack.x};
         for (int i = 0; i < 6; ++i) {
             auto moved = frame(); const auto* now = moved.find(demo.textSize);
             trackX.push_back(now->sliderTrack.x);
             state.sliderPointer(now->id, mouseX);
-            seen.push_back(*demo.textSize.draft());
+            seen.push_back(test::requireValue(demo.textSize.draft()));
         }
         test::check(std::any_of(trackX.begin(), trackX.end(), [&](int x) { return x != trackX.front(); }), "the layout does move while dragging");
         for (int v : seen) test::check(v == pressed, "a still mouse keeps the value while the layout moves");
@@ -1337,7 +1337,7 @@ void sliderThumbFollowsPointerValueSnaps() {
         auto held = paintSlider(demo, *appearance, demo.volume, track);
         test::check(nearPx(held.thumbCenter(), x), "thumb is under the pointer, not on the 45 tick");
         test::check(held.titled(u"Volume: 45"), "title shows the snapped value");
-        test::check(*demo.volume.draft() == 45 && demo.ui.semantics().get({"general.volume"})->value == u"45", "semantic value is 45 while held");
+        test::check(test::requireValue(demo.volume.draft()) == 45 && test::requireValue(demo.ui.semantics().get({"general.volume"})).value == u"45", "semantic value is 45 while held");
         test::check(bool(state.sliderPointer("general.volume", x - 40)) && nearPx(paintSlider(demo, *appearance, demo.volume, track).thumbCenter(), x - 40), "thumb keeps following");
         state.sliderPointer("general.volume", x); state.pointerUp("general.volume");
         auto released = paintSlider(demo, *appearance, demo.volume, track);
@@ -1351,10 +1351,10 @@ void sliderThumbStopsAtTrackEnds() {
     state.pointerDown("general.volume"); state.sliderPointerDown("general.volume", track.x + 10, track);
     state.sliderPointer("general.volume", track.x - 80);
     auto left = paintSlider(demo, webAppearance(), demo.volume, track);
-    test::check(*demo.volume.draft() == 0 && nearPx(left.thumbCenter(), track.x), "beyond the left end: minimum, thumb at the end");
+    test::check(test::requireValue(demo.volume.draft()) == 0 && nearPx(left.thumbCenter(), track.x), "beyond the left end: minimum, thumb at the end");
     state.sliderPointer("general.volume", track.x + track.w + 80);
     auto right = paintSlider(demo, webAppearance(), demo.volume, track);
-    test::check(*demo.volume.draft() == 100 && nearPx(right.thumbCenter(), track.x + track.w), "beyond the right end: maximum, thumb at the end");
+    test::check(test::requireValue(demo.volume.draft()) == 100 && nearPx(right.thumbCenter(), track.x + track.w), "beyond the right end: maximum, thumb at the end");
     state.pointerUp("general.volume");
 }
 void sliderInterruptedDragReturnsToTick() {
@@ -1364,7 +1364,7 @@ void sliderInterruptedDragReturnsToTick() {
     state.pointerDown("general.volume"); state.sliderPointerDown("general.volume", x, track);
     state.cancelInput();
     auto after = paintSlider(demo, webAppearance(), demo.volume, track);
-    test::check(*demo.volume.draft() == 45, "the last snapped value is kept");
+    test::check(test::requireValue(demo.volume.draft()) == 45, "the last snapped value is kept");
     test::check(nearPx(after.thumbCenter(), track.x + static_cast<int>(std::lround(track.w * 0.45))), "an interrupted drag puts the thumb on the value's tick");
     test::check(!bool(state.sliderPointer("general.volume", x + 100)), "an interrupted drag takes no more pointer moves");
 }
@@ -1372,7 +1372,7 @@ void sliderDragIsOneWritePerValueAndOneUndo() {
     settingsDemo::Demo demo; auto& state = detail::access(demo.ui); Rect track{};
     paintSlider(demo, webAppearance(), demo.volume, track);
     int writes = 0; std::vector<int> values;
-    Ui ui; auto bare = ui.addSlider({.id = "v", .label = u"V"}, {0, 100, 5}).value.value();
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto bare = ui.addSlider({.id = "v", .label = u"V"}, {0, 100, 5}).value.value();
     int model = 40; bare.connectSource({[&] { return model; }, [](std::function<void()>) { return [] {}; }});
     bare.connectImmediate([&](const Change<SliderHandle>& c) { ++writes; values.push_back(c.value); model = c.value; return Result{}; });
     auto& bareState = detail::access(ui); const Rect bareTrack{100, 0, 200, 20};
@@ -1380,12 +1380,12 @@ void sliderDragIsOneWritePerValueAndOneUndo() {
     for (int x : {93, 94, 92, 91}) bareState.sliderPointer("v", 100 + x);
     bareState.pointerUp("v");
     test::check(writes == 1 && values == std::vector<int>{45}, "repeated moves inside one step write once");
-    const int before = *demo.volume.draft();
+    const int before = test::requireValue(demo.volume.draft());
     state.pointerDown("general.volume"); state.sliderPointerDown("general.volume", track.x, track);
     for (double r : {0.2, 0.5, 0.7, 0.9, 0.3}) state.sliderPointer("general.volume", track.x + static_cast<int>(track.w * r));
     state.sliderPointer("general.volume", track.x + static_cast<int>(track.w * 0.47)); state.pointerUp("general.volume");
-    test::check(*demo.volume.draft() == 45, "drag ended on 45");
-    test::check(bool(state.keyDown({.ctrl = true, .letter = u'Z'})) && *demo.volume.draft() == before, "one undo restores the value before the whole drag");
+    test::check(test::requireValue(demo.volume.draft()) == 45, "drag ended on 45");
+    test::check(bool(state.keyDown({.ctrl = true, .letter = u'Z'})) && test::requireValue(demo.volume.draft()) == before, "one undo restores the value before the whole drag");
 }
 // #75: Ctrl+Z / Ctrl+Y restore the value through the application, so the thumb lands at once,
 // while the user's own arrow key on the same slider slides.
@@ -1396,12 +1396,12 @@ void sliderUndoRedoLandAtOnce() {
     auto tick = [&](int value) { return track.x + static_cast<int>(std::lround(track.w * value / 100.0)); };
     auto thumb = [&] { return paintSlider(demo, webAppearance(), demo.volume, track).thumbCenter(); };
     test::check(bool(demo.volume.focus()) && bool(state.keyDown({.key = Key::right})), "arrow right on the focused volume");
-    test::check(*demo.volume.draft() == 45 && nearPx(thumb(), tick(40)), "the arrow key slides: 45 now, thumb still on 40");
+    test::check(test::requireValue(demo.volume.draft()) == 45 && nearPx(thumb(), tick(40)), "the arrow key slides: 45 now, thumb still on 40");
     now = 150;
     test::check(nearPx(thumb(), tick(45)) && !demo.ui.animating().value.value(), "the slide lands on 45");
-    test::check(bool(state.keyDown({.ctrl = true, .letter = u'Z'})) && *demo.volume.draft() == 40, "undo restores 40");
+    test::check(bool(state.keyDown({.ctrl = true, .letter = u'Z'})) && test::requireValue(demo.volume.draft()) == 40, "undo restores 40");
     test::check(nearPx(thumb(), tick(40)) && !demo.ui.animating().value.value(), "undo: the thumb is on 40 at once");
-    test::check(bool(state.keyDown({.ctrl = true, .letter = u'Y'})) && *demo.volume.draft() == 45, "redo restores 45");
+    test::check(bool(state.keyDown({.ctrl = true, .letter = u'Y'})) && test::requireValue(demo.volume.draft()) == 45, "redo restores 45");
     test::check(nearPx(thumb(), tick(45)) && !demo.ui.animating().value.value(), "redo: the thumb is on 45 at once");
 }
 
@@ -1412,49 +1412,49 @@ void itemsContextMenuActsOnTheClickedRow() {
     auto& core = detail::access(demo.ui);
     test::check(bool(demo.nav.select({"items"})), "open items page");
     auto rowOf = [&](const char* id) {
-        auto options = demo.itemsList.describe()->items;
+        auto options = test::requireValue(demo.itemsList.describe()).items;
         auto it = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.value.id == id; });
         return static_cast<std::size_t>(it - options.begin());
     };
     auto hasMenuVerb = [&](const char* id) {
-        auto verbs = demo.ui.semantics().get({id})->verbs;
+        auto verbs = test::requireValue(demo.ui.semantics().get({id})).verbs;
         return std::find(verbs.begin(), verbs.end(), Verb::contextMenu) != verbs.end();
     };
     test::check(hasMenuVerb("items.search") && hasMenuVerb("items.list") && !hasMenuVerb("items.add"),
                 "the search field has the built-in menu, the list has the demo's, buttons have none");
     test::check(bool(core.menuPointerOpen("items.list", std::nullopt, std::nullopt, {10, 10})), "right button on empty space opens the list menu");
     auto menu = demo.ui.contextMenu();
-    test::check(menu && menu->items.size() == 2 && menu->items[0].id == "items.edit" && menu->items[0].label == u"Edit" && menu->items[0].shortcutHint == u"Enter" &&
-                menu->items[1].id == "items.delete" && menu->items[1].label == u"Delete" && menu->items[1].shortcutHint == u"Del" &&
-                menu->items[0].accessKey == u'E' && menu->items[1].accessKey == u'D', "Edit and Delete, with their shortcut hints");
-    test::check(!menu->items[0].enabled && !menu->items[1].enabled, "both are off while nothing is selected, like the buttons");
+    test::check(menu && test::requireValue(menu).items.size() == 2 && test::requireValue(menu).items[0].id == "items.edit" && test::requireValue(menu).items[0].label == u"Edit" && test::requireValue(menu).items[0].shortcutHint == u"Enter" &&
+                test::requireValue(menu).items[1].id == "items.delete" && test::requireValue(menu).items[1].label == u"Delete" && test::requireValue(menu).items[1].shortcutHint == u"Del" &&
+                test::requireValue(menu).items[0].accessKey == u'E' && test::requireValue(menu).items[1].accessKey == u'D', "Edit and Delete, with their shortcut hints");
+    test::check(!test::requireValue(menu).items[0].enabled && !test::requireValue(menu).items[1].enabled, "both are off while nothing is selected, like the buttons");
     demo.ui.closeContextMenu();
     // Delete the clicked row, not the previous selection.
     test::check(bool(demo.itemsList.select({"T001"})), "a different row is selected first");
     test::check(bool(core.menuPointerOpen("items.list", rowOf("T003"), std::nullopt, {10, 10})), "right button on row T003");
-    test::check(demo.itemsList.describe()->items[rowOf("T003")].selected && !demo.itemsList.describe()->items[rowOf("T001")].selected, "the clicked row is selected");
+    test::check(test::requireValue(demo.itemsList.describe()).items[rowOf("T003")].selected && !test::requireValue(demo.itemsList.describe()).items[rowOf("T001")].selected, "the clicked row is selected");
     menu = demo.ui.contextMenu();
-    test::check(menu->items[0].enabled && menu->items[1].enabled, "Edit and Delete are on");
-    test::check(bool(demo.ui.invokeMenuItem("items.delete")) && *demo.deleteDialog.isOpen(), "Delete opens the confirmation");
-    const auto byMenu = demo.ui.semantics().get({"items.delete_dialog.message"})->value;
+    test::check(test::requireValue(menu).items[0].enabled && test::requireValue(menu).items[1].enabled, "Edit and Delete are on");
+    test::check(bool(demo.ui.invokeMenuItem("items.delete")) && test::requireValue(demo.deleteDialog.isOpen()), "Delete opens the confirmation");
+    const auto byMenu = test::requireValue(demo.ui.semantics().get({"items.delete_dialog.message"})).value;
     test::check(byMenu.find(u"Template 03") != std::u16string::npos, "it names the clicked row");
     core.keyDown({.key = Key::escape});
-    test::check(!*demo.deleteDialog.isOpen() && core.focused() == "items.list", "cancelling returns focus to the list");
-    test::check(bool(core.keyDown({.key = Key::del})) && *demo.deleteDialog.isOpen() && demo.ui.semantics().get({"items.delete_dialog.message"})->value == byMenu,
+    test::check(!test::requireValue(demo.deleteDialog.isOpen()) && core.focused() == "items.list", "cancelling returns focus to the list");
+    test::check(bool(core.keyDown({.key = Key::del})) && test::requireValue(demo.deleteDialog.isOpen()) && test::requireValue(demo.ui.semantics().get({"items.delete_dialog.message"})).value == byMenu,
                 "the Del key opens the very same confirmation");
     core.keyDown({.key = Key::tab}); core.keyDown({.key = Key::space}); core.keyUp(Key::space);
-    test::check(!*demo.deleteDialog.isOpen() && rowOf("T003") == demo.itemsList.describe()->items.size() && demo.itemsList.describe()->items.size() == 19,
+    test::check(!test::requireValue(demo.deleteDialog.isOpen()) && rowOf("T003") == test::requireValue(demo.itemsList.describe()).items.size() && test::requireValue(demo.itemsList.describe()).items.size() == 19,
                 "confirming deletes row T003");
     // Edit through the menu with the keyboard: the menu key, then the quick key.
     test::check(bool(core.menuPointerOpen("items.list", rowOf("T005"), std::nullopt, {10, 10})), "right button on row T005");
     core.textInput(u"e");
-    test::check(*demo.itemDialog.isOpen() && demo.itemName.draft().value.value() == u"Shared Template", "the quick key E opens Edit on that row");
+    test::check(test::requireValue(demo.itemDialog.isOpen()) && demo.itemName.draft().value.value() == u"Shared Template", "the quick key E opens Edit on that row");
     demo.itemDialog.settle(false);
     // The menu key on the focused list hangs the menu from the current row.
     demo.itemsList.focus();
-    test::check(bool(core.keyDown({.key = Key::menu})) && *demo.ui.contextMenuOpen(), "the menu key opens the list menu");
+    test::check(bool(core.keyDown({.key = Key::menu})) && test::requireValue(demo.ui.contextMenuOpen()), "the menu key opens the list menu");
     core.keyDown({.key = Key::down}); core.keyDown({.key = Key::down});
-    test::check(bool(core.keyDown({.key = Key::enter})) && *demo.deleteDialog.isOpen(), "Down, Down, Enter runs Delete");
+    test::check(bool(core.keyDown({.key = Key::enter})) && test::requireValue(demo.deleteDialog.isOpen()), "Down, Down, Enter runs Delete");
 }
 
 int main() { const test::Case cases[] = {{"items context menu", itemsContextMenuActsOnTheClickedRow}, {"focus ring controls are on the appearance page with their de", focusRingControlsAreOnTheAppearancePageWithTheirDefaults}, {"the focus ring controls apply to the presentation", theFocusRingControlsApplyToThePresentation}, {"a document that cannot be applied reports it", aDocumentThatCannotBeAppliedReportsTheFailure}, {"unchecking same-as-component starts at the appearance radius", uncheckingSameAsTheComponentStartsFromTheAppearancesOwnRadius}, {"the indicator off disables the other three and keeps their v", theIndicatorOffDisablesTheOtherThreeAndKeepsTheirValues}, {"ring colors pass three to one everywhere and follow the acce", ringColorsPassThreeToOneEverywhereAndFollowTheAccentByDefault}, {"ring colors paint the focus indicator", ringColorsPaintTheFocusIndicator}, {"the focus ring settings are history saved state and reset", theFocusRingSettingsAreHistorySavedStateAndReset}, {"undo while a ring slider has focus starts a new step", undoWhileARingSliderKeepsTheFocusStartsANewHistoryStep}, {"loading a document applies the focus ring settings", loadingADocumentAppliesTheFocusRingSettings}, {"slider undo redo land at once", sliderUndoRedoLandAtOnce}, {"item note multi-line", itemNoteIsAMultilineField}, {"item note rich", itemNoteIsRichWithAStyleBar}, {"note colors readable", noteColorsAreReadableInEveryAppearanceAndTheme}, {"slider thumb follows pointer", sliderThumbFollowsPointerValueSnaps}, {"slider thumb track ends", sliderThumbStopsAtTrackEnds}, {"slider interrupted drag", sliderInterruptedDragReturnsToTick}, {"slider one write and one undo", sliderDragIsOneWritePerValueAndOneUndo}, {"slider drag frozen basis", sliderDragBasisIsFrozenWhenLayoutMoves}, {"failure draft save", failureDraftSave}, {"failure choices", failureChoices}, {"close invalid name", closeInvalidName}, {"failure retry flow", failureRetryFlow}, {"close save and layout", closeSaveAndLayout}, {"close item draft", closeItemDraft}, {"close dialog flow", closeDialogFlow}, {"appearance interleaved history", appearanceInterleavedHistory}, {"appearance missing font", appearanceMissingFont}, {"appearance font", appearanceFontHistory}, {"appearance toggle and reset", appearanceToggleReset}, {"HS08 appearance size", appearanceSizeHistory}, {"HS01 counted steps", hs01StepMatrix}, {"HS01 non-history", hs01NonHistoryMatrix}, {"IT03 no-op edit history", it03UnchangedEditHasNoHistory}, {"HS03 value and saved state", hs03ValueEqualityAndSavedName}, {"HS02 full sequence", hs02UndoRedoSequence}, {"history toggle undo", historyToggleUndo}, {"history save", historySaveRevert}, {"history draft", historyDraftDirty}, {"history slider", historySliderGroup}, {"history title", historyTitleNotification}, {"history invalid", historyInvalidDraft}, {"history invalid save", historyInvalidSave}, {"history save name", historySaveFocusedName}, {"history revert", historyRevertIsUndoable}, {"history items", historyItems}, {"history presentation", historyPresentation}, {"history limit", historyLimitAndBranch}, {"history field", historyFieldShortcuts}, {"history delete", historyDeleteRestore}, {"history repeat", historyKeyRepeat}, {"About keyboard scroll", aboutKeyboardScroll}, {"TD01 failure diagnostic", td01FailureDiagnostic}, {"About licenses", aboutLicenses}, {"demo text flow", demoTextFlow}, {"About page content", aboutPageContent}, {"About vertical label", aboutVerticalLabel}, {"settings demo", exercise}, {"IT01 search count and empty state", itemSearchCountAndEmptyState}, {"semantic navigation pages", semanticNavigationPages}, {"semantic Items dialogs", semanticItemsAndDialogs}, {"accent choices pass contrast", accentChoicesPassContrastEverywhere}, {"accent repaints page", accentChoiceRepaintsThePageInTheChosenColor}, {"accent history and reset", accentIsHistorySavedStateAndReset}, {"accent loaded from document", loadingADocumentAppliesItsAccent}, {"accent tab order", accentFollowsTheExistingAppearanceControlsInTabOrder}, {"justify-left checkbox", theJustifyLeftCheckboxSwitchesThePresentationSetting}, {"dark newer components", darkNewComponentSweep}, {"compact newer components", compactNewComponentLayout}}; return test::run("settings demo", cases); }
