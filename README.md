@@ -674,11 +674,11 @@ Pushes to other branches only get CI through a pull request.
 A release is source only: the zip and tar.gz GitHub attaches to it. Its tag is `v` followed by
 `project(Isoduo VERSION ...)` in `CMakeLists.txt`, the same version `find_package(Isoduo X.Y)` checks.
 
-1. Wait until `Core` and `Render` pass on the `main` commit to release. No version bump is needed first: step 5
+1. Wait until `Core`, `Render` and `Linux` pass on the `main` commit to release. No version bump is needed first: step 5
    bumps the patch after each release, and a PR that breaks source compatibility bumps the minor version itself
    (`CODING_STANDARDS.md`). The first release is 0.4.0.
 2. On the Actions page, open **Release** and press **Run workflow** on `main`. The workflow refuses with a reason
-   if the version is not three numbers, its tag or release already exists, or `Core` or `Render` has not passed.
+   if the version is not three numbers, its tag or release already exists, or `Core`, `Render` or `Linux` has not passed.
    Otherwise it builds GitHub's source archive of the commit, which has no `.git`: on Windows, the Release core with
    its tests and then the full build; on Ubuntu, the `linux-clang-release-core` workflow. When both pass, it creates a draft
    release, which only people with write access can see.
