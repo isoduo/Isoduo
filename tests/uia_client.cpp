@@ -82,6 +82,38 @@ public:
 };
 
 bool selectedIdIs(IUIAutomationElement* container, const wchar_t* expected);
+
+bool listTailNavigation(IUIAutomation* automation, IUIAutomationElement* last) {
+    IUIAutomationTreeWalker* walker = nullptr;
+    IUIAutomationElement *previous = nullptr, *next = nullptr;
+    BSTR previousId = nullptr;
+    BOOL same = FALSE;
+    const bool ok = last && SUCCEEDED(automation->get_RawViewWalker(&walker)) && walker &&
+        SUCCEEDED(walker->GetPreviousSiblingElement(last, &previous)) && previous &&
+        SUCCEEDED(previous->get_CurrentAutomationId(&previousId)) && previousId && std::wstring_view(previousId) == L"T099" &&
+        SUCCEEDED(walker->GetNextSiblingElement(previous, &next)) && next &&
+        SUCCEEDED(automation->CompareElements(last, next, &same)) && same;
+    SysFreeString(previousId);
+    if (next) next->Release();
+    if (previous) previous->Release();
+    if (walker) walker->Release();
+    return ok;
+}
+
+bool dialogContainsCancel(IUIAutomation* automation, IUIAutomationElement* dialog) {
+    auto cancel = findId(automation, dialog, L"form.title.pages.dialog.cancel");
+    IUIAutomationTreeWalker* walker = nullptr;
+    IUIAutomationElement* parent = nullptr;
+    BOOL same = FALSE;
+    const bool ok = cancel && SUCCEEDED(automation->get_RawViewWalker(&walker)) && walker &&
+        SUCCEEDED(walker->GetParentElement(cancel, &parent)) && parent &&
+        SUCCEEDED(automation->CompareElements(dialog, parent, &same)) && same;
+    if (parent) parent->Release();
+    if (walker) walker->Release();
+    if (cancel) cancel->Release();
+    return ok;
+}
+
 bool optionFocusCase(IUIAutomation* automation, IUIAutomationElement* root, HWND window) {
     auto events = new OptionFocusEvents();
     const auto subscribed = automation->AddFocusChangedEventHandler(nullptr, events);
@@ -602,6 +634,9 @@ int wmain(int argc, wchar_t** argv) {
         listCase = listCase && SUCCEEDED(invokeId(automation, root, L"form.title.pages.v02.hundred"));
         auto lastItem = findId(automation, root, L"T100"); BOOL lastOffscreen = FALSE;
         listCase = listCase && lastItem && SUCCEEDED(lastItem->get_CurrentIsOffscreen(&lastOffscreen)) && lastOffscreen;
+        const bool listNavigation = listTailNavigation(automation, lastItem);
+        std::cout << "UIA09 offscreen sibling navigation: " << (listNavigation ? "PASS" : "FAIL") << '\n';
+        pass &= listNavigation;
         if (lastItem) lastItem->Release();
         listCase = listCase && SUCCEEDED(invokeId(automation, root, L"form.title.pages.v02.twenty"));
         std::cout << "UIA09 list: " << (listCase ? "PASS" : "FAIL") << '\n'; pass &= listCase;
@@ -894,6 +929,9 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "UIA12 window opened event: " << (openedEvent ? "PASS" : "FAIL") << '\n'; pass &= openedEvent;
         pass &= patterns(automation, root);
         auto dialog = findId(automation, root, L"form.title.pages.dialog"); IUIAutomationWindowPattern* windowPattern = nullptr; BOOL isModal = FALSE;
+        const bool dialogNavigation = dialogContainsCancel(automation, dialog);
+        std::cout << "UIA12 dialog navigation: " << (dialogNavigation ? "PASS" : "FAIL") << '\n';
+        pass &= dialogNavigation;
         bool window = dialog && SUCCEEDED(dialog->GetCurrentPatternAs(UIA_WindowPatternId, IID_PPV_ARGS(&windowPattern))) && windowPattern &&
             SUCCEEDED(windowPattern->get_CurrentIsModal(&isModal)) && isModal && SUCCEEDED(windowPattern->Close());
         bool openerFocus = SUCCEEDED(focusSubscribed) && WaitForSingleObject(focusEvents->openerReceived, 5000) == WAIT_OBJECT_0;
