@@ -272,6 +272,7 @@ public:
     bool dropdownReveal(const Id& id) { return std::exchange(dropdowns_.at(id).reveal, false); }
     void popupScrolled() { if (invalidate_) invalidate_(); }
     DialogHandle addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name);
+    NodeRef semanticParent(const NodeRef& ref) const;
     std::optional<std::string_view> dialogFor(std::string_view id) const;
     Result openDialog(const Id& id, const ComponentHandle* opener);
     Result settleDialog(const Id& id, bool confirmed);

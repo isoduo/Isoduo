@@ -286,20 +286,16 @@ public:
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** out) noexcept override try {
         if (!out) return E_POINTER; *out=nullptr; auto result=std::make_shared<Provider*>(nullptr); AddRef();
         auto hr=ctx->call([this,direction,result] { auto h=check(); if (FAILED(h)) return h;
-            NodeRef parent; if (ref.item) parent.id=ref.id;
-            else if (auto menuOwner = detail::menuOwnerId(ref.id)) parent.id=*menuOwner;  // a menu hangs under its component
-            else if (!root()) {
-                if (auto dialog = access(*ctx->ui).dialogFor(ref.id)) parent.id = *dialog;
-            }
+            const auto parent = access(*ctx->ui).semanticParent(ref);
             auto tree = ctx->ui->semantics();
             // UIA walks trees one sibling at a time. Read snapshots only until
             // the next exposed node is found, including offscreen options.
-            auto visible = [&](const NodeRef& child) {
+            auto exposed = [&](const NodeRef& child) {
                 auto node = tree.get(child);
                 return node && !node.get()->hidden;
             };
-            auto findVisible = [&](auto first, auto last) {
-                auto found = std::find_if(first, last, visible);
+            auto findExposed = [&](auto first, auto last) {
+                auto found = std::find_if(first, last, exposed);
                 if (found != last) *result = ctx->provider(*found);
             };
             if (direction == NavigateDirection_Parent) {
@@ -308,17 +304,17 @@ public:
                 auto children = tree.children(ref);
                 if (!children) return statusHr(children.status);
                 const auto& siblings = *children.get();
-                if (direction == NavigateDirection_FirstChild) findVisible(siblings.begin(), siblings.end());
-                else findVisible(siblings.rbegin(), siblings.rend());
-            } else if (!root() && visible(ref)) {
+                if (direction == NavigateDirection_FirstChild) findExposed(siblings.begin(), siblings.end());
+                else findExposed(siblings.rbegin(), siblings.rend());
+            } else if (!root() && exposed(ref)) {
                 auto children = tree.children(parent);
                 if (!children) return statusHr(children.status);
                 const auto& siblings = *children.get();
                 auto current = std::find(siblings.begin(), siblings.end(), ref);
                 if (current != siblings.end()) {
-                    if (direction == NavigateDirection_NextSibling) findVisible(std::next(current), siblings.end());
+                    if (direction == NavigateDirection_NextSibling) findExposed(std::next(current), siblings.end());
                     else if (direction == NavigateDirection_PreviousSibling)
-                        findVisible(std::make_reverse_iterator(current), siblings.rend());
+                        findExposed(std::make_reverse_iterator(current), siblings.rend());
                 }
             }
             if (*result) (*result)->AddRef(); return S_OK; }); Release();

@@ -4749,6 +4749,13 @@ Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const Comp
     }
     return {Status::ok, {}, n};
 }
+NodeRef detail::UiState::semanticParent(const NodeRef& ref) const {
+    if (ref.id.empty()) return {};
+    if (ref.item) return NodeRef{ref.id};
+    if (auto owner = detail::menuOwnerId(ref.id)) return NodeRef{std::string(*owner)};
+    if (auto dialog = dialogFor(ref.id)) return NodeRef{std::string(*dialog)};
+    return {};
+}
 Query<std::vector<NodeRef>> SemanticTree::children(const NodeRef& parent) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<std::vector<NodeRef>> {
         auto& u = *state_;

@@ -5,6 +5,7 @@
 #endif
 #include "renderer.hpp"
 #include "stop_checks.hpp"
+#include "../examples/consumer/stop_reason.hpp"
 #include "subprocess.hpp"
 #include "utf.hpp"
 
@@ -137,7 +138,7 @@ int internalError(RenderBackendKind backend, std::string_view site, bool nonstan
         const auto run = runDesktop(host.ui, webAppearance(), [] { return layout::column({}); }, host.scroll);
         const auto& reason = *host.ui.stopReason();
         check(run.status == Status::failed && !run.failure && !run.startup && run.stop &&
-              run.stop->where == reason.where && run.stop->kind == reason.kind && run.stop->message == reason.message,
+              ::test::sameStopReason(*run.stop, reason),
               "runDesktop reports the startup stop on the UI");
         return EXIT_SUCCESS;
     }
