@@ -161,7 +161,10 @@ struct Drawing {
         caps.version = utf16FromUtf8("Vulkan " + versionString(version) + "." +
                                      std::to_string(VK_API_VERSION_PATCH(version)) + " " + driver.driverInfo);
         caps.vendor = utf16FromUtf8(driver.driverName);
-        caps.renderer = utf16FromUtf8(props.properties.deviceName);
+        std::string_view deviceName = props.properties.deviceName;
+        if (hooks && std::exchange(hooks->changeVulkanDeviceNameOnce, false))
+            deviceName = deviceName == "Replacement Vulkan device" ? "Alternate Vulkan device" : "Replacement Vulkan device";
+        caps.renderer = utf16FromUtf8(deviceName);
         if (session.previousDevice && session.previousDevice!=selected.physical && session.sink) {
             RenderDiagnostic event;
             event.backend=u"Vulkan";

@@ -4,6 +4,8 @@
 #include "desktop_host.hpp"
 #else
 #include "desktop_linux_test.hpp"
+#include <X11/Xlib.h>
+#undef Status
 #endif
 #include "utf.hpp"
 #include <glcorearb.h>
@@ -67,8 +69,8 @@ struct Fixture {
     RendererTestHooks hooks;
     LabelHandle label = ui.addLabel({.id = "glyphs", .value = u"Renderer fault sweep"}).value.value();
 
-    CreateResult open(const DesktopConfig& config, bool inject = true) {
-        auto page = [label = label] { return layout::column({layout::component(label)}); };
+    CreateResult open(const DesktopConfig& config, bool inject = true, std::function<layout::Node()> page = {}) {
+        if (!page) page = [label = label] { return layout::column({layout::component(label)}); };
         return boundary("Desktop::create", [&] {
             if (!inject) return Desktop::create(ui, webAppearance(), page, scroll, config);
 #ifdef _WIN32
@@ -94,6 +96,96 @@ inline RunResult runDesktop(Desktop& desktop) {
           "rebuild returns notFound after run");
     return result;
 }
+
+#ifdef _WIN32
+inline void cancelDragOnFailure(DesktopConfig config) {
+    Fixture fixture;
+    auto field = fixture.ui.addTextField({.id = "drag", .value = u"Select these words"}).value.value();
+    bool captured = false, notified = false, released = false;
+    config.onRendererFailed = [&](Desktop& desktop, const RendererFailure&) {
+        notified = true;
+        released = GetCapture() != static_cast<HWND>(desktop.nativeWindow());
+        desktop.close();
+    };
+    auto created = fixture.open(config, true, [field] { return layout::column({layout::component(field)}); });
+    checkOpened(created);
+    auto& desktop = *created.desktop;
+    auto window = static_cast<HWND>(desktop.nativeWindow());
+    observePaint(desktop, [&] {
+        if (captured) {
+            desktop.close();  // The expected failure prevents a second presentation.
+            return;
+        }
+        const auto node = fixture.ui.semantics().get(NodeRef{"drag"});
+        if (!node.value || !node.value->bounds) {
+            desktop.close();
+            return;
+        }
+        const auto bounds = *node.value->bounds;
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2));
+        captured = GetCapture() == window;
+        if (!captured) {
+            desktop.close();
+            return;
+        }
+        fixture.hooks.resetAtFrame = 2;
+        InvalidateRect(window, nullptr, FALSE);
+    });
+    check(runDesktop(desktop).status == Status::rendererFailed && captured && notified,
+          "A text field holds pointer capture when its renderer fails");
+    check(released, "Renderer failure releases the active pointer drag");
+}
+#else
+inline void cancelDragOnFailure(DesktopConfig config) {
+    Fixture fixture;
+    auto field = fixture.ui.addTextField({.id = "drag", .value = u"Select these words"}).value.value();
+    const NodeRef ref{"drag"};
+    int painted = 0;
+    bool dragActive = false, dragReleased = false;
+    config.onRendererFailed = [&](Desktop& desktop, const RendererFailure&) {
+        if (desktop.rebuildRenderer())
+            dragReleased = bool(fixture.ui.semantics().perform(ref, Verb::hover));
+        desktop.close();
+    };
+    auto created = fixture.open(config, true, [field] { return layout::column({layout::component(field)}); });
+    checkOpened(created);
+    auto& desktop = *created.desktop;
+    const auto* window = desktop.nativeWindow();
+    auto* display = static_cast<Display*>(window->display);
+    observePaint(desktop, [&] {
+        const auto node = fixture.ui.semantics().get(ref);
+        if (!node.value || !node.value->bounds) {
+            desktop.close();
+            return;
+        }
+        const auto bounds = *node.value->bounds;
+        if (++painted == 1) {
+            XEvent press{};
+            press.xbutton.type = ButtonPress;
+            press.xbutton.display = display;
+            press.xbutton.window = window->windowId;
+            press.xbutton.x = bounds.x + 4;
+            press.xbutton.y = bounds.y + bounds.h / 2;
+            press.xbutton.button = Button1;
+            press.xbutton.same_screen = True;
+            XPutBackEvent(display, &press);
+            return;
+        }
+        // A captured drag blocks simulated hover, and recovery must release that capture.
+        dragActive = fixture.ui.semantics().perform(ref, Verb::hover).status == Status::busy;
+        if (painted != 2 || !dragActive) {
+            desktop.close();
+            return;
+        }
+        fixture.hooks.resetAtFrame = painted + 1;
+        XClearArea(display, window->windowId, 0, 0, 0, 0, True);
+        XFlush(display);
+    });
+    const auto result = runDesktop(desktop);
+    check(dragActive, "A pointer press starts the text field drag before failure");
+    check(result.status == Status::ok && dragReleased, "Renderer failure releases the active pointer drag");
+}
+#endif
 
 inline void closeAfterPostedWork(Desktop& desktop, Result& posted, Result& closed) {
     posted = boundary("Desktop::post", [&] {
@@ -142,6 +234,13 @@ inline void startup(const DesktopConfig& config, const StartupFault& fault) {
     checkOpened(fixture.open(config, false));
 }
 
+inline bool sameCapabilities(const RendererCapabilities& actual, const RendererCapabilities& expected) {
+    return actual.version == expected.version && actual.vendor == expected.vendor &&
+           actual.renderer == expected.renderer && actual.debugContext == expected.debugContext &&
+           actual.debugMessages == expected.debugMessages && actual.resetDetection == expected.resetDetection &&
+           actual.renderBackend == expected.renderBackend;
+}
+
 inline void rebuild(DesktopConfig config, const Inject& inject, bool expectFailure, bool replaceSurface = false,
                     std::u16string_view message = {}, const VerifyRebuild& verify = {}) {
     Fixture fixture;
@@ -153,7 +252,7 @@ inline void rebuild(DesktopConfig config, const Inject& inject, bool expectFailu
 
     int callbacks = 0, painted = 0;
     bool stillFailed = false, recovered = false;
-    RendererCapabilities firstCapabilities;
+    RendererCapabilities previousCapabilities, firstCapabilities;
     RendererTestHooks firstHooks;
     Result first{Status::invalidValue, {}}, posted{Status::failed, {}}, closed{Status::failed, {}};
     std::optional<RendererFailure> seen;
@@ -164,6 +263,7 @@ inline void rebuild(DesktopConfig config, const Inject& inject, bool expectFailu
             return;
         }
         inject(fixture.hooks);
+        previousCapabilities = desktop.capabilities();
         first = boundary("Desktop::rebuildRenderer", [&] { return desktop.rebuildRenderer(); });
         firstCapabilities = desktop.capabilities();
         firstHooks = fixture.hooks;
@@ -187,6 +287,8 @@ inline void rebuild(DesktopConfig config, const Inject& inject, bool expectFailu
     check(first.status == (expectFailure ? Status::failed : Status::ok) && stillFailed == expectFailure &&
           (!expectFailure || (!first.message.empty() && first.message.find(message) != std::u16string::npos)),
           "Rebuild returns the expected Result and failure state");
+    check(!expectFailure || sameCapabilities(firstCapabilities, previousCapabilities),
+          "Failed rebuild preserves the previous renderer capabilities");
     check(fixture.hooks.rebuildAttempts == (expectFailure ? 2 : 1), "Rebuild attempts match explicit requests");
     check(recovered && painted > 0 && posted && closed && result.status == Status::ok && !result.failure,
           "Explicit recovery resumes painting and permits post and close");
@@ -349,7 +451,54 @@ inline void rebuildOnce(Sweep& sweep, const DesktopConfig& config, std::u16strin
     });
 }
 
+inline void notifyFailure(DesktopConfig config, bool rebuildInHandler) {
+    Fixture fixture;
+    Desktop* desktop = nullptr;
+    int callbacks = 0;
+    bool receivedDiagnostic = false;
+    Result rebuiltByDiagnostic{Status::failed, {}}, rebuiltByHandler{Status::failed, {}};
+    config.onRendererFailed = [&](Desktop& failed, const RendererFailure&) {
+        ++callbacks;
+        if (rebuildInHandler) rebuiltByHandler = failed.rebuildRenderer();
+    };
+    config.onDiagnostic = [&](const RenderDiagnostic& event) {
+        if (event.nativeCode != GL_OUT_OF_MEMORY || event.nativeMessage != "OpenGL frame error") return;
+        receivedDiagnostic = true;
+        if (desktop->rendererFailed()) rebuiltByDiagnostic = desktop->rebuildRenderer();
+        // Leave queued delivery a chance to run even when the diagnostic
+        // receiver has already rebuilt the renderer.
+        if (!desktop->post([&] { desktop->close(); })) desktop->close();
+    };
+    fixture.hooks.errorAtFrame = 1;
+    auto created = fixture.open(config);
+    checkOpened(created);
+    desktop = created.desktop.get();
+    observePaint(*desktop, [&] { if (!receivedDiagnostic) desktop->close(); });
+    const auto result = runDesktop(*desktop);
+    check(receivedDiagnostic && result.status == Status::ok, "The failing frame delivers its diagnostic and permits recovery");
+    if (rebuildInHandler) {
+        if (!rebuiltByHandler) std::cerr << utf8FromUtf16(rebuiltByHandler.message) << '\n';
+        check(bool(rebuiltByHandler), "onRendererFailed can rebuild the renderer inline");
+    } else {
+        check(bool(rebuiltByDiagnostic), "The diagnostic receiver can rebuild once the failed frame ends");
+    }
+    check(callbacks == 1, "onRendererFailed runs exactly once even when a diagnostic receiver can rebuild");
+}
+
 inline void openGL(Sweep& sweep, DesktopConfig config) {
+#ifdef _WIN32
+    sweep.row("cancel active pointer drag", "run / paint / onRendererFailed", [&] { cancelDragOnFailure(config); });
+#else
+    // X11 can synthesize client input on the borrowed native window.
+    if (config.backend == DesktopBackendKind::x11)
+        sweep.row("cancel active pointer drag", "run / paint / onRendererFailed", [&] { cancelDragOnFailure(config); });
+#endif
+    sweep.row("notify renderer failure once", "run / paint / onRendererFailed", [&] {
+        notifyFailure(config, false);
+    });
+    sweep.row("rebuild inside failure handler", "run / paint / onRendererFailed / rebuildRenderer", [&] {
+        notifyFailure(config, true);
+    });
     rebuildOnce(sweep, config);
     sweep.startupRows(config, {
         {"failContext33", set(&RendererTestHooks::failContext33, true), StartupKind::contextVersion, true,
@@ -449,8 +598,13 @@ inline void vulkan(Sweep& sweep, DesktopConfig config, const RendererCapabilitie
         rebuild(config, vkResult(surface, VK_ERROR_SURFACE_LOST_KHR), true, true, u"VK_ERROR_SURFACE_LOST_KHR");
     });
     rebuildOnce(sweep, config, u"vkCreateDevice: VK_ERROR_DEVICE_LOST");
-    sweep.row("failImageCreationOnce", "rebuildRenderer / restore atlas", [&] {
-        rebuild(config, set(&RendererTestHooks::failImageCreationOnce, true), true, false, u"vkCreateImage: VK_ERROR_OUT_OF_DEVICE_MEMORY");
+    sweep.row("retain healthy capabilities", "rebuildRenderer / restore atlas", [&] {
+        rebuild(config, [](auto& hooks) {
+            hooks.changeVulkanDeviceNameOnce = true;
+            hooks.failImageCreationOnce = true;
+        }, true, false, u"vkCreateImage: VK_ERROR_OUT_OF_DEVICE_MEMORY", [](const auto&, const auto& hooks) {
+            check(!hooks.changeVulkanDeviceNameOnce, "The discarded renderer reported a different device name");
+        });
     });
     sweep.row("hideBufferMemoryTypes", "rebuildRenderer / restore atlas", [&] {
         rebuild(config, set(&RendererTestHooks::hideBufferMemoryTypes, true), true, false, u"No compatible Vulkan memory type");

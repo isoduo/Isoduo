@@ -1,7 +1,7 @@
 #pragma once
 // Internal host type shared by runDesktop and the native verification driver.
 #include "isoduo/desktop.hpp"
-#include "renderer.hpp"
+#include "renderer_recovery.hpp"
 #include "core_internal.hpp"
 #include "desktop_paint.hpp"
 #include "text.hpp"
@@ -30,13 +30,13 @@ private:
     HWND window_;
 };
 
-class DesktopHost {
+class DesktopHost : private RendererRecovery::Host {
     friend class isoduo::Desktop;
 public:
     static CreateResult createForTest(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig, RendererTestHooks*);
     DesktopHost(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll,
                 const DesktopConfig& options, bool trace = false, bool background = false, RendererTestHooks* hooks = nullptr);
-    ~DesktopHost();
+    ~DesktopHost() override;
     DesktopHost(const DesktopHost&) = delete;
     DesktopHost& operator=(const DesktopHost&) = delete;
 
@@ -83,9 +83,9 @@ public:
     int frames() const { return frames_; }
     bool failed() const { return failed_; }
     const std::shared_ptr<const StopReason>& stopReason() const noexcept { return ui_.stopReason(); }
-    bool rendererFailed() const { return rendererFailure_.has_value(); }
-    const std::optional<RendererFailure>& rendererFailure() const { return rendererFailure_; }
-    void onRendererFailure(std::function<void(const RendererFailure&)> callback) { failureCallback_ = std::move(callback); }
+    bool rendererFailed() const { return recovery_.failed(); }
+    const std::optional<RendererFailure>& rendererFailure() const { return recovery_.failure(); }
+    void onRendererFailure(std::function<void(const RendererFailure&)> callback) { recovery_.onFailure(std::move(callback)); }
     Result rebuildRenderer();
     // #75: the system "Show animations in Windows" preference, re-read on WM_SETTINGCHANGE. Tests may
     // replace the reader to simulate it being on or off (and flip it while running).
@@ -102,7 +102,7 @@ public:
     void onCloseRequest(std::function<CloseDecision()> callback) { closeCallback_ = std::move(callback); }
     // Any thread: queues work for the window's thread (Desktop::post).
     Result post(std::function<void()> work);
-    const RendererCapabilities& capabilities() const noexcept { return capabilities_; }
+    const RendererCapabilities& capabilities() const noexcept { return recovery_.capabilities(); }
     std::vector<std::wstring>& imeLog() { return imeLog_; }
     std::vector<std::wstring>& trace() { return trace_; }  // verification mode: input messages as handled
     LRESULT message(UINT msg, WPARAM w, LPARAM l);
@@ -127,7 +127,6 @@ private:
     bool fontConfigured_ = false;
     ShapedMeasure measure_{text_};
     std::shared_ptr<VulkanSession> vulkanSession_;
-    std::unique_ptr<Renderer> renderer_;
     std::unique_ptr<WindowsClipboard> clipboard_;
     Frame frame_;
     float forcedScale_ = 0;
@@ -152,11 +151,17 @@ private:
     std::thread::id owner_ = std::this_thread::get_id();
     RendererTestHooks* hooks_ = nullptr;
     RenderBackendKind renderBackend_ = RenderBackendKind::openGL;
-    std::unique_ptr<Renderer> createRenderer();
+    RendererRecovery recovery_{*this, claim_, diagnostics_, hooks_};
+    std::unique_ptr<Renderer> createRenderer() override;
+    std::vector<const AtlasPage*> rendererAtlasPages() const override;
+    void cancelRendererIme() override;
+    void stopRendererAnimations() override;
+    void stopRendererTimers() override;
+    void cancelRendererPointerDrag() override;
+    void discardRendererFrame() override;
+    void closeAfterRendererFailure() override;
+    void resumeAfterRendererRebuild() override;
     DebugContext debugContext_ = DebugContext::buildDefault;
-    RendererCapabilities capabilities_;
-    std::optional<RendererFailure> rendererFailure_;
-    std::function<void(const RendererFailure&)> failureCallback_;
     std::string reveal_;                        // focus target to scroll into view on the next arrange
     enum class Drag { none, text, thumb, slider } drag_ = Drag::none;
     std::optional<ThumbGrab> thumbGrab_;
@@ -187,7 +192,6 @@ private:
     bool finishStop();
     void reportStopAndRelease() noexcept;
     LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
-    void failRenderer(RendererFailure failure);
     template<class Target> void draw(Target& canvas, const Frame& frame, float scale, bool windowFocused);
     void finishComposition();         // ask the IME to commit before focus moves
     void syncIme();
