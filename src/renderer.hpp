@@ -57,6 +57,7 @@ struct RendererTestHooks {
     FrameResult submitResultAtFrame{}, acquireResultAtFrame{}, presentResultAtFrame{};
     bool diagnoseDestruction = false;
     bool failImageCreationOnce = false;
+    bool changeVulkanDeviceNameOnce = false;
     bool zeroSurfaceExtentOnce = false, hideBufferMemoryTypes = false;
     bool hideValidationLayer = false, hideDebugUtils = false;
     unsigned injectDebugMessage = 0;

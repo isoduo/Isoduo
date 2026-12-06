@@ -115,9 +115,10 @@ DesktopHost::DesktopHost(Ui& ui, const Appearance& appearance, std::function<lay
 DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                          ScrollState& scroll, const DesktopConfig& options, bool trace, bool background, RendererTestHooks* hooks)
     : claim_(std::move(claim)), ui_(ui), appearance_(appearance), page_(std::move(page)), scroll_(scroll), diagnostics_(options.onDiagnostic,&ui),
-      text_(systemFontFile, [this](const RenderDiagnostic& event) { diagnostics_.push(event); if(window_) PostMessageW(window_,WM_APP+43,0,0); }) {
+      text_(systemFontFile, [this](const RenderDiagnostic& event) { diagnostics_.push(event); if(window_) PostMessageW(window_,WM_APP+43,0,0); }),
+      hooks_(hooks) {
     if (claim_.status() == Status::busy) throw std::logic_error("Ui already has a host");
-    hooks_ = hooks; debugContext_ = options.debugContext;
+    debugContext_ = options.debugContext;
     RendererTestHooks::injectInternalError(hooks_, RendererTestHooks::InternalErrorSite::startupBeforeWindow);
     text_.setStyledLookup(systemStyledFontFile);
     configureFont(ui.presentation().fontFamily);
@@ -188,8 +189,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         });
         claim_.state().beforeFocus([this] { finishComposition(); });
         RendererTestHooks::injectInternalError(hooks_, RendererTestHooks::InternalErrorSite::startupRenderer);
-        renderer_ = createRenderer();
-        capabilities_ = renderer_->capabilities();
+        recovery_.initialize();
         clientSize(options.width, options.height);
         if (stopReason()) {
             reportStopAndRelease();
@@ -225,45 +225,56 @@ Result DesktopHost::rebuildRenderer() {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
     if (stopReason()) return {Status::failed, u"UI is stopped"};
     if (!window_) return {Status::notFound, u"Desktop window is closed"};
-    if (painting_) return {Status::busy, u"Painting in progress"};
-    if (!rendererFailure_) return access(ui_).rejectUsage("Desktop::rebuildRenderer", u"Renderer is not failed");
-    if (hooks_) ++hooks_->rebuildAttempts;
     try {
-        if (renderer_) renderer_->prepareTeardown();
-        renderer_.reset();
-        RendererTestHooks::injectInternalError(hooks_, RendererTestHooks::InternalErrorSite::rebuildRenderer);
-        renderer_ = createRenderer();
-        if (stopReason()) return {Status::failed, u"UI is stopped"};
-        renderer_->restoreAtlas(text_.atlasPages());
-        if (stopReason()) return {Status::failed, u"UI is stopped"};
-        capabilities_=renderer_->capabilities();
-        rendererFailure_.reset();
-        claim_.state().rendererFailed(false);
-        scheduleTooltip();
-        InvalidateRect(window_, nullptr, FALSE);
-        return {};
-    } catch (StartupError& error) {
-        if (renderer_) renderer_->prepareTeardown();
-        renderer_.reset();
-        return {Status::failed, std::move(error.failure.message)};
+        return recovery_.rebuild(painting_);
     } catch (...) {
         claim_.stop(StopReasonKind::internalError, "renderer rebuild", std::current_exception());
         finishStop();
         return {Status::failed, {}};
     }
 }
-void DesktopHost::failRenderer(RendererFailure failure) {
-    rendererFailure_=std::move(failure);
-    frameInterval_ = 0;
-    transitionScheduled_ = false;
-    if (window_) { KillTimer(window_, tooltipTimer); KillTimer(window_, animationTimer); }
-    detail::access(ui_).finishAnimations();
-    claim_.state().rendererFailed(true);
-    if (auto session=detail::access(ui_).edit(detail::access(ui_).focused()); session && session->composing) {
-        if (auto imc=ImmGetContext(window_)) { ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0); ImmReleaseContext(window_, imc); }
-        detail::access(ui_).compositionCancel();
+std::vector<const AtlasPage*> DesktopHost::rendererAtlasPages() const {
+    return text_.atlasPages();
+}
+void DesktopHost::resumeAfterRendererRebuild() {
+    scheduleTooltip();
+    InvalidateRect(window_, nullptr, FALSE);
+}
+void DesktopHost::cancelRendererIme() {
+    auto& state = claim_.state();
+    const auto* session = state.edit(state.focused());
+    if (session && session->composing) {
+        if (auto imc = ImmGetContext(window_)) {
+            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(window_, imc);
+        }
+        state.compositionCancel();
     }
-    PostMessageW(window_,WM_APP+44,0,0);
+}
+void DesktopHost::stopRendererAnimations() {
+    transitionScheduled_ = false;
+    claim_.state().finishAnimations();
+}
+void DesktopHost::stopRendererTimers() {
+    frameInterval_ = 0;
+    pendingPaintTime_.reset();
+    for (auto timer : {tooltipTimer, animationTimer, dragScrollTimer, presentRetryTimer})
+        KillTimer(window_, timer);
+}
+void DesktopHost::cancelRendererPointerDrag() {
+    drag_ = Drag::none;
+    thumbGrab_.reset();
+    swallowLeft_ = swallowRight_ = false;
+    claim_.state().cancelPointer();
+    claim_.state().pointerLeft();
+    if (GetCapture() == window_) ReleaseCapture();
+}
+void DesktopHost::discardRendererFrame() {
+    paintObservations_.clear(); // Renderer::draw discards the failed submission.
+}
+void DesktopHost::closeAfterRendererFailure() {
+    quit_ = true;
+    close();
 }
 void DesktopHost::configureFont(std::u16string_view family) {
     if(fontConfigured_ && requestedFont_==family) return;
@@ -400,13 +411,11 @@ void DesktopHost::close() {
 }
 void DesktopHost::release() {
     if (claim_.status() != Status::ok) return;
-    if (renderer_) {
-        try { renderer_->prepareTeardown(); }
-        catch (...) {
-            if (stopReason()) std::terminate();
-            claim_.stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
-            return reportStopAndRelease();
-        }
+    try { recovery_.prepareTeardown(); }
+    catch (...) {
+        if (stopReason()) std::terminate();
+        claim_.stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
+        return reportStopAndRelease();
     }
     std::vector<std::function<void()>> discarded;
     {
@@ -421,7 +430,7 @@ void DesktopHost::release() {
     // preedit on both sides before detaching the window; closing must not leave
     // an orphaned composition in the retained text session.
     const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
-    if (window_ && session && session->composing && !rendererFailure_) {
+    if (window_ && session && session->composing && !recovery_.failed()) {
         if (auto imc = ImmGetContext(window_)) {
             ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
             ImmReleaseContext(window_, imc);
@@ -431,7 +440,7 @@ void DesktopHost::release() {
     if (!window_) { claim_.release(); return; }
     ImmAssociateContext(window_, inputContext_);
     SetWindowLongPtrW(window_, GWLP_USERDATA, 0);
-    renderer_.reset();
+    recovery_.releaseRenderer();
     vulkanSession_.reset();
     DestroyWindow(window_);
     window_ = nullptr;
@@ -482,7 +491,7 @@ void DesktopHost::deliverFrameTimerForTest() {
 void DesktopHost::scheduleTooltip() {
     if (!window_) return;
     KillTimer(window_, tooltipTimer);
-    if (rendererFailure_) return;
+    if (recovery_.failed()) return;
     if (auto deadline = detail::access(ui_).tooltipDeadline()) {
         auto now = static_cast<std::uint64_t>(GetTickCount64());
         auto wait = *deadline > now ? *deadline - now : 1;
@@ -507,7 +516,7 @@ void DesktopHost::scheduleAnimation() {
     if (!window_ || claim_.status() != Status::ok) return;
     auto& state = claim_.state();
     UINT interval = 0;
-    if (!rendererFailure_) {
+    if (!recovery_.failed()) {
         if (covered_ && state.hasFrameRequests()) interval = 250;
         else if (!hidden_ && (state.framesReady() || transitionScheduled_)) interval = animationFrameMs;
     }
@@ -571,12 +580,12 @@ Frame DesktopHost::arrangePage(int width, int height, float scale, ScrollState& 
     return isoduo::arrange(*page, ui_, appearance_, measure_, width, height, scale, scroll, reveal);
 }
 void DesktopHost::paint() {
-    if (rendererFailure_ || painting_ || (renderBackend_==RenderBackendKind::vulkan && IsIconic(window_))) return;
+    if (recovery_.failed() || painting_ || (renderBackend_==RenderBackendKind::vulkan && IsIconic(window_))) return;
     struct Guard { bool& flag; explicit Guard(bool& f):flag(f){flag=true;} ~Guard(){flag=false;} } guard(painting_);
     auto start=std::chrono::steady_clock::now();
     RECT r{};
     GetClientRect(window_, &r);
-    if (!renderer_ || r.right <= 0 || r.bottom <= 0) return;
+    if (!recovery_.renderer() || r.right <= 0 || r.bottom <= 0) return;
     float s = scale();
     if(perfEnabled_ && perfOffscreen_) { r.right=3840; r.bottom=2160; s=2.f; }
     auto& state = claim_.state();
@@ -588,7 +597,7 @@ void DesktopHost::paint() {
     if (!dispatched && state.framesReady()) {
         const auto revision = layoutRevision_;
         state.dispatchFrames();
-        if (!window_ || rendererFailure_ || stopReason()) return;
+        if (!window_ || recovery_.failed() || stopReason()) return;
         if (revision != layoutRevision_) updateLayout(r.right, r.bottom, s);
         if (stopReason()) return;
     }
@@ -611,7 +620,7 @@ void DesktopHost::paint() {
     auto beforeGpu=std::chrono::steady_clock::now();
     double submission=0; std::chrono::steady_clock::time_point presented;
     double gpu=0;
-    try { gpu=renderer_->draw(recording.list, r.right, r.bottom, perfEnabled_, perfOffscreen_, &submission, &presented); }
+    try { gpu=recovery_.renderer()->draw(recording.list, r.right, r.bottom, perfEnabled_, perfOffscreen_, &submission, &presented); }
     catch (const DeferredFrame&) {
         if (stopReason()) return;
         refreshVisibility();
@@ -623,9 +632,10 @@ void DesktopHost::paint() {
     }
     catch (const FrameError& e) {
         if (stopReason()) return;
-        for (auto code : e.codes) diagnostics_.push(frameDiagnostic(code));
+        recovery_.fail(e);
         PostMessageW(window_,WM_APP+43,0,0);
-        failRenderer(e.failure); return;
+        PostMessageW(window_,WM_APP+44,0,0);
+        return;
     }
     if (stopReason()) return;
     auto end=std::chrono::steady_clock::now();
@@ -660,7 +670,7 @@ Frame DesktopHost::render(int width, int height, float s, const std::filesystem:
     reveal_.clear();
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     draw(recording, frame, s, true);
-    auto image = renderBackend_ == RenderBackendKind::vulkan ? renderer_->readBack(recording.list, width, height) :
+    auto image = renderBackend_ == RenderBackendKind::vulkan ? recovery_.renderer()->readBack(recording.list, width, height) :
         renderCpu(recording.list, width, height);
     if (copy) *copy = image;
     std::vector<unsigned char> pixels(image.pixels);
@@ -685,9 +695,9 @@ GpuComparison DesktopHost::compareGpu(int width, int height, float s, int fault)
     if (stopReason()) return {};
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     draw(recording, frame, s, true);
-    return compareDrawList(*renderer_, recording.list, width, height, fault);
+    return compareDrawList(*recovery_.renderer(), recording.list, width, height, fault);
 }
-std::string DesktopHost::rendererName() const { return renderer_->name(); }
+std::string DesktopHost::rendererName() const { return recovery_.renderer()->name(); }
 
 bool DesktopHost::compareLegacy(int width, int height, float s) {
     auto frame = arrange(width, height, s);
@@ -825,7 +835,7 @@ LRESULT DesktopHost::message(UINT msg, WPARAM w, LPARAM l) {
 
 LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     const bool closeKey = msg == WM_SYSKEYDOWN && w == VK_F4 && (l & (1LL << 29));
-    if (rendererFailure_ && !closeKey && ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
+    if (recovery_.failed() && !closeKey && ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
         (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_IME_STARTCOMPOSITION && msg <= WM_IME_COMPOSITION) ||
         msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_TIMER || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE)) return 0;
     // Whether motion may play is decided before the input that could start it (a window that was
@@ -855,18 +865,12 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_APP+44:
-        if (rendererFailure_) {
-            if (failureCallback_) {
-                auto failure = *rendererFailure_;
-                try {
-                    failureCallback_(failure);
-                } catch (...) {
-                    access(ui_).stop("onRendererFailed", std::current_exception());
-                }
-            } else { quit_ = true; close(); }
-        }
+        recovery_.notifyAfterPaint(painting_);
         return 0;
     case WM_APP+43:
+        // A diagnostic receiver can rebuild too. Deliver the failure to its
+        // handler first so it can still rebuild this renderer.
+        if (recovery_.hasFailureHandler()) recovery_.notifyAfterPaint(painting_);
         diagnostics_.drain([this] { return bool(stopReason()); }); return 0;
     case postedWorkMessage_:
         if (hooks_ && hooks_->internalErrorOnce == RendererTestHooks::InternalErrorSite::windowProcedure) {
@@ -882,10 +886,11 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         BeginPaint(window_, &ps);
         try { paint(); } catch (...) { EndPaint(window_, &ps); throw; }
         EndPaint(window_, &ps);
+        if (recovery_.hasFailureHandler()) recovery_.notifyAfterPaint(painting_);
         return 0;
     }
     case WM_ERASEBKGND: return 1;
-    case WM_SIZE: if (renderer_) renderer_->resized(); refreshVisibility(); InvalidateRect(window_, nullptr, FALSE); return 0;
+    case WM_SIZE: if (recovery_.renderer()) recovery_.renderer()->resized(); refreshVisibility(); InvalidateRect(window_, nullptr, FALSE); return 0;
     case WM_SHOWWINDOW: case WM_WINDOWPOSCHANGED: refreshVisibility(); break;
     case WM_DPICHANGED: {
         auto r = reinterpret_cast<RECT*>(l);
@@ -901,7 +906,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_CLOSE: {
         if (closingRequest_) return 0;
         closingRequest_ = true;
-        if (!rendererFailure_) { logIme(L"host:close"); finishComposition(); }
+        if (!recovery_.failed()) { logIme(L"host:close"); finishComposition(); }
         if (stopReason()) return 0;
         auto decision = CloseDecision::close;
         if (closeCallback_) {
@@ -933,7 +938,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             KillTimer(window_, animationTimer);
             frameInterval_ = 0;
             refreshVisibility();
-            if (!hidden_ && !rendererFailure_) {
+            if (!hidden_ && !recovery_.failed()) {
                 auto& state = claim_.state();
                 if (transitionScheduled_ || GetUpdateRect(window_, nullptr, FALSE)) {
                     InvalidateRect(window_, nullptr, FALSE);
