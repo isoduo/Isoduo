@@ -14,7 +14,7 @@ using namespace isoduo;
 using test::check;
 
 // What the suite needs to know about a field kind: two values it can hold, and how a user changes the one shown into
-// the other.
+// the other. A kind with more than two values also names a third.
 struct Checkbox {
     using Handle = CheckboxHandle;
     using Value = bool;
@@ -23,6 +23,27 @@ struct Checkbox {
     static Result tryEdit(const Handle& field) { return field.toggle(); }
     static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
     static std::optional<Value> shown(const CommonState& state) { return state.checked; }
+};
+
+struct RadioGroup {
+    using Handle = RadioGroupHandle;
+    using Value = std::optional<OptionValue>;
+    static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"}, third = OptionValue{"c"};
+    static Handle add(Ui& ui) {
+        return test::requireValue(ui.addRadioGroup({.id = "field", .label = u"Field"},
+                                                   {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
+    }
+    static Result tryEdit(const Handle& field) {
+        return field.select(test::requireValue(field.draft()) == first ? *second : *first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    // The state names the selected option by its label.
+    static Value shown(const CommonState& state) {
+        if (state.value == u"A") return first;
+        if (state.value == u"B") return second;
+        if (state.value == u"C") return third;
+        return std::nullopt;
+    }
 };
 
 // The application's side of a read source.
@@ -85,6 +106,23 @@ template <class Kind> void draftIsKeptAndMarked() {
     check(f.shows(Kind::second) && !f.conflicted(), "The mark clears once the source agrees");
     f.publish(Kind::first);
     check(f.shows(Kind::first) && !f.conflicted(), "No draft is left: the field follows its source again");
+}
+
+// Only for a kind with a third value: the source can then move away from both the draft and the draft's origin.
+template <class Kind> void draftIsMarkedWhenTheSourceMovesToAThirdValue() {
+    Fixture<Kind> f;
+    std::optional<Change<typename Kind::Handle>> written;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([&](const auto& change) {
+        written = change;
+        return Result{};
+    })), "Connect a write the model does not follow");
+    Kind::edit(f.field);
+    f.publish(Kind::third);
+    check(f.shows(Kind::second) && f.conflicted(), "The draft is kept and marked");
+    check(bool(f.field.confirm()) && written && written->value == Kind::second && written->origin == Kind::first,
+          "The draft still starts from the value it was edited from");
+    check(bool(f.field.useLatest()) && f.shows(Kind::third) && !f.conflicted(), "Using the latest value shows it");
 }
 
 template <class Kind> void replacementStartsFromTheNewSource() {
@@ -271,6 +309,18 @@ int main() {
         {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
         {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
         {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
+        {"radio group: follows its source", fieldWithoutDraftFollowsSource<RadioGroup>},
+        {"radio group: keeps and marks a draft", draftIsKeptAndMarked<RadioGroup>},
+        {"radio group: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>},
+        {"radio group: a new source replaces the draft", replacementStartsFromTheNewSource<RadioGroup>},
+        {"radio group: failed subscribe", failedSubscribeLeavesTheUiRunning<RadioGroup>},
+        {"radio group: immediate write", immediateWriteSucceeds<RadioGroup>},
+        {"radio group: refused immediate write", immediateWriteIsRefused<RadioGroup>},
+        {"radio group: running immediate write", runningImmediateWriteIsNotReentered<RadioGroup>},
+        {"radio group: throwing immediate write", immediateWriteThrows<RadioGroup>},
+        {"radio group: confirmed write", confirmedWriteTakesTheDraft<RadioGroup>},
+        {"radio group: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RadioGroup>},
+        {"radio group: use latest", useLatestDiscardsTheDraft<RadioGroup>},
     };
     return test::run("field_connection", cases);
 }

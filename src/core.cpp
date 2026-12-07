@@ -1126,7 +1126,9 @@ Query<ComponentSnapshot> ListHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 Result RadioGroupHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "RadioGroupHandle::useLatest"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::RadioConnection::useLatest(*ui_, *this, "RadioGroupHandle::useLatest");
+    });
 }
 Result RadioGroupHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -1161,39 +1163,25 @@ Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source
                 return ui_->rejectUsage("RadioGroupHandle::connectSource", u"An option source requires read and subscribe", id_);
             return {};
         }); !result) return result;
-        auto& field = ui_->radios_.at(id_);
-        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::optionSourceChanged);
-        if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
-        field.connected = false;
-        ui_->optionSourceChanged(id_);
-        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
+        return ui_->radios_.at(id_).connect(*ui_, id_, std::move(source));
     });
-}
-void detail::UiState::optionSourceChanged(const Id& id) {
-    OperationScope operation(this);
-    auto& field = radios_.at(id); if (!field.source.read) return;
-    auto read = readSource(field.source.read, "optionSourceChanged: read");
-    if (!read) return;
-    const auto& value = *read;
-    bool clean = !field.connected || field.value == field.sourceValue;
-    field.sourceValue = value; field.connected = true;
-    if (clean && !field.submitting) field.value = field.origin = value;
-    if (invalidate_) invalidate_();
 }
 Result RadioGroupHandle::connectImmediate(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->radios_.at(id_), std::move(write), true);
+        return ui_->radios_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
     });
 }
 Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->radios_.at(id_), std::move(write), false);
+        return ui_->radios_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
     });
 }
 Result RadioGroupHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "RadioGroupHandle::confirm"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::RadioConnection::confirm(*ui_, *this, "RadioGroupHandle::confirm");
+    });
 }
 Result RadioGroupHandle::select(OptionValue value) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->selectOption(id_, std::move(value), "RadioGroupHandle::select"); });
@@ -1216,10 +1204,7 @@ Result detail::UiState::selectOption(const Id& id, OptionValue value, std::strin
     }); !result) return result;
     auto& field = radios_.at(id);
     if (field.value == value) return {};
-    if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
-    field.value = std::move(value);
-    Change<RadioGroupHandle> change{RadioGroupHandle(this, componentLifetime(id), id), field.value, field.origin};
-    return writeImmediately(id, field, change);
+    return field.edit(*this, RadioGroupHandle(this, componentLifetime(id), id), std::move(value));
 }
 Query<ComponentSnapshot> RadioGroupHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });

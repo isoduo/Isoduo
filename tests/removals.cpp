@@ -388,18 +388,18 @@ void retainedFramesRejectRemovedScrollRegions() {
 }
 // A removed component keeps no state to inspect, so what shows that a read was not applied is the host's repaint
 // request: none may arrive before the removal safe point, where the source is cancelled.
-void sourceReadRequestingRemovalLeavesTheFieldAlone() {
+template <class Value, class Add> void expectReadRequestingRemovalChangesNothing(Add add, Value read) {
     for (bool whileConnecting : {true, false}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-        auto box = test::requireValue(ui.addCheckbox({.id = "box", .label = u"Box"}));
+        auto field = add(ui);
         bool removeOnRead = whileConnecting;
         int repaints = 0, repaintsAtCancel = -1;
         std::function<void()> changed;
         detail::access(ui).onInvalidate([&] { ++repaints; });
         const std::function<void()> cancel = [&] { repaintsAtCancel = repaints; };
-        const auto connected = box.connectSource({[&] {
-            if (removeOnRead) check(bool(box.remove()), "Removal is accepted inside read");
-            return true;
+        const auto connected = field.connectSource({[&] {
+            if (removeOnRead) check(bool(field.remove()), "Removal is accepted inside read");
+            return read;
         }, [&](std::function<void()> notify) { changed = std::move(notify); return cancel; }});
         check(bool(connected), "The source connects");
         if (!whileConnecting) {
@@ -408,9 +408,16 @@ void sourceReadRequestingRemovalLeavesTheFieldAlone() {
             changed();
         }
         check(repaintsAtCancel == 0, "A read that asked for removal changes nothing before the safe point");
-        check(box.describe().status == Status::notFound && ui.semantics().get({"box"}).status == Status::notFound,
+        check(field.describe().status == Status::notFound && ui.semantics().get({"field"}).status == Status::notFound,
               "The component is removed");
     }
+}
+void sourceReadRequestingRemovalLeavesTheFieldAlone() {
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addCheckbox({.id = "field", .label = u"Field"})); }, true);
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addRadioGroup({.id = "field", .label = u"Field"}, choices)); },
+        std::optional<OptionValue>{{"a"}});
 }
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {

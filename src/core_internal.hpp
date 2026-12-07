@@ -92,6 +92,9 @@ template <class Handle> struct FieldPolicy;
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
 };
+template <> struct FieldPolicy<RadioGroupHandle> {
+    static constexpr std::string_view readSite = "optionSourceChanged: read";
+};
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
 // What one component instance keeps for its type, type-erased. The type creates it with the component
@@ -833,11 +836,8 @@ private:
     std::map<Id, CheckboxConnection, std::less<>> bools_;
     // The source notification of a field the engine connects.
     template <class Handle> void fieldSourceChanged(const Id& id) { fieldsOf<Handle>().at(id).sourceChanged(*this, id); }
-    struct RadioField : FieldWriting<Change<RadioGroupHandle>> {
-        Source<std::optional<OptionValue>> source;
-        std::vector<OptionItem> options;
-        std::optional<OptionValue> value, sourceValue, origin;
-    };
+    using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
+    struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     std::map<Id, RadioField, std::less<>> radios_;
     struct DropdownField : FieldWriting<Change<DropdownHandle>> {
         Source<std::optional<OptionValue>> source;
@@ -950,7 +950,7 @@ private:
             (visit(fieldsOf<Handle>()), ...);
         }(static_cast<ConfirmField*>(nullptr));
     }
-    // The write paths behind FieldConnection's write-back, also called directly by the radio group, dropdown and slider
+    // The write paths behind FieldConnection's write-back, also called directly by the dropdown and slider
     // (a text field adds history and composition).
     template <class Connection, class Write> Result connectFieldWrite(const Id& id, Connection& field,
         Write write, bool immediate);
@@ -990,7 +990,6 @@ private:
     std::map<Id, ProgressField, std::less<>> progresses_;
     void numericSourceChanged(const Id& id);
     Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
-    void optionSourceChanged(const Id& id);
     void listSourceChanged(const Id& id);
     Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
     struct BoundAction { Action callback; StopReasonKind failureKind; };
