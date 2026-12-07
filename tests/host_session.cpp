@@ -305,7 +305,10 @@ void pressOutsideTheMenuOnlyClosesIt() {
     auto button = world.add("button");
     int runs = 0;
     check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
-    check(bool(world.ui.addContextMenu(button, {MenuItem{.id = "item", .label = u"Item"}})), "Attach a menu");
+    MenuItem item;
+    item.id = "item";
+    item.label = u"Item";
+    check(bool(world.ui.addContextMenu(button, {item})), "Attach a menu");
     world.session.arrange();
     const auto bounds = placementOf(world, button);
     const int x = bounds.x + 2, y = bounds.y + 2;
