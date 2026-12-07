@@ -216,7 +216,9 @@ template <class Installed, class Subscribe>
 Result detail::UiState::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
     // Reserve cleanup ownership before subscribe can synchronously stop the UI.
     std::list<std::function<void()>> subscription(1);
-    try { subscription.front() = subscribe(std::as_const(source)); } catch (...) { return {Status::failed, u"Subscription failed"}; }
+    auto subscribed = callApplication(Contain{}, std::array<bool*, 0>{}, [&] { return subscribe(std::as_const(source)); });
+    if (!subscribed) return {Status::failed, u"Subscription failed"};
+    subscription.front() = std::move(*subscribed);
     if (stopped()) {
         if (subscription.front()) deferredDisconnects_.splice(deferredDisconnects_.end(), subscription);
         return {Status::failed, {}};
@@ -231,6 +233,29 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
         }
     }
     return stopped() ? Result{Status::failed, {}} : Result{};
+}
+// A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and
+// connect reads the new source once it is installed (replaceSource). The other *_source_changed do the same.
+template <class Value, class Handle>
+void detail::UiState::FieldConnection<Value, Handle>::sourceChanged(UiState& ui, const Id& id) {
+    OperationScope operation(&ui);
+    if (!source.read) return;
+    const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
+    auto latest = ui.readSource(source.read, FieldPolicy<Handle>::readSite);
+    // Checked before this record is touched again: read is application code.
+    if (!latest || lifetime.expired() || ui.removalPending(id)) return;
+    reconcile(std::move(*latest));
+    if (ui.invalidate_) ui.invalidate_();
+}
+template <class Value, class Handle>
+Result detail::UiState::FieldConnection<Value, Handle>::connect(UiState& ui, const Id& id, Source<Value> next) {
+    auto changed = ui.sourceNotification(ui.componentLifetime(id), id, &UiState::fieldSourceChanged<Handle>);
+    if (auto result = ui.replaceSource(source, this->disconnect, std::move(next),
+                                       [&](const auto& s) { return s.subscribe(changed); }); !result)
+        return result;
+    this->connected = false;
+    sourceChanged(ui, id);
+    return ui.stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
 template <class Handle> Result detail::UiState::confirmField(const Handle& handle, std::string_view operationName) {
@@ -867,7 +892,7 @@ CheckboxHandle detail::UiState::addCheckbox(Component control) {
         throw std::invalid_argument("Invalid checkbox component");
     OperationScope operation(this);
     Id id = addInstance(std::move(control));
-    bools_.emplace(id, BoolField{});
+    bools_.try_emplace(id);
     bind(id, [this, id] { return toggleCheckbox(id); }, StopReasonKind::internalError);
     return CheckboxHandle(this, componentLifetime(id), id);
 }
@@ -894,27 +919,8 @@ Result CheckboxHandle::connectSource(Source<bool> source) const {
                 return ui_->rejectUsage("CheckboxHandle::connectSource", u"A boolean source requires read and subscribe", id_);
             return {};
         }); !result) return result;
-        auto& field = ui_->bools_.at(id_);
-        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::boolSourceChanged);
-        if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
-        field.connected = false;
-        ui_->boolSourceChanged(id_);
-        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
+        return ui_->bools_.at(id_).connect(*ui_, id_, std::move(source));
     });
-}
-// A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and the
-// connecting entry reads the new source once it is installed (replaceSource). The other *_source_changed do the same.
-void detail::UiState::boolSourceChanged(const Id& id) {
-    OperationScope operation(this);
-    auto& field = bools_.at(id);
-    if (!field.source.read) return;
-    auto read = readSource(field.source.read, "boolSourceChanged: read");
-    if (!read) return;
-    bool value = *read;
-    bool clean = !field.connected || field.value == field.sourceValue;
-    field.sourceValue = value; field.connected = true;
-    if (clean && !field.submitting) field.value = field.origin = value;
-    if (invalidate_) invalidate_();
 }
 Result CheckboxHandle::connectImmediate(std::function<Result(const Change<CheckboxHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
