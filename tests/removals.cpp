@@ -418,6 +418,21 @@ void sourceReadRequestingRemovalLeavesTheFieldAlone() {
     expectReadRequestingRemovalChangesNothing(
         [](Ui& ui) { return test::requireValue(ui.addRadioGroup({.id = "field", .label = u"Field"}, choices)); },
         std::optional<OptionValue>{{"a"}});
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addList({.id = "field", .label = u"Field"}, choices)); },
+        std::optional<OptionValue>{{"a"}});
+}
+void listSubscribeRequestingRemovalSkipsTheRead() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto list = test::requireValue(ui.addList({.id = "field", .label = u"Field"}, choices));
+    int reads = 0, cancellations = 0;
+    const auto connected = list.connectSource({[&] { ++reads; return std::optional<OptionValue>{{"a"}}; },
+        [&](std::function<void()>) {
+            check(bool(list.remove()), "Removal is accepted inside subscribe");
+            return std::function<void()>([&] { ++cancellations; });
+        }});
+    check(bool(connected) && reads == 0, "A list whose subscribe asked for removal is not read");
+    check(cancellations == 1 && list.describe().status == Status::notFound, "The list is removed and disconnected");
 }
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {
@@ -516,6 +531,7 @@ int main() {
     const test::Case cases[] = {
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
+        {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},

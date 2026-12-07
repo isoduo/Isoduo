@@ -232,7 +232,8 @@ void detail::UiState::FieldConnection<Value, Handle>::sourceChanged(UiState& ui,
     OperationScope operation(&ui);
     if (!source.read) return;
     const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
-    auto latest = ui.readSource(source.read, FieldPolicy<Handle>::readSite);
+    const auto read = source.read;  // a copy: read may connect another source
+    auto latest = ui.readSource(read, FieldPolicy<Handle>::readSite);
     // Checked before this record is touched again: read is application code.
     if (!latest || lifetime.expired() || ui.removalPending(id)) return;
     reconcile(std::move(*latest));
@@ -245,8 +246,32 @@ Result detail::UiState::FieldConnection<Value, Handle>::connect(UiState& ui, con
                                        [&](const auto& s) { return s.subscribe(changed); }); !result)
         return result;
     this->connected = false;
-    sourceChanged(ui, id);
-    return ui.stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
+    // A list is not read once its subscribe has asked for its removal.
+    if (keepsDraft<Handle> || !ui.removalPending(id)) sourceChanged(ui, id);
+    if (!ui.stopped()) return {};
+    return {Status::failed, keepsDraft<Handle> ? u"Source read failed" : u""};
+}
+template <class Value, class Handle>
+Result detail::UiState::FieldConnection<Value, Handle>::connectImmediateOnly(
+        UiState& ui, const Id& id, std::function<Result(const Change<Handle>&)> write) {
+    OperationScope operation(&ui, true);
+    if (auto result = operation.beginConfigured(id, [&]() -> Result {
+        // An installed source is enough: it need not have delivered a value yet.
+        if (!ui.fieldsOf<Handle>().at(id).source.read || !write)
+            return ui.rejectUsage(FieldPolicy<Handle>::writeConnection, std::u16string(FieldPolicy<Handle>::writeRefusal), id);
+        return {};
+    }); !result) return result;
+    ui.fieldsOf<Handle>().at(id).immediate = std::move(write);
+    return {};
+}
+template <class Value, class Handle>
+Result detail::UiState::FieldConnection<Value, Handle>::writeThrough(
+        UiState& ui, std::string_view where, const Change<Handle>& change) {
+    const auto result = ui.callApplication(Stop{where}, std::array{&this->submitting},
+                                           [&] { return this->immediate(change); });
+    if (!result) return {Status::failed, u"Modification failed"};
+    if (ui.stopped()) return {Status::failed, {}};
+    return *result;
 }
 template <class Value, class Handle>
 Result detail::UiState::FieldConnection<Value, Handle>::edit(UiState& ui, const Handle& handle, Value next) {
@@ -980,35 +1005,12 @@ Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) cons
                 return ui_->rejectUsage("ListHandle::connectSource", u"An option source requires read and subscribe", id_);
             return {};
         }); !result) return result;
-        auto& f = ui_->lists_.at(id_);
-        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::listSourceChanged);
-        if (auto result = ui_->replaceSource(f.source, f.disconnect, std::move(source),
-                                            [&](const auto& s) { return s.subscribe(changed); }); !result)
-            return result;
-        if (!ui_->removalPending(id_)) ui_->listSourceChanged(id_);
-        return ui_->stopped() ? Result{Status::failed, {}} : Result{};
+        return ui_->lists_.at(id_).connect(*ui_, id_, std::move(source));
     });
 }
-
-void detail::UiState::listSourceChanged(const Id& id) {
-    const std::weak_ptr<void> lifetime = componentLifetime(id);
-    const auto read = lists_.at(id).source.read;
-    if (!read) return;
-    auto selected = readSource(read, "ListHandle::source: read");
-    if (!selected || lifetime.expired() || removalPending(id)) return;
-    lists_.at(id).notifiedSelection = std::move(*selected);
-    if (invalidate_) invalidate_();
-}
 Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!ui_->lists_.at(id_).source.read || !write)
-                return ui_->rejectUsage("ListHandle::connectImmediate", u"A connected source and a write callback are required", id_);
-            return {};
-        }); !result) return result;
-        auto& f = ui_->lists_.at(id_);
-        f.immediate = std::move(write); return {};
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::ListConnection::connectImmediateOnly(*ui_, id_, std::move(write));
     });
 }
 Result ListHandle::select(OptionValue value) const {
@@ -1032,7 +1034,7 @@ Result detail::UiState::selectListItem(const ListHandle& handle, OptionValue val
             if (item != field.items.end() && !item->enabled) return {Status::disabled, u"List item is disabled"};
             if (readOnly) return {Status::readOnly, u"List is read only"};
             if (!field.source.read || !field.immediate) return invalid(u"Connect an immediate write");
-            if (ui.dispatching_ || field.writing) return {Status::busy, u"Operation is already executing"};
+            if (ui.dispatching_ || field.submitting) return {Status::busy, u"Operation is already executing"};
             return {};
         }); !result) return result;
         auto& f = ui.lists_.at(id);
@@ -1040,11 +1042,9 @@ Result detail::UiState::selectListItem(const ListHandle& handle, OptionValue val
         if (!origin) return {Status::failed, {}};
         if (*origin == value) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); return {}; }
         Change<ListHandle> change{handle, value, std::move(*origin)};
-        const auto r = ui.callApplication(Stop{"ListHandle::select: write"}, std::array{&f.writing},
-                                          [&] { return f.immediate(change); });
-        if (!r) return {Status::failed, u"Modification failed"};
-        if (ui.stopped()) return {Status::failed, {}};
-        if (*r) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); auto n = ui.notify(); if (!n) return n; } return *r;
+        const auto r = f.writeThrough(ui, "ListHandle::select: write", change);
+        if (r) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); auto n = ui.notify(); if (!n) return n; }
+        return r;
     });
 }
 Result ListHandle::focus(OptionValue value) const {
@@ -1077,9 +1077,9 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
             if (!validOptionIds(items))
                 return ui_->rejectUsage("ListHandle::setItems", u"Items require distinct nonempty IDs", id_);
             const auto& field = ui_->lists_.at(id_);
-            if (ui_->dispatching_ || field.writing)
+            if (ui_->dispatching_ || field.submitting)
                 return {Status::busy, u"Operation is already executing"};
-            if (!field.immediate && field.notifiedSelection && !exists(*field.notifiedSelection))
+            if (!field.immediate && field.sourceValue && !exists(*field.sourceValue))
                 return ui_->rejectUsage("ListHandle::setItems", u"Cannot clear selection without a write connection", id_);
             return {};
         }); !result) return result;
@@ -1096,11 +1096,7 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
         }
         if (selected && !exists(*selected)) {
             Change<ListHandle> change{*this, std::nullopt, selected};
-            const auto result = ui_->callApplication(detail::Stop{"ListHandle::setItems: write"}, std::array{&f.writing},
-                                                     [&] { return f.immediate(change); });
-            if (!result) return {Status::failed, u"Modification failed"};
-            if (ui_->stopped()) return {Status::failed, {}};
-            if (!*result) return *result;
+            if (auto result = f.writeThrough(*ui_, "ListHandle::setItems: write", change); !result) return result;
         }
         if (f.cursor && !exists(*f.cursor)) {
             auto old = std::find_if(f.items.begin(), f.items.end(), [&](const auto& item) { return item.value == *f.cursor; });

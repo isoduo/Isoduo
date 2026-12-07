@@ -89,6 +89,15 @@ struct StopAndRethrow {
 };
 // What one field kind gives the data connection engine (UiState::FieldConnection).
 template <class Handle> struct FieldPolicy;
+// False for a kind that only writes immediately and keeps no draft: what it shows always comes from its source. Its
+// policy also words the refusal of a write connection.
+template <class Handle> inline constexpr bool keepsDraft = true;
+template <> inline constexpr bool keepsDraft<ListHandle> = false;
+template <> struct FieldPolicy<ListHandle> {
+    static constexpr std::string_view readSite = "ListHandle::source: read";
+    static constexpr std::string_view writeConnection = "ListHandle::connectImmediate";
+    static constexpr std::u16string_view writeRefusal = u"A connected source and a write callback are required";
+};
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
 };
@@ -801,7 +810,8 @@ private:
     };
     std::map<Id, Field, std::less<>> edits_;
     // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription, the draft triple and
-    // the write-back, including the flag that marks a write in progress (FieldWriting::submitting).
+    // the write-back, including the flag that marks a write in progress (FieldWriting::submitting). A kind without a
+    // draft (keepsDraft) leaves value and origin unused and has no edit, confirm or useLatest.
     template <class Value, class Handle> struct FieldConnection : FieldWriting<Change<Handle>> {
         Source<Value> source;
         Value value{}, sourceValue{}, origin{};  // the draft, the latest source value, the value the draft started from
@@ -813,6 +823,12 @@ private:
         Result connectWrite(UiState& ui, const Id& id, std::function<Result(const Change<Handle>&)> write, bool immediate) {
             return ui.connectFieldWrite(id, *this, std::move(write), immediate);
         }
+        // The only write connection of a kind without a draft. A later one replaces it. Static, like confirm(): the
+        // semantic capture may remove the field.
+        static Result connectImmediateOnly(UiState& ui, const Id& id, std::function<Result(const Change<Handle>&)> write);
+        // The immediate write of a kind without a draft, answering with the write's own result. The caller has admitted
+        // it and says where a throwing write stops the UI.
+        Result writeThrough(UiState& ui, std::string_view where, const Change<Handle>& change);
         // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
         Result edit(UiState& ui, const Handle& handle, Value next);
         // The handle's confirm() and useLatest(). Static: the field is looked up only after the semantic capture, which
@@ -829,7 +845,9 @@ private:
             const bool clean = !this->connected || value == sourceValue;
             sourceValue = std::move(latest);
             this->connected = true;
-            if (clean && !this->submitting) value = origin = sourceValue;
+            if constexpr (keepsDraft<Handle>) {
+                if (clean && !this->submitting) value = origin = sourceValue;
+            }
         }
     };
     using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
@@ -854,14 +872,11 @@ private:
     };
     std::map<Id, TabsState, std::less<>> tabs_;
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
-    struct ListField {
+    using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
+    // The connection's sourceValue is the selection the source last notified; reads that need the live one ask again.
+    struct ListField : ListConnection {
         std::vector<OptionItem> items;
-        Source<std::optional<OptionValue>> source;
         std::optional<OptionValue> cursor;
-        std::optional<OptionValue> notifiedSelection;
-        bool writing = false;
-        std::function<Result(const Change<ListHandle>&)> immediate;
-        std::function<void()> disconnect;
     };
     std::map<Id, ListField, std::less<>> lists_;
     struct TooltipState {
@@ -935,12 +950,13 @@ private:
         int value, sourceValue, origin;
     };
     std::map<Id, NumericField, std::less<>> numerics_;
-    // The field state behind a confirmable handle, by handle kind (the one place that pairs a kind with its map).
+    // The field state behind a field's handle, by handle kind (the one place that pairs a kind with its map).
     template <class Handle> auto& fieldsOf() {
         if constexpr (std::is_same_v<Handle, TextFieldHandle>) return edits_;
         else if constexpr (std::is_same_v<Handle, CheckboxHandle>) return bools_;
         else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) return radios_;
         else if constexpr (std::is_same_v<Handle, DropdownHandle>) return dropdowns_;
+        else if constexpr (std::is_same_v<Handle, ListHandle>) return lists_;
         else { static_assert(std::is_same_v<Handle, SliderHandle>); return numerics_; }
     }
     // Runs f on the connection of the field with this id, whichever confirmable kind (a ConfirmField alternative) it is.
@@ -990,7 +1006,6 @@ private:
     std::map<Id, ProgressField, std::less<>> progresses_;
     void numericSourceChanged(const Id& id);
     Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
-    void listSourceChanged(const Id& id);
     Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
