@@ -235,8 +235,39 @@ void detail::UiState::FieldConnection<Value, Handle>::sourceChanged(UiState& ui,
     auto latest = ui.readSource(source.read, FieldPolicy<Handle>::readSite);
     // Checked before this record is touched again: read is application code.
     if (!latest || lifetime.expired() || ui.removalPending(id)) return;
-    reconcile(std::move(*latest));
+    if constexpr (requires { policy.refusal(*latest); }) {
+        if (const auto refusal = policy.refusal(*latest); !refusal.empty()) {
+            if (!errorBeforeRefusal) {
+                const auto shown = ui.errors_.find(id);
+                errorBeforeRefusal = shown == ui.errors_.end() ? std::u16string() : shown->second;
+            }
+            ui.setError(id, std::u16string(refusal));
+            if (ui.invalidate_) ui.invalidate_();
+            return;
+        }
+        if (errorBeforeRefusal) {
+            ui.setError(id, std::move(*errorBeforeRefusal));
+            errorBeforeRefusal.reset();
+        }
+    }
+    [[maybe_unused]] const bool changed = reconcile(std::move(*latest));
+    // A value the user did not move to shows at once.
+    if constexpr (std::is_same_v<Handle, SliderHandle>)
+        if (changed) ui.sliderLand(id);
     if (ui.invalidate_) ui.invalidate_();
+}
+template <class Value, class Handle>
+Result detail::UiState::FieldConnection<Value, Handle>::validateInitial(UiState& ui, const Handle& handle,
+        const Source<Value>& next, std::string_view operationName) {
+    const auto& id = handle.id_;
+    const auto initial = ui.readSource(next.read, FieldPolicy<Handle>::initialReadSite);
+    if (!initial) return {Status::failed, u"Source read failed"};
+    // Read is application code: it may have removed the component.
+    if (handle.lifetime_.expired()) return {Status::notFound, std::u16string(componentGone)};
+    if (auto access = ui.configurationAccess(id); !access) return access;
+    const auto refusal = ui.fieldsOf<Handle>().at(id).policy.refusal(*initial);
+    if (!refusal.empty()) return ui.rejectUsage(operationName, std::u16string(refusal), id);
+    return {};
 }
 template <class Value, class Handle>
 Result detail::UiState::FieldConnection<Value, Handle>::connect(UiState& ui, const Id& id, Source<Value> next) {
@@ -1397,12 +1428,15 @@ int snapSlider(SliderRange range, int input) {
     return static_cast<int>(value - lower < upper - value ? lower : upper);
 }
 }
+std::u16string_view detail::FieldPolicy<SliderHandle>::refusal(int value) const {
+    return snapSlider(range, value) == value ? std::u16string_view() : u"Source value is outside the slider's valid values";
+}
 SliderHandle detail::UiState::addSlider(Component control, SliderRange range) {
     if (control.id.empty() || find(control.id) || range.minimum >= range.maximum || range.step <= 0)
         throw std::invalid_argument("Invalid slider component or range");
     OperationScope operation(this);
     auto id = addInstance(std::move(control));
-    NumericField field{}; field.range = range; field.value = field.sourceValue = field.origin = range.minimum;
+    SliderConnection field{}; field.policy.range = range; field.value = field.sourceValue = field.origin = range.minimum;
     numerics_.emplace(id, std::move(field));
     return SliderHandle(this, componentLifetime(id), id);
 }
@@ -1411,7 +1445,7 @@ Result SliderHandle::setValue(int value) const {
         detail::UiState::OperationScope operation(ui_, true);
         if (auto result = operation.beginValidated(id_, [&]() -> Result {
             if (auto result = ui_->available(id_); !result) return result;
-            const auto range = ui_->numerics_.at(id_).range;
+            const auto range = ui_->numerics_.at(id_).policy.range;
             if (value < range.minimum || value > range.maximum)
                 return ui_->rejectUsage("SliderHandle::setValue", u"Value is outside the slider range", id_);
             if (ui_->find(id_)->readOnly) return {Status::readOnly, u"Component is read only"};
@@ -1432,60 +1466,38 @@ Result SliderHandle::enable(bool enabled) const {
     });
 }
 Result SliderHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "SliderHandle::useLatest"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::SliderConnection::useLatest(*ui_, *this, "SliderHandle::useLatest");
+    });
 }
 Result SliderHandle::connectSource(Source<int> source) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
         if (!source.read || !source.subscribe)
             return ui_->rejectUsage("SliderHandle::connectSource", u"A numeric source requires read and subscribe", id_);
-        const auto value = ui_->readSource(source.read, "connectSource: slider read");
-        if (!value) return {Status::failed, u"Source read failed"};
-        if (lifetime_.expired()) return {Status::notFound, std::u16string(detail::UiState::componentGone)};
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (snapSlider(ui_->numerics_.at(id_).range, *value) != *value)
-            return ui_->rejectUsage("SliderHandle::connectSource", u"Source value is outside the slider's valid values", id_);
+        if (auto r = detail::UiState::SliderConnection::validateInitial(*ui_, *this, source, "SliderHandle::connectSource"); !r)
+            return r;
         detail::UiState::OperationScope operation(ui_, true);
         if (auto r = operation.beginValidated(id_, [&] { return ui_->configurationAccess(id_); }); !r) return r;
-        auto& f = ui_->numerics_.at(id_);
-        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::numericSourceChanged);
-        if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
-        f.connected = false;
-        ui_->numericSourceChanged(id_);
-        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
+        return ui_->numerics_.at(id_).connect(*ui_, id_, std::move(source));
     });
-}
-void detail::UiState::numericSourceChanged(const Id& id) {
-    OperationScope operation(this);
-    auto& f = numerics_.at(id); if (!f.source.read) return;
-    auto read = readSource(f.source.read, "numericSourceChanged: read");
-    if (!read) return;
-    int value = *read;
-    if (snapSlider(f.range, value) != value) {
-        if (!f.sourceInvalid) { auto it = errors_.find(id); f.errorBeforeSource = it == errors_.end() ? u"" : it->second; }
-        f.sourceInvalid = true; setError(id, u"Source value is outside the slider's valid values");
-        if (invalidate_) invalidate_(); return;
-    }
-    if (f.sourceInvalid) { f.sourceInvalid = false; setError(id, std::move(f.errorBeforeSource)); }
-    bool clean = !f.connected || f.value == f.sourceValue;
-    f.sourceValue = value; f.connected = true;
-    if (clean && !f.submitting) { if (f.value != value) sliderLand(id); f.value = f.origin = value; }
-    if (invalidate_) invalidate_();
 }
 Result SliderHandle::connectImmediate(std::function<Result(const Change<SliderHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->numerics_.at(id_), std::move(write), true);
+        return ui_->numerics_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
     });
 }
 Result SliderHandle::connectConfirmed(std::function<Result(const Change<SliderHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->numerics_.at(id_), std::move(write), false);
+        return ui_->numerics_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
     });
 }
 Result SliderHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "SliderHandle::confirm"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::SliderConnection::confirm(*ui_, *this, "SliderHandle::confirm");
+    });
 }
 Result detail::UiState::sliderSetValue(const Id& id, int value) {
     OperationScope operation(this);
@@ -1494,13 +1506,10 @@ Result detail::UiState::sliderSetValue(const Id& id, int value) {
     if (find(id)->readOnly) return {Status::readOnly, u"Component is read only"};
     if (!f.writable()) return {Status::invalidValue, u"Connect an explicit write timing before editing"};
     if (dispatching_) return {Status::busy, u"Operation is already executing"};
-    value = snapSlider(f.range, value);
+    value = snapSlider(f.policy.range, value);
     if (f.value == value) return {};
-    if (f.value == f.sourceValue && !f.submitting) f.origin = f.sourceValue;
-    f.value = value;
     sliderLand(id);  // the user's own input starts its slide afterwards (sliderStartedMoving); any other change shows at once
-    Change<SliderHandle> change{SliderHandle(this, componentLifetime(id), id), f.value, f.origin};
-    return writeImmediately(id, f, change);
+    return f.edit(*this, SliderHandle(this, componentLifetime(id), id), value);
 }
 namespace {
 double sliderShare(const SliderRange& range, int value) {
@@ -1535,7 +1544,8 @@ Result detail::UiState::sliderPointer(const Id& id, int x) {
     const double from = sliderDisplayRatio(id);
     const int before = f.value;
     double ratio = trackShare(x, basis.origin, basis.width);
-    double value = static_cast<double>(f.range.minimum) + ratio * (static_cast<double>(f.range.maximum) - f.range.minimum);
+    double value = static_cast<double>(f.policy.range.minimum) +
+                   ratio * (static_cast<double>(f.policy.range.maximum) - f.policy.range.minimum);
     auto result = sliderSetValue(id, static_cast<int>(std::floor(value + 0.5)));
     if (!held) sliderStartedMoving(id, from, before);
     return result;
@@ -1568,13 +1578,13 @@ double detail::UiState::sliderDisplayRatio(std::string_view id) const {
     // The held thumb is drawn at the pointer on the track of the latest frame, so its share is measured there.
     if (sliderDrag_ && sliderDrag_->held && sliderDrag_->id == id)
         return trackShare(sliderDrag_->x, sliderDrag_->seenOrigin, sliderDrag_->seenWidth);
-    return sliderShare(f.range, f.value);
+    return sliderShare(f.policy.range, f.value);
 }
 // The value changed through the user's own input on this slider: slide the thumb from where it was shown.
 void detail::UiState::sliderStartedMoving(const Id& id, double from, int valueBefore) {
     auto it = numerics_.find(id);
     if (it == numerics_.end() || it->second.value == valueBefore || !motionEnabled()) return;
-    animations_.start(sliderAnimationKey(id), from, sliderShare(it->second.range, it->second.value));
+    animations_.start(sliderAnimationKey(id), from, sliderShare(it->second.policy.range, it->second.value));
     sliderTargets_.insert_or_assign(id, it->second.value);
 }
 // The drag ended while holding the thumb off its tick. Letting go slides it there from the pixel it was drawn at;
@@ -1586,7 +1596,7 @@ void detail::UiState::endSliderDrag(bool slide) {
     auto it = numerics_.find(drag.id);
     if (!slide || !drag.held || it == numerics_.end() || !motionEnabled()) return;
     const double from = trackShare(drag.x, drag.seenOrigin, drag.seenWidth);
-    const double to = sliderShare(it->second.range, it->second.value);
+    const double to = sliderShare(it->second.policy.range, it->second.value);
     if (std::abs(from - to) < 1e-9) return;
     animations_.start(sliderAnimationKey(drag.id), from, to);
     sliderTargets_.insert_or_assign(drag.id, it->second.value);

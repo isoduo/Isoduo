@@ -392,15 +392,20 @@ template <class Value, class Add> void expectReadRequestingRemovalChangesNothing
     for (bool whileConnecting : {true, false}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         auto field = add(ui);
-        bool removeOnRead = whileConnecting;
+        bool removeOnRead = false;
         int repaints = 0, repaintsAtCancel = -1;
         std::function<void()> changed;
         detail::access(ui).onInvalidate([&] { ++repaints; });
         const std::function<void()> cancel = [&] { repaintsAtCancel = repaints; };
+        // Armed by subscribe: the slider also reads before it, to validate the initial value.
         const auto connected = field.connectSource({[&] {
             if (removeOnRead) check(bool(field.remove()), "Removal is accepted inside read");
             return read;
-        }, [&](std::function<void()> notify) { changed = std::move(notify); return cancel; }});
+        }, [&](std::function<void()> notify) {
+            changed = std::move(notify);
+            removeOnRead = whileConnecting;
+            return cancel;
+        }});
         check(bool(connected), "The source connects");
         if (!whileConnecting) {
             repaints = 0;
@@ -418,6 +423,8 @@ void sourceReadRequestingRemovalLeavesTheFieldAlone() {
     expectReadRequestingRemovalChangesNothing(
         [](Ui& ui) { return test::requireValue(ui.addRadioGroup({.id = "field", .label = u"Field"}, choices)); },
         std::optional<OptionValue>{{"a"}});
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addSlider({.id = "field", .label = u"Field"}, {0, 10, 1})); }, 5);
 }
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {

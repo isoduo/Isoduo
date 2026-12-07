@@ -1398,7 +1398,7 @@ public:
         auto it = numerics.find(c.id);
         if (it == numerics.end()) return;
         s.sourceConflict = diverged(it->second.connected, it->second.origin, it->second.sourceValue, it->second.value);
-        s.range = it->second.range; s.numericValue = it->second.value;
+        s.range = it->second.policy.range; s.numericValue = it->second.value;
     }
     void describeAdmissions(const UiState& ui, const Component& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
         auto& numerics = UiState::Internals::numerics(ui);
@@ -1473,7 +1473,8 @@ public:
         UiState::OperationScope operation(&ui);
         const Id id = ui.focused();
         auto& f = UiState::Internals::numerics(ui).at(id);
-        const long long lo = f.range.minimum, hi = f.range.maximum, step = f.range.step, value = f.value;
+        const long long lo = f.policy.range.minimum, hi = f.policy.range.maximum, step = f.policy.range.step,
+                        value = f.value;
         long long target = value;
         switch (key.key) {
         case Key::home: target = lo; break;
