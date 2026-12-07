@@ -412,6 +412,30 @@ void sourceReadRequestingRemovalLeavesTheFieldAlone() {
               "The component is removed");
     }
 }
+void textSourceReadRequestingRemovalLeavesTheFieldAlone() {
+    for (bool whileConnecting : {true, false}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto field = test::requireValue(ui.addTextField({.id = "text", .label = u"Text"}));
+        bool removeOnRead = whileConnecting;
+        int repaints = 0, repaintsAtCancel = -1;
+        std::function<void()> changed;
+        detail::access(ui).onInvalidate([&] { ++repaints; });
+        const std::function<void()> cancel = [&] { repaintsAtCancel = repaints; };
+        const auto connected = field.connectSource({[&] {
+            if (removeOnRead) check(bool(field.remove()), "Removal is accepted inside read");
+            return std::u16string(u"value");
+        }, [&](std::function<void()> notify) { changed = std::move(notify); return cancel; }});
+        check(bool(connected), "The source connects");
+        if (!whileConnecting) {
+            repaints = 0;
+            removeOnRead = true;
+            changed();
+        }
+        check(repaintsAtCancel == 0, "A text read that asked for removal changes nothing before the safe point");
+        check(field.describe().status == Status::notFound && ui.semantics().get({"text"}).status == Status::notFound,
+              "The component is removed");
+    }
+}
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {
     std::map<std::string, std::function<void()>> listeners;
@@ -509,6 +533,7 @@ int main() {
     const test::Case cases[] = {
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
+        {"text source read requesting removal", textSourceReadRequestingRemovalLeavesTheFieldAlone},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},

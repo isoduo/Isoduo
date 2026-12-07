@@ -92,6 +92,9 @@ template <class Handle> struct FieldPolicy;
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
 };
+template <> struct FieldPolicy<TextFieldHandle> {
+    static constexpr std::string_view readSite = "sourceChanged: text read";
+};
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
 // What one component instance keeps for its type, type-erased. The type creates it with the component
@@ -721,9 +724,10 @@ private:
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
     // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
+    // The engine holds a plain source; a rich one is still connected and read outside it.
     using TextFieldSource = std::variant<Source<std::u16string>, Source<RichText>>;
     Result connectSource(const Id& id, TextFieldSource source);
-    void sourceChanged(const Id& id);
+    void richSourceChanged(const Id& id);
     std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
     PresentationSettings presentation_;
     std::function<void()> presentationChanged_;
@@ -764,7 +768,61 @@ private:
             return std::visit([](const auto& write) { return bool(write); }, callback);
         }
     };
-    struct Field : FieldWriting<Change<TextFieldHandle>, TextWrite> {
+    // Where a connection keeps its draft: in itself, except for a text field, whose edit session holds it.
+    template <class Value, class Handle> struct FieldDraft { Value value{}; };
+    template <class Value> struct FieldDraft<Value, TextFieldHandle> {};
+    // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription, the draft triple and
+    // the write-back, including the flag that marks a write in progress (FieldWriting::submitting).
+    template <class Value, class Handle, class Write = std::function<Result(const Change<Handle>&)>>
+    struct FieldConnection : FieldWriting<Change<Handle>, Write>, FieldDraft<Value, Handle> {
+        Source<Value> source;
+        Value sourceValue{}, origin{};  // the latest source value, the value the draft started from
+        // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
+        Result connect(UiState& ui, const Id& id, Source<Value> next);
+        // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing.
+        void sourceChanged(UiState& ui, const Id& id);
+        // Connects the immediate or the confirmed write.
+        Result connectWrite(UiState& ui, const Id& id, Write write, bool immediate) {
+            return ui.connectFieldWrite(id, *this, std::move(write), immediate);
+        }
+        // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
+        Result edit(UiState& ui, const Handle& handle, Value next);
+        // The two halves of a text field's edit, around the change its edit session makes to the draft: a new draft
+        // starts from the source value (an unaccepted one keeps its origin), and an immediate write runs afterwards.
+        void startDraft(const UiState& ui);
+        Result writeDraft(UiState& ui, std::string_view id);
+        // The handle's confirm() and useLatest(). Static: the field is looked up only after the semantic capture, which
+        // runs application code that may remove it. A text field has its own two: it also looks after composition, history
+        // and styles.
+        static Result confirm(UiState& ui, const Handle& handle, std::string_view operationName) {
+            if constexpr (std::is_same_v<Handle, TextFieldHandle>) return ui.confirm(handle.id_, operationName);
+            else return ui.confirmField(handle, operationName);
+        }
+        static Result useLatest(UiState& ui, const Handle& handle, std::string_view operationName) {
+            if constexpr (std::is_same_v<Handle, TextFieldHandle>) return ui.useLatest(handle.id_, operationName);
+            else return ui.useLatestField(handle, operationName);
+        }
+    private:
+        // What a field kind answers for reconcile: whether it can hold a source value, whether it has no draft, and how it
+        // takes the source value over as one.
+        bool admits(const UiState& ui, const Id& id, const Value& latest) const;
+        bool clean(const UiState& ui) const;
+        void follow(UiState& ui, const Id& id);
+        // Without a draft the field follows the source; a draft, or a write in progress, is kept.
+        void reconcile(UiState& ui, const Id& id, Value latest) {
+            const bool untouched = !this->connected || clean(ui);
+            sourceValue = std::move(latest);
+            this->connected = true;
+            if (untouched && !this->submitting) follow(ui, id);
+        }
+    };
+    using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
+    using TextConnection = FieldConnection<std::u16string, TextFieldHandle, TextWrite>;
+    std::map<Id, CheckboxConnection, std::less<>> bools_;
+    // The source notification of a field the engine connects.
+    template <class Handle> void fieldSourceChanged(const Id& id) { fieldsOf<Handle>().at(id).sourceChanged(*this, id); }
+    // The draft is the edit session's text. A rich field adds its styles, and keeps its source here.
+    struct Field : TextConnection {
         EditSession session;
         std::vector<Snapshot> past, future;  // field history; never shared between fields
         float offset = 0;
@@ -788,8 +846,7 @@ private:
         WordSegmentation segmentation = WordSegmentation::dictionary;
         // A double or triple click arms a drag that grows by that unit while the selection stays as the click left it.
         struct UnitDrag { enum class Unit { character, word, paragraph } unit = Unit::character; TextSpan origin; Selection last; } drag;
-        TextFieldSource source;                // empty until connected; a rich field's is a Source<RichText>
-        std::u16string sourceValue, origin;
+        Source<RichText> richSource;           // empty until a rich field is connected
         bool rich = false;                     // Component::rich
         std::vector<StyleSpan> spans, sourceSpans, originSpans;  // committed styles, last source value, last written value
         std::optional<TextStyle> typing;       // the temporary typing style, valid while the selection has not moved
@@ -797,42 +854,6 @@ private:
         std::vector<NamedColor> colors;
     };
     std::map<Id, Field, std::less<>> edits_;
-    // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription, the draft triple and
-    // the write-back, including the flag that marks a write in progress (FieldWriting::submitting).
-    template <class Value, class Handle> struct FieldConnection : FieldWriting<Change<Handle>> {
-        Source<Value> source;
-        Value value{}, sourceValue{}, origin{};  // the draft, the latest source value, the value the draft started from
-        // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
-        Result connect(UiState& ui, const Id& id, Source<Value> next);
-        // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing.
-        void sourceChanged(UiState& ui, const Id& id);
-        // Connects the immediate or the confirmed write.
-        Result connectWrite(UiState& ui, const Id& id, std::function<Result(const Change<Handle>&)> write, bool immediate) {
-            return ui.connectFieldWrite(id, *this, std::move(write), immediate);
-        }
-        // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
-        Result edit(UiState& ui, const Handle& handle, Value next);
-        // The handle's confirm() and useLatest(). Static: the field is looked up only after the semantic capture, which
-        // runs application code that may remove it.
-        static Result confirm(UiState& ui, const Handle& handle, std::string_view operationName) {
-            return ui.confirmField(handle, operationName);
-        }
-        static Result useLatest(UiState& ui, const Handle& handle, std::string_view operationName) {
-            return ui.useLatestField(handle, operationName);
-        }
-    private:
-        // Without a draft the field follows the source; a draft, or a write in progress, is kept.
-        void reconcile(Value latest) {
-            const bool clean = !this->connected || value == sourceValue;
-            sourceValue = std::move(latest);
-            this->connected = true;
-            if (clean && !this->submitting) value = origin = sourceValue;
-        }
-    };
-    using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
-    std::map<Id, CheckboxConnection, std::less<>> bools_;
-    // The source notification of a field the engine connects.
-    template <class Handle> void fieldSourceChanged(const Id& id) { fieldsOf<Handle>().at(id).sourceChanged(*this, id); }
     struct RadioField : FieldWriting<Change<RadioGroupHandle>> {
         Source<std::optional<OptionValue>> source;
         std::vector<OptionItem> options;
@@ -1093,7 +1114,6 @@ private:
     Result commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans);
     TextStyle insertionStyle(const Field& field, unsigned first, unsigned last) const;
     bool sourceMatches(const Field& field) const { return field.session.text == field.sourceValue && field.spans == field.sourceSpans; }
-    Result finishEdit(std::string_view id, Field& field);
     Result submitField(std::string_view id, Field& field, const TextWrite& write, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes
