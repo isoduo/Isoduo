@@ -13,4 +13,7 @@ void TestProbe::seedTestControls(UiState& ui, std::vector<Component> controls) {
         type.adopt(ui, ui.controls_.back());
     }
 }
+void TestProbe::injectFault(UiState& ui, FaultPoint point, void (*raise)()) {
+    ui.injectedFault_ = UiState::InjectedFault{point, raise};
+}
 }
