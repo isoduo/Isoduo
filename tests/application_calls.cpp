@@ -11,7 +11,7 @@
 struct isoduo::detail::ApplicationCallProbe {
     static bool textSubmitting(Ui& ui, const char* id) { return access(ui).edits_.at(id).submitting; }
     static bool checkboxSubmitting(Ui& ui, const char* id) { return access(ui).bools_.at(id).submitting; }
-    static bool listWriting(Ui& ui, const char* id) { return access(ui).lists_.at(id).writing; }
+    static bool listSubmitting(Ui& ui, const char* id) { return access(ui).lists_.at(id).submitting; }
     static bool invoking(Ui& ui) { return access(ui).invoking_; }
     static std::string executing(Ui& ui) { return access(ui).executing_; }
     static bool dialogTransitioning(Ui& ui, const char* id) {
@@ -169,14 +169,14 @@ void listSelection() {
           "Connect the source");
     bool duringWrite = false;
     check(bool(list.connectImmediate([&](const Change<ListHandle>&) -> Result {
-        duringWrite = Probe::listWriting(*ui, "list");
+        duringWrite = Probe::listSubmitting(*ui, "list");
         failWrite();
     })), "Connect the write");
     const auto result = list.select({"a"});
     check(result.status == Status::failed && result.message == u"Modification failed", "Select reports the failed write");
     check(duringWrite, "The write runs marked as in progress");
     checkStopped(*ui, "ListHandle::select: write");
-    check(!Probe::listWriting(*ui, "list"), "The list is no longer writing");
+    check(!Probe::listSubmitting(*ui, "list"), "The list is no longer submitting");
 }
 
 void confirmationGroup() {
@@ -268,14 +268,14 @@ void listItems() {
           "Connect the source");
     bool duringWrite = false;
     check(bool(list.connectImmediate([&](const Change<ListHandle>&) -> Result {
-        duringWrite = Probe::listWriting(*ui, "list");
+        duringWrite = Probe::listSubmitting(*ui, "list");
         failWrite();
     })), "Connect the write");
     const auto result = list.setItems({{{"c"}, u"Gamma"}});
     check(result.status == Status::failed && result.message == u"Modification failed", "Set items reports the failed write");
     check(duringWrite, "The write runs marked as in progress");
     checkStopped(*ui, "ListHandle::setItems: write");
-    check(!Probe::listWriting(*ui, "list"), "The list is no longer writing");
+    check(!Probe::listSubmitting(*ui, "list"), "The list is no longer submitting");
     check(Probe::listSize(*ui, "list") == 2, "The failed write leaves the items as they were");
 }
 

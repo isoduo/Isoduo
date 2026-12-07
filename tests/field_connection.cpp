@@ -99,6 +99,26 @@ struct Dropdown {
     static constexpr std::string_view immediateWriteSite = "writeImmediately";
 };
 
+// A list keeps no draft (ADR 0004): it shows its source's selection and only writes immediately.
+struct List {
+    using Handle = ListHandle;
+    using Value = std::optional<OptionValue>;
+    static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"};
+    static constexpr std::string_view immediateWriteSite = "ListHandle::select: write";
+    static constexpr int readsBeforeSubscribe = 0;
+    static Handle add(Ui& ui) {
+        return test::requireValue(ui.addList({.id = "field", .label = u"Field"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}));
+    }
+    static Result tryEdit(const Handle& field) {
+        return field.select(shown(test::requireValue(field.describe())) == first ? *second : *first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    // The state names the selected item by its label.
+    static Value shown(const CommonState& state) { return RadioGroup::shown(state); }
+};
+
+template <class Kind> constexpr bool keepsDraft = requires(const typename Kind::Handle& field) { field.draft(); };
+
 // The application's side of a read source.
 template <class Value> struct Model {
     Value value;
@@ -119,9 +139,11 @@ template <class Kind> struct Fixture {
     typename Kind::Handle field = Kind::add(*ui);
 
     bool shows(typename Kind::Value expected) {
+        if constexpr (keepsDraft<Kind>) {
+            if (test::requireValue(field.draft()) != expected) return false;
+        }
         const auto node = test::requireValue(ui->semantics().get({"field"}));
-        return test::requireValue(field.draft()) == expected &&
-               Kind::shown(test::requireValue(field.describe())) == expected && Kind::shown(node) == expected;
+        return Kind::shown(test::requireValue(field.describe())) == expected && Kind::shown(node) == expected;
     }
     bool conflicted() { return test::requireValue(field.describe()).sourceConflict; }
     void publish(typename Kind::Value value) {
@@ -182,10 +204,14 @@ template <class Kind> void replacementStartsFromTheNewSource() {
     Model<typename Kind::Value> next{Kind::first, {}, 0};  // declared first so that it outlives the Ui
     Fixture<Kind> f;
     check(bool(f.field.connectSource(f.model.source())), "The source connects");
-    check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
-    Kind::edit(f.field);
+    if constexpr (keepsDraft<Kind>) {
+        check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
+        Kind::edit(f.field);
+    } else {
+        f.publish(Kind::second);
+    }
     check(bool(f.field.connectSource(next.source())), "A second source connects");
-    check(f.shows(Kind::first) && !f.conflicted(), "The new source replaces the draft");
+    check(f.shows(Kind::first) && !f.conflicted(), "The new source replaces what was shown");
     check(f.model.cancellations == 1 && next.cancellations == 0, "Only the old subscription is cancelled");
 }
 
@@ -221,7 +247,8 @@ template <class Kind> void immediateWriteSucceeds() {
     Write<Kind> write{f};
     check(bool(f.field.connectSource(f.model.source())), "The source connects");
     check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
-    check(f.field.connectConfirmed(write.callback()).status == Status::invalidValue, "A field has one write timing");
+    if constexpr (keepsDraft<Kind>)
+        check(f.field.connectConfirmed(write.callback()).status == Status::invalidValue, "A field has one write timing");
     Kind::edit(f.field);
     check(write.calls == 1 && write.handed(Kind::second, Kind::first), "The edit is written once, with its origin");
     check(f.shows(Kind::second) && f.model.value == Kind::second && !f.conflicted() && showsError(f, u""),
@@ -262,6 +289,45 @@ template <class Kind> void runningImmediateWriteIsNotReentered() {
     check(kept, "A source change during the write does not replace the draft");
     Kind::edit(f.field);
     check(write.calls == 2, "The field writes again once the write returned");
+}
+
+// Without a draft a refusal leaves nothing behind: the field keeps showing its source and marks no error.
+template <class Kind> void refusedImmediateWriteLeavesTheSourceValue() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    const auto refused = Kind::tryEdit(f.field);
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "The edit answers with the refusal");
+    check(write.calls == 1 && write.handed(Kind::second, Kind::first), "The edit is written once, with its origin");
+    check(f.shows(Kind::first) && f.model.value == Kind::first && showsError(f, u""), "The source value stays shown");
+    write.answer = {};
+    Kind::edit(f.field);
+    check(write.handed(Kind::second, Kind::first), "The next edit starts from the source value again");
+    check(f.shows(Kind::second) && f.model.value == Kind::second, "An accepted write is shown through the source");
+}
+
+// Without a draft there is nothing to hold an edit made while the write runs, so it is refused as busy.
+void listRefusesChangesWhileItsWriteRuns() {
+    Fixture<List> f;
+    Write<List> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    Status nestedSelect = Status::ok, nestedItems = Status::ok;
+    bool followed = false;
+    write.during = [&] {
+        nestedSelect = List::tryEdit(f.field).status;
+        nestedItems = f.field.setItems({{{"a"}, u"A"}, {{"b"}, u"B"}}).status;
+        f.publish(List::second);
+        followed = f.shows(List::second);
+    };
+    List::edit(f.field);
+    check(write.calls == 1 && nestedSelect == Status::busy && nestedItems == Status::busy,
+          "Selecting or replacing items while the write runs is refused");
+    check(followed, "A source change during the write is shown");
+    List::edit(f.field);
+    check(write.calls == 2, "The list writes again once the write returned");
 }
 
 template <class Kind> void immediateWriteThrows() {
@@ -578,6 +644,13 @@ int main() {
         {"dropdown: draft over a value it cannot show", dropdownDraftStartsFromTheValueItCannotShow},
         {"dropdown: use a latest value it cannot show", dropdownUsesALatestValueItCannotShow},
         {"dropdown: keeps no selection when the source moves on", dropdownKeepsNoSelectionWhenTheSourceMovesOn},
+        {"list: follows its source", fieldWithoutDraftFollowsSource<List>},
+        {"list: a new source replaces the old one", replacementStartsFromTheNewSource<List>},
+        {"list: failed subscribe", failedSubscribeLeavesTheUiRunning<List>},
+        {"list: immediate write", immediateWriteSucceeds<List>},
+        {"list: refused immediate write", refusedImmediateWriteLeavesTheSourceValue<List>},
+        {"list: running immediate write", listRefusesChangesWhileItsWriteRuns},
+        {"list: throwing immediate write", immediateWriteThrows<List>},
     };
     return test::run("field_connection", cases);
 }
