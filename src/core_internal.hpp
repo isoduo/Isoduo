@@ -123,6 +123,7 @@ template <> struct FieldPolicy<SliderHandle> {
 };
 template <> struct FieldPolicy<TextFieldHandle> {
     static constexpr std::string_view readSite = "sourceChanged: text read";
+    static constexpr std::string_view richReadSite = "sourceChanged: rich read";  // a field created with Component::rich
 };
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
@@ -620,9 +621,8 @@ public:
     static Result writingSupport(const Component& control);
     void setLabelWriting(std::string_view id, std::optional<WritingMode> mode, std::optional<int> digits);
     // Owner replaces a field's content: composition, history and display offset start over.
-    void replaceText(std::string_view id, std::u16string value);
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
-    void replaceRich(std::string_view id, RichText value);  // owner refresh of a rich field: text and spans
+    void replaceRich(std::string_view id, RichText value);  // owner refresh of a text field: text and a rich field's spans
     // Rich text (Component::rich fields; others answer notSupported). Shared by the typed handle, the semantic
     // layer, Ctrl+B/I/U and any menu: they all run these same functions.
     Result setRichValue(std::string_view id, RichText value);
@@ -775,10 +775,9 @@ private:
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
     // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
-    // The engine holds a plain source; a rich one is still connected and read outside it.
+    // The engine reads both as RichText: a plain source's text has no styles.
     using TextFieldSource = std::variant<Source<std::u16string>, Source<RichText>>;
     Result connectSource(const Id& id, TextFieldSource source);
-    void richSourceChanged(const Id& id);
     std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
     PresentationSettings presentation_;
     std::function<void()> presentationChanged_;
@@ -826,7 +825,9 @@ private:
     // the write-back, including the flag that marks a write in progress (FieldWriting::submitting).
     template <class Value, class Handle, class Write = std::function<Result(const Change<Handle>&)>>
     struct FieldConnection : FieldWriting<Change<Handle>, Write>, FieldDraft<Value, Handle> {
-        Source<Value> source;
+        // What the source reads: the field's value, except that a text field reads its text together with its styles.
+        using Read = std::conditional_t<std::is_same_v<Handle, TextFieldHandle>, RichText, Value>;
+        Source<Read> source;
         Value sourceValue{}, origin{};  // the latest source value, the value the draft started from
         FieldPolicy<Handle> policy{};   // with what it needs of this component to judge a source value
         // While the policy refuses the source's value: the error the field showed before, to put back.
@@ -836,7 +837,7 @@ private:
         static Result validateInitial(UiState& ui, const Handle& handle, const Source<Value>& next,
                                       std::string_view operationName);
         // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
-        Result connect(UiState& ui, const Id& id, Source<Value> next);
+        Result connect(UiState& ui, const Id& id, Source<Read> next);
         // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing; a refused
         // value changes only the field's error, which the next accepted value restores.
         void sourceChanged(UiState& ui, const Id& id);
@@ -862,16 +863,19 @@ private:
             else return ui.useLatestField(handle, operationName);
         }
     private:
-        // What a field kind answers for reconcile: whether it can hold a source value, whether it has no draft, and how it
-        // takes the source value over as one.
-        bool admits(const UiState& ui, const Id& id, const Value& latest) const;
+        // What a field kind answers for reconcile: whether it can hold a source value (a rich field puts it in its normal
+        // form), whether it has no draft, and how it takes the source value over as one.
+        bool admits(const UiState& ui, const Id& id, Read& latest) const;
         bool clean(const UiState& ui) const;
         void follow(UiState& ui, const Id& id);
         // Without a draft the field follows the source; a draft, or a write in progress, is kept. Answers whether the
         // value this connection shows changed; never for a text field, whose edit session holds it.
-        bool reconcile(UiState& ui, const Id& id, Value latest) {
+        bool reconcile(UiState& ui, const Id& id, Read latest) {
             const bool untouched = !this->connected || clean(ui);
-            sourceValue = std::move(latest);
+            if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+                static_cast<Field&>(*this).sourceSpans = std::move(latest.spans);
+                sourceValue = std::move(latest.text);
+            } else sourceValue = std::move(latest);
             this->connected = true;
             if (!untouched || this->submitting) return false;
             bool changed = false;
@@ -885,7 +889,7 @@ private:
     std::map<Id, CheckboxConnection, std::less<>> bools_;
     // The source notification of a field the engine connects.
     template <class Handle> void fieldSourceChanged(const Id& id) { fieldsOf<Handle>().at(id).sourceChanged(*this, id); }
-    // The draft is the edit session's text. A rich field adds its styles, and keeps its source here.
+    // The draft is the edit session's text. A rich field adds its styles.
     struct Field : TextConnection {
         EditSession session;
         std::vector<Snapshot> past, future;  // field history; never shared between fields
@@ -910,7 +914,6 @@ private:
         WordSegmentation segmentation = WordSegmentation::dictionary;
         // A double or triple click arms a drag that grows by that unit while the selection stays as the click left it.
         struct UnitDrag { enum class Unit { character, word, paragraph } unit = Unit::character; TextSpan origin; Selection last; } drag;
-        Source<RichText> richSource;           // empty until a rich field is connected
         bool rich = false;                     // Component::rich
         std::vector<StyleSpan> spans, sourceSpans, originSpans;  // committed styles, last source value, last written value
         std::optional<TextStyle> typing;       // the temporary typing style, valid while the selection has not moved
