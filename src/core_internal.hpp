@@ -787,7 +787,8 @@ private:
         std::vector<NamedColor> colors;
     };
     std::map<Id, Field, std::less<>> edits_;
-    // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription and the draft triple.
+    // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription, the draft triple and
+    // the write-back, including the flag that marks a write in progress (FieldWriting::submitting).
     template <class Value, class Handle> struct FieldConnection : FieldWriting<Change<Handle>> {
         Source<Value> source;
         Value value{}, sourceValue{}, origin{};  // the draft, the latest source value, the value the draft started from
@@ -795,6 +796,20 @@ private:
         Result connect(UiState& ui, const Id& id, Source<Value> next);
         // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing.
         void sourceChanged(UiState& ui, const Id& id);
+        // Connects the immediate or the confirmed write.
+        Result connectWrite(UiState& ui, const Id& id, std::function<Result(const Change<Handle>&)> write, bool immediate) {
+            return ui.connectFieldWrite(id, *this, std::move(write), immediate);
+        }
+        // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
+        Result edit(UiState& ui, const Handle& handle, Value next);
+        // The handle's confirm() and useLatest(). Static: the field is looked up only after the semantic capture, which
+        // runs application code that may remove it.
+        static Result confirm(UiState& ui, const Handle& handle, std::string_view operationName) {
+            return ui.confirmField(handle, operationName);
+        }
+        static Result useLatest(UiState& ui, const Handle& handle, std::string_view operationName) {
+            return ui.useLatestField(handle, operationName);
+        }
     private:
         // Without a draft the field follows the source; a draft, or a write in progress, is kept.
         void reconcile(Value latest) {
@@ -804,7 +819,8 @@ private:
             if (clean && !this->submitting) value = origin = sourceValue;
         }
     };
-    std::map<Id, FieldConnection<bool, CheckboxHandle>, std::less<>> bools_;
+    using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
+    std::map<Id, CheckboxConnection, std::less<>> bools_;
     // The source notification of a field the engine connects.
     template <class Handle> void fieldSourceChanged(const Id& id) { fieldsOf<Handle>().at(id).sourceChanged(*this, id); }
     struct RadioField : FieldWriting<Change<RadioGroupHandle>> {
@@ -924,7 +940,8 @@ private:
             (visit(fieldsOf<Handle>()), ...);
         }(static_cast<ConfirmField*>(nullptr));
     }
-    // The write paths the checkbox, radio group, dropdown and slider share (a text field adds history and composition).
+    // The write paths behind FieldConnection's write-back, also called directly by the radio group, dropdown and slider
+    // (a text field adds history and composition).
     template <class Connection, class Write> Result connectFieldWrite(const Id& id, Connection& field,
         Write write, bool immediate);
     template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);

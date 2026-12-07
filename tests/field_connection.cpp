@@ -6,19 +6,22 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace {
 using namespace isoduo;
 using test::check;
 
-// What the suite needs to know about a field kind: two values it can hold, and how a user changes one to the other.
+// What the suite needs to know about a field kind: two values it can hold, and how a user changes the one shown into
+// the other.
 struct Checkbox {
     using Handle = CheckboxHandle;
     using Value = bool;
     static constexpr Value first = true, second = false;  // neither connect nor a draft may rest on the unconnected false
     static Handle add(Ui& ui) { return test::requireValue(ui.addCheckbox({.id = "field", .label = u"Field"})); }
-    static void edit(const Handle& field) { check(bool(field.toggle()), "The user changes the value"); }
+    static Result tryEdit(const Handle& field) { return field.toggle(); }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
     static std::optional<Value> shown(const CommonState& state) { return state.checked; }
 };
 
@@ -94,6 +97,147 @@ template <class Kind> void replacementStartsFromTheNewSource() {
     check(f.model.cancellations == 1 && next.cancellations == 0, "Only the old subscription is cancelled");
 }
 
+// A write a model refuses, or accepts and stores; it records every change record it is handed.
+template <class Kind> struct Write {
+    Fixture<Kind>& f;
+    std::optional<Change<typename Kind::Handle>> last{};
+    int calls = 0;
+    Result answer{};
+    std::function<void()> during{};
+    auto callback() {
+        return [this](const Change<typename Kind::Handle>& change) {
+            ++calls;
+            last = change;
+            if (during) during();
+            if (answer) f.publish(change.value);
+            return answer;
+        };
+    }
+    bool handed(typename Kind::Value value, typename Kind::Value origin) const {
+        return last && last->value == value && last->origin == origin;
+    }
+};
+
+template <class Kind> bool showsError(Fixture<Kind>& f, std::u16string_view message) {
+    const auto state = test::requireValue(f.field.describe());
+    return state.error == message && state.invalid == !message.empty();
+}
+
+template <class Kind> void immediateWriteSucceeds() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    check(f.field.connectConfirmed(write.callback()).status == Status::invalidValue, "A field has one write timing");
+    Kind::edit(f.field);
+    check(write.calls == 1 && write.handed(Kind::second, Kind::first), "The edit is written once, with its origin");
+    check(f.shows(Kind::second) && f.model.value == Kind::second && !f.conflicted() && showsError(f, u""),
+          "The written value is the source value");
+    Kind::edit(f.field);
+    check(write.calls == 2 && write.handed(Kind::first, Kind::second), "The next edit starts from the written value");
+}
+
+template <class Kind> void immediateWriteIsRefused() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    const auto refused = Kind::tryEdit(f.field);
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "The edit answers with the refusal");
+    check(f.shows(Kind::second) && f.model.value == Kind::first && showsError(f, u"Rejected"),
+          "The draft is kept and shows why it was refused");
+    write.answer = {};
+    Kind::edit(f.field);
+    check(write.handed(Kind::first, Kind::first), "The draft keeps its origin until a write succeeds");
+    check(f.shows(Kind::first) && !f.conflicted() && showsError(f, u""), "An accepted write clears the error");
+}
+
+template <class Kind> void runningImmediateWriteIsNotReentered() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    bool kept = false;
+    write.during = [&] {
+        write.during = {};
+        Kind::edit(f.field);
+        f.publish(Kind::second);
+        kept = f.shows(Kind::first);
+    };
+    Kind::edit(f.field);
+    check(write.calls == 1, "An edit made while the write runs does not start another write");
+    check(kept, "A source change during the write does not replace the draft");
+    Kind::edit(f.field);
+    check(write.calls == 2, "The field writes again once the write returned");
+}
+
+template <class Kind> void immediateWriteThrows() {
+    Fixture<Kind> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate([](const auto&) -> Result { throw std::runtime_error("write failed"); })),
+          "Connect an immediate write");
+    const auto failed = Kind::tryEdit(f.field);
+    check(failed.status == Status::failed && failed.message == u"Modification failed", "The edit reports the failure");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == "writeImmediately" && stop->message == "write failed", "The UI stops");
+}
+
+template <class Kind> void confirmedWriteTakesTheDraft() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(f.field.confirm().status == Status::invalidValue, "Confirm needs a confirmed write");
+    check(bool(f.field.connectConfirmed(write.callback())), "Connect a confirmed write");
+    check(f.field.connectImmediate(write.callback()).status == Status::invalidValue, "A field has one write timing");
+    Kind::edit(f.field);
+    check(write.calls == 0 && f.shows(Kind::second) && f.model.value == Kind::first, "An edit stays a draft");
+    write.answer = {Status::invalidValue, u"Rejected"};
+    Status nested = Status::ok;
+    write.during = [&] { nested = f.field.confirm().status; };
+    const auto refused = f.field.confirm();
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "Confirm answers with the refusal");
+    check(nested == Status::busy && write.calls == 1, "A running confirmed write cannot be confirmed again");
+    check(f.shows(Kind::second) && showsError(f, u"Rejected") && test::requireValue(f.field.describe()).focused,
+          "The refused draft is kept, marked and focused");
+    write.answer = {};
+    write.during = {};
+    check(bool(f.field.confirm()) && write.handed(Kind::second, Kind::first), "The draft is handed over again");
+    check(f.shows(Kind::second) && f.model.value == Kind::second && !f.conflicted() && showsError(f, u""),
+          "An accepted write clears the error");
+}
+
+template <class Kind> void draftTheSourceDidNotFollowKeepsItsOrigin() {
+    Fixture<Kind> f;
+    std::optional<Change<typename Kind::Handle>> written;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([&](const auto& change) {
+        written = change;
+        return Result{};
+    })), "Connect a write the model does not follow");
+    Kind::edit(f.field);
+    check(bool(f.field.confirm()), "The write is accepted and the source stays behind");
+    Kind::edit(f.field);
+    check(bool(f.field.confirm()) && written && written->value == Kind::first && written->origin == Kind::second,
+          "The next change record starts from the accepted value, not from the lagging source");
+}
+
+template <class Kind> void useLatestDiscardsTheDraft() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(f.field.useLatest().status == Status::invalidValue, "There is no latest value without a source");
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectConfirmed(write.callback())), "Connect a confirmed write");
+    Kind::edit(f.field);
+    check(!f.field.confirm(), "The draft is refused");
+    check(bool(f.field.useLatest()), "Use the latest source value");
+    check(f.shows(Kind::first) && !f.conflicted() && showsError(f, u"") && write.calls == 1,
+          "The draft and its error are discarded without a write");
+    f.publish(Kind::second);
+    check(f.shows(Kind::second), "The field follows its source again");
+}
+
 template <class Kind> void failedSubscribeLeavesTheUiRunning() {
     Fixture<Kind> f;
     int reads = 0;
@@ -120,6 +264,13 @@ int main() {
         {"checkbox: keeps and marks a draft", draftIsKeptAndMarked<Checkbox>},
         {"checkbox: a new source replaces the draft", replacementStartsFromTheNewSource<Checkbox>},
         {"checkbox: failed subscribe", failedSubscribeLeavesTheUiRunning<Checkbox>},
+        {"checkbox: immediate write", immediateWriteSucceeds<Checkbox>},
+        {"checkbox: refused immediate write", immediateWriteIsRefused<Checkbox>},
+        {"checkbox: running immediate write", runningImmediateWriteIsNotReentered<Checkbox>},
+        {"checkbox: throwing immediate write", immediateWriteThrows<Checkbox>},
+        {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
+        {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
+        {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
     };
     return test::run("field_connection", cases);
 }
