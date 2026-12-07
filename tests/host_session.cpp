@@ -429,6 +429,175 @@ void pointerActsOnACurrentFrame() {
     check(runs == 1, "The session lays the page out before it routes the pointer");
 }
 
+bool inside(const Rect& inner, const Rect& outer) {
+    return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w &&
+           inner.y + inner.h <= outer.y + outer.h;
+}
+
+void imeTargetFollowsFocus() {
+    World world;
+    const auto first = world.addField({.id = "first", .label = u"First", .value = u"one"});
+    const auto second = world.addField({.id = "second", .label = u"Second", .value = u"two\nlines",
+                                        .multiline = true});
+    auto button = world.add("button");
+    world.session.arrange();
+    world.session.syncIme(true);
+    check(!world.window.ime, "No field has focus, so there is no target");
+
+    check(bool(first.focus()), "Focus the first field");
+    world.session.syncIme(true);
+    check(world.window.ime.has_value(), "The focused field becomes the target");
+    const auto onFirst = *world.window.ime;
+    check(onFirst.text == u"one" && !onFirst.multiline, "The target carries the field's text");
+    check(inside(onFirst.caret, placementOf(world, first)), "The caret is in the field");
+    world.session.syncIme(true);
+    check(world.window.ime->target == onFirst.target, "The same field keeps its target");
+
+    check(bool(second.focus()), "Focus the second field");
+    world.session.syncIme(true);
+    check(world.window.ime && world.window.ime->target != onFirst.target, "The next field is a new target");
+    check(world.window.ime->text == u"two\nlines" && world.window.ime->multiline, "It carries that field's text");
+    check(inside(world.window.ime->caret, placementOf(world, second)), "The caret moved with the focus");
+
+    check(bool(button.focus()), "Focus the button");
+    world.session.syncIme(true);
+    check(!world.window.ime, "A button is not an input method target");
+}
+
+// A world with one focused field that the input method targets.
+struct Typing {
+    World world;
+    TextFieldHandle field;
+    explicit Typing(std::u16string value = {}) {
+        field = world.addField({.id = "name", .label = u"Name", .value = std::move(value)});
+        world.session.arrange();
+        check(bool(field.focus()), "Focus the field");
+        check(bool(world.claim.state().keyDown({Key::end})), "Put the caret at the end");
+        sync();
+    }
+    // The layout and sync a host does after each event.
+    void sync(bool externalChange = true) {
+        if (world.session.layoutNeeded()) world.session.arrange();
+        world.session.syncIme(true, externalChange);
+    }
+    std::uint64_t target() { return world.window.ime ? world.window.ime->target : 0; }
+    void preedit(std::u16string text) {
+        const auto cursor = static_cast<unsigned>(text.size());
+        world.session.editIme({.target = target(), .preedit = std::move(text), .cursor = cursor, .replacePreedit = true});
+        sync(false);
+    }
+    const EditSession& edit() { return *world.claim.state().edit("name"); }
+};
+
+void imeEditsReachTheTarget() {
+    Typing typing(u"ab");
+    const auto target = typing.target();
+    const int redraws = typing.world.window.redraws;
+    typing.preedit(u"ni");
+    check(typing.world.session.composing() && typing.edit().preedit == u"ni" && typing.edit().text == u"ab",
+          "Preedit stays apart from the field's text");
+    check(typing.world.window.redraws > redraws, "The preedit is drawn");
+    check(typing.target() == target && !typing.world.window.ime->externalChange,
+          "Composing keeps the target and is the input method's own change");
+
+    typing.world.session.editIme({.target = target, .commit = u"X", .replacePreedit = true});
+    typing.sync(false);
+    check(!typing.world.session.composing() && typing.edit().text == u"abX", "The commit lands in the field");
+    check(typing.target() == target, "Its own commit keeps the target");
+}
+
+void imeEditForAnEarlierTargetIsDropped() {
+    Typing typing(u"one");
+    const auto stale = typing.target();
+    const auto other = typing.world.addField({.id = "other", .label = u"Other"});
+    typing.world.session.arrange();
+    check(bool(other.focus()), "Focus the other field");
+    typing.sync();
+    typing.world.session.editIme({.target = stale, .commit = u"late"});
+    check(typing.world.claim.state().edit("other")->text.empty() && typing.edit().text == u"one",
+          "Neither field takes the old target's text");
+}
+
+void imeDeletesAroundTheSelectionInUtf8Bytes() {
+    Typing typing(u"aé");
+    typing.world.session.editIme({.target = typing.target(), .commit = u"e", .deleteBefore = 1});
+    check(typing.edit().text == u"aé", "A delete that splits a character is rejected");
+    typing.world.session.editIme({.target = typing.target(), .commit = u"e", .deleteBefore = 2});
+    check(typing.edit().text == u"ae", "Two bytes are the one character before the caret");
+}
+
+void finishingCommitsTheComposition() {
+    Typing typing(u"ab");
+    const auto target = typing.target();
+    typing.preedit(u"ni");
+    typing.world.session.finishComposition();
+    check(!typing.world.session.composing() && typing.edit().text == u"abni", "The preedit is committed as it stands");
+    check(!typing.world.window.ime, "The input method is taken off before it can commit the same text");
+    typing.sync();
+    check(typing.target() != 0 && typing.target() != target, "The field becomes a new target");
+
+    const int updates = typing.world.window.imeUpdates;
+    typing.world.session.finishComposition();
+    check(typing.world.window.imeUpdates == updates && typing.edit().text == u"abni",
+          "Without a composition there is nothing to finish");
+}
+
+void cancelingDiscardsTheComposition() {
+    Typing typing(u"ab");
+    check(!typing.world.session.composing() && !typing.world.session.cancelComposition(),
+          "There is no composition to cancel yet");
+    typing.preedit(u"ni");
+    check(typing.world.session.cancelComposition(), "The composition is canceled");
+    check(!typing.world.session.composing() && typing.edit().text == u"ab", "The preedit is discarded");
+    check(!typing.world.window.ime, "The input method is taken off the target");
+}
+
+void pressFinishesTheComposition() {
+    for (const auto action : {detail::PointerAction::press, detail::PointerAction::rightPress}) {
+        Typing typing(u"ab");
+        typing.preedit(u"ni");
+        send(typing.world, action, 590, 390);
+        check(!typing.world.session.composing() && typing.edit().text == u"abni",
+              "A press commits the preedit, also away from every component");
+        check(!typing.world.window.ime, "The input method is taken off the target");
+    }
+    Typing typing(u"ab");
+    typing.preedit(u"ni");
+    send(typing.world, detail::PointerAction::move, 590, 390);
+    check(typing.world.session.composing(), "A move leaves the composition");
+}
+
+void losingTheTargetCancelsTheComposition() {
+    Typing typing(u"ab");
+    typing.preedit(u"ni");
+    check(bool(typing.field.readOnly(true)), "Make the field read-only");
+    typing.sync();
+    check(!typing.world.window.ime && typing.edit().text == u"ab", "A read-only field has no target");
+    check(!typing.world.session.composing(), "Its composition is canceled");
+}
+
+void inactiveWindowHasNoTarget() {
+    Typing typing(u"ab");
+    const auto target = typing.target();
+    typing.preedit(u"ni");
+    typing.world.session.syncIme(false);
+    check(!typing.world.window.ime, "A window that takes no text input has no target");
+    check(typing.world.session.composing(), "The composition is the host's to finish or keep");
+    typing.sync();
+    check(typing.target() != 0 && typing.target() != target, "The input method starts over on return");
+}
+
+void compositionDroppedByTheUiStartsANewTarget() {
+    Typing typing(u"ab");
+    const auto target = typing.target();
+    typing.preedit(u"ni");
+    check(bool(typing.world.claim.state().compositionCancel()), "The UI drops the composition");
+    typing.world.session.editIme({.target = target, .commit = u"late"});
+    check(typing.edit().text == u"ab", "Text for the dropped composition is ignored");
+    typing.sync();
+    check(typing.target() != target, "The input method starts over");
+}
+
 int main() {
     const test::Case cases[] = {
         {"arrange_updates_the_frame", arrangeUpdatesTheFrame},
@@ -451,6 +620,16 @@ int main() {
         {"held_presses_capture_the_pointer", heldPressesCaptureThePointer},
         {"press_on_a_list_row_drops_the_pending_reveal", pressOnAListRowDropsThePendingReveal},
         {"pointer_acts_on_a_current_frame", pointerActsOnACurrentFrame},
+        {"ime_target_follows_focus", imeTargetFollowsFocus},
+        {"ime_edits_reach_the_target", imeEditsReachTheTarget},
+        {"ime_edit_for_an_earlier_target_is_dropped", imeEditForAnEarlierTargetIsDropped},
+        {"ime_deletes_around_the_selection_in_utf8_bytes", imeDeletesAroundTheSelectionInUtf8Bytes},
+        {"finishing_commits_the_composition", finishingCommitsTheComposition},
+        {"canceling_discards_the_composition", cancelingDiscardsTheComposition},
+        {"press_finishes_the_composition", pressFinishesTheComposition},
+        {"losing_the_target_cancels_the_composition", losingTheTargetCancelsTheComposition},
+        {"inactive_window_has_no_target", inactiveWindowHasNoTarget},
+        {"composition_dropped_by_the_ui_starts_a_new_target", compositionDroppedByTheUiStartsANewTarget},
     };
     return test::run("host_session", cases);
 }

@@ -86,7 +86,7 @@ public:
     EglWindow& renderWindow() override { return *egl_; }
     AsyncClipboard& clipboard() override { return *clipboard_; }
     void clipboardSerial(std::uint32_t serial) override { clipboard_->serial(serial); }
-    void updateIme(const std::optional<LinuxImeState>& state, bool externalChange) override {
+    void updateIme(const std::optional<ImeState>& state, bool externalChange) override {
         Rect surfaceCaret{};
         if (state) {
             const auto rect = state->caret;

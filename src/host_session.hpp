@@ -3,6 +3,7 @@
 // HostSession and supplies the window adapter it works through.
 #include "client_geometry.hpp"
 #include "core_internal.hpp"
+#include "ime.hpp"
 #include "isoduo/layout.hpp"
 #include "pointer_routing.hpp"
 #include <cstdint>
@@ -46,6 +47,9 @@ public:
         // do this by themselves.
         virtual void capturePointer() {}
         virtual void releasePointer() {}
+        // Puts the native input method on a target, or takes it off when empty. externalChange: the field
+        // changed by something other than the input method.
+        virtual void updateIme(const std::optional<ImeState>&, bool /*externalChange*/) {}
     };
 
     HostSession(Window& window, HostClaim& claim, Ui& ui, const Appearance& appearance, TextMeasure& measure,
@@ -86,6 +90,22 @@ public:
     // Cancels the pending repeat. The drag stays held; its next move may schedule a repeat again.
     void stopDragScroll() { textScrollDeadline_.reset(); }
 
+    // Input method. The session holds the target; the window only drives the native input method.
+
+    // Follows the focused field. The target is empty unless `active` (the window takes text input) and focus
+    // is on a placed, writable text field with no menu open; a composition left without a target is canceled.
+    void syncIme(bool active, bool externalChange = true);
+    // Takes the input method off its target and leaves the field's composition alone.
+    void stopIme();
+    // True while the focused field holds uncommitted input method text.
+    bool composing() const;
+    // Commits that text as it stands, as before focus moves or a press.
+    void finishComposition();
+    // Discards that text. False when there was none.
+    bool cancelComposition();
+    // Applies what the input method asks of the current target; anything for an earlier one is dropped.
+    void editIme(ImeEdit edit);
+
 private:
     Frame buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal);
     // Input and IME may already have arranged the state that is about to be used.
@@ -113,5 +133,8 @@ private:
     std::pair<int, int> textDragPoint_{};
     Id sliderDrag_;
     std::optional<ThumbGrab> thumbDrag_;
+    Id imeField_;               // the target's field; empty without a target
+    std::uint64_t imeTarget_ = 0;
+    bool imeComposing_ = false;  // the input method believes the target holds uncommitted text
 };
 }

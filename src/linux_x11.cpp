@@ -92,7 +92,7 @@ public:
     EglWindow& renderWindow() override { return *egl_; }
     AsyncClipboard& clipboard() override { return *clipboard_; }
     bool x11InputMethodOpen() const override { return ime_ && ime_->open(); }
-    void updateIme(const std::optional<LinuxImeState>& state, bool) override { ime_->update(state); }
+    void updateIme(const std::optional<ImeState>& state, bool) override { ime_->update(state); }
     void handoffClipboard() override {
         if (!clipboard_->beginHandoff()) return;
         while (clipboard_->handingOff() && poll(-1)) events.clear();

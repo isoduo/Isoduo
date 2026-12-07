@@ -12,5 +12,21 @@ struct FakeWindow final : isoduo::detail::HostSession::Window {
     void releasePointer() override { captured = false; }
     int droppedReveals = 0;
     void dropReveal() override { ++droppedReveals; }
+    // What the native input method was last told.
+    struct Ime {
+        std::uint64_t target;
+        isoduo::Rect caret;
+        std::u16string text;
+        unsigned anchor, cursor;
+        bool multiline, externalChange;
+    };
+    std::optional<Ime> ime;
+    int imeUpdates = 0;
+    void updateIme(const std::optional<isoduo::detail::ImeState>& state, bool externalChange) override {
+        ++imeUpdates;
+        if (state) ime = Ime{state->target, state->caret, std::u16string(state->text), state->anchor, state->cursor,
+                             state->multiline, externalChange};
+        else ime.reset();
+    }
 };
 }

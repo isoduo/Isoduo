@@ -125,9 +125,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     RendererRecovery recovery{*this, claim, diagnostics, hooks};
     HostSession hostSession;
     std::optional<LinuxAccessibility> accessibility;
-    Id imeField;
-    std::uint64_t imeTarget = 0;
-    bool imeComposing = false;
     std::string reveal;
     // Work posted from any thread; it runs on the owner thread inside run(). Guarded by postMutex.
     std::mutex postMutex;
@@ -168,6 +165,9 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     void requestRedraw() override { dirty = true; }
     void arrangeFrame(HostSession&) override { arrange(); }
     void dropReveal() override { reveal.clear(); }
+    void updateIme(const std::optional<ImeState>& state, bool externalChange) override {
+        window->updateIme(state, externalChange);
+    }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
             const auto size = window->geometry();
@@ -193,7 +193,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         configureFont();
         attached = true;
         state.setAsyncClipboard(&window->clipboard());
-        state.beforeFocus([this] { finishIme(); });
+        state.beforeFocus([this] { hostSession.finishComposition(); });
         state.bindAppearance(&appearance);
         {
             std::lock_guard lock(postMutex);
@@ -228,7 +228,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         }
         accessibility.reset();
         if (attached) {
-            stopIme();
+            hostSession.stopIme();
             attached = false;
         }
         claim.release();
@@ -359,77 +359,8 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         if (ui.stopReason()) return;
         if (measureFrame) pendingLayoutMs += elapsedMs(start, PerfClock::now());
     }
-    void stopIme() {
-        if (imeField.empty()) return;
-        imeField.clear();
-        imeComposing = false;
-        window->updateIme(std::nullopt, false);
-    }
-    void finishIme() {
-        if (ui.stopReason()) return;
-        auto& state = access(ui);
-        const auto* session = state.edit(state.focused());
-        if (!session || !session->composing) return;
-        auto text = session->preedit;
-        stopIme();
-        state.compositionCommit(text);
-        invalidateFrame();
-    }
     void syncIme(bool externalChange = true) {
-        if (recovery.failed() || closing || !focused) {
-            stopIme();
-            return;
-        }
-        auto& state = access(ui);
-        const auto& id = state.focused();
-        const auto* field = state.find(id);
-        const auto* session = state.edit(id);
-        const auto* placement = findPlacement(hostSession.frame(), id);
-        if (!field || !field->enabled || field->readOnly || !session || !placement || state.menuOpen()) {
-            if (session && session->composing) {
-                state.compositionCancel();
-                invalidateFrame();
-            }
-            stopIme();
-            return;
-        }
-        if (imeField != id || (imeComposing && !session->composing)) {
-            stopIme();
-            imeField = id;
-            ++imeTarget;
-        }
-        imeComposing = session->composing;
-        window->updateIme(LinuxImeState{imeTarget, placement->caretRect(session->visibleCaret()),
-            session->text, session->selection.anchor, session->selection.caret, field->multiline}, externalChange);
-    }
-    void editIme(LinuxImeEdit& edit) {
-        auto& state = access(ui);
-        if (imeField.empty() || imeField != state.focused() || edit.target != imeTarget) return;
-        const auto* session = state.edit(imeField);
-        if (!session || (imeComposing && !session->composing)) return;
-        if (!edit.commit.empty() || edit.deleteBefore || edit.deleteAfter) {
-            unsigned before = 0, after = 0;
-            if (edit.deleteBefore || edit.deleteAfter) {
-                const std::u16string_view text = session->text;
-                const auto left = utf8FromUtf16(text.substr(0, session->begin()));
-                const auto right = utf8FromUtf16(text.substr(session->end()));
-                if (edit.deleteBefore > left.size() || edit.deleteAfter > right.size()) return;
-                const auto start = left.size() - edit.deleteBefore;
-                const auto boundary = [](char byte) { return (static_cast<unsigned char>(byte) & 0xc0) != 0x80; };
-                if (!boundary(left[start]) || !boundary(right[edit.deleteAfter])) return;
-                before = static_cast<unsigned>(utf16FromUtf8(std::string_view(left).substr(start)).size());
-                after = static_cast<unsigned>(utf16FromUtf8(std::string_view(right).substr(0, edit.deleteAfter)).size());
-            }
-            state.compositionCommit(edit.commit, before, after);
-        }
-        if (edit.replacePreedit && state.focused() == imeField) {
-            if (edit.preedit.empty()) state.compositionCancel();
-            else state.compositionUpdate(std::move(edit.preedit), edit.cursor);
-        }
-        // A native cancel or commit is already reflected by the input method.
-        session = state.edit(imeField);
-        imeComposing = session && session->composing;
-        invalidateFrame();
+        hostSession.syncIme(focused && !closing && !recovery.failed(), externalChange);
     }
     void paint() {
         retryAt = 0;
@@ -498,7 +429,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         }
     }
     void cancelRendererIme() override {
-        stopIme();
+        hostSession.stopIme();
         access(ui).compositionCancel();
     }
     void stopRendererAnimations() override {
@@ -523,9 +454,9 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         switch (event.kind) {
         case Kind::leave: hostSession.pointerLeft(); return;
         case Kind::motion: button(PointerAction::move); return;
-        case Kind::press: finishIme(); button(PointerAction::press); return;
+        case Kind::press: button(PointerAction::press); return;
         case Kind::release: button(PointerAction::release); return;
-        case Kind::rightPress: finishIme(); button(PointerAction::rightPress); return;
+        case Kind::rightPress: button(PointerAction::rightPress); return;
         case Kind::rightRelease: button(PointerAction::rightRelease); return;
         case Kind::wheel: wheel(false); return;
         case Kind::horizontalWheel: wheel(true); return;
@@ -542,7 +473,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             return;
         case Kind::destroyed: closing = true; return;
         case Kind::close:
-            finishIme();
+            hostSession.finishComposition();
             if (ui.stopReason()) return;
             if (!config.onCloseRequested ||
                 claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
@@ -551,8 +482,8 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             return;
         case Kind::focus:
             if (!event.focused) {
-                finishIme();
-                stopIme();
+                hostSession.finishComposition();
+                hostSession.stopIme();
             }
             focused = event.focused;
             claim.state().windowActive(focused && !hidden);
@@ -592,7 +523,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         }
         if (recovery.failed()) return;
         if (event.kind == Kind::imeEdit) {
-            editIme(*event.ime);
+            hostSession.editIme(std::move(*event.ime));
             return;
         }
         if (event.inputSerial) window->clipboardSerial(*event.inputSerial);
@@ -601,14 +532,8 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             pointer(event);
             return;
         }
-        if (event.kind == Kind::keyDown && event.key.key == Key::escape) {
-            if (const auto* session = state.edit(state.focused()); session && session->composing) {
-                stopIme();
-                state.compositionCancel();
-                invalidateFrame();
-                return;
-            }
-        }
+        // Escape cancels a composition and does nothing else.
+        if (event.kind == Kind::keyDown && event.key.key == Key::escape && hostSession.cancelComposition()) return;
         if (event.kind == Kind::keyDown) arrangeIfNeeded();
         if (ui.stopReason()) return;
         const auto previous = state.focused();
@@ -883,7 +808,7 @@ Result Desktop::post(std::function<void()> work) { return impl_->post(std::move(
 Result Desktop::close() {
     return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
         if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
-        if (impl_->attached && !impl_->recovery.failed()) impl_->finishIme();
+        if (impl_->attached && !impl_->recovery.failed()) impl_->hostSession.finishComposition();
         impl_->closing = true;
         return {};
     });
