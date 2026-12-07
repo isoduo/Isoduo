@@ -2,6 +2,7 @@
 // the public handle and the semantic tree.
 #include "check.hpp"
 #include "isoduo/semantics.hpp"
+#include "core_internal.hpp"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -14,8 +15,9 @@ namespace {
 using namespace isoduo;
 using test::check;
 
-// What the suite needs to know about a field kind: two values it can hold, and how a user changes the one shown into
-// the other. A kind that runs the third-value case also names a third.
+// What the suite needs to know about a field kind: two values it can hold, how a user changes the one shown into the
+// other, where the UI says it stopped when the immediate write throws, and how often connecting reads the source
+// before subscribing. A kind that runs the third-value case also names a third.
 struct Checkbox {
     using Handle = CheckboxHandle;
     using Value = bool;
@@ -25,7 +27,23 @@ struct Checkbox {
     static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
     static std::optional<Value> shown(const CommonState& state) { return state.checked; }
     static constexpr int readsBeforeSubscribe = 0;
+    static constexpr std::string_view immediateWriteSite = "writeImmediately";
 };
+
+struct PlainText {
+    using Handle = TextFieldHandle;
+    using Value = std::u16string;
+    static inline const Value first = u"alpha", second = u"beta";
+    static Handle add(Ui& ui) { return test::requireValue(ui.addTextField({.id = "field", .label = u"Field"})); }
+    static Result tryEdit(const Handle& field) {
+        return field.setValue(test::requireValue(field.draft()) == first ? second : first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    static std::optional<Value> shown(const CommonState& state) { return state.value; }
+    static constexpr std::string_view immediateWriteSite = "submitField: write";
+    static constexpr int readsBeforeSubscribe = 0;
+};
+
 struct Slider {
     using Handle = SliderHandle;
     using Value = int;
@@ -37,6 +55,7 @@ struct Slider {
     static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
     static std::optional<Value> shown(const CommonState& state) { return state.numericValue; }
     static constexpr int readsBeforeSubscribe = 1;  // connecting validates the initial value
+    static constexpr std::string_view immediateWriteSite = "writeImmediately";
 };
 
 struct RadioGroup {
@@ -59,6 +78,7 @@ struct RadioGroup {
         return std::nullopt;
     }
     static constexpr int readsBeforeSubscribe = 0;
+    static constexpr std::string_view immediateWriteSite = "writeImmediately";
 };
 
 // The application's side of a read source.
@@ -234,7 +254,7 @@ template <class Kind> void immediateWriteThrows() {
     const auto failed = Kind::tryEdit(f.field);
     check(failed.status == Status::failed && failed.message == u"Modification failed", "The edit reports the failure");
     const auto& stop = f.ui->stopReason();
-    check(stop && stop->where == "writeImmediately" && stop->message == "write failed", "The UI stops");
+    check(stop && stop->where == Kind::immediateWriteSite && stop->message == "write failed", "The UI stops");
 }
 
 template <class Kind> void confirmedWriteTakesTheDraft() {
@@ -370,6 +390,40 @@ void sliderKeepsItsValueOnAnInvalidChange() {
     f.publish(Slider::first);
     check(f.shows(Slider::second) && showsError(f, u"Rejected"), "A valid value restores the earlier error");
 }
+
+// A single-line text field takes only valid single-line text from its source; anything else is passed over.
+void textSourceValueTheFieldCannotHoldIsPassedOver() {
+    Fixture<PlainText> f;
+    f.model.value = u"two\nlines";
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(f.shows(u"") && f.field.useLatest().status == Status::invalidValue, "The field has no source value yet");
+    f.publish(PlainText::first);
+    check(f.shows(PlainText::first), "A valid value is shown");
+    f.publish(u"two\nlines");
+    check(f.shows(PlainText::first) && !f.conflicted() && showsError(f, u"") && !f.ui->stopReason(),
+          "The field keeps the last valid value without an error or a mark");
+}
+
+// Text being composed is a draft too: the source does not replace it, and it cannot be confirmed.
+void textCompositionHoldsOffTheSource() {
+    Fixture<PlainText> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
+    check(bool(f.field.focus()), "The field takes focus");
+    detail::access(*f.ui).compositionUpdate(u"x", 1);
+    f.publish(PlainText::second);
+    check(test::requireValue(f.field.draft()) == PlainText::first, "The source does not replace text under composition");
+    check(f.field.confirm().status == Status::busy, "Text under composition cannot be confirmed");
+}
+
+void textSourceThrowingOnReadStopsTheUi() {
+    Fixture<PlainText> f;
+    const auto failed = f.field.connectSource({[]() -> std::u16string { throw std::runtime_error("read failed"); },
+                                               [](std::function<void()>) { return std::function<void()>([] {}); }});
+    check(failed.status == Status::failed && failed.message == u"Source read failed", "Connecting reports the failure");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == "sourceChanged: text read" && stop->message == "read failed", "The UI stops");
+}
 }
 
 int main() {
@@ -385,6 +439,20 @@ int main() {
         {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
         {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
         {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
+        {"text: follows its source", fieldWithoutDraftFollowsSource<PlainText>},
+        {"text: keeps and marks a draft", draftIsKeptAndMarked<PlainText>},
+        {"text: a new source replaces the draft", replacementStartsFromTheNewSource<PlainText>},
+        {"text: failed subscribe", failedSubscribeLeavesTheUiRunning<PlainText>},
+        {"text: immediate write", immediateWriteSucceeds<PlainText>},
+        {"text: refused immediate write", immediateWriteIsRefused<PlainText>},
+        {"text: running immediate write", runningImmediateWriteIsNotReentered<PlainText>},
+        {"text: throwing immediate write", immediateWriteThrows<PlainText>},
+        {"text: confirmed write", confirmedWriteTakesTheDraft<PlainText>},
+        {"text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<PlainText>},
+        {"text: use latest", useLatestDiscardsTheDraft<PlainText>},
+        {"text: unusable source value", textSourceValueTheFieldCannotHoldIsPassedOver},
+        {"text: composition", textCompositionHoldsOffTheSource},
+        {"text: throwing read", textSourceThrowingOnReadStopsTheUi},
         {"radio group: follows its source", fieldWithoutDraftFollowsSource<RadioGroup>},
         {"radio group: keeps and marks a draft", draftIsKeptAndMarked<RadioGroup>},
         {"radio group: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>},

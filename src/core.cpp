@@ -227,8 +227,8 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
 }
 // A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and
 // connect reads the new source once it is installed (replaceSource). The other *_source_changed do the same.
-template <class Value, class Handle>
-void detail::UiState::FieldConnection<Value, Handle>::sourceChanged(UiState& ui, const Id& id) {
+template <class Value, class Handle, class Write>
+void detail::UiState::FieldConnection<Value, Handle, Write>::sourceChanged(UiState& ui, const Id& id) {
     OperationScope operation(&ui);
     if (!source.read) return;
     const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
@@ -250,14 +250,50 @@ void detail::UiState::FieldConnection<Value, Handle>::sourceChanged(UiState& ui,
             errorBeforeRefusal.reset();
         }
     }
-    [[maybe_unused]] const bool changed = reconcile(std::move(*latest));
+    if (!admits(ui, id, *latest)) return;
+    [[maybe_unused]] const bool changed = reconcile(ui, id, std::move(*latest));
     // A value the user did not move to shows at once.
     if constexpr (std::is_same_v<Handle, SliderHandle>)
         if (changed) ui.sliderLand(id);
     if (ui.invalidate_) ui.invalidate_();
 }
-template <class Value, class Handle>
-Result detail::UiState::FieldConnection<Value, Handle>::validateInitial(UiState& ui, const Handle& handle,
+template <class Value, class Handle, class Write>
+bool detail::UiState::FieldConnection<Value, Handle, Write>::admits(const UiState& ui, const Id& id, const Value& latest) const {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) return validValue(*ui.find(id), latest);
+    else return true;
+}
+template <class Value, class Handle, class Write>
+bool detail::UiState::FieldConnection<Value, Handle, Write>::clean(const UiState& ui) const {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) return ui.sourceMatches(static_cast<const Field&>(*this));
+    else return this->value == sourceValue;
+}
+template <class Value, class Handle, class Write>
+void detail::UiState::FieldConnection<Value, Handle, Write>::follow(UiState& ui, const Id& id) {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        if (static_cast<const Field&>(*this).session.composing) return;  // text being composed is a draft too
+        origin = sourceValue;
+        ui.replaceText(id, sourceValue);
+    } else this->value = origin = sourceValue;
+}
+// A rich field shares these two: its styles are part of the source value and of the origin.
+template <class Value, class Handle, class Write>
+void detail::UiState::FieldConnection<Value, Handle, Write>::startDraft(const UiState& ui) {
+    if (!this->connected || this->submitting || !clean(ui)) return;
+    origin = sourceValue;
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        auto& field = static_cast<Field&>(*this);
+        field.originSpans = field.sourceSpans;
+    }
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::writeDraft(UiState& ui, std::string_view id) {
+    OperationScope operation(&ui);
+    if (this->immediate && !this->submitting)
+        return ui.submitField(id, static_cast<Field&>(*this), this->immediate, false);
+    return ui.notify();
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::validateInitial(UiState& ui, const Handle& handle,
         const Source<Value>& next, std::string_view operationName) {
     const auto& id = handle.id_;
     const auto initial = ui.readSource(next.read, FieldPolicy<Handle>::initialReadSite);
@@ -269,8 +305,8 @@ Result detail::UiState::FieldConnection<Value, Handle>::validateInitial(UiState&
     if (!refusal.empty()) return ui.rejectUsage(operationName, std::u16string(refusal), id);
     return {};
 }
-template <class Value, class Handle>
-Result detail::UiState::FieldConnection<Value, Handle>::connect(UiState& ui, const Id& id, Source<Value> next) {
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::connect(UiState& ui, const Id& id, Source<Value> next) {
     auto changed = ui.sourceNotification(ui.componentLifetime(id), id, &UiState::fieldSourceChanged<Handle>);
     if (auto result = ui.replaceSource(source, this->disconnect, std::move(next),
                                        [&](const auto& s) { return s.subscribe(changed); }); !result)
@@ -279,12 +315,12 @@ Result detail::UiState::FieldConnection<Value, Handle>::connect(UiState& ui, con
     sourceChanged(ui, id);
     return ui.stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
 }
-template <class Value, class Handle>
-Result detail::UiState::FieldConnection<Value, Handle>::edit(UiState& ui, const Handle& handle, Value next) {
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::edit(UiState& ui, const Handle& handle, Value next) {
     // A new draft starts from the source value; an unaccepted one keeps the origin it already has.
-    if (value == sourceValue && !this->submitting) origin = sourceValue;
-    value = std::move(next);
-    return ui.writeImmediately(handle.id_, *this, Change<Handle>{handle, value, origin});
+    if (this->value == sourceValue && !this->submitting) origin = sourceValue;
+    this->value = std::move(next);
+    return ui.writeImmediately(handle.id_, *this, Change<Handle>{handle, this->value, origin});
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
 template <class Handle> Result detail::UiState::confirmField(const Handle& handle, std::string_view operationName) {
@@ -2691,10 +2727,12 @@ Result detail::UiState::connectWrite(const Id& id, std::function<Result(const Ch
     if (auto result = configurationAccess(id); !result) return result;
     auto it = edits_.find(id);
     if (it == edits_.end()) return {Status::invalidValue, u"Write needs an ungrouped connected source"};
-    return connectFieldWrite(id, it->second, TextWrite{std::move(write)}, immediate);
+    return it->second.connectWrite(*this, id, TextWrite{std::move(write)}, immediate);
 }
 Result TextFieldHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirm(id_, "TextFieldHandle::confirm"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::confirm(*ui_, *this, "TextFieldHandle::confirm");
+    });
 }
 Result detail::UiState::confirm(const Id& id, std::string_view usageOperation) {
     OperationScope operation(this, !usageOperation.empty());
@@ -2733,33 +2771,27 @@ Result detail::UiState::connectSource(const Id& id, TextFieldSource source) {
             return rejectUsage("TextFieldHandle::connectRichSource", u"A rich text source requires read and subscribe", id);
         return rejectUsage("TextFieldHandle::connectSource", u"A text source requires read and subscribe", id);
     }); !result) return result;
-    auto changed = sourceNotification(componentLifetime(id), id, &UiState::sourceChanged);
     auto& field = edits_.at(id);
-    if (auto r = replaceSource(field.source, field.disconnect, std::move(source),
-                                [&](const TextFieldSource& next) { return std::visit([&](const auto& s) { return s.subscribe(changed); }, next); }); !r)
+    if (auto* plain = std::get_if<Source<std::u16string>>(&source)) return field.connect(*this, id, std::move(*plain));
+    auto changed = sourceNotification(componentLifetime(id), id, &UiState::richSourceChanged);
+    if (auto r = replaceSource(field.richSource, field.disconnect, std::move(std::get<Source<RichText>>(source)),
+                                [&](const auto& next) { return next.subscribe(changed); }); !r)
         return r;
     field.connected = false;
-    sourceChanged(id);
+    richSourceChanged(id);
     return stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
 }
-void detail::UiState::sourceChanged(const Id& id) {
+// Only a value in normal form (or one that normalizes) is adopted.
+void detail::UiState::richSourceChanged(const Id& id) {
     OperationScope operation(this);
     auto it = edits_.find(id);
-    if (it == edits_.end() || !std::visit([](const auto& s) { return bool(s.read); }, it->second.source)) return;
+    if (it == edits_.end() || !it->second.richSource.read) return;
     auto& field = it->second;
-    RichText latest;
-    if (const auto* rich = std::get_if<Source<RichText>>(&field.source)) {  // only a value in normal form (or one that normalizes) is adopted
-        auto read = readSource(rich->read, "sourceChanged: rich read");
-        if (!read) return;
-        auto normalized = normalizeRichValue(std::move(*read), find(id)->maxLength);
-        if (!normalized) return;
-        latest = std::move(*normalized.get());
-    } else {
-        auto read = readSource(std::get<Source<std::u16string>>(field.source).read, "sourceChanged: text read");
-        if (!read) return;
-        latest.text = std::move(*read);
-        if (!validValue(*find(id), latest.text)) return;
-    }
+    auto read = readSource(field.richSource.read, "sourceChanged: rich read");
+    if (!read) return;
+    auto normalized = normalizeRichValue(std::move(*read), find(id)->maxLength);
+    if (!normalized) return;
+    RichText latest = std::move(*normalized.get());
     const bool clean = !field.connected || sourceMatches(field);
     field.sourceValue = latest.text;
     field.sourceSpans = latest.spans;
@@ -2773,7 +2805,9 @@ void detail::UiState::sourceChanged(const Id& id) {
 }
 Query<bool> TextFieldHandle::sourceConflict() const { return semanticProperty(describe(), &ComponentSnapshot::sourceConflict); }
 Result TextFieldHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatest(id_, "TextFieldHandle::useLatest"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::useLatest(*ui_, *this, "TextFieldHandle::useLatest");
+    });
 }
 Result detail::UiState::useLatest(const Id& id, std::string_view usageOperation) {
     OperationScope operation(this, !usageOperation.empty());
@@ -3212,10 +3246,7 @@ Result detail::UiState::commitReplacement(std::string_view id, Field& field, uns
                                           insertedSpans ? *insertedSpans : detail::uniformSpans(length, insertionStyle(field, first, last)));
     }
     if (next == session.text && nextSpans == field.spans) { session.select(caret, caret); return {}; }
-    if (field.connected && !field.submitting && sourceMatches(field)) {
-        field.origin = field.sourceValue;
-        field.originSpans = field.sourceSpans;
-    }
+    field.startDraft(*this);
     field.past.push_back({session.text, undoSelection.value_or(session.selection), field.spans});
     field.future.clear();
     session.text = std::move(next);
@@ -3223,7 +3254,7 @@ Result detail::UiState::commitReplacement(std::string_view id, Field& field, uns
     field.typing.reset();
     ++session.revision;
     session.select(caret, caret);
-    return finishEdit(id, field);
+    return field.writeDraft(*this, id);
 }
 // The style of text inserted at [first, last): the temporary typing style while the caret has not moved, else the
 // character before (a paragraph's first character takes the one after it; an empty paragraph is plain).
@@ -3247,15 +3278,12 @@ Result detail::UiState::commitStyle(std::string_view id, Field& field, std::vect
     OperationScope operation(this);
     if (spans == field.spans) return {};
     auto& session = field.session;
-    if (field.connected && !field.submitting && sourceMatches(field)) {
-        field.origin = field.sourceValue;
-        field.originSpans = field.sourceSpans;
-    }
+    field.startDraft(*this);
     field.past.push_back({session.text, session.selection, field.spans});
     field.future.clear();
     field.spans = std::move(spans);
     ++session.revision;
-    return finishEdit(id, field);
+    return field.writeDraft(*this, id);
 }
 Result detail::UiState::setRichValue(std::string_view id, RichText value) {
     OperationScope operation(this, true);
@@ -3382,10 +3410,7 @@ Result detail::UiState::travel(std::string_view id, bool forward) {
     auto& to = forward ? field->past : field->future;
     if (from.empty()) return {Status::emptyHistory, forward ? u"Nothing to redo" : u"Nothing to undo"};
     auto& session = field->session;
-    if (field->connected && !field->submitting && sourceMatches(*field)) {
-        field->origin = field->sourceValue;
-        field->originSpans = field->sourceSpans;
-    }
+    field->startDraft(*this);
     to.push_back({session.text, session.selection, field->spans});
     auto snapshot = std::move(from.back());
     from.pop_back();
@@ -3394,7 +3419,7 @@ Result detail::UiState::travel(std::string_view id, bool forward) {
     field->spans = std::move(snapshot.spans);
     field->typing.reset();
     session.select(snapshot.selection.anchor, snapshot.selection.caret);
-    return finishEdit(id, *field);
+    return field->writeDraft(*this, id);
 }
 Result detail::UiState::submitField(std::string_view id, Field& field, const TextWrite& write, bool command) {
     auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetime(id), Id(id)), field.session.text, field.origin};
@@ -3419,11 +3444,6 @@ Result detail::UiState::submitField(std::string_view id, Field& field, const Tex
     else { setError(id, result->message); if (command) focus(id); }
     auto notification = notify();
     return notification ? *result : notification;
-}
-Result detail::UiState::finishEdit(std::string_view id, Field& field) {
-    OperationScope operation(this);
-    if (field.immediate && !field.submitting) return submitField(id, field, field.immediate, false);
-    return notify();
 }
 Result detail::UiState::undo(std::string_view id) {
     OperationScope operation(this); return travel(id, false); }
