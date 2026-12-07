@@ -1,5 +1,6 @@
 #include "core_internal.hpp"
 #include "test_component.hpp"
+#include "test_probe.hpp"
 // B01-B03 arrangement through the public layout seam with a deterministic fake text backend.
 #include "check.hpp"
 #include "fake_measure.hpp"
@@ -45,7 +46,7 @@ void registeredComponentReachesLayoutHitAndInput() {
     TestComponent component;
     detail::ScopedComponentType registration(testKind, component);
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
-        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls({{testKind, {.id = "probe", .value = u"Test component"}}});
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), {{testKind, {.id = "probe", .value = u"Test component"}}});
         auto& host = detail::access(ui);
         int activations = 0;
         host.bind("probe", [&] { ++activations; return Result{}; });
@@ -180,7 +181,7 @@ void arrangeReportsInternalFailure() {
     constexpr auto kind = static_cast<ComponentKind>(100);
     detail::ScopedComponentType registration(kind, component);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    detail::access(ui).seedTestControls({{kind, {.id = "failing"}}});
+    detail::TestProbe::seedTestControls(detail::access(ui), {{kind, {.id = "failing"}}});
     FakeMeasure measure;
     ScrollState page;
     auto frame = arrange(hostControl(ui, "failing"), ui, webAppearance(), measure, 200, 100, 1.f, page);
@@ -191,7 +192,7 @@ void arrangeReportsInternalFailure() {
 }
 
 void longLabelWrapsAndPushesFollowingControlsDown() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls({{ComponentKind::label, {.id = "intro", .value = u"這是一段很長的說明文字會自動換行\n第二段"}},
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), {{ComponentKind::label, {.id = "intro", .value = u"這是一段很長的說明文字會自動換行\n第二段"}},
            {ComponentKind::button, {.id = "apply", .label = u"套用"}}});
     auto page = layout::column({hostControl(ui, "intro"), hostControl(ui, "apply")}, 12);
     FakeMeasure measure;
@@ -239,7 +240,7 @@ void disabledButtonCueFitsNarrowBounds() {
 }
 
 void commandKindsArePlacedLikeButtons() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls({{ComponentKind::button, {.id = "tips", .label = u"啟用提示"}}, {ComponentKind::button, {.id = "next", .label = u"下一頁"}}});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), {{ComponentKind::button, {.id = "tips", .label = u"啟用提示"}}, {ComponentKind::button, {.id = "next", .label = u"下一頁"}}});
     FakeMeasure measure;
     ScrollState scroll;
     auto frame = arrange(layout::column({hostControl(ui, "tips"), hostControl(ui, "next")}), ui, webAppearance(), measure, 400, 300, 1.f, scroll);
@@ -261,7 +262,7 @@ bool inside(Rect inner, Rect outer) {
 
 void fieldRolesStayWithTheirFieldInBothAppearances() {
     for (const auto* appearance : appearances) {
-        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls(fieldControls());
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), fieldControls());
         auto page = layout::column({hostControl(ui, "name"), hostControl(ui, "apply")}, 12);
         FakeMeasure measure;
         ScrollState scroll;
@@ -296,7 +297,7 @@ layout::Node pageLayout(Ui& ui) {
 }
 
 void narrowWindowMovesResultsBelow() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls(pageControls());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), pageControls());
     FakeMeasure measure;
     for (const auto* appearance : appearances)
     for (float scale : {1.f, 1.5f}) {
@@ -311,7 +312,7 @@ void narrowWindowMovesResultsBelow() {
 }
 
 void scrollingRevealsFocusAndClipsHits() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls(pageControls());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), pageControls());
     FakeMeasure measure;
     ScrollState scroll;
     auto frame = arrange(pageLayout(ui), ui, webAppearance(), measure, 640, 480, 1.f, scroll);
@@ -332,7 +333,7 @@ void scrollingRevealsFocusAndClipsHits() {
 }
 
 void resizeAfterDeepScrollSettlesInTheFirstFrame() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls(pageControls());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), pageControls());
     FakeMeasure measure;
     ScrollState scroll;
     arrange(pageLayout(ui), ui, webAppearance(), measure, 640, 480, 1.f, scroll);
@@ -351,7 +352,7 @@ void resizeAfterDeepScrollSettlesInTheFirstFrame() {
 
 void pointerHitsMapToThePaintedCaretPositions() {
     for (float scale : {1.f, 1.5f}) {
-        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls({{ComponentKind::textField, {.id = "name", .value = u"Ab中\U00020000文"}}});
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), {{ComponentKind::textField, {.id = "name", .value = u"Ab中\U00020000文"}}});
         FakeMeasure measure;
         ScrollState scroll;
         auto frame = arrange(layout::column({hostControl(ui, "name")}), ui, materialAppearance(), measure, 400, 200, scale, scroll);

@@ -70,7 +70,7 @@ std::vector<TextFieldLine> wrapLines(LayoutMeasure&, std::u16string_view, int pi
 struct TextHit { unsigned offset = 0; bool upstream = false; };
 // A component as the framework keeps it: the application's configuration plus its component type (#96). The public
 // ComponentConfig names no type; Ui::add_x sets it, and a component created as data (the UiState constructor,
-// seedTestControls) names it here: `{ComponentKind::label, {.id = "intro", .value = u"..."}}`.
+// TestProbe::seedTestControls) names it here: `{ComponentKind::label, {.id = "intro", .value = u"..."}}`.
 struct Component : ComponentConfig {
     ComponentKind kind;
     Component(ComponentKind type, ComponentConfig config) : ComponentConfig(std::move(config)), kind(type) {}
@@ -81,6 +81,7 @@ bool validTextControl(const Component& control);
 class UiState {
     friend void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
     friend class HostClaim;
+    friend struct TestProbe;  // test-only entry points, defined in tests/test_probe.hpp
     friend class DesktopHost;
     friend class isoduo::Desktop;
     friend Frame isoduo::arrange(const layout::Node&, Ui&, const Appearance&, TextMeasure&,
@@ -369,7 +370,6 @@ public:
     Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {},
                        bool writeDebugOutput = true);
     void onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback);
-    void seedTestControls(std::vector<Component> controls);
     std::map<Id, std::string, std::less<>> overlayIds;
     std::map<Id, Id, std::less<>> tooltipIds;
     std::vector<std::string> diagnosticMessages;

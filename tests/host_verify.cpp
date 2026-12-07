@@ -11,6 +11,7 @@
 // --ime additionally drives the real Microsoft Bopomofo IME with SendInput (foreground needed).
 #include "desktop_host.hpp"
 #include "test_component.hpp"
+#include "test_probe.hpp"
 #include "edit_form.hpp"
 #include "x04_drivers.hpp"
 #include "geometry.hpp"
@@ -1175,7 +1176,7 @@ void registeredComponentUsesNativeHost(const Appearance& appearance, Report& rep
     constexpr auto testKind = static_cast<ComponentKind>(100);
     TestComponent component;
     detail::ScopedComponentType registration(testKind, component);
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::access(ui).seedTestControls({{testKind, {.id = "probe", .value = u"Test component"}}});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), {{testKind, {.id = "probe", .value = u"Test component"}}});
     auto& state = detail::access(ui);
     int activations = 0;
     state.bind("probe", [&] { ++activations; return Result{}; });

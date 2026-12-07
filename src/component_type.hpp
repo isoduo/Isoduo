@@ -20,7 +20,7 @@
 //     (defined in component_type.cpp), and, when the state holds a source subscription, a line in the UiState destructor's
 //     disconnect loop, and a retire() override that releases its state and source subscription at removal;
 //   - a Role in include/isoduo/semantics.hpp and its UIA mapping, only if no existing Role fits.
-// A type that is created as data (UiState constructor, UiState::seedTestControls) needs none of this but its ComponentKind
+// A type that is created as data (UiState constructor, TestProbe::seedTestControls) needs none of this but its ComponentKind
 // value (a test type takes one no built-in has), named in each detail::Component it is given: the class and its
 // registration are enough, and adopt() registers whatever state it keeps.
 #include "isoduo/core.hpp"
