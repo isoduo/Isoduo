@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -23,6 +24,19 @@ struct Checkbox {
     static Result tryEdit(const Handle& field) { return field.toggle(); }
     static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
     static std::optional<Value> shown(const CommonState& state) { return state.checked; }
+    static constexpr int readsBeforeSubscribe = 0;
+};
+struct Slider {
+    using Handle = SliderHandle;
+    using Value = int;
+    static constexpr Value first = 3, second = 7;  // neither is the unconnected minimum
+    static Handle add(Ui& ui) { return test::requireValue(ui.addSlider({.id = "field", .label = u"Field"}, {0, 10, 1})); }
+    static Result tryEdit(const Handle& field) {
+        return field.setValue(test::requireValue(field.draft()) == first ? second : first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    static std::optional<Value> shown(const CommonState& state) { return state.numericValue; }
+    static constexpr int readsBeforeSubscribe = 1;  // connecting validates the initial value
 };
 
 // The application's side of a read source.
@@ -249,12 +263,73 @@ template <class Kind> void failedSubscribeLeavesTheUiRunning() {
         [](std::function<void()>) -> std::function<void()> { throw std::runtime_error("subscribe failed"); }};
     const auto refused = f.field.connectSource(failing);
     check(refused.status == Status::failed && refused.message == u"Subscription failed", "Connecting reports the failure");
-    check(!f.ui->stopReason() && reads == 0, "The UI keeps running and the failed source is not read");
+    check(!f.ui->stopReason() && reads == Kind::readsBeforeSubscribe,
+          "The UI keeps running and the failed source is not read again");
     check(bool(f.field.connectSource(f.model.source())) && f.shows(Kind::first), "The field connects afterwards");
     check(f.field.connectSource(failing).status == Status::failed && !f.ui->stopReason(),
           "A failed replacement keeps the UI running");
     f.publish(Kind::second);
-    check(f.shows(Kind::second) && f.model.cancellations == 0 && reads == 0, "The previous source stays connected");
+    check(f.shows(Kind::second) && f.model.cancellations == 0 && reads == 2 * Kind::readsBeforeSubscribe,
+          "The previous source stays connected");
+}
+
+// The slider's policy: a source value outside its range or off its steps is refused with an error.
+constexpr std::u16string_view invalidSliderValue = u"Source value is outside the slider's valid values";
+
+void sliderValidatesTheInitialValue() {
+    Fixture<Slider> f;
+    int reads = 0, subscriptions = 0;
+    const auto subscribe = [&](std::function<void()>) {
+        ++subscriptions;
+        return std::function<void()>([] {});
+    };
+    const auto diagnostics = f.ui->diagnostics().size();
+    const auto refused = f.field.connectSource({[&] { return ++reads, 11; }, subscribe});
+    check(refused.status == Status::invalidValue && refused.message == invalidSliderValue,
+          "An out-of-range initial value is a usage error");
+    check(reads == 1 && subscriptions == 0 && showsError(f, u""), "The refused source changes nothing");
+    check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back().find("SliderHandle::connectSource") != std::string::npos,
+          "The usage error is reported once");
+    const auto removed = f.field.connectSource({[&] {
+        check(bool(f.field.remove()), "Removal is accepted inside read");
+        return 3;
+    }, subscribe});
+    check(removed.status == Status::notFound && subscriptions == 0,
+          "A component removed by the initial read is not subscribed for");
+}
+
+void sliderReadsAgainAfterSubscribing() {
+    Fixture<Slider> f;
+    const auto changesWhileSubscribing = [&](int next) {
+        auto source = f.model.source();
+        source.subscribe = [subscribe = source.subscribe, &f, next](std::function<void()> notify) {
+            f.model.value = next;
+            return subscribe(std::move(notify));
+        };
+        return source;
+    };
+    check(bool(f.field.connectSource(changesWhileSubscribing(Slider::second))) && f.shows(Slider::second),
+          "A change made between the two reads is shown");
+    f.model.value = Slider::first;
+    check(bool(f.field.connectSource(changesWhileSubscribing(11))) && showsError(f, invalidSliderValue),
+          "A value that became invalid before the second read is shown as an error");
+    check(f.field.useLatest().status == Status::invalidValue, "A refused value does not connect the field");
+}
+
+void sliderKeepsItsValueOnAnInvalidChange() {
+    Fixture<Slider> f;
+    Write<Slider> write{f};
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    check(!Slider::tryEdit(f.field) && showsError(f, u"Rejected"), "The field already shows an error");
+    f.publish(11);
+    check(f.shows(Slider::second) && showsError(f, invalidSliderValue), "The value is kept and the refusal is shown");
+    f.publish(-1);
+    check(f.shows(Slider::second) && showsError(f, invalidSliderValue), "A second invalid value changes nothing more");
+    f.publish(Slider::first);
+    check(f.shows(Slider::second) && showsError(f, u"Rejected"), "A valid value restores the earlier error");
 }
 }
 
@@ -271,6 +346,20 @@ int main() {
         {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
         {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
         {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
+        {"slider: follows its source", fieldWithoutDraftFollowsSource<Slider>},
+        {"slider: keeps and marks a draft", draftIsKeptAndMarked<Slider>},
+        {"slider: a new source replaces the draft", replacementStartsFromTheNewSource<Slider>},
+        {"slider: failed subscribe", failedSubscribeLeavesTheUiRunning<Slider>},
+        {"slider: immediate write", immediateWriteSucceeds<Slider>},
+        {"slider: refused immediate write", immediateWriteIsRefused<Slider>},
+        {"slider: running immediate write", runningImmediateWriteIsNotReentered<Slider>},
+        {"slider: throwing immediate write", immediateWriteThrows<Slider>},
+        {"slider: confirmed write", confirmedWriteTakesTheDraft<Slider>},
+        {"slider: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Slider>},
+        {"slider: use latest", useLatestDiscardsTheDraft<Slider>},
+        {"slider: validates the initial value", sliderValidatesTheInitialValue},
+        {"slider: reads again after subscribing", sliderReadsAgainAfterSubscribing},
+        {"slider: invalid source change", sliderKeepsItsValueOnAnInvalidChange},
     };
     return test::run("field_connection", cases);
 }

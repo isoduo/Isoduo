@@ -87,10 +87,17 @@ struct StopAndRethrow {
     explicit StopAndRethrow(std::string_view site) : where(site) {}
     std::string_view where;
 };
-// What one field kind gives the data connection engine (UiState::FieldConnection).
+// What one field kind gives the data connection engine (UiState::FieldConnection). Every source value is accepted
+// unless the policy has `refusal(value)`: a non-empty answer refuses the value and is the error the field shows.
 template <class Handle> struct FieldPolicy;
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
+};
+template <> struct FieldPolicy<SliderHandle> {
+    static constexpr std::string_view readSite = "numericSourceChanged: read";
+    static constexpr std::string_view initialReadSite = "connectSource: slider read";  // FieldConnection::validateInitial
+    SliderRange range{};
+    std::u16string_view refusal(int value) const;  // outside the range or off its steps
 };
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
@@ -802,9 +809,17 @@ private:
     template <class Value, class Handle> struct FieldConnection : FieldWriting<Change<Handle>> {
         Source<Value> source;
         Value value{}, sourceValue{}, origin{};  // the draft, the latest source value, the value the draft started from
+        FieldPolicy<Handle> policy{};            // with what it needs of this component to judge a source value
+        // While the policy refuses the source's value: the error the field showed before, to put back.
+        std::optional<std::u16string> errorBeforeRefusal;
+        // For a field that validates its initial value when connecting: reads `next` once, before the caller's semantic
+        // capture and before anything changes, and reports a refused value as a usage error. connect() reads again.
+        static Result validateInitial(UiState& ui, const Handle& handle, const Source<Value>& next,
+                                      std::string_view operationName);
         // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
         Result connect(UiState& ui, const Id& id, Source<Value> next);
-        // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing.
+        // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing; a refused
+        // value changes only the field's error, which the next accepted value restores.
         void sourceChanged(UiState& ui, const Id& id);
         // Connects the immediate or the confirmed write.
         Result connectWrite(UiState& ui, const Id& id, std::function<Result(const Change<Handle>&)> write, bool immediate) {
@@ -821,12 +836,16 @@ private:
             return ui.useLatestField(handle, operationName);
         }
     private:
-        // Without a draft the field follows the source; a draft, or a write in progress, is kept.
-        void reconcile(Value latest) {
+        // Without a draft the field follows the source; a draft, or a write in progress, is kept. Answers whether the
+        // value shown changed.
+        bool reconcile(Value latest) {
             const bool clean = !this->connected || value == sourceValue;
             sourceValue = std::move(latest);
             this->connected = true;
-            if (clean && !this->submitting) value = origin = sourceValue;
+            if (!clean || this->submitting) return false;
+            const bool changed = value != sourceValue;
+            value = origin = sourceValue;
+            return changed;
         }
     };
     using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
@@ -927,14 +946,8 @@ private:
     bool dialogMember(std::string_view id) const;
     Result selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void dropdownSourceChanged(const Id& id);
-    struct NumericField : FieldWriting<Change<SliderHandle>> {
-        SliderRange range;
-        Source<int> source;
-        bool sourceInvalid = false;
-        std::u16string errorBeforeSource;
-        int value, sourceValue, origin;
-    };
-    std::map<Id, NumericField, std::less<>> numerics_;
+    using SliderConnection = FieldConnection<int, SliderHandle>;
+    std::map<Id, SliderConnection, std::less<>> numerics_;
     // The field state behind a confirmable handle, by handle kind (the one place that pairs a kind with its map).
     template <class Handle> auto& fieldsOf() {
         if constexpr (std::is_same_v<Handle, TextFieldHandle>) return edits_;
@@ -950,7 +963,7 @@ private:
             (visit(fieldsOf<Handle>()), ...);
         }(static_cast<ConfirmField*>(nullptr));
     }
-    // The write paths behind FieldConnection's write-back, also called directly by the radio group, dropdown and slider
+    // The write paths behind FieldConnection's write-back, also called directly by the radio group and dropdown
     // (a text field adds history and composition).
     template <class Connection, class Write> Result connectFieldWrite(const Id& id, Connection& field,
         Write write, bool immediate);
@@ -988,7 +1001,6 @@ private:
     bool dispatchingFrames_ = false;
     std::map<Id, DrawingAreaState, std::less<>> drawings_;
     std::map<Id, ProgressField, std::less<>> progresses_;
-    void numericSourceChanged(const Id& id);
     Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void optionSourceChanged(const Id& id);
     void listSourceChanged(const Id& id);
