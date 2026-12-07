@@ -54,15 +54,8 @@ public:
         return invoke("TextMeasure::lineHeight", [&] { return measure_.measureLineHeight(pixels); });
     }
 private:
-    template<class Body> std::invoke_result_t<Body&> invoke(const char* where, Body&& body) {
-        if (!ui_ || measure_.framework_) return body();
-        try {
-            return body();
-        } catch (...) {
-            stopApplicationCallback(*ui_, where);
-            throw;
-        }
-    }
+    // Defined after UiState, whose callApplication it uses.
+    template<class Body> std::invoke_result_t<Body&> invoke(const char* where, Body&& body);
     TextMeasure& measure_;
     UiState* ui_;
 };
@@ -88,6 +81,12 @@ struct Stop {       // the UI environment stops, recording the reason, `where` a
     std::string_view where;
     StopReasonKind kind;
 };
+// For application code the framework cannot continue without an answer from (a custom TextMeasure or Appearance):
+// stops as Stop does when on the UI thread, then lets the application's exception reach the public function boundary.
+struct StopAndRethrow {
+    explicit StopAndRethrow(std::string_view site) : where(site) {}
+    std::string_view where;
+};
 // What one field kind gives the data connection engine (UiState::FieldConnection).
 template <class Handle> struct FieldPolicy;
 template <> struct FieldPolicy<CheckboxHandle> {
@@ -109,7 +108,6 @@ public:
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
-    friend void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
     friend class HostClaim;
     friend struct TestProbe;  // test-only entry points, defined in tests/test_probe.hpp
     friend class DesktopHost;
@@ -595,40 +593,56 @@ public:
     template <class T>
     std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
         if (stopped()) return std::nullopt;
-        try {
-            auto value = read();
-            if (stopped()) return std::nullopt;
-            return value;
-        } catch (...) {
-            // Read-only queries may detect a failure on the same, live UI-thread-owned state.
-            const_cast<UiState&>(*this).stop(where, std::current_exception());
-            return std::nullopt;
-        }
+        // Read-only queries may detect a failure on the same, live UI-thread-owned state.
+        auto value = const_cast<UiState&>(*this).callApplication(Stop{where}, std::array<bool*, 0>{}, read);
+        if (stopped()) return std::nullopt;
+        return value;
     }
-    // The boundary around a framework call into application code. The flags (null entries are skipped) are true for the
-    // duration of the call and false afterwards, however it ends. No value means the call threw; a call without a result
-    // answers std::monostate when it returns.
-    template <class OnThrow, class Flags, class Call, class Answer = std::invoke_result_t<Call&>>
-        requires std::same_as<OnThrow, Contain> || std::same_as<OnThrow, Stop>
-    std::optional<std::conditional_t<std::is_void_v<Answer>, std::monostate, Answer>> callApplication(
-        [[maybe_unused]] OnThrow onThrow, const Flags& flags, Call&& call) {
+    // The boundary around a framework call into application code. Every such call goes through here and says what an
+    // exception does. The flags (null entries are skipped) are true for the duration of the call and false afterwards,
+    // however it ends. No value means the call threw; a call without a result answers std::monostate when it returns.
+    template <class Call>
+    using Answered = std::optional<std::conditional_t<std::is_void_v<std::invoke_result_t<Call&>>, std::monostate,
+                                                      std::invoke_result_t<Call&>>>;
+    // Contain touches no UI environment, so code that has none (the diagnostic receiver) calls it too.
+    template <class Flags, class Call>
+    static Answered<Call> callApplication(Contain, const Flags& flags, Call&& call) {
+        return applicationBoundary(flags, call, [] {});
+    }
+    template <class Flags, class Call>
+    Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call) {
+        return applicationBoundary(flags, call,
+                                   [&] { stop(onThrow.kind, onThrow.where, std::current_exception()); });
+    }
+    template <class Flags, class Call>
+    Answered<Call> callApplication(StopAndRethrow onThrow, const Flags& flags, Call&& call) {
+        return applicationBoundary(flags, call, [&] {
+            if (std::this_thread::get_id() == owner_) stop(onThrow.where, std::current_exception());
+            throw;
+        });
+    }
+private:
+    // The one handler of application exceptions; onThrow runs while the exception is being handled.
+    template <class Flags, class Call, class OnThrow>
+    static Answered<Call> applicationBoundary(const Flags& flags, Call& call, OnThrow&& onThrow) {
         struct Lower {
             const Flags& flags;
             ~Lower() { for (bool* flag : flags) if (flag) *flag = false; }
         } lower{flags};
         for (bool* flag : flags) if (flag) *flag = true;
         try {
-            if constexpr (std::is_void_v<Answer>) {
+            if constexpr (std::is_void_v<std::invoke_result_t<Call&>>) {
                 call();
                 return std::monostate{};
             } else {
                 return call();
             }
         } catch (...) {
-            if constexpr (std::is_same_v<OnThrow, Stop>) stop(onThrow.kind, onThrow.where, std::current_exception());
+            onThrow();
             return std::nullopt;
         }
     }
+public:
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
@@ -675,13 +689,9 @@ private:
     template<class Body, class R = std::invoke_result_t<Body&>>
     R clipboardCallback(std::string_view where, Body&& body) {
         if (clipboard_->framework_) return body();
-        try {
-            return body();
-        } catch (...) {
-            stop(where, std::current_exception());
-            if constexpr (std::is_same_v<R, bool>) return false;
-            else return {Status::failed, {}, {}};
-        }
+        if (auto answer = callApplication(Stop{where}, std::array<bool*, 0>{}, body)) return std::move(*answer);
+        if constexpr (std::is_same_v<R, bool>) return false;
+        else return {Status::failed, {}, {}};
     }
     friend class ::isoduo::ContextMenuHandle;
     friend class ::isoduo::TabsHandle;
@@ -1119,6 +1129,15 @@ private:
     }
     bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };
+template<class Body> std::invoke_result_t<Body&> LayoutMeasure::invoke(const char* where, Body&& body) {
+    if (!ui_ || measure_.framework_) return body();
+    return *ui_->callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
+}
+template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const char* where, Body&& body) const {
+    if (isBuiltinAppearance(appearance_)) return body();
+    // A read that fails still has to record the stop on the live, UI-thread-owned state.
+    return *const_cast<UiState&>(ui_).callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
+}
 // Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.
 class HostClaim {
 public:
@@ -1127,7 +1146,6 @@ public:
     ~HostClaim();
     Status status() const { return state_ ? Status::ok : Status::busy; }
     UiState& state() const { return *state_; }
-    void stop(std::string_view where, std::exception_ptr exception) noexcept { state_->stop(where, exception); }
     void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
         state_->stop(kind, where, exception);
     }

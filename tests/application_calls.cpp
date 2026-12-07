@@ -23,6 +23,7 @@ struct isoduo::detail::ApplicationCallProbe {
     static bool switching(Ui& ui, const char* id) { return access(ui).tabs_.at(id).switching; }
     static std::size_t listSize(Ui& ui, const char* id) { return access(ui).lists_.at(id).items.size(); }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
+    static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }
     static std::size_t pendingFocus(Ui& ui) { return access(ui).pendingFocus_.size(); }
     static void bindFramework(Ui& ui, const char* id, std::function<Result()> action) {
         access(ui).bind(id, std::move(action), StopReasonKind::internalError);
@@ -88,6 +89,20 @@ void stopReasonOfCall() {
                                     [&]() -> int { failWrite(); });
     const auto& stop = ui->stopReason();
     check(!answer && stop && stop->kind == StopReasonKind::internalError, "The call site chooses the stop reason");
+}
+
+void rethrownCall() {
+    auto ui = test::createUi();
+    bool flag = false, reached = false;
+    try {
+        Probe::call(*ui, detail::StopAndRethrow{"site"}, std::array{&flag}, [&]() -> int { failWrite(); });
+    } catch (const std::runtime_error& error) {
+        reached = std::string(error.what()) == "write failed";
+    }
+    check(reached && !flag, "The application's own exception reaches the caller and the flag is lowered");
+    checkStopped(*ui, "site");
+    const auto answer = Probe::call(*ui, detail::StopAndRethrow{"later"}, std::array{&flag}, [] { return 7; });
+    check(answer && *answer == 7, "A normal return comes back");
 }
 
 void immediateWrite() {
@@ -281,6 +296,32 @@ void focusNotification() {
     checkStopped(*ui, "moveFocus: notify");
     check(!Probe::notifyingFocus(*ui) && Probe::pendingFocus(*ui) == 0, "No focus notification remains in progress");
 }
+
+void motionNotification() {
+    auto ui = test::createUi();
+    check(bool(ui->onMotionPreferenceChange([](MotionPreference) { failWrite(); })), "Observe the motion preference");
+    const auto result = ui->simulateSystemMotion(MotionPreference::reduce);
+    check(result.status == Status::failed && result.message == u"Motion preference notification failed",
+          "The change reports the failed notification");
+    checkStopped(*ui, "effectiveMotionChanged: notify");
+}
+
+void semanticSubscriber() {
+    auto ui = test::createUi();
+    int calls = 0;
+    bool duringCall = false;
+    auto first = ui->semantics().subscribe([&](const SemanticEvent&) {
+        ++calls;
+        duringCall = Probe::semanticDispatching(*ui);
+        failWrite();
+    });
+    auto second = ui->semantics().subscribe([&](const SemanticEvent&) { ++calls; });
+    check(first && second && ui->addButton({.id = "go"}).get(), "Subscribe and change the tree");
+    ui->semantics().dispatchEvents();
+    check(calls == 1 && duringCall, "The failing subscriber ends the delivery");
+    checkStopped(*ui, "SemanticTree::dispatchEvents: subscriber");
+    check(!Probe::semanticDispatching(*ui), "No delivery remains in progress");
+}
 }
 
 int main() {
@@ -290,6 +331,7 @@ int main() {
         {"answered call", answeredCall},
         {"void call", voidCall},
         {"stop reason of call", stopReasonOfCall},
+        {"rethrown call", rethrownCall},
         {"immediate write", immediateWrite},
         {"text immediate write", textImmediateWrite},
         {"text confirmed write", textConfirmedWrite},
@@ -302,6 +344,8 @@ int main() {
         {"page change", pageChange},
         {"list items", listItems},
         {"focus notification", focusNotification},
+        {"motion notification", motionNotification},
+        {"semantic subscriber", semanticSubscriber},
     };
     return test::run("application_calls", cases);
 }

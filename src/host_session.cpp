@@ -1,6 +1,5 @@
 #include "host_session.hpp"
-#include <exception>
-#include <optional>
+#include <array>
 #include <vector>
 
 namespace isoduo::detail {
@@ -37,14 +36,8 @@ Frame HostSession::arrangePage(const ClientGeometry& geometry, std::string_view 
 
 Frame HostSession::buildFrame(const ClientGeometry& geometry, std::string_view reveal) {
     if (ui_.stopReason()) return {};
-    std::optional<layout::Node> root;
-    try {
-        root.emplace(page_());
-    } catch (...) {
-        claim_.stop("page", std::current_exception());
-        return {};
-    }
-    if (ui_.stopReason()) return {};
+    auto root = claim_.state().callApplication(Stop{"page"}, std::array<bool*, 0>{}, [&] { return page_(); });
+    if (!root || ui_.stopReason()) return {};
     return isoduo::arrange(*root, ui_, appearance_, measure_, geometry.width, geometry.height, geometry.scale,
                            scroll_, reveal);
 }

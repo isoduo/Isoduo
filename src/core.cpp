@@ -167,11 +167,6 @@ void detail::UiState::stop(std::string_view where, std::exception_ptr exception)
     stop(StopReasonKind::applicationException, where, exception);
 }
 
-void detail::stopApplicationCallback(const UiState& ui, const char* where) noexcept {
-    // Record the origin at the callback while the original exception is being handled.
-    if (std::this_thread::get_id() == ui.owner_)
-        const_cast<UiState&>(ui).stop(where, std::current_exception());
-}
 
 void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept try {
     if (stopped()) return;
@@ -225,13 +220,9 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
     }
     auto previous = std::exchange(disconnect, std::move(subscription.front()));
     installed = std::move(source);
-    if (previous) {
-        // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
-        try { previous(); } catch (...) {
-            stop("replaceSource: unsubscribe", std::current_exception());
-            return {Status::failed, u"Unsubscription failed"};
-        }
-    }
+    // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
+    if (previous && !callApplication(Stop{"replaceSource: unsubscribe"}, std::array<bool*, 0>{}, previous))
+        return {Status::failed, u"Unsubscription failed"};
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
 // A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and
@@ -410,11 +401,8 @@ void detail::UiState::releaseInstanceState(const Id& id) {
     const auto entry = instances_.find(id);
     if (entry == instances_.end()) return;
     // Detached first: nothing the unsubscribe reaches can find a state that is going away.
-    if (auto state = std::move(entry->second.state)) {
-        try { state->unsubscribe(); } catch (...) {
-            stop("releaseInstanceState: unsubscribe", std::current_exception());
-        }
-    }
+    if (auto state = std::move(entry->second.state))
+        callApplication(Stop{"releaseInstanceState: unsubscribe"}, std::array<bool*, 0>{}, [&] { state->unsubscribe(); });
 }
 void detail::UiState::focusCuesChanged() {
     refreshTooltips();
@@ -619,17 +607,15 @@ Result DrawingEnvironment::clip(DipRect rect, const std::function<Result(const D
         // All copies of the environment write to the active block, including a captured outer environment.
         DrawingCommand block{DrawingCommandKind::clip, rect, {}};
         commands->swap(block.children);
-        Result result;
-        try {
-            result = draw(*this);
-        } catch (...) {
-            commands->swap(block.children);
+        auto result = detail::UiState::callApplication(detail::Contain{}, std::array<bool*, 0>{},
+                                                       [&] { return draw(*this); });
+        commands->swap(block.children);
+        if (!result) {
             *callbackFailed_ = true;
             return {Status::failed, {}};
         }
-        commands->swap(block.children);
         commands->push_back(std::move(block));
-        return result;
+        return std::move(*result);
     });
 }
 
@@ -703,11 +689,10 @@ void detail::UiState::arrangeDrawing(const Placement& placement, const Appearanc
         bool& drawing;
         ~EndDrawing() { drawing = false; }
     } endDrawing{drawing_};
-    try {
-        result = area.draw(env);
-    } catch (...) {
+    if (auto answer = callApplication(Contain{}, std::array<bool*, 0>{}, [&] { return area.draw(env); }))
+        result = std::move(*answer);
+    else
         result.status = Status::failed;
-    }
     if (callbackFailed || stopped()) result.status = Status::failed;
     area.scale = scale;
     area.content = {result ? DrawingStatus::drawn : DrawingStatus::failed, false, size, {}};
@@ -1652,11 +1637,9 @@ Result detail::UiState::effectiveMotionChanged(MotionPreference previous) {
     if (current != MotionPreference::noPreference) finishAnimations();
     if (auto callback = motionChanged_) {
         OperationScope scope(this);
-        try { (*callback)(current); }
-        catch (...) {
-            stop("effectiveMotionChanged: notify", std::current_exception());
+        if (!callApplication(Stop{"effectiveMotionChanged: notify"}, std::array<bool*, 0>{},
+                             [&] { (*callback)(current); }))
             return {Status::failed, u"Motion preference notification failed"};
-        }
     }
     return {};
 }
@@ -1720,8 +1703,9 @@ Result detail::UiState::dispatchFrames() {
         auto callback = it->second.frame;
         it->second.admitted = 0;
         Result result;
-        try { result = (*callback)({frameTime_, motionPreference()}); }
-        catch (...) { stop("dispatchFrames: frame callback", std::current_exception()); }
+        if (auto answer = callApplication(Stop{"dispatchFrames: frame callback"}, std::array<bool*, 0>{},
+                                          [&] { return (*callback)({frameTime_, motionPreference()}); }))
+            result = std::move(*answer);
         if (stopped()) break;
         if (!result) {
             auto current = drawings_.find(id);
@@ -3133,12 +3117,9 @@ Result detail::UiState::bindText(std::string_view id, std::function<std::u16stri
         return result;
     }
     bound.read = std::move(provider);
-    if (auto disconnect = std::exchange(bound.disconnect, {})) {
-        try { disconnect(); } catch (...) {
-            stop("bindText: unsubscribe", std::current_exception());
-            return {Status::failed, u"Unsubscription failed"};
-        }
-    }
+    if (auto disconnect = std::exchange(bound.disconnect, {});
+        disconnect && !callApplication(Stop{"bindText: unsubscribe"}, std::array<bool*, 0>{}, disconnect))
+        return {Status::failed, u"Unsubscription failed"};
     return {};
 }
 const detail::Component* detail::UiState::find(std::string_view id) const {
@@ -3457,14 +3438,8 @@ Result detail::UiState::notify() {
     if (stopped()) return {Status::failed, {}};
     OperationScope operation(this);
     if (stopped()) return {Status::failed, {}};
-    dispatching_ = true;
-    try { if (changed_) changed_(); }
-    catch (...) {
-        stop("notify: data update", std::current_exception());
-        dispatching_ = false;
+    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [&] { if (changed_) changed_(); }))
         return {Status::failed, u"Data update failed and the UI stopped"};
-    }
-    dispatching_ = false;
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
 Result detail::UiState::textInput(std::u16string_view text) {
@@ -4953,7 +4928,8 @@ void SemanticTree::dispatchEvents() {
                 // Keep callbacks alive through unsubscription without copying their state.
                 auto subscribers = u.semanticSubscribers_;
                 for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
-                    try { (*callback)(event); } catch (...) { u.stop("SemanticTree::dispatchEvents: subscriber", std::current_exception()); }
+                    u.callApplication(detail::Stop{"SemanticTree::dispatchEvents: subscriber"}, std::array<bool*, 0>{},
+                                      [&] { (*callback)(event); });
                     if (u.stopped()) return;
                 }
             }

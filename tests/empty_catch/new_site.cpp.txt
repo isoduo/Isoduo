@@ -1,0 +1,7 @@
+// A new hand-written boundary around an application callback. It is not empty and lets nothing escape, so only the
+// list of catch sites rejects it.
+bool notifyApplication(void (*callback)()) noexcept {
+    try { callback(); }
+    catch (...) { return false; }
+    return true;
+}

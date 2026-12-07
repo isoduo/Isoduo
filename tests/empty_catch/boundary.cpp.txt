@@ -1,0 +1,9 @@
+// An allowed boundary. A comment that says catch (...) is not a handler.
+bool publicFunction(void (*body)()) noexcept {
+    try {
+        body();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}

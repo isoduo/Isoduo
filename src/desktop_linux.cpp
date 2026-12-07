@@ -328,11 +328,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         for (auto& item : work) {
             checkPostFailure();
             if (closing || ui.stopReason()) break;
-            try {
-                item();
-            } catch (...) {
-                claim.stop("post", std::current_exception());
-            }
+            claim.state().callApplication(Stop{"post"}, std::array<bool*, 0>{}, item);
         }
     }
     void configureFont() {
@@ -647,11 +643,10 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         case Kind::close:
             finishIme();
             if (ui.stopReason()) return;
-            try {
-                if (!config.onCloseRequested || config.onCloseRequested(desktop) == CloseDecision::close) closing = true;
-            } catch (...) {
-                claim.stop("onCloseRequested", std::current_exception());
-            }
+            if (!config.onCloseRequested ||
+                claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
+                                              [&] { return config.onCloseRequested(desktop); }) == CloseDecision::close)
+                closing = true;
             return;
         case Kind::focus:
             if (!event.focused) {
