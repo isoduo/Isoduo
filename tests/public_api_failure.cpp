@@ -145,13 +145,14 @@ struct CheckboxFixture {
     std::unique_ptr<Ui> ui = test::createUi();
     CheckboxHandle box = test::requireValue(ui->addCheckbox({.id = "box"}));
     int writes = 0;
-    explicit CheckboxFixture(const CheckboxUsageError& row) {
-        if (row.wiring != CheckboxWiring::none)
-            check(bool(box.connectSource({[] { return true; }, test::ignoreNotifications})), row.operation);
+    explicit CheckboxFixture(const CheckboxUsageError& row) : CheckboxFixture(row.wiring, row.operation, row.dialogMember) {}
+    CheckboxFixture(CheckboxWiring wiring, const char* what, bool dialogMember = false) {
+        if (wiring != CheckboxWiring::none)
+            check(bool(box.connectSource({[] { return true; }, test::ignoreNotifications})), what);
         auto write = [this](const auto&) { ++writes; return Result{}; };
-        if (row.wiring == CheckboxWiring::immediate) check(bool(box.connectImmediate(write)), row.operation);
-        if (row.wiring == CheckboxWiring::confirmed) check(bool(box.connectConfirmed(write)), row.operation);
-        if (!row.dialogMember) return;
+        if (wiring == CheckboxWiring::immediate) check(bool(box.connectImmediate(write)), what);
+        if (wiring == CheckboxWiring::confirmed) check(bool(box.connectConfirmed(write)), what);
+        if (!dialogMember) return;
         const auto close = test::requireValue(ui->addButton({.id = "close"}));
         const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
         const auto title = test::requireValue(ui->addLabel({.id = "title"}));
@@ -180,6 +181,96 @@ void checkboxUsageErrorsChangeNothing() {
               after.sourceConflict == before.sourceConflict, row.operation);
         check(!f.ui->stopReason(), row.operation);
     }
+}
+
+// The checkbox operations the semantic tree also offers, asked for through each channel. Both give the same answer; only
+// the typed handle reports a usage error as a diagnostic (ADR 0022).
+enum class CheckboxState { ready, disabled, behindDialog, removed };
+struct CheckboxRequest {
+    const char* what;
+    Verb verb;
+    CheckboxWiring wiring;
+    CheckboxState state;
+    Status typed, semantic;
+    const char* diagnostic = nullptr;  // what the typed handle reports
+};
+const CheckboxRequest checkboxRequests[] = {
+    {"toggle unconnected", Verb::toggle, CheckboxWiring::none, CheckboxState::ready, Status::invalidValue,
+     Status::invalidValue, "CheckboxHandle::toggle: Connect an explicit write timing before editing"},
+    {"toggle read-only source", Verb::toggle, CheckboxWiring::source, CheckboxState::ready, Status::invalidValue,
+     Status::invalidValue, "CheckboxHandle::toggle: Connect an explicit write timing before editing"},
+    {"toggle immediate", Verb::toggle, CheckboxWiring::immediate, CheckboxState::ready, Status::ok, Status::ok},
+    {"toggle confirmed", Verb::toggle, CheckboxWiring::confirmed, CheckboxState::ready, Status::ok, Status::ok},
+    {"toggle disabled", Verb::toggle, CheckboxWiring::source, CheckboxState::disabled, Status::disabled, Status::disabled},
+    {"toggle behind a dialog", Verb::toggle, CheckboxWiring::source, CheckboxState::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"toggle removed", Verb::toggle, CheckboxWiring::source, CheckboxState::removed, Status::notFound, Status::notFound},
+    {"focus", Verb::focus, CheckboxWiring::none, CheckboxState::ready, Status::ok, Status::ok},
+    {"focus disabled", Verb::focus, CheckboxWiring::none, CheckboxState::disabled, Status::disabled, Status::disabled},
+    {"focus behind a dialog", Verb::focus, CheckboxWiring::none, CheckboxState::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"focus removed", Verb::focus, CheckboxWiring::none, CheckboxState::removed, Status::notFound, Status::notFound},
+    {"confirm", Verb::confirm, CheckboxWiring::confirmed, CheckboxState::ready, Status::ok, Status::ok},
+    {"confirm disabled", Verb::confirm, CheckboxWiring::confirmed, CheckboxState::disabled, Status::disabled,
+     Status::disabled},
+    {"confirm behind a dialog", Verb::confirm, CheckboxWiring::confirmed, CheckboxState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"confirm removed", Verb::confirm, CheckboxWiring::confirmed, CheckboxState::removed, Status::notFound,
+     Status::notFound},
+    // A node without a confirmed write has no confirm action at all, as for every field type.
+    {"confirm without a confirmed write", Verb::confirm, CheckboxWiring::immediate, CheckboxState::ready,
+     Status::invalidValue, Status::notSupported, "CheckboxHandle::confirm: No confirmed write is connected"},
+};
+
+void checkboxChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : checkboxRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            CheckboxFixture f(row.wiring, what.c_str());
+            if (row.state == CheckboxState::disabled) check(bool(f.box.enable(false)), what.c_str());
+            if (row.state == CheckboxState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == CheckboxState::removed) check(bool(f.box.remove()), what.c_str());
+            const auto before = f.box.describe();
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto tree = f.ui->semantics();
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            Result result;
+            if (!typed) result = tree.perform({"box"}, row.verb);
+            else if (row.verb == Verb::toggle) result = f.box.toggle();
+            else if (row.verb == Verb::focus) result = f.box.focus();
+            else result = f.box.confirm();
+
+            check(result.status == (typed ? row.typed : row.semantic), what.c_str());
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            if (result) {
+                check(f.writes == (row.verb != Verb::focus && !(row.verb == Verb::toggle &&
+                                                                 row.wiring == CheckboxWiring::confirmed) ? 1 : 0),
+                      (what + " writes").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0 && f.writes == 0, (what + " notifications").c_str());
+            const auto after = f.box.describe();
+            check(after.status == before.status, what.c_str());
+            if (before)
+                check(after.get()->checked == before.get()->checked && after.get()->enabled == before.get()->enabled &&
+                      after.get()->error == before.get()->error &&
+                      after.get()->sourceConflict == before.get()->sourceConflict, (what + " state").c_str());
+        }
 }
 
 // A framework failure inside an operation stops the UI under the declared name, which every platform spells alike.
@@ -938,6 +1029,7 @@ int main() {
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
+        {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},

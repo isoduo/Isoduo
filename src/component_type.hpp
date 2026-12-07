@@ -199,7 +199,7 @@ public:
     // A verb arriving at the control or one of its items; nullopt: not this type's verb.
     virtual std::optional<Result> perform(const PerformContext&) const { return std::nullopt; }
     // The control has a confirmed write waiting for its confirm verb: the node lists Verb::confirm and performs it through the
-    // typed handle's confirm(); a type does not handle the verb itself.
+    // typed handle's confirm(). A type whose operations run on the executor performs the verb itself, on the semantic channel.
     virtual bool confirmPending(const UiState&, const Component&) const { return false; }
     // ---- What the layout, the host and the context menu ask a type.
     // A control supplied as data (the UiState constructor, the test seam) gets the map entry that goes with it.

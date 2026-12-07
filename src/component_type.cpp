@@ -942,7 +942,7 @@ public:
     }
     bool confirmPending(const UiState& ui, const Component& c) const override { return hasConfirmedWrite(UiState::Internals::bools(ui), c); }
     std::optional<Result> perform(const PerformContext& c) const override {
-        if (c.verb == Verb::toggle) return std::get<CheckboxHandle>(c.ui.layoutHandle(c.ref.id)).toggle();
+        if (!c.ref.item) return c.ui.performCheckbox(c.ref.id, c.verb);
         return std::nullopt;
     }
     std::string_view name() const override { return "checkbox"; }

@@ -421,6 +421,26 @@ auto detail::UiState::checkboxToggle(const Id& id) {
         }};
 }
 
+auto detail::UiState::checkboxFocus(const Id& id) {
+    return Operation{"CheckboxHandle::focus",
+        [&id](UiState& ui, const UsageError&) -> Result {
+            if (auto access = ui.available(id); !access) return access;
+            return ui.focusable(*ui.find(id));
+        },
+        [&id](UiState& ui) { return ui.focus(id); }};
+}
+auto detail::UiState::checkboxConfirm(const CheckboxHandle& handle) {
+    return confirmOperation(handle, "CheckboxHandle::confirm");
+}
+std::optional<Result> detail::UiState::performCheckbox(const Id& id, Verb verb) {
+    const CheckboxHandle box(this, componentLifetime(id), id);
+    if (verb == Verb::toggle) return performDeclared(box.id_, checkboxToggle(box.id_));
+    if (verb == Verb::focus) return performDeclared(box.id_, checkboxFocus(box.id_));
+    // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
+    if (verb == Verb::confirm && bools_.at(box.id_).confirmed) return performDeclared(box.id_, checkboxConfirm(box));
+    return std::nullopt;
+}
+
 std::function<void()> detail::UiState::sourceNotification(
     std::weak_ptr<void> lifetime, Id id, void (UiState::*changed)(const Id&)) {
     return [this, owner = owner_, lifetime = std::move(lifetime), id = std::move(id), changed] {
@@ -1014,12 +1034,7 @@ Result CheckboxHandle::useLatest() const {
     return detail::UiState::execute(*this, detail::UiState::useLatestOperation(*this, "CheckboxHandle::useLatest"));
 }
 Result CheckboxHandle::focus() const {
-    return detail::UiState::execute(*this, detail::Operation{"CheckboxHandle::focus",
-        [this](detail::UiState& ui, const detail::UsageError&) -> Result {
-            if (auto r = ui.available(id_); !r) return r;
-            return ui.focusable(*ui.find(id_));
-        },
-        [this](detail::UiState& ui) { return ui.focus(id_); }});
+    return detail::UiState::execute(*this, detail::UiState::checkboxFocus(id_));
 }
 Result CheckboxHandle::enable(bool enabled) const {
     return detail::UiState::execute(*this, detail::Operation{"CheckboxHandle::enable",
@@ -1044,7 +1059,7 @@ Result CheckboxHandle::connectConfirmed(std::function<Result(const Change<Checkb
         [this](detail::UiState& ui) -> auto& { return ui.bools_.at(id_); }, std::move(write), false));
 }
 Result CheckboxHandle::confirm() const {
-    return detail::UiState::execute(*this, detail::UiState::confirmOperation(*this, "CheckboxHandle::confirm"));
+    return detail::UiState::execute(*this, detail::UiState::checkboxConfirm(*this));
 }
 Query<ComponentSnapshot> CheckboxHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
@@ -5051,10 +5066,11 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
         const auto* control = state_->find(ref.id);
         const detail::ComponentType* type = control ? &detail::componentType(control->kind) : nullptr;
         if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
-        if (type && !ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return state_->focus(ref.id);
         if (node.get()->role == Role::dialog && verb == Verb::cancel) return state_->settleDialog(ref.id, false);
         if (!type) return {Status::notSupported, {}};
         if (auto result = type->perform({*state_, ref, verb, argument, *node.get(), invalidArgument})) return *result;
+        // The shared focus verb, for a type that did not take it itself.
+        if (!ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return state_->focus(ref.id);
         if (verb == Verb::confirm && !ref.item && type->confirmPending(*state_, *control))
             return std::visit([](const auto& handle) -> Result {
                 if constexpr (requires { handle.confirm(); }) return handle.confirm();
