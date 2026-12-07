@@ -2,11 +2,15 @@
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
+#include "component_type.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include <algorithm>
 #include <functional>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <stdexcept>
 #include <type_traits>
 
 using namespace isoduo;
@@ -381,6 +385,98 @@ void retainedFramesRejectRemovedScrollRegions() {
         }
     }
 }
+// The application side of a test type's subscriptions: who is listening, and how many states are alive.
+struct Feed {
+    std::map<std::string, std::function<void()>> listeners;
+    std::map<std::string, int> received;
+    int alive = 0;
+    bool unsubscribeThrows = false;
+    void publish() {
+        const auto current = listeners;
+        for (const auto& [id, listener] : current) listener();
+    }
+};
+struct FeedState final : detail::InstanceState {
+    Feed& feed;
+    std::string id;
+    int seen = 0;
+    FeedState(Feed& source, std::string component) : feed(source), id(std::move(component)) {
+        ++feed.alive;
+        feed.listeners.emplace(id, [this] { ++seen; ++feed.received[id]; });
+    }
+    ~FeedState() override { --feed.alive; }
+    void unsubscribe() override {
+        feed.listeners.erase(id);
+        if (feed.unsubscribeThrows) throw std::runtime_error("unsubscribe failed");
+    }
+};
+// A test-only component type with per-instance state, registered like any other type.
+class FeedType final : public detail::ComponentType {
+public:
+    explicit FeedType(Feed& source) : feed(source) {}
+    Feed& feed;
+    ComponentHandle handle(detail::UiState& ui, const detail::Component& control) const override { return ui.typedHandle<ButtonHandle>(control); }
+    std::unique_ptr<detail::InstanceState> createState(const detail::Component& control) const override {
+        return std::make_unique<FeedState>(feed, control.id);
+    }
+    void describe(const detail::UiState& ui, const detail::Component& control, ComponentSnapshot& snapshot) const override {
+        if (const auto* state = ui.instanceState<FeedState>(control.id)) snapshot.numericValue = state->seen;
+    }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint&) const override {}
+};
+constexpr auto feedKind = static_cast<ComponentKind>(102);
+void registeredTypeStateEndsWithItsComponent() {
+    Feed feed;
+    FeedType type(feed);
+    detail::ScopedComponentType registration(feedKind, type);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    host.seedTestControls({{feedKind, {.id = "removed", .label = u"Removed"}}, {feedKind, {.id = "kept", .label = u"Kept"}}});
+    auto seen = [&](const char* id) { return test::requireValue(ui.semantics().get({id})).numericValue; };
+    check(feed.alive == 2 && feed.listeners.size() == 2, "Creating a component creates its type's state");
+    feed.publish();
+    check(seen("removed") == 1 && seen("kept") == 1, "Each component reads its own state");
+    auto handle = std::get<ButtonHandle>(host.layoutHandle("removed"));
+    auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
+    trigger.bind([&] {
+        check(bool(handle.remove()) && feed.alive == 2 && feed.listeners.size() == 2, "The state lasts until the removal safe point");
+        return Result{};
+    });
+    check(bool(trigger.invoke()), "The callback returns safely");
+    check(feed.alive == 1, "Removal releases the component's state");
+    check(feed.listeners.size() == 1 && feed.listeners.contains("kept"), "Removal ends the component's subscription only");
+    feed.publish();
+    check(feed.received["removed"] == 1 && feed.received["kept"] == 2, "A removed component is no longer notified");
+    host.seedTestControls({{feedKind, {.id = "removed", .label = u"Replacement"}}});
+    check(feed.alive == 2 && seen("removed") == 0 && seen("kept") == 2, "A reused id starts with a new state");
+}
+void destroyingTheUiEndsRegisteredTypeSubscriptions() {
+    Feed feed;
+    FeedType type(feed);
+    detail::ScopedComponentType registration(feedKind, type);
+    auto uiOwner = test::createUi();
+    detail::access(*uiOwner).seedTestControls({{feedKind, {.id = "seeded", .label = u"Seeded"}}});
+    auto direct = std::make_unique<detail::UiState>(std::vector<detail::Component>{{feedKind, {.id = "constructed", .label = u"Constructed"}}});
+    check(feed.alive == 2 && feed.listeners.size() == 2, "Both ways of supplying components create state");
+    uiOwner.reset();
+    direct.reset();
+    check(feed.listeners.empty(), "Destroying the UI ends every subscription");
+    check(feed.alive == 0, "Destroying the UI releases every state");
+    feed.publish();
+    check(feed.received.empty(), "Nothing is notified after destruction");
+}
+void failedUnsubscribeAtRemovalStopsTheUi() {
+    Feed feed;
+    FeedType type(feed);
+    detail::ScopedComponentType registration(feedKind, type);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    host.seedTestControls({{feedKind, {.id = "removed", .label = u"Removed"}}});
+    feed.unsubscribeThrows = true;
+    std::get<ButtonHandle>(host.layoutHandle("removed")).remove();
+    check(ui.stopReason() && ui.stopReason()->kind == StopReasonKind::applicationException &&
+          ui.stopReason()->message == "unsubscribe failed", "A failing unsubscribe stops the UI environment");
+    check(feed.alive == 0, "The failed state is still released");
+}
 }
 int main() {
     const test::Case cases[] = {
@@ -390,6 +486,9 @@ int main() {
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},
         {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},
         {"#104 retained frame removal", retainedFramesRejectRemovedScrollRegions},
+        {"registered type state ends with its component", registeredTypeStateEndsWithItsComponent},
+        {"destroying the UI ends registered type subscriptions", destroyingTheUiEndsRegisteredTypeSubscriptions},
+        {"failed unsubscribe at removal stops the UI", failedUnsubscribeAtRemovalStopsTheUi},
     };
     return test::run("removals", cases);
 }

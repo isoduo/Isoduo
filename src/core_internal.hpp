@@ -13,8 +13,10 @@
 #include <exception>
 #include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <source_location>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -77,6 +79,17 @@ struct Component : ComponentConfig {
 };
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
+// What one component instance keeps for its type, type-erased. The type creates it with the component
+// (ComponentType::createState); it is destroyed at the component's removal safe point or with the UiState.
+class InstanceState {
+public:
+    InstanceState() = default;
+    InstanceState(const InstanceState&) = delete;
+    InstanceState& operator=(const InstanceState&) = delete;
+    virtual ~InstanceState() = default;
+    // Ends the state's source subscriptions. Called once, before destruction.
+    virtual void unsubscribe() {}
+};
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
@@ -107,15 +120,15 @@ public:
             if (!result || !state_ || active_) return result;
             std::weak_ptr<void> lifetime;
             if (willCapture()) {
-                const auto component = state_->componentLifetimes_.find(id);
-                if (component == state_->componentLifetimes_.end()) return {Status::notFound, std::u16string(componentGone)};
-                lifetime = component->second;
+                const auto component = state_->instances_.find(id);
+                if (component == state_->instances_.end()) return {Status::notFound, std::u16string(componentGone)};
+                lifetime = component->second.lifetime;
             }
             if (!enter()) return result;
             if (state_->stopped()) return {Status::failed, u"UI is stopped"};
-            const auto current = state_->componentLifetimes_.find(id);
-            if (current == state_->componentLifetimes_.end() ||
-                lifetime.owner_before(current->second) || current->second.owner_before(lifetime))
+            const auto current = state_->instances_.find(id);
+            if (current == state_->instances_.end() ||
+                lifetime.owner_before(current->second.lifetime) || current->second.lifetime.owner_before(lifetime))
                 return {Status::notFound, std::u16string(componentGone)};
             return validate();
         }
@@ -334,7 +347,16 @@ public:
     // The typed handle of a component of the given handle type; a type's own handle() returns it.
     template <class Handle> ComponentHandle typedHandle(const Component& control) {
         OperationScope operation(this);
-        return Handle(this, componentLifetimes_.at(control.id), control.id);
+        return Handle(this, componentLifetime(control.id), control.id);
+    }
+    // The state a component's type keeps for it; null when the component has none of this class.
+    template <class State> State* instanceState(std::string_view id) {
+        const auto entry = instances_.find(id);
+        return entry == instances_.end() ? nullptr : dynamic_cast<State*>(entry->second.state.get());
+    }
+    template <class State> const State* instanceState(std::string_view id) const {
+        const auto entry = instances_.find(id);
+        return entry == instances_.end() ? nullptr : dynamic_cast<const State*>(entry->second.state.get());
     }
     // A pointer press arms its component with the row under the press (and that row's value); the release over the
     // same component then reaches pointerUp of its type. A key press arms the component for the release of Space.
@@ -361,7 +383,7 @@ public:
         for (const auto& [id, tabs] : tabs_)
             for (const auto& page : tabs.pages) members += page.members.size();
         return {controls_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
-                tooltips_.size(), componentLifetimes_.size(), confirmationButtons_.size(),
+                tooltips_.size(), instances_.size(), confirmationButtons_.size(),
                 confirmationMembers_.size(), pendingRemovals_.size()};
     }
     const Component* find(std::string_view id) const;
@@ -891,10 +913,22 @@ private:
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
     std::set<Id, std::less<>> confirmationButtons_;
-    std::map<Id, std::shared_ptr<void>, std::less<>> componentLifetimes_;
-    std::shared_ptr<void> componentLifetime(const Id& id) {
-        return componentLifetimes_.try_emplace(id, std::make_shared<int>(0)).first->second;
+    // One record per component, from its creation to its removal safe point: the token its handles watch and
+    // the state its type keeps for it.
+    struct ComponentInstance {
+        std::shared_ptr<void> lifetime = std::make_shared<int>(0);
+        std::unique_ptr<InstanceState> state;
+    };
+    std::map<Id, ComponentInstance, std::less<>> instances_;
+    const std::shared_ptr<void>& componentLifetime(std::string_view id) const {
+        const auto entry = instances_.find(id);
+        if (entry == instances_.end()) throw std::logic_error("Component has no instance record");
+        return entry->second.lifetime;
     }
+    // The one registration of a component created at run time: its record, with the state its type keeps, and
+    // its place among the controls. Returns the component's id.
+    Id addInstance(Component control);
+    void releaseInstanceState(const Id& id);
     Result removeComponent(const Id& id);
     std::map<Id, std::vector<Id>, std::less<>> confirmationMembers_;
     std::vector<Id> pendingRemovals_;

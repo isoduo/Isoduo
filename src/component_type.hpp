@@ -18,16 +18,19 @@
 //     UiState::addX with its kind check, which registers the component and its state;
 //   - its state: a field struct and map in UiState (core_internal.hpp) with an accessor in UiState::Internals
 //     (defined in component_type.cpp), and, when the state holds a source subscription, a line in the UiState destructor's
-//     disconnect loop, and a retire() override that releases its state and source subscription at removal;
+//     disconnect loop, and a retire() override that releases its state and source subscription at removal. A type whose
+//     state is an InstanceState (createState) needs none of these: UiState releases it at removal and destruction;
 //   - a Role in include/isoduo/semantics.hpp and its UIA mapping, only if no existing Role fits.
 // A type that is created as data (UiState constructor, UiState::seedTestControls) needs none of this but its ComponentKind
 // value (a test type takes one no built-in has), named in each detail::Component it is given: the class and its
-// registration are enough, and adopt() registers whatever state it keeps.
+// registration are enough. createState() makes the state the component's instance record keeps (the type object is
+// shared by every UI and holds none itself); adopt() fills a built-in type's map entry.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -199,8 +202,12 @@ public:
     // typed handle's confirm(); a type does not handle the verb itself.
     virtual bool confirmPending(const UiState&, const Component&) const { return false; }
     // ---- What the layout, the host and the context menu ask a type.
-    // A control supplied as data (the UiState constructor, the test seam) is registered with the state that goes with it.
+    // A control supplied as data (the UiState constructor, the test seam) gets the map entry that goes with it.
     virtual void adopt(UiState&, const Component&) const {}
+    // The state a new component of this type keeps in its instance record (null: none). Called once per component at
+    // creation; UiState::instanceState<State>(id) reads it back. At the removal safe point UiState ends its subscriptions
+    // (InstanceState::unsubscribe) and destroys it, and does the same for every component left when it is destroyed.
+    virtual std::unique_ptr<InstanceState> createState(const Component&) const { return nullptr; }
     // At the removal safe point, release this type's per-instance state and source subscription.
     virtual void retire(UiState&, const Id&) const {}
     // The type opens a popup that holds its items (a dropdown): the popup owns the wheel and a press outside it closes it, its

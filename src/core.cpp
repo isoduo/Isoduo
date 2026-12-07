@@ -363,17 +363,37 @@ void detail::UiState::commitRemovals() {
         if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
         actions_.erase(id); confirmationButtons_.erase(id); errors_.erase(id); tooltips_.erase(id); diagnosedNames_.erase(id);
         componentType(find(id)->kind).retire(*this, id);
+        releaseInstanceState(id);
         textScrolls_.erase(id); verticalScrolls_.erase(id); visibility_.erase(id);
         semanticBounds_.erase(id); semanticOptions_.erase(id); semanticPositions_.erase(id);
         std::erase(semanticOrder_, id);
         std::erase_if(controls_, [&](const Component& control) { return control.id == id; });
         semanticInstances_.erase(id);
-        componentLifetimes_.erase(id);
+        instances_.erase(id);
         retiring_.clear();
     }
     committingRemovals_ = false;
     if (!stopped() && invalidate_) invalidate_();
     if (!stopped() && !pendingRemovals_.empty() && operationDepth_ == 0) commitRemovals();
+}
+Id detail::UiState::addInstance(Component control) {
+    Id id = control.id;
+    ComponentInstance instance;
+    instance.state = componentType(control.kind).createState(control);
+    instances_.insert_or_assign(id, std::move(instance));
+    controls_.push_back(std::move(control));
+    return id;
+}
+// The generic end of a type's state at the removal safe point: subscriptions first, then the state itself.
+void detail::UiState::releaseInstanceState(const Id& id) {
+    const auto entry = instances_.find(id);
+    if (entry == instances_.end()) return;
+    // Detached first: nothing the unsubscribe reaches can find a state that is going away.
+    if (auto state = std::move(entry->second.state)) {
+        try { state->unsubscribe(); } catch (...) {
+            stop("releaseInstanceState: unsubscribe", std::current_exception());
+        }
+    }
 }
 void detail::UiState::focusCuesChanged() {
     refreshTooltips();
@@ -489,12 +509,15 @@ detail::UiState::UiState(std::vector<Component> controls) : controls_(std::move(
         if (control.id.empty() || !ids.emplace(control.id, true).second)
             throw std::invalid_argument("Control IDs must be nonempty and unique");
         if (!validTextFlow(control)) throw std::invalid_argument("Invalid text alignment or spacing");
-        componentLifetimes_.emplace(control.id, std::make_shared<int>(0));
+        instances_.try_emplace(control.id);
         detail::componentType(control.kind).adopt(*this, control);
     }
     for (const auto& control : controls_)
         if (!control.target.empty() && (!detail::componentType(control.kind).canTarget() || !ids.contains(control.target)))
             throw std::invalid_argument("Only labels may target, and only known controls");
+    // Only after every control is accepted: a refused construction leaves no subscription behind.
+    for (const auto& control : controls_)
+        instances_.at(control.id).state = detail::componentType(control.kind).createState(control);
 }
 bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) const {
     if (presentation_.focusIndicator == FocusIndicatorMode::never) return false;
@@ -502,8 +525,9 @@ bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) co
 }
 detail::UiState::~UiState() {
     lifetime_.reset();
-    componentLifetimes_.clear();
+    for (auto& [id, instance] : instances_) instance.lifetime.reset();  // every handle expires before any unsubscribe
     for (auto& disconnect : deferredDisconnects_) disconnect();
+    for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
     for (auto& [id, field] : edits_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : bools_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : radios_) if (field.disconnect) field.disconnect();
@@ -790,8 +814,7 @@ DrawingAreaHandle detail::UiState::addDrawingArea(Component control) {
         control.verticalDigits != defaults.verticalDigits || control.rich)
         throw std::invalid_argument("config contains fields a drawing area does not support");
     OperationScope operation(this);
-    Id id = control.id;
-    controls_.push_back(std::move(control));
+    Id id = addInstance(std::move(control));
     drawings_.try_emplace(id);
     return DrawingAreaHandle(this, componentLifetime(id), id);
 }
@@ -800,8 +823,7 @@ ProgressHandle detail::UiState::addProgress(Component control) {
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid progress component");
     OperationScope operation(this);
-    Id id = control.id;
-    controls_.push_back(std::move(control));
+    Id id = addInstance(std::move(control));
     progresses_.emplace(id, ProgressField{});
     return ProgressHandle(this, componentLifetime(id), id);
 }
@@ -833,8 +855,7 @@ TextFieldHandle detail::UiState::addTextField(Component control) {
     OperationScope operation(this);
     Field field;
     field.session.text = control.value; field.rich = control.rich;
-    Id id = control.id;
-    controls_.push_back(std::move(control));
+    Id id = addInstance(std::move(control));
     edits_.emplace(id, std::move(field));
     return TextFieldHandle(this, componentLifetime(id), id);
 }
@@ -842,26 +863,21 @@ ButtonHandle detail::UiState::addButton(Component control) {
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid button component");
     OperationScope operation(this);
-    Id id = control.id;
-    controls_.push_back(std::move(control));
-    auto token = std::make_shared<int>(0);
-    componentLifetimes_.emplace(id, token);
-    return ButtonHandle(this, token, std::move(id));
+    Id id = addInstance(std::move(control));
+    return ButtonHandle(this, componentLifetime(id), id);
 }
 LabelHandle detail::UiState::addLabel(Component control) {
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid label component");
     OperationScope operation(this);
-    Id id = control.id;
-    controls_.push_back(std::move(control));
+    Id id = addInstance(std::move(control));
     return LabelHandle(this, componentLifetime(id), id);
 }
 CheckboxHandle detail::UiState::addCheckbox(Component control) {
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid checkbox component");
     OperationScope operation(this);
-    Id id = control.id;
-    controls_.push_back(std::move(control));
+    Id id = addInstance(std::move(control));
     bools_.emplace(id, BoolField{});
     bind(id, [this, id] { return toggleCheckbox(id); }, StopReasonKind::internalError);
     return CheckboxHandle(this, componentLifetime(id), id);
@@ -939,7 +955,7 @@ Result detail::UiState::toggleCheckbox(const Id& id, std::string_view usageOpera
     auto& field = bools_.at(id);
     if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
     field.value = !field.value;
-    Change<CheckboxHandle> change{CheckboxHandle(this, componentLifetimes_.at(id), id), field.value, field.origin};
+    Change<CheckboxHandle> change{CheckboxHandle(this, componentLifetime(id), id), field.value, field.origin};
     return writeImmediately(id, field, change);
 }
 Query<ComponentSnapshot> CheckboxHandle::describe() const {
@@ -956,8 +972,7 @@ RadioGroupHandle detail::UiState::addRadioGroup(Component control, std::vector<O
         throw std::invalid_argument("Invalid radio group");
     if (!validOptionIds(options)) throw std::invalid_argument("items must have distinct nonempty IDs");
     OperationScope operation(this);
-    auto id = control.id;
-    controls_.push_back(std::move(control));
+    auto id = addInstance(std::move(control));
     RadioField field; field.options = std::move(options); radios_.emplace(id, std::move(field));
     return RadioGroupHandle(this, componentLifetime(id), id);
 }
@@ -965,7 +980,7 @@ ListHandle detail::UiState::addList(Component control, std::vector<OptionItem> i
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid list");
     if (!validOptionIds(items)) throw std::invalid_argument("items must have distinct nonempty IDs");
     OperationScope operation(this);
-    auto id = control.id; controls_.push_back(std::move(control));
+    auto id = addInstance(std::move(control));
     ListField field; field.items = std::move(items); lists_.emplace(id, std::move(field));
     return ListHandle(this, componentLifetime(id), id);
 }
@@ -988,7 +1003,7 @@ Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) cons
 }
 
 void detail::UiState::listSourceChanged(const Id& id) {
-    const std::weak_ptr<void> lifetime = componentLifetimes_.at(id);
+    const std::weak_ptr<void> lifetime = componentLifetime(id);
     const auto read = lists_.at(id).source.read;
     if (!read) return;
     auto selected = readSource(read, "ListHandle::source: read");
@@ -1225,7 +1240,7 @@ Result detail::UiState::selectOption(const Id& id, OptionValue value, std::strin
     if (field.value == value) return {};
     if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
     field.value = std::move(value);
-    Change<RadioGroupHandle> change{RadioGroupHandle(this, componentLifetimes_.at(id), id), field.value, field.origin};
+    Change<RadioGroupHandle> change{RadioGroupHandle(this, componentLifetime(id), id), field.value, field.origin};
     return writeImmediately(id, field, change);
 }
 Query<ComponentSnapshot> RadioGroupHandle::describe() const {
@@ -1241,7 +1256,7 @@ DropdownHandle detail::UiState::addDropdown(Component control, std::vector<Optio
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid dropdown");
     if (!validOptionIds(options)) throw std::invalid_argument("items must have distinct nonempty IDs");
     OperationScope operation(this);
-    auto id = control.id; controls_.push_back(std::move(control));
+    auto id = addInstance(std::move(control));
     DropdownField field; field.options = std::move(options); dropdowns_.emplace(id, std::move(field));
     return DropdownHandle(this, componentLifetime(id), id);
 }
@@ -1398,7 +1413,7 @@ Result detail::UiState::selectDropdown(const Id& id, OptionValue value, std::str
     if (f.value == f.sourceValue && !f.submitting) f.origin = f.sourceValue;
     f.value = std::move(value); setError(id, u"");
     if (invalidate_) invalidate_();
-    Change<DropdownHandle> change{DropdownHandle(this, componentLifetimes_.at(id), id), f.value, f.origin};
+    Change<DropdownHandle> change{DropdownHandle(this, componentLifetime(id), id), f.value, f.origin};
     return writeImmediately(id, f, change);
 }
 Query<ComponentSnapshot> DropdownHandle::describe() const {
@@ -1423,8 +1438,7 @@ SliderHandle detail::UiState::addSlider(Component control, SliderRange range) {
     if (control.id.empty() || find(control.id) || range.minimum >= range.maximum || range.step <= 0)
         throw std::invalid_argument("Invalid slider component or range");
     OperationScope operation(this);
-    auto id = control.id;
-    controls_.push_back(std::move(control));
+    auto id = addInstance(std::move(control));
     NumericField field{}; field.range = range; field.value = field.sourceValue = field.origin = range.minimum;
     numerics_.emplace(id, std::move(field));
     return SliderHandle(this, componentLifetime(id), id);
@@ -1522,7 +1536,7 @@ Result detail::UiState::sliderSetValue(const Id& id, int value) {
     if (f.value == f.sourceValue && !f.submitting) f.origin = f.sourceValue;
     f.value = value;
     sliderLand(id);  // the user's own input starts its slide afterwards (sliderStartedMoving); any other change shows at once
-    Change<SliderHandle> change{SliderHandle(this, componentLifetimes_.at(id), id), f.value, f.origin};
+    Change<SliderHandle> change{SliderHandle(this, componentLifetime(id), id), f.value, f.origin};
     return writeImmediately(id, f, change);
 }
 namespace {
@@ -1709,7 +1723,7 @@ Result detail::UiState::dispatchFrames() {
             it->second.request = std::exchange(it->second.admitted, 0);
             continue;
         }
-        std::weak_ptr<void> lifetime = componentLifetimes_.at(id);
+        std::weak_ptr<void> lifetime = componentLifetime(id);
         auto callback = it->second.frame;
         it->second.admitted = 0;
         Result result;
@@ -1791,8 +1805,7 @@ TabsHandle detail::UiState::addTabs(Component control, std::vector<TabPage> page
         }
     }
     OperationScope operation(this);
-    Id id = control.id;
-    controls_.push_back(std::move(control));
+    Id id = addInstance(std::move(control));
     for (std::size_t i = 0; i < pages.size(); ++i)
         for (const auto& handle : pages[i].members) pageMembers_.emplace(*layoutId(handle), std::make_pair(id, i));
     tabs_.emplace(id, TabsState{std::move(pages), 0, 0, false, {}});
@@ -1819,8 +1832,7 @@ NavigationListHandle detail::UiState::addNavigationList(Component control, std::
         }
     }
     OperationScope operation(this);
-    Id id = control.id;
-    controls_.push_back(std::move(control));
+    Id id = addInstance(std::move(control));
     for (std::size_t i = 0; i < pages.size(); ++i)
         for (const auto& handle : pages[i].members) pageMembers_.emplace(*layoutId(handle), std::make_pair(id, i));
     tabs_.emplace(id, TabsState{std::move(pages), index, index, false, {}});
@@ -2761,7 +2773,7 @@ Result detail::UiState::connectSource(const Id& id, TextFieldSource source) {
             return rejectUsage("TextFieldHandle::connectRichSource", u"A rich text source requires read and subscribe", id);
         return rejectUsage("TextFieldHandle::connectSource", u"A text source requires read and subscribe", id);
     }); !result) return result;
-    auto changed = sourceNotification(componentLifetimes_.at(id), id, &UiState::sourceChanged);
+    auto changed = sourceNotification(componentLifetime(id), id, &UiState::sourceChanged);
     auto& field = edits_.at(id);
     if (auto r = replaceSource(field.source, field.disconnect, std::move(source),
                                 [&](const TextFieldSource& next) { return std::visit([&](const auto& s) { return s.subscribe(changed); }, next); }); !r)
@@ -3134,7 +3146,7 @@ Result detail::UiState::bindText(std::string_view id, std::function<std::u16stri
     auto [entry, added] = providers_.try_emplace(control->id);
     auto& bound = entry->second;
     if (subscribe) {
-        auto changed = sourceNotification(componentLifetimes_.at(control->id), control->id);
+        auto changed = sourceNotification(componentLifetime(control->id), control->id);
         auto result = replaceSource(bound.read, bound.disconnect, std::move(provider), [&](const auto&) { return subscribe(changed); });
         if (added && !bound.read) providers_.erase(entry);  // a first binding whose subscribe threw leaves the label unbound
         return result;
@@ -3428,7 +3440,7 @@ Result detail::UiState::travel(std::string_view id, bool forward) {
     return finishEdit(id, *field);
 }
 Result detail::UiState::submitField(std::string_view id, Field& field, const TextWrite& write, bool command) {
-    auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetimes_.at(Id(id)), Id(id)), field.session.text, field.origin};
+    auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetime(id), Id(id)), field.session.text, field.origin};
     const auto* rich = std::get_if<RichTextWrite>(&write.callback);
     std::optional<Change<TextFieldHandle, RichText>> richChange;
     if (rich) {
@@ -3599,7 +3611,7 @@ Result detail::UiState::cut(std::string_view id) {
 }
 Result detail::UiState::beginClipboard(std::string_view id, Field& field, ClipboardAction action, ClipboardData data) {
     const auto request = ++nextClipboardRequest_;
-    auto lifetime = componentLifetimes_.find(id)->second;
+    auto lifetime = componentLifetime(id);
     pendingClipboard_ = {request, action, Id(id), lifetime, field.session.revision, field.session.selectionChanges};
     auto result = action == ClipboardAction::paste ? asyncClipboard_->read(request, field.rich)
                                                    : asyncClipboard_->write(request, std::move(data));
@@ -4346,8 +4358,7 @@ void detail::UiState::seedTestControls(std::vector<Component> controls) {
     for (auto& control : controls) {
         const auto& type = detail::componentType(control.kind);
         if (control.id.empty() || find(control.id)) throw std::invalid_argument("Control IDs must be nonempty and unique");
-        componentLifetimes_.emplace(control.id, std::make_shared<int>(0));
-        controls_.push_back(std::move(control));
+        addInstance(std::move(control));
         type.adopt(*this, controls_.back());
     }
 }
