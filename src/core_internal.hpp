@@ -106,14 +106,22 @@ template <class Validate, class Apply> struct Operation {
     Apply apply;        // runs once, after validation succeeded
 };
 template <class Validate, class Apply> Operation(std::string_view, Validate, Apply) -> Operation<Validate, Apply>;
-// What one field kind gives the data connection engine (UiState::FieldConnection). Every source value is accepted
-// unless the policy has `refusal(value)`: a non-empty answer refuses the value and is the error the field shows.
+// What one field kind gives the data connection engine (UiState::FieldConnection). A source value is accepted and shown
+// as it is unless the policy says otherwise:
+// - `shown(value)` accepts the value but answers what the field shows for it, which may be empty. The value itself stays
+//   the source value and the one a draft starts from.
+// - `refusal(value)` refuses the value with a non-empty answer, which is the error the field shows.
 template <class Handle> struct FieldPolicy;
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
 };
 template <> struct FieldPolicy<RadioGroupHandle> {
     static constexpr std::string_view readSite = "optionSourceChanged: read";
+};
+template <> struct FieldPolicy<DropdownHandle> {
+    static constexpr std::string_view readSite = "dropdownSourceChanged: read";
+    std::vector<OptionItem> options{};  // the dropdown's items
+    std::optional<OptionValue> shown(const std::optional<OptionValue>& value) const;  // empty unless an enabled item
 };
 template <> struct FieldPolicy<SliderHandle> {
     static constexpr std::string_view readSite = "numericSourceChanged: read";
@@ -862,6 +870,11 @@ private:
             else return ui.useLatestField(handle, operationName);
         }
     private:
+        // The value the field shows for a source value: the value itself unless the policy has `shown`.
+        Value shownFor(const Value& latest) const {
+            if constexpr (requires { policy.shown(latest); }) return policy.shown(latest);
+            else return latest;
+        }
         // What a field kind answers for reconcile: whether it can hold a source value, whether it has no draft, and how it
         // takes the source value over as one.
         bool admits(const UiState& ui, const Id& id, const Value& latest) const;
@@ -875,7 +888,7 @@ private:
             this->connected = true;
             if (!untouched || this->submitting) return false;
             bool changed = false;
-            if constexpr (!std::is_same_v<Handle, TextFieldHandle>) changed = this->value != sourceValue;
+            if constexpr (!std::is_same_v<Handle, TextFieldHandle>) changed = this->value != shownFor(sourceValue);
             follow(ui, id);
             return changed;
         }
@@ -921,10 +934,9 @@ private:
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
     struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     std::map<Id, RadioField, std::less<>> radios_;
-    struct DropdownField : FieldWriting<Change<DropdownHandle>> {
-        Source<std::optional<OptionValue>> source;
-        std::vector<OptionItem> options;
-        std::optional<OptionValue> value, sourceValue, origin, candidate;
+    using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
+    struct DropdownField : DropdownConnection {  // the items are the policy's
+        std::optional<OptionValue> candidate;
         ScrollState scroll; bool reveal = true;
     };
     std::map<Id, DropdownField, std::less<>> dropdowns_;
@@ -1008,7 +1020,6 @@ private:
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
     Result selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation = {});
-    void dropdownSourceChanged(const Id& id);
     using SliderConnection = FieldConnection<int, SliderHandle>;
     std::map<Id, SliderConnection, std::less<>> numerics_;
     // The field state behind a confirmable handle, by handle kind (the one place that pairs a kind with its map).
@@ -1026,8 +1037,7 @@ private:
             (visit(fieldsOf<Handle>()), ...);
         }(static_cast<ConfirmField*>(nullptr));
     }
-    // The write paths behind FieldConnection's write-back, also called directly by the dropdown
-    // (a text field adds history and composition).
+    // The write paths behind FieldConnection's write-back (a text field adds history and composition).
     template <class Connection, class Write> Result connectFieldWrite(const Id& id, Connection& field,
         Write write, bool immediate);
     template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);

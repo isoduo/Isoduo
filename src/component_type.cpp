@@ -1262,7 +1262,7 @@ public:
         const auto& f = it->second;
         s.sourceConflict = diverged(f.connected, f.origin, f.sourceValue, f.value);
         s.expanded = ui.popupOpen(c.id); s.candidate = f.candidate;
-        for (const auto& option : f.options) {
+        for (const auto& option : f.policy.options) {
             bool selected = f.value && *f.value == option.value;
             s.items.push_back({option.value, option.label, option.enabled, selected});
             if (selected) s.value = option.label;
@@ -1364,20 +1364,21 @@ public:
         if (key.key == Key::home) direction = 1;
         if (key.key == Key::end) direction = -1;
         if (!direction) return {};
-        int n = static_cast<int>(f.options.size()), index = direction > 0 ? -1 : n;
-        if (key.key != Key::home && key.key != Key::end) for (int i = 0; i < n; ++i) if (f.candidate && f.options[i].value == *f.candidate) { index = i; break; }
+        const auto& options = f.policy.options;
+        int n = static_cast<int>(options.size()), index = direction > 0 ? -1 : n;
+        if (key.key != Key::home && key.key != Key::end) for (int i = 0; i < n; ++i) if (f.candidate && options[i].value == *f.candidate) { index = i; break; }
         f.reveal = true;
-        for (int i = index + direction; i >= 0 && i < n; i += direction) if (f.options[i].enabled) { f.candidate = f.options[i].value; break; }
+        for (int i = index + direction; i >= 0 && i < n; i += direction) if (options[i].enabled) { f.candidate = options[i].value; break; }
         ui.invalidate(); return {};
     }
     void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override {
-        const auto& f = UiState::Internals::dropdowns(ui).at(c.id);
-        ui.armPointer(c.id, option, ui.popupOpen(c.id) && option && *option < f.options.size() ? std::optional<OptionValue>(f.options[*option].value) : std::nullopt);
+        const auto& options = UiState::Internals::dropdowns(ui).at(c.id).policy.options;
+        ui.armPointer(c.id, option, ui.popupOpen(c.id) && option && *option < options.size() ? std::optional<OptionValue>(options[*option].value) : std::nullopt);
     }
     Result pointerUp(UiState& ui, const PointerRelease& release) const override {
-        const auto& f = UiState::Internals::dropdowns(ui).at(release.id);
+        const auto& options = UiState::Internals::dropdowns(ui).at(release.id).policy.options;
         if (release.pressedValue) {
-            if (!ui.popupOpen(release.id) || !release.option || *release.option >= f.options.size() || f.options[*release.option].value != *release.pressedValue) return {};
+            if (!ui.popupOpen(release.id) || !release.option || *release.option >= options.size() || options[*release.option].value != *release.pressedValue) return {};
             ui.closePopup(); return UiState::Internals::selectDropdown(ui, release.id, *release.pressedValue);
         }
         if (release.pressedOption || release.option) return {};

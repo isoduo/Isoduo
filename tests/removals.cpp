@@ -428,6 +428,9 @@ void sourceReadRequestingRemovalLeavesTheFieldAlone() {
     expectReadRequestingRemovalChangesNothing(
         [](Ui& ui) { return test::requireValue(ui.addTextField({.id = "field", .label = u"Field"})); },
         std::u16string(u"value"));
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addDropdown({.id = "field", .label = u"Field"}, choices)); },
+        std::optional<OptionValue>{{"a"}});
 }
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {

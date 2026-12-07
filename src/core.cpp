@@ -286,7 +286,10 @@ void detail::UiState::FieldConnection<Value, Handle, Write>::follow(UiState& ui,
         if (static_cast<const Field&>(*this).session.composing) return;  // text being composed is a draft too
         origin = sourceValue;
         ui.replaceText(id, sourceValue);
-    } else this->value = origin = sourceValue;
+    } else {
+        this->value = shownFor(sourceValue);
+        origin = sourceValue;
+    }
 }
 // A rich field shares these two: its styles are part of the source value and of the origin.
 template <class Value, class Handle, class Write>
@@ -372,10 +375,7 @@ template <class Handle> auto detail::UiState::useLatestOperation(const Handle& h
             const auto& id = handle.id_;
             auto& field = ui.fieldsOf<Handle>().at(id);
             if constexpr (std::is_same_v<Handle, DropdownHandle>) {
-                const auto enabled = std::find_if(field.options.begin(), field.options.end(), [&](const auto& option) {
-                    return field.sourceValue && option.enabled && option.value == *field.sourceValue;
-                });
-                field.value = enabled == field.options.end() ? std::nullopt : field.sourceValue;
+                field.value = field.policy.shown(field.sourceValue);
                 field.origin = field.sourceValue;
                 if (ui.invalidate_) ui.invalidate_();
             } else {
@@ -1320,7 +1320,7 @@ DropdownHandle detail::UiState::addDropdown(Component control, std::vector<Optio
     if (!validOptionIds(options)) throw std::invalid_argument("items must have distinct nonempty IDs");
     OperationScope operation(this);
     auto id = addInstance(std::move(control));
-    DropdownField field; field.options = std::move(options); dropdowns_.emplace(id, std::move(field));
+    DropdownField field; field.policy.options = std::move(options); dropdowns_.emplace(id, std::move(field));
     return DropdownHandle(this, componentLifetime(id), id);
 }
 void detail::UiState::closePopup() {
@@ -1329,6 +1329,12 @@ void detail::UiState::closePopup() {
     if (auto it = dropdowns_.find(popupSource_); it != dropdowns_.end()) it->second.candidate.reset();
     popupSource_.clear();
     if (invalidate_) invalidate_();
+}
+std::optional<OptionValue> detail::FieldPolicy<DropdownHandle>::shown(const std::optional<OptionValue>& value) const {
+    const bool enabled = value && std::any_of(options.begin(), options.end(), [&](const auto& option) {
+        return option.enabled && option.value == *value;
+    });
+    return enabled ? value : std::nullopt;
 }
 Result DropdownHandle::open() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
@@ -1342,10 +1348,11 @@ Result DropdownHandle::open() const {
         auto& f = ui_->dropdowns_.at(id_);
         if (auto r = ui_->focus(id_); !r) return r;
         ui_->closePopup(); ui_->popupSource_ = id_;
-        auto current = std::find_if(f.options.begin(), f.options.end(), [&](const auto& o) { return o.enabled && f.value && o.value == *f.value; });
-        if (current == f.options.end()) current = std::find_if(f.options.begin(), f.options.end(), [](const auto& o) { return o.enabled; });
+        const auto& options = f.policy.options;
+        auto current = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.enabled && f.value && o.value == *f.value; });
+        if (current == options.end()) current = std::find_if(options.begin(), options.end(), [](const auto& o) { return o.enabled; });
         f.reveal = true; f.scroll.offset = 0;
-        f.candidate = current == f.options.end() ? std::nullopt : std::optional<OptionValue>(current->value);
+        f.candidate = current == options.end() ? std::nullopt : std::optional<OptionValue>(current->value);
         if (ui_->invalidate_) ui_->invalidate_();
         return {};
     });
@@ -1365,9 +1372,9 @@ Result DropdownHandle::focus(OptionValue value) const {
         detail::UiState::OperationScope operation(ui_, true);
         if (auto result = operation.beginValidated(id_, [&]() -> Result {
             if (auto r = ui_->availableOption(id_, value); !r) return r;
-            auto& f = ui_->dropdowns_.at(id_);
-            const auto item = std::find_if(f.options.begin(), f.options.end(), [&](const auto& option) { return option.value == value; });
-            if (item == f.options.end()) return ui_->rejectUsage("DropdownHandle::focus", u"Unknown option", id_);
+            const auto& options = ui_->dropdowns_.at(id_).policy.options;
+            const auto item = std::find_if(options.begin(), options.end(), [&](const auto& option) { return option.value == value; });
+            if (item == options.end()) return ui_->rejectUsage("DropdownHandle::focus", u"Unknown option", id_);
             if (!item->enabled) return {Status::disabled, {}};
             if (!ui_->popupOpen(id_)) return ui_->rejectUsage("DropdownHandle::focus", u"The dropdown is closed", id_);
             return {};
@@ -1394,12 +1401,9 @@ Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
                 return ui_->rejectUsage("DropdownHandle::setItems", u"Items require distinct nonempty IDs", id_);
             return {};
         }); !result) return result;
-        auto& f = ui_->dropdowns_.at(id_); f.options = std::move(options);
-        auto valid = [&](const std::optional<OptionValue>& value) {
-            return value && std::any_of(f.options.begin(), f.options.end(), [&](const auto& o) { return o.enabled && o.value == *value; });
-        };
-        if (!valid(f.value)) f.value.reset();
-        if (!valid(f.candidate)) f.candidate.reset();
+        auto& f = ui_->dropdowns_.at(id_); f.policy.options = std::move(options);
+        f.value = f.policy.shown(f.value);
+        f.candidate = f.policy.shown(f.candidate);
         if (ui_->invalidate_) ui_->invalidate_();
         return ui_->notify();
     });
@@ -1412,45 +1416,30 @@ Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) 
                 return ui_->rejectUsage("DropdownHandle::connectSource", u"An option source requires read and subscribe", id_);
             return {};
         }); !result) return result;
-        auto& f = ui_->dropdowns_.at(id_);
-        auto changed = ui_->sourceNotification(lifetime_, id_, &detail::UiState::dropdownSourceChanged);
-        if (auto r = ui_->replaceSource(f.source, f.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
-        f.connected = false;
-        ui_->dropdownSourceChanged(id_);
-        return ui_->stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
+        return ui_->dropdowns_.at(id_).connect(*ui_, id_, std::move(source));
     });
-}
-void detail::UiState::dropdownSourceChanged(const Id& id) {
-    OperationScope operation(this);
-    auto& f = dropdowns_.at(id); if (!f.source.read) return;
-    auto read = readSource(f.source.read, "dropdownSourceChanged: read");
-    if (!read) return;
-    const auto& value = *read;
-    bool clean = !f.connected || f.value == f.sourceValue;
-    f.sourceValue = value; f.connected = true;
-    if (clean && !f.submitting) {
-        auto it = std::find_if(f.options.begin(), f.options.end(), [&](const auto& o) { return value && o.enabled && o.value == *value; });
-        f.value = it == f.options.end() ? std::nullopt : value; f.origin = value;
-    }
-    if (invalidate_) invalidate_();
 }
 Result DropdownHandle::connectImmediate(std::function<Result(const Change<DropdownHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->dropdowns_.at(id_), std::move(write), true);
+        return ui_->dropdowns_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
     });
 }
 Result DropdownHandle::connectConfirmed(std::function<Result(const Change<DropdownHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->dropdowns_.at(id_), std::move(write), false);
+        return ui_->dropdowns_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
     });
 }
 Result DropdownHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "DropdownHandle::confirm"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::DropdownConnection::confirm(*ui_, *this, "DropdownHandle::confirm");
+    });
 }
 Result DropdownHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "DropdownHandle::useLatest"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::DropdownConnection::useLatest(*ui_, *this, "DropdownHandle::useLatest");
+    });
 }
 Result DropdownHandle::select(OptionValue value) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->selectDropdown(id_, std::move(value), "DropdownHandle::select"); });
@@ -1460,8 +1449,9 @@ Result detail::UiState::selectDropdown(const Id& id, OptionValue value, std::str
     if (auto result = operation.beginValidated(id, [&]() -> Result {
         if (auto r = availableOption(id, value); !r) return r;
         auto& f = dropdowns_.at(id);
-        auto it = std::find_if(f.options.begin(), f.options.end(), [&](const auto& o) { return o.value == value; });
-        if (it == f.options.end())
+        const auto& options = f.policy.options;
+        auto it = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.value == value; });
+        if (it == options.end())
             return usageOperation.empty() ? Result{Status::invalidValue, u"Unknown option"}
                                           : rejectUsage(usageOperation, u"Unknown option", id);
         if (!it->enabled) return {Status::disabled, u"Option is disabled"};
@@ -1473,11 +1463,8 @@ Result detail::UiState::selectDropdown(const Id& id, OptionValue value, std::str
     }); !result) return result;
     auto& f = dropdowns_.at(id);
     if (f.value == value) return {};
-    if (f.value == f.sourceValue && !f.submitting) f.origin = f.sourceValue;
-    f.value = std::move(value); setError(id, u"");
-    if (invalidate_) invalidate_();
-    Change<DropdownHandle> change{DropdownHandle(this, componentLifetime(id), id), f.value, f.origin};
-    return writeImmediately(id, f, change);
+    setError(id, u"");  // choosing an item clears the error even when no write answers
+    return f.edit(*this, DropdownHandle(this, componentLifetime(id), id), std::move(value));
 }
 Query<ComponentSnapshot> DropdownHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
@@ -4618,7 +4605,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
         if (!p.dropdownPanel) { semanticOrder_.push_back(p.id); semanticPositions_[p.id] = p.bounds; }
         auto& options = semanticOptions_[p.id];
         if (p.dropdownPanel) {
-            options.assign(dropdowns_.at(p.id).options.size(), {});
+            options.assign(dropdowns_.at(p.id).policy.options.size(), {});
             for (std::size_t i=0; i<p.options.size(); ++i) options[p.optionStart+i] = intersect(p.options[i], p.clip);
         } else for (auto option : p.options) options.push_back(intersect(option, p.clip));
         for (const auto& control : controls_) {
