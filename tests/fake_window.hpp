@@ -10,7 +10,5 @@ struct FakeWindow final : isoduo::detail::HostSession::Window {
     bool captured = false;
     void capturePointer() override { captured = true; }
     void releasePointer() override { captured = false; }
-    int droppedReveals = 0;
-    void dropReveal() override { ++droppedReveals; }
 };
 }

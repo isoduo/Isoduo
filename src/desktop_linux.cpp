@@ -128,7 +128,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     Id imeField;
     std::uint64_t imeTarget = 0;
     bool imeComposing = false;
-    std::string reveal;
     // Work posted from any thread; it runs on the owner thread inside run(). Guarded by postMutex.
     std::mutex postMutex;
     std::vector<std::function<void()>> posted;
@@ -167,7 +166,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     ClientGeometry geometry() const override { return window->geometry(); }
     void requestRedraw() override { dirty = true; }
     void arrangeFrame(HostSession&) override { arrange(); }
-    void dropReveal() override { reveal.clear(); }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
             const auto size = window->geometry();
@@ -206,11 +204,10 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         state.setClickClock(nowMs);
         state.onInvalidate([this] { invalidateFrame(); });
         state.onRelayout([this] { if (!hostSession.arranging() && !painting && !closing) arrange(); });
-        state.onReveal([this](const Id& id) { reveal = id; invalidateFrame(); });
+        state.onReveal([this](const Id& id) { hostSession.reveal(id); });
         state.onPresentation([this] {
             configureFont();
-            reveal = access(ui).focused();
-            invalidateFrame();
+            hostSession.reveal(access(ui).focused());
         });
         state.onUsageDiagnostic([this](RenderDiagnostic event) { diagnostics.notifyCore(std::move(event)); });
     }
@@ -354,8 +351,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     void arrange() {
         if (ui.stopReason()) return;
         const auto start = measureFrame ? PerfClock::now() : PerfClock::time_point{};
-        const auto target = std::exchange(reveal, {});
-        hostSession.arrange(target);
+        hostSession.arrange();
         if (ui.stopReason()) return;
         if (measureFrame) pendingLayoutMs += elapsedMs(start, PerfClock::now());
     }
@@ -622,8 +618,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             // Keyboard navigation can change retained viewport offsets or the
             // selection without an invalidation from the component.
             invalidateFrame();
-            if (const auto* component = state.find(state.focused());
-                component && revealsRowCursor(component->kind, event.key.key)) reveal = component->id;
+            hostSession.revealRowCursor(event.key.key);
             const bool typingSpace = event.key.key != Key::space || (!spaceTextTarget.empty() && spaceTextTarget == previous);
             if (!closing && typingSpace && previous == state.focused() && !event.text.empty() && event.text.front() >= u' ' &&
                 event.text.front() != u'\x7f') state.textInput(event.text);
@@ -631,10 +626,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             if (event.key.key == Key::space) spaceTextTarget.clear();
             state.keyUp(event.key.key);
         }
-        if (previous != state.focused()) {
-            reveal = state.focused();
-            invalidateFrame();
-        }
+        hostSession.afterInput(previous);
     }
     bool frameReady() {
         if (hidden || recovery.failed() || nowMs() < retryAt) return false;
@@ -706,7 +698,8 @@ GpuComparison LinuxDesktopTest::compareDrawList(Desktop& desktop, const DrawList
 }
 Frame LinuxDesktopTest::layoutFrame(Desktop& desktop, int width, int height, float scale, std::string_view reveal) {
     auto& host = *desktop.impl_;
-    return host.hostSession.arrangePage({width, height, scale}, reveal.empty() ? std::string_view(host.reveal) : reveal);
+    return host.hostSession.arrangePage({width, height, scale},
+                                        reveal.empty() ? std::string_view(host.hostSession.revealTarget()) : reveal);
 }
 GpuComparison LinuxDesktopTest::compareFrame(Desktop& desktop, int width, int height, float scale, Frame& frame,
                                              int fault, std::string_view reveal) {

@@ -17,7 +17,9 @@ void HostSession::arrange(std::string_view reveal) {
     const ArrangingScope scope(arranging_);
     layoutDirty_ = false;
     geometry_ = window_.geometry();
-    auto next = buildFrame(geometry_, scroll_, reveal);
+    // Taken before the page runs: a reveal it asks for belongs to the next layout.
+    const Id pending = std::exchange(reveal_, {});
+    auto next = buildFrame(geometry_, scroll_, reveal.empty() ? std::string_view(pending) : reveal);
     if (ui_.stopReason()) return;
     if (next.result) {
         frame_ = std::move(next);
@@ -41,10 +43,11 @@ Frame HostSession::arrangePage(const ClientGeometry& geometry, ScrollState& scro
 
 Frame HostSession::buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal) {
     if (ui_.stopReason()) return {};
+    const Id target(reveal); // page code may change the string the caller's view points into
     auto root = claim_.state().callApplication(Stop{"page"}, std::array<bool*, 0>{}, [&] { return page_(); });
     if (!root || ui_.stopReason()) return {};
     return isoduo::arrange(*root, ui_, appearance_, measure_, geometry.width, geometry.height, geometry.scale,
-                           scroll, reveal);
+                           scroll, target);
 }
 
 bool HostSession::layoutNeeded() const { return layoutDirty_ || geometry_ != window_.geometry(); }
@@ -52,6 +55,23 @@ bool HostSession::layoutNeeded() const { return layoutDirty_ || geometry_ != win
 void HostSession::invalidate() {
     invalidateLayout();
     window_.requestRedraw();
+}
+
+void HostSession::reveal(Id target) {
+    reveal_ = std::move(target);
+    invalidate();
+}
+
+void HostSession::revealRowCursor(Key key) {
+    if (ui_.stopReason()) return;
+    const auto& state = claim_.state();
+    if (const auto* focused = state.find(state.focused()); focused && revealsRowCursor(focused->kind, key))
+        reveal(focused->id);
+}
+
+void HostSession::afterInput(std::string_view focusBefore) {
+    if (ui_.stopReason()) return;
+    if (const auto& focused = claim_.state().focused(); focused != focusBefore) reveal(focused);
 }
 
 void HostSession::arrangeIfNeeded() {
@@ -162,7 +182,7 @@ void HostSession::pointer(const PointerInput& input) {
         const auto& type = componentType(hit->kind);
         if (!type.acceptsPointer() || !state.pointerDown(id, option)) return;
         capture();
-        if (type.hasRowCursor()) window_.dropReveal(); // the pressed row is already visible
+        if (type.hasRowCursor()) dropReveal(); // the pressed row is already visible
         // The press may have arranged the frame again, which replaces what hit points into.
         const auto* placed = findPlacement(frame_, id);
         if (!placed) return;
