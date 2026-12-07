@@ -21,7 +21,7 @@
 //     disconnect loop, and a retire() override that releases its state and source subscription at removal. A type whose
 //     state is an InstanceState (createState) needs none of these: UiState releases it at removal and destruction;
 //   - a Role in include/isoduo/semantics.hpp and its UIA mapping, only if no existing Role fits.
-// A type that is created as data (UiState constructor, UiState::seedTestControls) needs none of this but its ComponentKind
+// A type that is created as data (UiState constructor, TestProbe::seedTestControls) needs none of this but its ComponentKind
 // value (a test type takes one no built-in has), named in each detail::Component it is given: the class and its
 // registration are enough. createState() makes the state the component's instance record keeps (the type object is
 // shared by every UI and holds none itself); adopt() fills a built-in type's map entry.

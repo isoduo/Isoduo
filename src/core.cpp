@@ -4323,16 +4323,6 @@ Query<std::unique_ptr<Ui>> Ui::create() noexcept try {
 }
 SemanticTree& Ui::semantics() { return *semantics_; }
 Ui::~Ui() = default;
-// Controls supplied as data after construction: registered exactly as the constructor registers them.
-void detail::UiState::seedTestControls(std::vector<Component> controls) {
-    OperationScope operation(this);
-    for (auto& control : controls) {
-        const auto& type = detail::componentType(control.kind);
-        if (control.id.empty() || find(control.id)) throw std::invalid_argument("Control IDs must be nonempty and unique");
-        addInstance(std::move(control));
-        type.adopt(*this, controls_.back());
-    }
-}
 Result detail::UiState::validateCreationId(std::string_view id) const {
     if (id.empty()) return {Status::invalidValue, u"id must not be empty"};
     const auto* existing = find(id);
