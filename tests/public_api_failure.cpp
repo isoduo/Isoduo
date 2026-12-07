@@ -107,6 +107,97 @@ void semanticSubscriptionContainsAllocationFailure() {
     check(deliveries == 0, "Failed subscriptions do not receive events");
 }
 
+// Every typed checkbox operation that has a usage error, with the request that raises it. The operation name is the
+// literal an application matches diagnostics against, so it is spelled out here.
+enum class CheckboxWiring { none, source, immediate, confirmed };
+struct CheckboxUsageError {
+    const char* operation;
+    const char* message;
+    CheckboxWiring wiring;
+    Result (*request)(const CheckboxHandle&);
+    bool dialogMember = false;
+};
+constexpr const char* checkboxWriteMessage = "Provide a write callback for an ungrouped connected source";
+const CheckboxUsageError checkboxUsageErrors[] = {
+    {"CheckboxHandle::toggle", "Connect an explicit write timing before editing", CheckboxWiring::source,
+     [](const CheckboxHandle& box) { return box.toggle(); }},
+    {"CheckboxHandle::confirm", "No confirmed write is connected", CheckboxWiring::immediate,
+     [](const CheckboxHandle& box) { return box.confirm(); }},
+    {"CheckboxHandle::useLatest", "Source is not connected", CheckboxWiring::none,
+     [](const CheckboxHandle& box) { return box.useLatest(); }},
+    {"CheckboxHandle::connectSource", "A boolean source requires read and subscribe", CheckboxWiring::confirmed,
+     [](const CheckboxHandle& box) { return box.connectSource({{}, test::ignoreNotifications}); }},
+    {"CheckboxHandle::connectSource", "A boolean source requires read and subscribe", CheckboxWiring::confirmed,
+     [](const CheckboxHandle& box) { return box.connectSource({[] { return true; }, {}}); }},
+    {"connectImmediate", checkboxWriteMessage, CheckboxWiring::source,
+     [](const CheckboxHandle& box) { return box.connectImmediate({}); }},
+    {"connectImmediate", checkboxWriteMessage, CheckboxWiring::confirmed,
+     [](const CheckboxHandle& box) { return box.connectImmediate([](const auto&) { return Result{}; }); }},
+    {"connectConfirmed", checkboxWriteMessage, CheckboxWiring::source,
+     [](const CheckboxHandle& box) { return box.connectConfirmed({}); }},
+    {"connectConfirmed", checkboxWriteMessage, CheckboxWiring::none,
+     [](const CheckboxHandle& box) { return box.connectConfirmed([](const auto&) { return Result{}; }); }},
+    {"removeComponent", "Dialog references must remain alive", CheckboxWiring::confirmed,
+     [](const CheckboxHandle& box) { return box.remove(); }, true},
+};
+
+struct CheckboxFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    CheckboxHandle box = test::requireValue(ui->addCheckbox({.id = "box"}));
+    int writes = 0;
+    explicit CheckboxFixture(const CheckboxUsageError& row) {
+        if (row.wiring != CheckboxWiring::none)
+            check(bool(box.connectSource({[] { return true; }, test::ignoreNotifications})), row.operation);
+        auto write = [this](const auto&) { ++writes; return Result{}; };
+        if (row.wiring == CheckboxWiring::immediate) check(bool(box.connectImmediate(write)), row.operation);
+        if (row.wiring == CheckboxWiring::confirmed) check(bool(box.connectConfirmed(write)), row.operation);
+        if (!row.dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {box, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+
+void checkboxUsageErrorsChangeNothing() {
+    for (const auto& row : checkboxUsageErrors) {
+        CheckboxFixture f(row);
+        const auto before = test::requireValue(f.box.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.box).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.writes == 0, row.operation);
+        const auto after = test::requireValue(f.box.describe());
+        check(after.checked == before.checked && after.enabled == before.enabled && after.error == before.error &&
+              after.sourceConflict == before.sourceConflict, row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+// A framework failure inside an operation stops the UI under the declared name, which every platform spells alike.
+void checkboxInternalFailureNamesTheOperation() {
+    for (const auto& row : checkboxUsageErrors) {
+        CheckboxFixture f(row);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.box);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -846,6 +937,7 @@ int main() {
         {"Checked query access", queryAccessChecksStatusAndPresence},
         {"Checked semantic subscription", semanticSubscriptionReportsFailure},
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
+        {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -867,6 +959,7 @@ int main() {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
+        {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

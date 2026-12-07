@@ -907,6 +907,19 @@ void checkboxInputAndDisabledStateAgree() {
           "A disabled checkbox keeps its value and check mark");
 }
 
+// The user's own input is not a typed handle call: a refused press is the application's silent no-op (ADR 0022).
+void keyPressOnAnUnwiredCheckboxReportsNoUsageError() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto box = ui.addCheckbox({.id = "notice", .label = u"Notices"}).value.value();
+    auto& host = detail::access(ui);
+    check(bool(box.focus()), "Focus the unwired checkbox");
+    host.keyDown({.key = Key::space});
+    check(host.keyUp(Key::space).status == Status::invalidValue && ui.diagnostics().empty(),
+          "The refused press reports no usage diagnostic");
+    check(box.toggle().status == Status::invalidValue && ui.diagnostics().size() == 1,
+          "The same refusal through the handle reports one");
+}
+
 void radioCanStartEmptyAndSkipDisabledOptions() {
     std::optional<OptionValue> model;
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -1884,6 +1897,7 @@ int main() {
         {"G11 mixed confirmation batch", mixedConfirmationSubmitsOneBatch},
         {"C05 empty selection and disabled options", radioCanStartEmptyAndSkipDisabledOptions},
         {"C04 keyboard and disabled semantics", checkboxInputAndDisabledStateAgree},
+        {"C04 key press on an unwired checkbox", keyPressOnAnUnwiredCheckboxReportsNoUsageError},
         {"C04 connected checkbox toggles", checkboxTogglesAConnectedBoolean},
         {"Standalone confirmation shares command guard", confirmedFieldRespectsSharedCommandGuard},
         {"Public text operations obey restrictions", publicTextOperationsObeyRestrictions},

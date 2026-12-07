@@ -193,19 +193,32 @@ void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exc
     std::terminate();
 }
 
+Result detail::UsageError::operator()(std::u16string message) const {
+    if (channel == CallChannel::typed) return ui.rejectUsage(operation, std::move(message), component);
+    return {Status::invalidValue, std::move(message)};
+}
+
 // The write paths every field that keeps a draft shares (#94); the text field uses connectFieldWrite too.
+template <class Field, class Write>
+auto detail::UiState::fieldWriteOperation(const Id& id, Field field, Write write, bool immediate) {
+    const bool provided = static_cast<bool>(write);
+    return Operation{immediate ? "connectImmediate" : "connectConfirmed",
+        [&id, field, provided, immediate](UiState& ui, const UsageError& usage) -> Result {
+            if (auto access = ui.configurationAccess(id); !access) return access;
+            if (!field(ui).acceptsWrite(immediate) || !provided)
+                return usage(u"Provide a write callback for an ungrouped connected source");
+            return {};
+        },
+        [field, immediate, write = std::move(write)](UiState& ui) mutable -> Result {
+            (immediate ? field(ui).immediate : field(ui).confirmed) = std::move(write);
+            return {};
+        }};
+}
 template <class Connection, class Write>
 Result detail::UiState::connectFieldWrite(const Id& id, Connection& field,
         Write write, bool immediate) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        if (!field.acceptsWrite(immediate) || !write)
-            return rejectUsage(immediate ? "connectImmediate" : "connectConfirmed",
-                u"Provide a write callback for an ungrouped connected source", id);
-        return {};
-    }); !result) return result;
-    (immediate ? field.immediate : field.confirmed) = std::move(write);
-    return {};
+    return runOperation(id, CallChannel::typed,
+        fieldWriteOperation(id, [&field](UiState&) -> Connection& { return field; }, std::move(write), immediate));
 }
 template <class Installed, class Subscribe>
 Result detail::UiState::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
@@ -323,50 +336,89 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::edit(UiState& ui,
     return ui.writeImmediately(handle.id_, *this, Change<Handle>{handle, this->value, origin});
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
+template <class Handle> auto detail::UiState::confirmOperation(const Handle& handle, std::string_view name) {
+    return Operation{name,
+        [&handle](UiState& ui, const UsageError& usage) -> Result {
+            if (auto access = ui.available(handle.id_); !access) return access;
+            const auto& field = ui.fieldsOf<Handle>().at(handle.id_);
+            if (!field.confirmed) return usage(u"No confirmed write is connected");
+            if (field.submitting || ui.dispatching_ || ui.invoking_) return {Status::busy, u"Operation is already executing"};
+            return {};
+        },
+        [&handle](UiState& ui) -> Result {
+            auto& f = ui.fieldsOf<Handle>().at(handle.id_);
+            typename std::decay_t<decltype(f)>::Change change{handle, f.value, f.origin};
+            const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&f.submitting, &ui.invoking_},
+                                                   [&] { return f.confirmed(change); });
+            if (!result) return {Status::failed, u"Modification failed"};
+            if (ui.stopped()) return {Status::failed, {}};
+            if (*result) { f.origin = change.value; ui.setError(handle.id_, u""); }
+            else { ui.setError(handle.id_, result->message); ui.focus(handle.id_); }
+            auto notification = ui.notify(); return notification ? *result : notification;
+        }};
+}
 template <class Handle> Result detail::UiState::confirmField(const Handle& handle, std::string_view operationName) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginValidated(handle.id_, [&]() -> Result {
-        if (auto access = available(handle.id_); !access) return access;
-        const auto& field = fieldsOf<Handle>().at(handle.id_);
-        if (!field.confirmed) return rejectUsage(operationName, u"No confirmed write is connected", handle.id_);
-        if (field.submitting || dispatching_ || invoking_) return {Status::busy, u"Operation is already executing"};
-        return {};
-    }); !result) return result;
-    auto& f = fieldsOf<Handle>().at(handle.id_);
-    typename std::decay_t<decltype(f)>::Change change{handle, f.value, f.origin};
-    const auto result = callApplication(Stop{"confirmField: write"}, std::array{&f.submitting, &invoking_},
-                                        [&] { return f.confirmed(change); });
-    if (!result) return {Status::failed, u"Modification failed"};
-    if (stopped()) return {Status::failed, {}};
-    if (*result) { f.origin = change.value; setError(handle.id_, u""); }
-    else { setError(handle.id_, result->message); focus(handle.id_); }
-    auto notification = notify(); return notification ? *result : notification;
+    return runOperation(handle.id_, CallChannel::typed, confirmOperation(handle, operationName));
 }
 
+template <class Handle> auto detail::UiState::useLatestOperation(const Handle& handle, std::string_view name) {
+    return Operation{name,
+        [&handle](UiState& ui, const UsageError& usage) -> Result {
+            if (auto access = ui.available(handle.id_); !access) return access;
+            if (!ui.fieldsOf<Handle>().at(handle.id_).connected) return usage(u"Source is not connected");
+            return {};
+        },
+        [&handle](UiState& ui) -> Result {
+            const auto& id = handle.id_;
+            auto& field = ui.fieldsOf<Handle>().at(id);
+            if constexpr (std::is_same_v<Handle, DropdownHandle>) {
+                const auto enabled = std::find_if(field.options.begin(), field.options.end(), [&](const auto& option) {
+                    return field.sourceValue && option.enabled && option.value == *field.sourceValue;
+                });
+                field.value = enabled == field.options.end() ? std::nullopt : field.sourceValue;
+                field.origin = field.sourceValue;
+                if (ui.invalidate_) ui.invalidate_();
+            } else {
+                if constexpr (std::is_same_v<Handle, SliderHandle>)
+                    if (field.value != field.sourceValue) ui.sliderLand(id);
+                field.value = field.origin = field.sourceValue;
+            }
+            ui.setError(id, u"");
+            return ui.notify();
+        }};
+}
 template <class Handle>
 Result detail::UiState::useLatestField(const Handle& handle, std::string_view operationName) {
-    const auto& id = handle.id_;
-    OperationScope operation(this, true);
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = available(id); !access) return access;
-        if (!fieldsOf<Handle>().at(id).connected) return rejectUsage(operationName, u"Source is not connected", id);
-        return {};
-    }); !result) return result;
-    auto& field = fieldsOf<Handle>().at(id);
-    if constexpr (std::is_same_v<Handle, DropdownHandle>) {
-        const auto enabled = std::find_if(field.options.begin(), field.options.end(), [&](const auto& option) {
-            return field.sourceValue && option.enabled && option.value == *field.sourceValue;
-        });
-        field.value = enabled == field.options.end() ? std::nullopt : field.sourceValue;
-        field.origin = field.sourceValue;
-        if (invalidate_) invalidate_();
-    } else {
-        if constexpr (std::is_same_v<Handle, SliderHandle>)
-            if (field.value != field.sourceValue) sliderLand(id);
-        field.value = field.origin = field.sourceValue;
-    }
-    setError(id, u"");
-    return notify();
+    return runOperation(handle.id_, CallChannel::typed, useLatestOperation(handle, operationName));
+}
+
+auto detail::UiState::removeOperation(const Id& id) {
+    return Operation{"removeComponent",
+        [&id](UiState& ui, const UsageError& usage) -> Result {
+            if (auto r = ui.configurationAccess(id); !r) return r;
+            if (ui.dialogMember(id) || std::any_of(ui.dialogs_.begin(), ui.dialogs_.end(), [&](const auto& entry) {
+                return entry.second.initial == id || entry.second.fallback == id || entry.second.nameLabel == id;
+            })) return usage(u"Dialog references must remain alive");
+            return {};
+        },
+        [&id](UiState& ui) -> Result {
+            ui.pendingRemovals_.push_back(id);
+            return {};
+        }};
+}
+
+auto detail::UiState::checkboxToggle(const Id& id) {
+    return Operation{"CheckboxHandle::toggle",
+        [&id](UiState& ui, const UsageError& usage) -> Result {
+            if (auto access = ui.available(id); !access) return access;
+            if (!ui.bools_.at(id).writable()) return usage(u"Connect an explicit write timing before editing");
+            if (ui.dispatching_) return {Status::busy, u"Operation is already executing"};
+            return {};
+        },
+        [&id](UiState& ui) -> Result {
+            auto& field = ui.bools_.at(id);
+            return field.edit(ui, CheckboxHandle(&ui, ui.componentLifetime(id), id), !field.value);
+        }};
 }
 
 std::function<void()> detail::UiState::sourceNotification(
@@ -952,66 +1004,47 @@ CheckboxHandle detail::UiState::addCheckbox(Component control) {
     OperationScope operation(this);
     Id id = addInstance(std::move(control));
     bools_.try_emplace(id);
-    bind(id, [this, id] { return toggleCheckbox(id); }, StopReasonKind::internalError);
+    bind(id, [this, id] { return runOperation(id, CallChannel::semantic, checkboxToggle(id)); }, StopReasonKind::internalError);
     return CheckboxHandle(this, componentLifetime(id), id);
 }
 Result CheckboxHandle::toggle() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->toggleCheckbox(id_, "CheckboxHandle::toggle"); });
+    return detail::UiState::execute(*this, detail::UiState::checkboxToggle(id_));
 }
 Result CheckboxHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::CheckboxConnection::useLatest(*ui_, *this, "CheckboxHandle::useLatest");
-    });
+    return detail::UiState::execute(*this, detail::UiState::useLatestOperation(*this, "CheckboxHandle::useLatest"));
 }
 Result CheckboxHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
+    return detail::UiState::execute(*this, detail::Operation{"CheckboxHandle::focus",
+        [this](detail::UiState& ui, const detail::UsageError&) -> Result {
+            if (auto r = ui.available(id_); !r) return r;
+            return ui.focusable(*ui.find(id_));
+        },
+        [this](detail::UiState& ui) { return ui.focus(id_); }});
 }
 Result CheckboxHandle::enable(bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        ui_->enable(id_, enabled); return {};
-    });
+    return detail::UiState::execute(*this, detail::Operation{"CheckboxHandle::enable",
+        [this](detail::UiState& ui, const detail::UsageError&) { return ui.configurationAccess(id_); },
+        [this, enabled](detail::UiState& ui) -> Result { ui.enable(id_, enabled); return {}; }});
 }
 Result CheckboxHandle::connectSource(Source<bool> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!source.read || !source.subscribe)
-                return ui_->rejectUsage("CheckboxHandle::connectSource", u"A boolean source requires read and subscribe", id_);
+    return detail::UiState::execute(*this, detail::Operation{"CheckboxHandle::connectSource",
+        [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
+            if (auto r = ui.configurationAccess(id_); !r) return r;
+            if (!source.read || !source.subscribe) return usage(u"A boolean source requires read and subscribe");
             return {};
-        }); !result) return result;
-        return ui_->bools_.at(id_).connect(*ui_, id_, std::move(source));
-    });
+        },
+        [&](detail::UiState& ui) { return ui.bools_.at(id_).connect(ui, id_, std::move(source)); }});
 }
 Result CheckboxHandle::connectImmediate(std::function<Result(const Change<CheckboxHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->bools_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
-    });
+    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(id_,
+        [this](detail::UiState& ui) -> auto& { return ui.bools_.at(id_); }, std::move(write), true));
 }
 Result CheckboxHandle::connectConfirmed(std::function<Result(const Change<CheckboxHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->bools_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
-    });
+    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(id_,
+        [this](detail::UiState& ui) -> auto& { return ui.bools_.at(id_); }, std::move(write), false));
 }
 Result CheckboxHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::CheckboxConnection::confirm(*ui_, *this, "CheckboxHandle::confirm");
-    });
-}
-Result detail::UiState::toggleCheckbox(const Id& id, std::string_view usageOperation) {
-    OperationScope operation(this, !usageOperation.empty());
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = available(id); !access) return access;
-        constexpr auto message = u"Connect an explicit write timing before editing";
-        if (!bools_.at(id).writable())
-            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
-        if (dispatching_) return {Status::busy, u"Operation is already executing"};
-        return {};
-    }); !result) return result;
-    auto& field = bools_.at(id);
-    return field.edit(*this, CheckboxHandle(this, componentLifetime(id), id), !field.value);
+    return detail::UiState::execute(*this, detail::UiState::confirmOperation(*this, "CheckboxHandle::confirm"));
 }
 Query<ComponentSnapshot> CheckboxHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
@@ -2490,16 +2523,7 @@ Result ButtonHandle::enable(bool enabled) const {
     });
 }
 Result detail::UiState::removeComponent(const Id& id) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto r = configurationAccess(id); !r) return r;
-        if (dialogMember(id) || std::any_of(dialogs_.begin(), dialogs_.end(), [&](const auto& entry) {
-            return entry.second.initial == id || entry.second.fallback == id || entry.second.nameLabel == id;
-        })) return rejectUsage("removeComponent", u"Dialog references must remain alive", id);
-        return {};
-    }); !result) return result;
-    pendingRemovals_.push_back(id);
-    return {};
+    return runOperation(id, CallChannel::typed, removeOperation(id));
 }
 Result ButtonHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
@@ -2511,7 +2535,7 @@ Result LabelHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 Result CheckboxHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
+    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
 }
 Result RadioGroupHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
