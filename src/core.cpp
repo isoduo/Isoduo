@@ -198,7 +198,7 @@ void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exc
     std::terminate();
 }
 
-// The write paths the checkbox, radio group, dropdown and slider share (#94); the text field uses connectFieldWrite too.
+// The write paths every field that keeps a draft shares (#94); the text field uses connectFieldWrite too.
 template <class Connection, class Write>
 Result detail::UiState::connectFieldWrite(const Id& id, Connection& field,
         Write write, bool immediate) {
@@ -256,6 +256,13 @@ Result detail::UiState::FieldConnection<Value, Handle>::connect(UiState& ui, con
     this->connected = false;
     sourceChanged(ui, id);
     return ui.stopped() ? Result{Status::failed, u"Source read failed"} : Result{};
+}
+template <class Value, class Handle>
+Result detail::UiState::FieldConnection<Value, Handle>::edit(UiState& ui, const Handle& handle, Value next) {
+    // A new draft starts from the source value; an unaccepted one keeps the origin it already has.
+    if (value == sourceValue && !this->submitting) origin = sourceValue;
+    value = std::move(next);
+    return ui.writeImmediately(handle.id_, *this, Change<Handle>{handle, value, origin});
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
 template <class Handle> Result detail::UiState::confirmField(const Handle& handle, std::string_view operationName) {
@@ -900,7 +907,9 @@ Result CheckboxHandle::toggle() const {
     return detail::UiState::operateUnscoped(*this, [&] { return ui_->toggleCheckbox(id_, "CheckboxHandle::toggle"); });
 }
 Result CheckboxHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->useLatestField(*this, "CheckboxHandle::useLatest"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::CheckboxConnection::useLatest(*ui_, *this, "CheckboxHandle::useLatest");
+    });
 }
 Result CheckboxHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -925,17 +934,19 @@ Result CheckboxHandle::connectSource(Source<bool> source) const {
 Result CheckboxHandle::connectImmediate(std::function<Result(const Change<CheckboxHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->bools_.at(id_), std::move(write), true);
+        return ui_->bools_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
     });
 }
 Result CheckboxHandle::connectConfirmed(std::function<Result(const Change<CheckboxHandle>&)> write) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
         if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->connectFieldWrite(id_, ui_->bools_.at(id_), std::move(write), false);
+        return ui_->bools_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
     });
 }
 Result CheckboxHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->confirmField(*this, "CheckboxHandle::confirm"); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::CheckboxConnection::confirm(*ui_, *this, "CheckboxHandle::confirm");
+    });
 }
 Result detail::UiState::toggleCheckbox(const Id& id, std::string_view usageOperation) {
     OperationScope operation(this, !usageOperation.empty());
@@ -948,10 +959,7 @@ Result detail::UiState::toggleCheckbox(const Id& id, std::string_view usageOpera
         return {};
     }); !result) return result;
     auto& field = bools_.at(id);
-    if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
-    field.value = !field.value;
-    Change<CheckboxHandle> change{CheckboxHandle(this, componentLifetime(id), id), field.value, field.origin};
-    return writeImmediately(id, field, change);
+    return field.edit(*this, CheckboxHandle(this, componentLifetime(id), id), !field.value);
 }
 Query<ComponentSnapshot> CheckboxHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
