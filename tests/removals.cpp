@@ -3,6 +3,7 @@
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "test_probe.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include <algorithm>
@@ -431,7 +432,7 @@ void registeredTypeStateEndsWithItsComponent() {
     FeedType type(feed);
     detail::ScopedComponentType registration(feedKind, type);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
-    host.seedTestControls({{feedKind, {.id = "removed", .label = u"Removed"}}, {feedKind, {.id = "kept", .label = u"Kept"}}});
+    detail::TestProbe::seedTestControls(host, {{feedKind, {.id = "removed", .label = u"Removed"}}, {feedKind, {.id = "kept", .label = u"Kept"}}});
     auto seen = [&](const char* id) { return test::requireValue(ui.semantics().get({id})).numericValue; };
     check(feed.alive == 2 && feed.listeners.size() == 2, "Creating a component creates its type's state");
     feed.publish();
@@ -447,7 +448,7 @@ void registeredTypeStateEndsWithItsComponent() {
     check(feed.listeners.size() == 1 && feed.listeners.contains("kept"), "Removal ends the component's subscription only");
     feed.publish();
     check(feed.received["removed"] == 1 && feed.received["kept"] == 2, "A removed component is no longer notified");
-    host.seedTestControls({{feedKind, {.id = "removed", .label = u"Replacement"}}});
+    detail::TestProbe::seedTestControls(host, {{feedKind, {.id = "removed", .label = u"Replacement"}}});
     check(feed.alive == 2 && seen("removed") == 0 && seen("kept") == 2, "A reused id starts with a new state");
 }
 void destroyingTheUiEndsRegisteredTypeSubscriptions() {
@@ -455,7 +456,7 @@ void destroyingTheUiEndsRegisteredTypeSubscriptions() {
     FeedType type(feed);
     detail::ScopedComponentType registration(feedKind, type);
     auto uiOwner = test::createUi();
-    detail::access(*uiOwner).seedTestControls({{feedKind, {.id = "seeded", .label = u"Seeded"}}});
+    detail::TestProbe::seedTestControls(detail::access(*uiOwner), {{feedKind, {.id = "seeded", .label = u"Seeded"}}});
     auto direct = std::make_unique<detail::UiState>(std::vector<detail::Component>{{feedKind, {.id = "constructed", .label = u"Constructed"}}});
     check(feed.alive == 2 && feed.listeners.size() == 2, "Both ways of supplying components create state");
     uiOwner.reset();
@@ -470,7 +471,7 @@ void failedUnsubscribeAtRemovalStopsTheUi() {
     FeedType type(feed);
     detail::ScopedComponentType registration(feedKind, type);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
-    host.seedTestControls({{feedKind, {.id = "removed", .label = u"Removed"}}});
+    detail::TestProbe::seedTestControls(host, {{feedKind, {.id = "removed", .label = u"Removed"}}});
     feed.unsubscribeThrows = true;
     std::get<ButtonHandle>(host.layoutHandle("removed")).remove();
     check(ui.stopReason() && ui.stopReason()->kind == StopReasonKind::applicationException &&

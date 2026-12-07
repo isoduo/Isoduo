@@ -157,6 +157,7 @@ if(ISODUO_BUILD_TESTS)
   endforeach()
   target_link_libraries(isoduo_edit_form_tests PRIVATE isoduo_edit_form isoduo_render)
   target_link_libraries(isoduo_layout_tests PRIVATE isoduo_test_probe)
+  target_link_libraries(isoduo_removals_tests PRIVATE isoduo_test_probe)
   # The real system ICU cases are skipped on a machine without usable system ICU.
   add_test(NAME word_select_icu COMMAND isoduo_word_select_tests --icu)
   set_tests_properties(word_select_icu PROPERTIES SKIP_RETURN_CODE 77)
