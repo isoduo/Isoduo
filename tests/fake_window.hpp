@@ -1,0 +1,9 @@
+#pragma once
+#include "host_session.hpp"
+namespace test {
+// Window adapter without a native window. A test sets what the window would report.
+struct FakeWindow final : isoduo::detail::HostSession::Window {
+    isoduo::detail::ClientGeometry client{600, 400, 1.f};
+    isoduo::detail::ClientGeometry geometry() const override { return client; }
+};
+}

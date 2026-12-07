@@ -6,10 +6,10 @@ namespace isoduo::detail {
 struct RendererTestHooks;
 struct DrawList;
 struct GpuComparison;
-struct LinuxClientGeometry;
+struct ClientGeometry;
 struct LinuxFrameMeasurement {
     const Frame& frame;
-    const LinuxClientGeometry& geometry;
+    const ClientGeometry& geometry;
     std::chrono::steady_clock::time_point presented;
     double layoutMs, listMs, submissionMs, gpuMs, delayMs;
     bool focused, animating;
@@ -31,7 +31,7 @@ public:
     static void queueCloseRequest(Desktop&);
     // Route a click through the host using drawable client coordinates.
     static void click(Desktop&, int x, int y);
-    static void observeFrames(Desktop&, std::function<void(const Frame&, const LinuxClientGeometry&)>);
+    static void observeFrames(Desktop&, std::function<void(const Frame&, const ClientGeometry&)>);
     static void observePaint(Desktop&, std::function<void(const Frame&, const DrawList&)>);
     // Opt-in native-window performance probe. The renderer timing excludes swap wait.
     static void measureFrames(Desktop&, std::chrono::milliseconds delay,

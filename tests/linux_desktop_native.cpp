@@ -426,7 +426,7 @@ void applicationFrames(DesktopConfig config) {
     });
     area.onDraw([](const DrawingEnvironment&) { return Result{}; });
     area.requestFrame();
-    LinuxDesktopTest::observeFrames(host, [&](const Frame& frame, const LinuxClientGeometry&) {
+    LinuxDesktopTest::observeFrames(host, [&](const Frame& frame, const ClientGeometry&) {
         ++presents;
         if (scrollFrame && calls == scrollFrame && !clipped) {
             clipped = test::drawingFramesPaused(ui);
@@ -515,7 +515,7 @@ void checkFaults(DesktopConfig config) {
     checkStartup(next);
     check(!next.desktop->rendererFailed() && bool(button.focus()), "Replacement host accepts focus");
     bool painted = false;
-    LinuxDesktopTest::observeFrames(*next.desktop, [&](const Frame&, const LinuxClientGeometry&) {
+    LinuxDesktopTest::observeFrames(*next.desktop, [&](const Frame&, const ClientGeometry&) {
         painted = true;
         next.desktop->close();
     });
