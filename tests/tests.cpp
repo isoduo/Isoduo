@@ -1,6 +1,7 @@
 #include "check.hpp"
 #include "core_internal.hpp"
 #include "renderer_failure_checks.hpp"
+#include "test_probe.hpp"
 #include "isoduo/appearance.hpp"
 #include <chrono>
 #include <fstream>
@@ -60,7 +61,10 @@ void coreBehavior(){
 void publicOperationStopsOnInternalError() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "run"}).value.value();
-    detail::access(ui).injectButtonBindFailure([] { throw std::runtime_error("injected button bind failure"); });
+    detail::TestProbe::injectFault(detail::access(ui), detail::FaultPoint::buttonBind,
+                                   [] { throw std::runtime_error("injected button bind failure"); });
+    check(button.bind({}).status == Status::invalidValue && !ui.stopReason(),
+          "A rejected bind must not reach the armed fault");
     check(button.bind([] { return Result{}; }).status == Status::failed,
           "Button bind must return failed when its internal operation throws");
     const auto& stop = ui.stopReason();

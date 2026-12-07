@@ -8,5 +8,8 @@ namespace isoduo::detail {
 struct TestProbe {
     // Controls supplied as data after construction: registered exactly as the UiState constructor registers them.
     static void seedTestControls(UiState& ui, std::vector<Component> controls);
+    // Arms the UI environment's one fault: the next time its code reaches `point`, `raise` runs there, once.
+    // Arming again replaces a fault that has not run.
+    static void injectFault(UiState& ui, FaultPoint point, void (*raise)());
 };
 }

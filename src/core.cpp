@@ -2454,7 +2454,7 @@ Result ButtonHandle::bind(std::function<Result()> action) const {
             if (ui_->confirmationButtons_.contains(id_)) return ui_->rejectUsage("ButtonHandle::bind", u"Confirmation action cannot be rebound", id_);
             return {};
         }); !result) return result;
-        if (auto failure = std::exchange(ui_->buttonBindFailure_, nullptr)) failure();
+        ui_->faultPoint(detail::FaultPoint::buttonBind);
         ui_->bind(id_, std::move(action));
         return {};
     });

@@ -78,6 +78,8 @@ struct Component : ComponentConfig {
     ComponentKind kind;
     Component(ComponentKind type, ComponentConfig config) : ComponentConfig(std::move(config)), kind(type) {}
 };
+// The places in the UI environment's own code paths where a test can make an internal step throw.
+enum class FaultPoint { buttonBind };  // ButtonHandle::bind, after validation and before the action is stored
 // What callApplication does when application code throws (ADR 0022); every call site names one.
 struct Contain {};  // the UI environment keeps running; the caller answers with its own failed result
 struct Stop {       // the UI environment stops, recording the reason, `where` and the exception's message
@@ -119,7 +121,6 @@ class UiState {
     friend class isoduo::SemanticTree;
 public:
     using Action = std::function<Result()>;
-    void injectButtonBindFailure(void (*failure)()) noexcept { buttonBindFailure_ = failure; }
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
@@ -1093,7 +1094,12 @@ private:
     // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.
     std::shared_ptr<std::atomic<bool>> stopAdmission_ = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<const StopReason> stopReason_;
-    void (*buttonBindFailure_)() = nullptr;
+    // The one fault injection member. Only TestProbe::injectFault arms it; the named point runs it once.
+    struct InjectedFault { FaultPoint point; void (*raise)(); };
+    std::optional<InjectedFault> injectedFault_;
+    void faultPoint(FaultPoint point) {
+        if (injectedFault_ && injectedFault_->point == point) std::exchange(injectedFault_, std::nullopt)->raise();
+    }
     bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };
 // Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.
