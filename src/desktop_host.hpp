@@ -4,6 +4,7 @@
 #include "renderer_recovery.hpp"
 #include "core_internal.hpp"
 #include "desktop_paint.hpp"
+#include "host_session.hpp"
 #include "text.hpp"
 #include "diagnostic_queue.hpp"
 #include "perf.hpp"
@@ -30,7 +31,7 @@ private:
     HWND window_;
 };
 
-class DesktopHost : private RendererRecovery::Host {
+class DesktopHost : private RendererRecovery::Host, private HostSession::Window {
     friend class isoduo::Desktop;
 public:
     static CreateResult createForTest(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig, RendererTestHooks*);
@@ -62,7 +63,7 @@ public:
     std::string rendererName() const;
     // Arrange only, with the host's real text measurement and an independent scroll state.
     Frame layout(int width, int height, float scale, ScrollState& scroll, std::string_view reveal);
-    const Frame& frame() const { return frame_; }
+    const Frame& frame() const { return hostSession_.frame(); }
     // Verification observer: records only the most recently painted actual frame.
     void observePaint(bool enabled) { observePaint_ = enabled; paintObservations_.clear(); }
     const std::vector<PaintObservation>& paintObservations() const { return paintObservations_; }
@@ -116,8 +117,6 @@ private:
     const std::shared_ptr<const std::atomic<bool>> stopAdmission_ = access(ui_).stopAdmission();
     std::unique_ptr<UiaBridge> uia_;
     const Appearance& appearance_;
-    std::function<layout::Node()> page_;
-    ScrollState& scroll_;
     HWND window_ = nullptr;
     HIMC inputContext_ = nullptr;
     bool imeAssociated_ = true;
@@ -128,7 +127,7 @@ private:
     ShapedMeasure measure_{text_};
     std::shared_ptr<VulkanSession> vulkanSession_;
     std::unique_ptr<WindowsClipboard> clipboard_;
-    Frame frame_;
+    HostSession hostSession_;  // the current frame and page layout
     float forcedScale_ = 0;
     float atlasScale_ = 0;
     int atlasTextSize_ = 0;
@@ -184,9 +183,10 @@ private:
     bool observePaint_ = false;
     std::vector<PaintObservation> paintObservations_;
 
-    Frame arrange(int width, int height, float scale);
-    void updateLayout(int width, int height, float scale);
-    Frame arrangePage(int width, int height, float scale, ScrollState&, std::string_view reveal);
+    ClientGeometry geometry() const override;  // the client area and the scale it is drawn at
+    void prepareAtlas(float scale);
+    void updateLayout();               // make the current frame match the client area, if it has one
+    Frame arrangeAt(int width, int height, float scale);  // offscreen: the current frame is left alone
     void configureFont(std::u16string_view family);
     void release();
     bool finishStop();

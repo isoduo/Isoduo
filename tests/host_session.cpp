@@ -7,7 +7,7 @@ using namespace isoduo;
 using test::check;
 
 namespace {
-// A HostSession on a fake window. The page is a column with no padding of `buttons`.
+// A HostSession on a fake window. The page is a column with no padding of `buttons`, scrolled when `scrolls`.
 struct World {
     std::unique_ptr<Ui> uiOwner = test::createUi();
     Ui& ui = *uiOwner;
@@ -17,11 +17,13 @@ struct World {
     ScrollState scroll;
     std::vector<ButtonHandle> buttons;
     bool pageThrows = false;
+    bool scrolls = false;
     detail::HostSession session{window, claim, ui, webAppearance(), measure, [this] {
         if (pageThrows) throw std::runtime_error("page");
         std::vector<layout::Node> nodes;
         for (const auto& button : buttons) nodes.push_back(layout::component(button));
-        return layout::column(std::move(nodes), 0, 0);
+        auto column = layout::column(std::move(nodes), 0, 0);
+        return scrolls ? layout::scroll(std::move(column)) : column;
     }, scroll};
 
     ButtonHandle add(std::string id) {
@@ -97,6 +99,17 @@ void arrangePageLeavesTheFrame() {
     check(other.find(button), "The other geometry is arranged");
     check(world.session.frame().items.empty() && world.session.layoutNeeded(), "The current frame is untouched");
 }
+
+void arrangePageTakesAnotherScrollState() {
+    World world;
+    world.scrolls = true;
+    for (int i = 0; i < 20; ++i) world.add("button" + std::to_string(i));
+    ScrollState other;
+    const auto frame = world.session.arrangePage({600, 100, 1.f}, other, "button19");
+    check(frame.find(world.buttons.back()), "The page is arranged");
+    check(other.offset > 0, "Revealing the last button scrolls the given state");
+    check(world.scroll.offset == 0, "The session's own scroll state stays where it was");
+}
 }
 
 int main() {
@@ -106,6 +119,7 @@ int main() {
         {"throwing_page_stops_the_ui", throwingPageStopsTheUi},
         {"layout_is_needed_after_a_change", layoutIsNeededAfterAChange},
         {"arrange_page_leaves_the_frame", arrangePageLeavesTheFrame},
+        {"arrange_page_takes_another_scroll_state", arrangePageTakesAnotherScrollState},
     };
     return test::run("host_session", cases);
 }
