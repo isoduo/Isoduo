@@ -61,6 +61,23 @@ struct RadioGroup {
     static constexpr int readsBeforeSubscribe = 0;
 };
 
+struct Dropdown {
+    using Handle = DropdownHandle;
+    using Value = std::optional<OptionValue>;
+    static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"}, third = OptionValue{"c"};
+    static Handle add(Ui& ui) {
+        return test::requireValue(ui.addDropdown({.id = "field", .label = u"Field"},
+                                                 {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}, {{"off"}, u"Off", false}}));
+    }
+    static Result tryEdit(const Handle& field) {
+        return field.select(test::requireValue(field.draft()) == first ? *second : *first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    // The state names the selected option by its label.
+    static Value shown(const CommonState& state) { return RadioGroup::shown(state); }
+    static constexpr int readsBeforeSubscribe = 0;
+};
+
 // The application's side of a read source.
 template <class Value> struct Model {
     Value value;
@@ -370,6 +387,71 @@ void sliderKeepsItsValueOnAnInvalidChange() {
     f.publish(Slider::first);
     check(f.shows(Slider::second) && showsError(f, u"Rejected"), "A valid value restores the earlier error");
 }
+
+// The dropdown's policy: a source value that is not an enabled option is accepted but shown as no selection, and the
+// field remembers it as the value a draft starts from. These are the values it cannot show: unknown and disabled.
+const OptionValue unshowableValues[] = {{"missing"}, {"off"}};
+
+void dropdownShowsNoSelectionForAValueItCannotShow() {
+    for (const auto& unshowable : unshowableValues) {
+        Fixture<Dropdown> f;
+        std::optional<Change<DropdownHandle>> written;
+        f.model.value = unshowable;
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(f.shows(std::nullopt) && !f.conflicted() && showsError(f, u""), "No option is selected, without an error");
+        check(bool(f.field.connectConfirmed([&](const auto& change) {
+            written = change;
+            return Result{};
+        })), "The value still connects the field");
+        check(bool(f.field.confirm()) && written && !written->value && written->origin == unshowable,
+              "The field remembers the value it does not show");
+    }
+}
+
+void dropdownDraftStartsFromTheValueItCannotShow() {
+    for (const auto& unshowable : unshowableValues) {
+        Fixture<Dropdown> f;
+        std::optional<Change<DropdownHandle>> written;
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(bool(f.field.connectConfirmed([&](const auto& change) {
+            written = change;
+            return Result{};
+        })), "Connect a write");
+        f.publish(unshowable);
+        check(f.shows(std::nullopt) && !f.conflicted() && showsError(f, u""), "A field without a draft shows no selection");
+        Dropdown::edit(f.field);
+        check(bool(f.field.confirm()) && written && written->value == Dropdown::first && written->origin == unshowable,
+              "A draft made over no selection starts from the source value");
+    }
+}
+
+void dropdownUsesALatestValueItCannotShow() {
+    for (const auto& unshowable : unshowableValues) {
+        Fixture<Dropdown> f;
+        std::optional<Change<DropdownHandle>> written;
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(bool(f.field.connectConfirmed([&](const auto& change) {
+            written = change;
+            return Result{};
+        })), "Connect a write");
+        Dropdown::edit(f.field);
+        f.publish(unshowable);
+        check(f.shows(Dropdown::second) && f.conflicted(), "The draft is kept and marked");
+        check(bool(f.field.useLatest()) && f.shows(std::nullopt) && !f.conflicted(), "Using it selects nothing");
+        check(bool(f.field.confirm()) && written && !written->value && written->origin == unshowable,
+              "The latest value is remembered");
+    }
+}
+
+// No selection differs from the remembered value, so the field counts it as a draft until the application accepts one.
+void dropdownKeepsNoSelectionWhenTheSourceMovesOn() {
+    Fixture<Dropdown> f;
+    f.model.value = unshowableValues[0];
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    f.publish(Dropdown::first);
+    check(f.shows(std::nullopt) && f.conflicted(), "No selection is kept and marked");
+    check(bool(f.field.useLatest()) && f.shows(Dropdown::first) && !f.conflicted(), "Using the latest value shows it");
+}
 }
 
 int main() {
@@ -411,6 +493,22 @@ int main() {
         {"slider: validates the initial value", sliderValidatesTheInitialValue},
         {"slider: reads again after subscribing", sliderReadsAgainAfterSubscribing},
         {"slider: invalid source change", sliderKeepsItsValueOnAnInvalidChange},
+        {"dropdown: follows its source", fieldWithoutDraftFollowsSource<Dropdown>},
+        {"dropdown: keeps and marks a draft", draftIsKeptAndMarked<Dropdown>},
+        {"dropdown: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<Dropdown>},
+        {"dropdown: a new source replaces the draft", replacementStartsFromTheNewSource<Dropdown>},
+        {"dropdown: failed subscribe", failedSubscribeLeavesTheUiRunning<Dropdown>},
+        {"dropdown: immediate write", immediateWriteSucceeds<Dropdown>},
+        {"dropdown: refused immediate write", immediateWriteIsRefused<Dropdown>},
+        {"dropdown: running immediate write", runningImmediateWriteIsNotReentered<Dropdown>},
+        {"dropdown: throwing immediate write", immediateWriteThrows<Dropdown>},
+        {"dropdown: confirmed write", confirmedWriteTakesTheDraft<Dropdown>},
+        {"dropdown: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Dropdown>},
+        {"dropdown: use latest", useLatestDiscardsTheDraft<Dropdown>},
+        {"dropdown: no selection for a value it cannot show", dropdownShowsNoSelectionForAValueItCannotShow},
+        {"dropdown: draft over a value it cannot show", dropdownDraftStartsFromTheValueItCannotShow},
+        {"dropdown: use a latest value it cannot show", dropdownUsesALatestValueItCannotShow},
+        {"dropdown: keeps no selection when the source moves on", dropdownKeepsNoSelectionWhenTheSourceMovesOn},
     };
     return test::run("field_connection", cases);
 }
