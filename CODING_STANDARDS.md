@@ -100,6 +100,10 @@ Catch exceptions at these three boundaries on both Windows and Linux.
    to the existing failure result and usage errors to `invalidValue` with a diagnostic. For an internal framework
    error, return `failed` and stop the affected UI environment.
 
+Call application code through `detail::UiState::callApplication`, naming what its exception does: `Contain`, `Stop` or
+`StopAndRethrow`. `tests/catch_sites.cmake` counts the handlers each product source may have, and CTest `empty_catch`
+rejects any other.
+
 Use `catch (...)` only at these boundaries or to clean up and rethrow. Prefer RAII for cleanup. A boundary catch
 must return a failure result, stop the UI environment or emit a diagnostic. Empty catches are prohibited.
 

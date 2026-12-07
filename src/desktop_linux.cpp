@@ -329,11 +329,7 @@ struct Desktop::Impl : RendererRecovery::Host {
         for (auto& item : work) {
             checkPostFailure();
             if (closing || ui.stopReason()) break;
-            try {
-                item();
-            } catch (...) {
-                claim.stop("post", std::current_exception());
-            }
+            claim.state().callApplication(Stop{"post"}, std::array<bool*, 0>{}, item);
         }
     }
     void configureFont() {
@@ -363,14 +359,8 @@ struct Desktop::Impl : RendererRecovery::Host {
     }
     Frame arrangePage(int width, int height, float scale, std::string_view target) {
         if (ui.stopReason()) return {};
-        std::optional<layout::Node> root;
-        try {
-            root.emplace(page());
-        } catch (...) {
-            claim.stop("page", std::current_exception());
-            return {};
-        }
-        if (ui.stopReason()) return {};
+        auto root = claim.state().callApplication(Stop{"page"}, std::array<bool*, 0>{}, [&] { return page(); });
+        if (!root || ui.stopReason()) return {};
         return isoduo::arrange(*root, ui, appearance, measure, width, height, scale, scroll, target);
     }
     void arrange() {
@@ -672,11 +662,10 @@ struct Desktop::Impl : RendererRecovery::Host {
         case Kind::close:
             finishIme();
             if (ui.stopReason()) return;
-            try {
-                if (!config.onCloseRequested || config.onCloseRequested(desktop) == CloseDecision::close) closing = true;
-            } catch (...) {
-                claim.stop("onCloseRequested", std::current_exception());
-            }
+            if (!config.onCloseRequested ||
+                claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
+                                              [&] { return config.onCloseRequested(desktop); }) == CloseDecision::close)
+                closing = true;
             return;
         case Kind::focus:
             if (!event.focused) {

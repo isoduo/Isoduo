@@ -362,12 +362,7 @@ void DesktopHost::runPosted() {
     for (auto& item : work) {
         checkPostFailure();
         if (quit_ || !window_ || stopReason()) break;
-        try {
-            item();
-        } catch (...) {
-            access(ui_).stop("post", std::current_exception());
-            break;
-        }
+        if (!access(ui_).callApplication(detail::Stop{"post"}, std::array<bool*, 0>{}, item)) break;
     }
 }
 void DesktopHost::stopFromWindowProcedure(std::exception_ptr exception) noexcept {
@@ -569,14 +564,8 @@ void DesktopHost::updateLayout(int width, int height, float scale) {
 }
 Frame DesktopHost::arrangePage(int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
     if (stopReason()) return {};
-    std::optional<layout::Node> page;
-    try {
-        page.emplace(page_());
-    } catch (...) {
-        access(ui_).stop("page", std::current_exception());
-        return {};
-    }
-    if (stopReason()) return {};
+    auto page = access(ui_).callApplication(detail::Stop{"page"}, std::array<bool*, 0>{}, [&] { return page_(); });
+    if (!page || stopReason()) return {};
     return isoduo::arrange(*page, ui_, appearance_, measure_, width, height, scale, scroll, reveal);
 }
 void DesktopHost::paint() {
@@ -909,13 +898,10 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (!recovery_.failed()) { logIme(L"host:close"); finishComposition(); }
         if (stopReason()) return 0;
         auto decision = CloseDecision::close;
-        if (closeCallback_) {
-            try {
-                decision = closeCallback_();
-            } catch (...) {
-                access(ui_).stop("onCloseRequested", std::current_exception());
-            }
-        }
+        if (closeCallback_)
+            if (auto answer = access(ui_).callApplication(detail::Stop{"onCloseRequested"}, std::array<bool*, 0>{},
+                                                          closeCallback_))
+                decision = *answer;
         closingRequest_ = false;
         if (!stopReason() && decision == CloseDecision::close) quit_ = true;
         return 0;

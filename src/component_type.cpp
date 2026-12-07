@@ -22,11 +22,8 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot) {
 struct UiState::Internals {
     template <class Map> static void retire(UiState& ui, Map& fields, const Id& id) {
         auto entry = fields.extract(id);
-        if (!entry.empty() && entry.mapped().disconnect) {
-            try { entry.mapped().disconnect(); } catch (...) {
-                ui.stop("Internals::retire: unsubscribe", std::current_exception());
-            }
-        }
+        if (!entry.empty() && entry.mapped().disconnect)
+            ui.callApplication(Stop{"Internals::retire: unsubscribe"}, std::array<bool*, 0>{}, entry.mapped().disconnect);
     }
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
     template <class U> static auto& bools(U& ui) { return ui.bools_; }

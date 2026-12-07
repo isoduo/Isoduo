@@ -3,7 +3,6 @@
 
 namespace isoduo::detail {
 class UiState;
-void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
 
 inline bool isBuiltinAppearance(const Appearance& appearance) noexcept {
     for (auto entry = builtinAppearances; entry; entry = entry->next)
@@ -43,13 +42,8 @@ public:
         return Appearance::presentationAtDensity(componentPresentation(), density);
     }
 private:
-    template<class Body> std::invoke_result_t<Body&> call(const char* where, Body&& body) const {
-        try { return body(); }
-        catch (...) {
-            if (!isBuiltinAppearance(appearance_)) stopApplicationCallback(ui_, where);
-            throw;
-        }
-    }
+    // Defined in core_internal.hpp, after UiState.
+    template<class Body> std::invoke_result_t<Body&> call(const char* where, Body&& body) const;
     const Appearance& appearance_;
     const UiState& ui_;
 };

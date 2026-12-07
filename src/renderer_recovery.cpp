@@ -64,10 +64,6 @@ void RendererRecovery::notifyAfterPaint(bool painting) {
     }
     // An inline rebuild clears the stored failure while the handler is using it.
     const auto failure = *failure_;
-    try {
-        callback_(failure);
-    } catch (...) {
-        claim_.stop("onRendererFailed", std::current_exception());
-    }
+    claim_.state().callApplication(Stop{"onRendererFailed"}, std::array<bool*, 0>{}, [&] { callback_(failure); });
 }
 }
