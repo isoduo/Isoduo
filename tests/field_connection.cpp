@@ -39,9 +39,10 @@ template <class Value> struct Model {
 };
 
 template <class Kind> struct Fixture {
+    // A source's owner outlives the Ui, which cancels its subscription when it is destroyed.
+    Model<typename Kind::Value> model{Kind::first, {}, 0};
     std::unique_ptr<Ui> ui = test::createUi();
     typename Kind::Handle field = Kind::add(*ui);
-    Model<typename Kind::Value> model{Kind::first, {}, 0};
 
     bool shows(typename Kind::Value expected) {
         const auto node = test::requireValue(ui->semantics().get({"field"}));
@@ -87,11 +88,11 @@ template <class Kind> void draftIsKeptAndMarked() {
 }
 
 template <class Kind> void replacementStartsFromTheNewSource() {
+    Model<typename Kind::Value> next{Kind::first, {}, 0};  // declared first so that it outlives the Ui
     Fixture<Kind> f;
     check(bool(f.field.connectSource(f.model.source())), "The source connects");
     check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
     Kind::edit(f.field);
-    Model<typename Kind::Value> next{Kind::first, {}, 0};
     check(bool(f.field.connectSource(next.source())), "A second source connects");
     check(f.shows(Kind::first) && !f.conflicted(), "The new source replaces the draft");
     check(f.model.cancellations == 1 && next.cancellations == 0, "Only the old subscription is cancelled");
@@ -103,12 +104,13 @@ template <class Kind> struct Write {
     std::optional<Change<typename Kind::Handle>> last{};
     int calls = 0;
     Result answer{};
-    std::function<void()> during{};
+    std::function<void()> during{};  // runs inside the next write only
     auto callback() {
         return [this](const Change<typename Kind::Handle>& change) {
             ++calls;
             last = change;
-            if (during) during();
+            // Taken out before it runs: a hook that edits the field again must not run twice or destroy itself.
+            if (during) std::exchange(during, {})();
             if (answer) f.publish(change.value);
             return answer;
         };
@@ -160,7 +162,6 @@ template <class Kind> void runningImmediateWriteIsNotReentered() {
     check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
     bool kept = false;
     write.during = [&] {
-        write.during = {};
         Kind::edit(f.field);
         f.publish(Kind::second);
         kept = f.shows(Kind::first);
@@ -201,7 +202,6 @@ template <class Kind> void confirmedWriteTakesTheDraft() {
     check(f.shows(Kind::second) && showsError(f, u"Rejected") && test::requireValue(f.field.describe()).focused,
           "The refused draft is kept, marked and focused");
     write.answer = {};
-    write.during = {};
     check(bool(f.field.confirm()) && write.handed(Kind::second, Kind::first), "The draft is handed over again");
     check(f.shows(Kind::second) && f.model.value == Kind::second && !f.conflicted() && showsError(f, u""),
           "An accepted write clears the error");
