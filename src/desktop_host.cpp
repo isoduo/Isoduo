@@ -114,9 +114,9 @@ DesktopHost::DesktopHost(Ui& ui, const Appearance& appearance, std::function<lay
     : DesktopHost(HostClaim(ui), ui, appearance, std::move(page), scroll, options, trace, background, hooks) {}
 DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                          ScrollState& scroll, const DesktopConfig& options, bool trace, bool background, RendererTestHooks* hooks)
-    : claim_(std::move(claim)), ui_(ui), appearance_(appearance), page_(std::move(page)), scroll_(scroll), diagnostics_(options.onDiagnostic,&ui),
+    : claim_(std::move(claim)), ui_(ui), appearance_(appearance), diagnostics_(options.onDiagnostic,&ui),
       text_(systemFontFile, [this](const RenderDiagnostic& event) { diagnostics_.push(event); if(window_) PostMessageW(window_,WM_APP+43,0,0); }),
-      hooks_(hooks) {
+      hostSession_(*this, claim_, ui, appearance, measure_, std::move(page), scroll), hooks_(hooks) {
     if (claim_.status() == Status::busy) throw std::logic_error("Ui already has a host");
     debugContext_ = options.debugContext;
     RendererTestHooks::injectInternalError(hooks_, RendererTestHooks::InternalErrorSite::startupBeforeWindow);
@@ -148,9 +148,8 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         if (hooks_ && !hooks_->startupResourceError.empty())
             throw StartupError{{StartupFailureKind::resource, {}, {}, utf16FromUtf8(hooks_->startupResourceError)}};
         if (options.platformAccessibilityEnabled) uia_ = std::make_unique<UiaBridge>(ui_, window_, [this]() -> const Frame& {
-            RECT client{}; GetClientRect(window_, &client);
-            if (client.right > 0 && client.bottom > 0) updateLayout(client.right, client.bottom, scale());
-            return frame_;
+            updateLayout();
+            return hostSession_.frame();
         }, hooks_);
         inputContext_ = ImmGetContext(window_);
         if (inputContext_) ImmReleaseContext(window_, inputContext_);
@@ -180,10 +179,10 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
             atlasTextSize_ = settings.textSize;
             atlasFontFamily_ = settings.fontFamily;
             if (!window_) return;
-            RECT client{}; GetClientRect(window_, &client);
-            if (client.right <= 0 || client.bottom <= 0) return;
+            const auto client = geometry();
+            if (client.width <= 0 || client.height <= 0) return;
             reveal_ = detail::access(ui_).focused();
-            updateLayout(client.right, client.bottom, scale());
+            updateLayout();
             reveal_.clear();
             syncIme();
         });
@@ -524,7 +523,7 @@ void DesktopHost::scheduleAnimation() {
 bool DesktopHost::touchSignature(std::uintptr_t extraInfo) { return (extraInfo & 0xFFFFFF00) == 0xFF515700; }
 bool DesktopHost::synthesizedByTouch() const { return touchSource_ ? touchSource_() : touchSignature(static_cast<std::uintptr_t>(GetMessageExtraInfo())); }
 void DesktopHost::updateHover(int x, int y, bool touch) {
-    detail::access(ui_).pointerOver(frame_, x, y, touch);
+    detail::access(ui_).pointerOver(hostSession_.frame(), x, y, touch);
 }
 void DesktopHost::followFocus() {
     if (detail::access(ui_).focused() == syncedFocus_) return;
@@ -545,71 +544,68 @@ void DesktopHost::pump() {
     finishStop();
 }
 
-Frame DesktopHost::arrange(int width, int height, float scale) {
+ClientGeometry DesktopHost::geometry() const {
+    RECT client{};
+    if (!GetClientRect(window_, &client)) return {};
+    // The offscreen performance run draws a fixed size, whatever the window's size is.
+    if (painting_ && perfEnabled_ && perfOffscreen_ && client.right > 0 && client.bottom > 0) return {3840, 2160, 2.f};
+    return {client.right, client.bottom, scale()};
+}
+void DesktopHost::prepareAtlas(float scale) {
     if (atlasScale_ && atlasScale_ != scale) text_.clearAtlas();
     atlasScale_ = scale;
-    return arrangePage(width, height, scale, scroll_, reveal_);
 }
-void DesktopHost::updateLayout(int width, int height, float scale) {
-    auto candidate = arrange(width, height, scale);
-    if (candidate.result.status == Status::invalidValue) {
-        // A rejected layout leaves the previous geometry in use. Removed instances can no longer be painted or hit.
-        auto retired = [this](const auto& entry) { return claim_.state().retiredComponent(entry.component); };
-        std::erase_if(frame_.items, retired);
-        std::erase_if(frame_.overlays, retired);
-        std::erase_if(frame_.regions, retired);
-        return;
-    }
-    frame_ = std::move(candidate);
+void DesktopHost::updateLayout() {
+    const auto client = geometry();
+    if (client.width <= 0 || client.height <= 0) return;
+    prepareAtlas(client.scale);
+    hostSession_.arrange(reveal_);
 }
-Frame DesktopHost::arrangePage(int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
-    if (stopReason()) return {};
-    auto page = access(ui_).callApplication(detail::Stop{"page"}, std::array<bool*, 0>{}, [&] { return page_(); });
-    if (!page || stopReason()) return {};
-    return isoduo::arrange(*page, ui_, appearance_, measure_, width, height, scale, scroll, reveal);
+Frame DesktopHost::arrangeAt(int width, int height, float scale) {
+    prepareAtlas(scale);
+    return hostSession_.arrangePage({width, height, scale}, reveal_);
 }
 void DesktopHost::paint() {
     if (recovery_.failed() || painting_ || (renderBackend_==RenderBackendKind::vulkan && IsIconic(window_))) return;
     struct Guard { bool& flag; explicit Guard(bool& f):flag(f){flag=true;} ~Guard(){flag=false;} } guard(painting_);
     auto start=std::chrono::steady_clock::now();
-    RECT r{};
-    GetClientRect(window_, &r);
-    if (!recovery_.renderer() || r.right <= 0 || r.bottom <= 0) return;
-    float s = scale();
-    if(perfEnabled_ && perfOffscreen_) { r.right=3840; r.bottom=2160; s=2.f; }
+    if (!recovery_.renderer()) return;
+    if (const auto client = geometry(); client.width <= 0 || client.height <= 0) return;
     auto& state = claim_.state();
     const auto dispatched = std::exchange(pendingPaintTime_, {});
     detail::UiState::HostFrame clock(state, dispatched);
     refreshVisibility();
-    updateLayout(r.right, r.bottom, s);
+    updateLayout();
     if (stopReason()) return;
     if (!dispatched && state.framesReady()) {
         const auto revision = layoutRevision_;
         state.dispatchFrames();
         if (!window_ || recovery_.failed() || stopReason()) return;
-        if (revision != layoutRevision_) updateLayout(r.right, r.bottom, s);
+        if (revision != layoutRevision_) updateLayout();
         if (stopReason()) return;
     }
+    // Draw at the size the current frame was arranged for.
+    const auto [width, height, s] = hostSession_.geometry();
     auto afterLayout=std::chrono::steady_clock::now();
     reveal_.clear();
     RendererTestHooks::injectInternalError(hooks_, RendererTestHooks::InternalErrorSite::displayList);
-    RecordingCanvas recording(r.right, r.bottom, detail::access(ui_).effectivePalette(appearance_).background);
+    RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     paintObservations_.clear();
     recording.countInk = observePaint_;
-    draw(recording, frame_, s, GetFocus() == window_);
+    draw(recording, hostSession_.frame(), s, GetFocus() == window_);
     if (stopReason()) return;
     auto afterList=std::chrono::steady_clock::now();
     for (const auto& observation : recording.list.observations) {
         paintObservations_.push_back({static_cast<PaintObservation::Type>(observation.type), observation.owner, observation.text,
             observation.bounds, observation.clip, observation.color,
-            commandInk(recording.list, observation.begin, observation.end, observation.clip, r.right, r.bottom),
+            commandInk(recording.list, observation.begin, observation.end, observation.clip, width, height),
             observation.popup, observation.tooltip, observation.bold, observation.italic});
     }
     if(perfEnabled_ && perfDelay_) Sleep(static_cast<DWORD>(perfDelay_));
     auto beforeGpu=std::chrono::steady_clock::now();
     double submission=0; std::chrono::steady_clock::time_point presented;
     double gpu=0;
-    try { gpu=recovery_.renderer()->draw(recording.list, r.right, r.bottom, perfEnabled_, perfOffscreen_, &submission, &presented); }
+    try { gpu=recovery_.renderer()->draw(recording.list, width, height, perfEnabled_, perfOffscreen_, &submission, &presented); }
     catch (const DeferredFrame&) {
         if (stopReason()) return;
         refreshVisibility();
@@ -649,12 +645,12 @@ void DesktopHost::paint() {
     PostMessageW(window_,WM_APP+43,0,0);
 }
 Frame DesktopHost::layout(int width, int height, float s, ScrollState& scroll, std::string_view reveal) {
-    auto frame = arrangePage(width, height, s, scroll, reveal);
+    auto frame = hostSession_.arrangePage({width, height, s}, scroll, reveal);
     if (!stopReason()) diagnostics_.drain();
     return frame;
 }
 Frame DesktopHost::render(int width, int height, float s, const std::filesystem::path& bmp, Image* copy) {
-    auto frame = arrange(width, height, s);
+    auto frame = arrangeAt(width, height, s);
     if (stopReason()) return frame;
     reveal_.clear();
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
@@ -680,7 +676,7 @@ Frame DesktopHost::render(int width, int height, float s, const std::filesystem:
 }
 
 GpuComparison DesktopHost::compareGpu(int width, int height, float s, int fault) {
-    auto frame = arrange(width, height, s);
+    auto frame = arrangeAt(width, height, s);
     if (stopReason()) return {};
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     draw(recording, frame, s, true);
@@ -689,7 +685,7 @@ GpuComparison DesktopHost::compareGpu(int width, int height, float s, int fault)
 std::string DesktopHost::rendererName() const { return recovery_.renderer()->name(); }
 
 bool DesktopHost::compareLegacy(int width, int height, float s) {
-    auto frame = arrange(width, height, s);
+    auto frame = arrangeAt(width, height, s);
     if (stopReason()) return false;
     Canvas old(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     draw(old, frame, s, true);
@@ -743,7 +739,7 @@ void DesktopHost::syncIme() {
         ImmAssociateContext(window_, writable ? inputContext_ : nullptr);
         imeAssociated_ = writable;
     }
-    const auto* field = writable ? detail::findPlacement(frame_, id) : nullptr;
+    const auto* field = writable ? detail::findPlacement(hostSession_.frame(), id) : nullptr;
     if (!field || GetFocus() != window_) return;
     const auto* session = detail::access(ui_).edit(id);
     const auto anchor = field->caretRect(session->visibleCaret());  // a wrapped line's own row in a multi-line field
@@ -764,10 +760,10 @@ void DesktopHost::syncIme() {
 // Right button released over a component: focus it, place the caret or select the row, open its menu.
 void DesktopHost::openPointerMenu(int x, int y) {
     auto before = detail::access(ui_).focused();
-    const auto target = detail::pointerMenuTarget(detail::access(ui_), frame_, x, y);
+    const auto target = detail::pointerMenuTarget(detail::access(ui_), hostSession_.frame(), x, y);
     if (!target) return;
     finishComposition();
-    detail::openPointerMenu(detail::access(ui_), frame_, *target, x, y);
+    detail::openPointerMenu(detail::access(ui_), hostSession_.frame(), *target, x, y);
     afterInput(before);
     if (detail::componentType(target->kind).hasRowCursor()) reveal_.clear();  // the pressed row is already visible
 }
@@ -781,15 +777,14 @@ void DesktopHost::followComposition() {
     syncIme();
 }
 void DesktopHost::relayout() {
-    RECT r{};
-    if (window_ && !painting_ && GetClientRect(window_, &r) && r.right > 0 && r.bottom > 0) updateLayout(r.right, r.bottom, scale());
+    if (window_ && !painting_) updateLayout();
 }
 void DesktopHost::dragText(int x, int y) {
     const auto& id = detail::access(ui_).focused();
     auto handle = detail::access(ui_).layoutHandle(id);
     if (auto* field = std::get_if<TextFieldHandle>(&handle)) {
-        if (!frame_.selectTo(ui_, *field, x, y)) return;
-        const auto* placed = detail::findPlacement(frame_, id);
+        if (!hostSession_.frame().selectTo(ui_, *field, x, y)) return;
+        const auto* placed = detail::findPlacement(hostSession_.frame(), id);
         const bool outside = placed && placed->multiline && (y < placed->view.text.y || y >= placed->view.text.y + placed->view.text.h);
         if (outside) SetTimer(window_, dragScrollTimer, 60, nullptr);
         else KillTimer(window_, dragScrollTimer);
@@ -979,7 +974,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(window_, &point);
         int delta = GET_WHEEL_DELTA_WPARAM(w) * static_cast<int>(48 * scale()) / WHEEL_DELTA;
-        (void)frame_.wheel(ui_, point.x, point.y, delta, (GET_KEYSTATE_WPARAM(w) & MK_SHIFT) != 0);
+        (void)hostSession_.frame().wheel(ui_, point.x, point.y, delta, (GET_KEYSTATE_WPARAM(w) & MK_SHIFT) != 0);
         followComposition();
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
@@ -988,7 +983,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(window_, &point);
         int delta = GET_WHEEL_DELTA_WPARAM(w) * static_cast<int>(48 * scale()) / WHEEL_DELTA;
-        (void)frame_.hwheel(ui_, point.x, point.y, delta);
+        (void)hostSession_.frame().hwheel(ui_, point.x, point.y, delta);
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
     }
@@ -1003,7 +998,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
         auto before = detail::access(ui_).focused();
         // A press outside only dismisses the menu; the release is swallowed with it.
-        if (detail::access(ui_).menuOpen() && detail::routeMenuPointer(detail::access(ui_), frame_, detail::PointerAction::rightPress, x, y)) {
+        if (detail::access(ui_).menuOpen() && detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::rightPress, x, y)) {
             swallowRight_ = true;
             afterInput(before);
         }
@@ -1014,7 +1009,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (std::exchange(swallowRight_, false)) return 0;
         auto before = detail::access(ui_).focused();
         if (detail::access(ui_).menuOpen()) {
-            detail::routeMenuPointer(detail::access(ui_), frame_, detail::PointerAction::rightRelease, x, y);
+            detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::rightRelease, x, y);
             afterInput(before);
             return 0;
         }
@@ -1043,15 +1038,15 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (detail::access(ui_).menuOpen()) {
             auto before = detail::access(ui_).focused();
             // Outside the menu the press only closes it: it reaches nothing underneath.
-            if (detail::routeMenuPointer(detail::access(ui_), frame_, detail::PointerAction::press, x, y)) swallowLeft_ = true;
+            if (detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::press, x, y)) swallowLeft_ = true;
             afterInput(before);
             return 0;
         }
         auto before = detail::access(ui_).focused();
         pendingHigh_ = 0;
-        const auto* hit = detail::hitPlacement(frame_, x, y);
+        const auto* hit = detail::hitPlacement(hostSession_.frame(), x, y);
         if (!hit || !hit->dropdownPanel) detail::access(ui_).closePopup();
-        if ((thumbGrab_ = detail::pressThumb(ui_, frame_, hit, x, y))) {
+        if ((thumbGrab_ = detail::pressThumb(ui_, hostSession_.frame(), hit, x, y))) {
             drag_ = Drag::thumb;
             if (!touch) detail::access(ui_).hoverCapture({});  // the thumb is not a component: keep what is hovered
             SetCapture(window_);
@@ -1063,12 +1058,12 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         const auto& type = detail::componentType(hit->kind);
         const bool onList = type.hasRowCursor();  // afterInput may arrange again, which replaces the frame hit points into
         finishComposition();
-        if (detail::access(ui_).pointerDown(id, frame_.optionAt(*hit, x, y))) {
+        if (detail::access(ui_).pointerDown(id, hostSession_.frame().optionAt(*hit, x, y))) {
             if (type.selectsText()) {
                 // Core counts the clicks (double click time and box come from the current Windows settings) and
                 // picks a caret, a word or a paragraph; a drag then grows the selection by the same unit.
-                auto at = detail::placementTextHit(frame_, id, x, y);
-                auto cell = detail::placementTextCell(frame_, id, x, y);
+                auto at = detail::placementTextHit(hostSession_.frame(), id, x, y);
+                auto cell = detail::placementTextCell(hostSession_.frame(), id, x, y);
                 claim_.state().setClickSettings({GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)});
                 detail::access(ui_).textPointerDown(id, at, cell, x, y, (w & MK_SHIFT) != 0);
                 drag_ = Drag::text;
@@ -1096,7 +1091,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         updateHover(x, y, touch);
         if (detail::access(ui_).menuOpen()) {
             // A menu row's hover is its own highlight (lines are ignored); touch moves do not hover.
-            if (!touch) detail::routeMenuPointer(detail::access(ui_), frame_, detail::PointerAction::move, x, y);
+            if (!touch) detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::move, x, y);
             InvalidateRect(window_, nullptr, FALSE);
             return 0;
         }
@@ -1106,7 +1101,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             detail::access(ui_).sliderPointer(detail::access(ui_).focused(), x);
             InvalidateRect(window_, nullptr, FALSE);
         } else if (drag_ == Drag::thumb && (w & MK_LBUTTON)) {
-            if (thumbGrab_) detail::dragThumb(ui_, frame_, *thumbGrab_, x, y);
+            if (thumbGrab_) detail::dragThumb(ui_, hostSession_.frame(), *thumbGrab_, x, y);
             followComposition();
             InvalidateRect(window_, nullptr, FALSE);
         }
@@ -1117,7 +1112,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         auto before = detail::access(ui_).focused();
         if (std::exchange(swallowLeft_, false)) return 0;
         if (detail::access(ui_).menuOpen()) {
-            detail::routeMenuPointer(detail::access(ui_), frame_, detail::PointerAction::release, x, y);
+            detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::release, x, y);
             afterInput(before);
             return 0;
         }
@@ -1126,9 +1121,9 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             detail::access(ui_).sliderPointer(id, x);
             detail::access(ui_).pointerUp(id);
         } else if (drag_ == Drag::none) {
-            const auto* hit = detail::hitPlacement(frame_, x, y);
+            const auto* hit = detail::hitPlacement(hostSession_.frame(), x, y);
             // Settle the press before releasing capture; capture loss would cancel it.
-            detail::access(ui_).pointerUp(hit ? std::string_view(hit->id) : std::string_view{}, hit ? frame_.optionAt(*hit, x, y) : std::nullopt);
+            detail::access(ui_).pointerUp(hit ? std::string_view(hit->id) : std::string_view{}, hit ? hostSession_.frame().optionAt(*hit, x, y) : std::nullopt);
         }
         if (drag_ == Drag::text) detail::access(ui_).endTextDrag();
         drag_ = Drag::none; thumbGrab_.reset();
@@ -1226,7 +1221,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_IME_REQUEST:
         if (w == IMR_QUERYCHARPOSITION && l) {
             auto info = reinterpret_cast<IMECHARPOSITION*>(l);
-            const auto* field = detail::findPlacement(frame_, detail::access(ui_).focused());
+            const auto* field = detail::findPlacement(hostSession_.frame(), detail::access(ui_).focused());
             const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
             if (!field || !session || info->dwSize < sizeof(IMECHARPOSITION)) return 0;
             auto at = session->composing ? session->begin() + std::min<unsigned>(info->dwCharPos, static_cast<unsigned>(session->preedit.size()))

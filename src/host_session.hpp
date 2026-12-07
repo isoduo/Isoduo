@@ -58,6 +58,8 @@ public:
     void arrange(std::string_view reveal = {});
     // Lays the page out for any geometry and leaves the current frame alone.
     Frame arrangePage(const ClientGeometry& geometry, std::string_view reveal);
+    // The same with another scroll state, so the session's own stays as it is.
+    Frame arrangePage(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal);
     // The current frame is out of date: the UI changed since it was arranged.
     void invalidateLayout() { layoutDirty_ = true; }
     // True after invalidateLayout() and while the window's geometry differs from the arranged one.
@@ -85,7 +87,7 @@ public:
     void stopDragScroll() { textScrollDeadline_.reset(); }
 
 private:
-    Frame buildFrame(const ClientGeometry& geometry, std::string_view reveal);
+    Frame buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal);
     // Input and IME may already have arranged the state that is about to be used.
     void arrangeIfNeeded();
     void dragText(int x, int y, std::uint64_t now);

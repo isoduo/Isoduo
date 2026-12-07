@@ -7,7 +7,8 @@ using namespace isoduo;
 using test::check;
 
 namespace {
-// A HostSession on a fake window. The page is a column with no padding of `buttons`, then `more`.
+// A HostSession on a fake window. The page is a column with no padding of `buttons`, then `more`, scrolled when
+// `scrollingPage`.
 struct World {
     std::unique_ptr<Ui> uiOwner = test::createUi();
     Ui& ui = *uiOwner;
@@ -125,6 +126,17 @@ void arrangePageLeavesTheFrame() {
     const auto other = world.session.arrangePage({300, 200, 1.f}, {});
     check(other.find(button), "The other geometry is arranged");
     check(world.session.frame().items.empty() && world.session.layoutNeeded(), "The current frame is untouched");
+}
+
+void arrangePageTakesAnotherScrollState() {
+    World world;
+    world.scrollingPage = true;
+    for (int i = 0; i < 20; ++i) world.add("button" + std::to_string(i));
+    ScrollState other;
+    const auto frame = world.session.arrangePage({600, 100, 1.f}, other, "button19");
+    check(frame.find(world.buttons.back()), "The page is arranged");
+    check(other.offset > 0, "Revealing the last button scrolls the given state");
+    check(world.scroll.offset == 0, "The session's own scroll state stays where it was");
 }
 }
 
@@ -424,6 +436,7 @@ int main() {
         {"throwing_page_stops_the_ui", throwingPageStopsTheUi},
         {"layout_is_needed_after_a_change", layoutIsNeededAfterAChange},
         {"arrange_page_leaves_the_frame", arrangePageLeavesTheFrame},
+        {"arrange_page_takes_another_scroll_state", arrangePageTakesAnotherScrollState},
         {"click_runs_the_button", clickRunsTheButton},
         {"text_drag_selects", textDragSelects},
         {"text_drag_scrolls_on_the_hosts_clock", textDragScrollsOnTheHostsClock},

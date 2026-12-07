@@ -17,7 +17,7 @@ void HostSession::arrange(std::string_view reveal) {
     const ArrangingScope scope(arranging_);
     layoutDirty_ = false;
     geometry_ = window_.geometry();
-    auto next = buildFrame(geometry_, reveal);
+    auto next = buildFrame(geometry_, scroll_, reveal);
     if (ui_.stopReason()) return;
     if (next.result) {
         frame_ = std::move(next);
@@ -31,16 +31,20 @@ void HostSession::arrange(std::string_view reveal) {
 }
 
 Frame HostSession::arrangePage(const ClientGeometry& geometry, std::string_view reveal) {
-    const ArrangingScope scope(arranging_);
-    return buildFrame(geometry, reveal);
+    return arrangePage(geometry, scroll_, reveal);
 }
 
-Frame HostSession::buildFrame(const ClientGeometry& geometry, std::string_view reveal) {
+Frame HostSession::arrangePage(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal) {
+    const ArrangingScope scope(arranging_);
+    return buildFrame(geometry, scroll, reveal);
+}
+
+Frame HostSession::buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal) {
     if (ui_.stopReason()) return {};
     auto root = claim_.state().callApplication(Stop{"page"}, std::array<bool*, 0>{}, [&] { return page_(); });
     if (!root || ui_.stopReason()) return {};
     return isoduo::arrange(*root, ui_, appearance_, measure_, geometry.width, geometry.height, geometry.scale,
-                           scroll_, reveal);
+                           scroll, reveal);
 }
 
 bool HostSession::layoutNeeded() const { return layoutDirty_ || geometry_ != window_.geometry(); }
