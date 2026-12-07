@@ -4,11 +4,30 @@
 #include "client_geometry.hpp"
 #include "core_internal.hpp"
 #include "isoduo/layout.hpp"
+#include "pointer_routing.hpp"
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string_view>
 #include <utility>
 
 namespace isoduo::detail {
+// A native pointer event, in client pixels.
+struct PointerInput {
+    PointerAction action = PointerAction::move;
+    int x = 0, y = 0;
+    bool shift = false;
+    std::uint64_t now = 0; // milliseconds on the host's monotonic clock
+};
+
+// A turn of the wheel at a point.
+struct WheelInput {
+    int x = 0, y = 0;
+    int amount = 0;
+    bool horizontal = false; // a horizontal wheel or tilt
+    bool shift = false;
+};
+
 class HostSession {
 public:
     // What a HostSession needs from the native window.
@@ -16,6 +35,17 @@ public:
     public:
         virtual ~Window() = default;
         virtual ClientGeometry geometry() const = 0;
+        // The window's contents are out of date: draw another frame.
+        virtual void requestRedraw() {}
+        // The session needs a current frame before it can act. A host that has more to do around layout
+        // overrides this and calls arrange() itself.
+        virtual void arrangeFrame(HostSession& session) { session.arrange(); }
+        // Forgets a pending scroll-into-view target.
+        virtual void dropReveal() {}
+        // Keeps the pointer's events coming while a press is held, also outside the window. Wayland and X11
+        // do this by themselves.
+        virtual void capturePointer() {}
+        virtual void releasePointer() {}
     };
 
     HostSession(Window& window, HostClaim& claim, Ui& ui, const Appearance& appearance, TextMeasure& measure,
@@ -38,8 +68,30 @@ public:
     // True while the page is being laid out.
     bool arranging() const { return arranging_; }
 
+    // The UI changed: the frame needs layout and the window another draw.
+    void invalidate();
+    // A press, move or release of the left or right button.
+    void pointer(const PointerInput& input);
+    void wheel(const WheelInput& input);
+    // The pointer left the window. A held drag keeps its hover.
+    void pointerLeft();
+    // The held press ends without acting: capture or window focus is lost, or the window is hidden.
+    void cancelPointer();
+    // When a text drag held outside its field next scrolls, on the clock of PointerInput::now.
+    std::optional<std::uint64_t> dragDeadline() const { return textScrollDeadline_; }
+    // Scrolls that drag again once its deadline is reached.
+    void continueDrag(std::uint64_t now);
+    // Cancels the pending repeat. The drag stays held; its next move may schedule a repeat again.
+    void stopDragScroll() { textScrollDeadline_.reset(); }
+
 private:
     Frame buildFrame(const ClientGeometry& geometry, std::string_view reveal);
+    // Input and IME may already have arranged the state that is about to be used.
+    void arrangeIfNeeded();
+    void dragText(int x, int y, std::uint64_t now);
+    void clearDrag();
+    void capture();
+    bool beginThumbDrag(const Placement* hit, int x, int y);
 
     Window& window_;
     HostClaim& claim_;
@@ -52,5 +104,12 @@ private:
     ClientGeometry geometry_;
     bool layoutDirty_ = true;
     bool arranging_ = false;
+    bool leftPressed_ = false, rightPressed_ = false;
+    bool captured_ = false;
+    std::optional<TextFieldHandle> textDrag_;
+    std::optional<std::uint64_t> textScrollDeadline_;
+    std::pair<int, int> textDragPoint_{};
+    Id sliderDrag_;
+    std::optional<ThumbGrab> thumbDrag_;
 };
 }

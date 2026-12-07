@@ -7,7 +7,6 @@
 #include "desktop_paint.hpp"
 #include "diagnostic_queue.hpp"
 #include "host_session.hpp"
-#include "pointer_routing.hpp"
 #include "renderer_recovery.hpp"
 #include "utf.hpp"
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -130,11 +129,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     std::uint64_t imeTarget = 0;
     bool imeComposing = false;
     std::string reveal;
-    std::optional<TextFieldHandle> textDrag;
-    std::optional<std::uint64_t> textScrollDeadline;
-    std::pair<int, int> textDragPoint{};
-    Id sliderDrag;
-    std::optional<ThumbGrab> thumbDrag;
     // Work posted from any thread; it runs on the owner thread inside run(). Guarded by postMutex.
     std::mutex postMutex;
     std::vector<std::function<void()>> posted;
@@ -144,7 +138,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     Id spaceTextTarget;
     bool focused = false, attached = false, dirty = true, closing = false, running = false;
     bool reportingStop = false;
-    bool leftPressed = false, rightPressed = false, hidden = false;
+    bool hidden = false;
     std::uint64_t retryAt = 0;
     bool animationScheduled = false;
     std::uint64_t nextAnimationAt = 0;
@@ -171,6 +165,9 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
           hostSession(*this, claim, ui, appearance, measure, std::move(page), scroll) {}
     ~Impl() override { release(); }
     ClientGeometry geometry() const override { return window->geometry(); }
+    void requestRedraw() override { dirty = true; }
+    void arrangeFrame(HostSession&) override { arrange(); }
+    void dropReveal() override { reveal.clear(); }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
             const auto size = window->geometry();
@@ -349,10 +346,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         if (atlasScale && atlasScale != scale) text.clearAtlas();
         atlasScale = scale;
     }
-    void invalidateFrame() {
-        dirty = true;
-        hostSession.invalidateLayout();
-    }
+    void invalidateFrame() { hostSession.invalidate(); }
     void arrangeIfNeeded() {
         // Input and IME may already have arranged the state we are about to paint.
         if (hostSession.layoutNeeded()) arrange();
@@ -513,122 +507,29 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     }
     void stopRendererTimers() override {
         retryAt = nextAnimationAt = 0;
-        textScrollDeadline.reset();
+        hostSession.stopDragScroll();
     }
-    void cancelRendererPointerDrag() override { cancelPointer(); }
+    void cancelRendererPointerDrag() override { hostSession.cancelPointer(); }
     void discardRendererFrame() override { window->discardFrame(); }
-    void clearDrag() {
-        textDrag.reset();
-        textScrollDeadline.reset();
-        sliderDrag.clear();
-        thumbDrag.reset();
-    }
-    void cancelPointer() {
-        auto& state = access(ui);
-        clearDrag();
-        leftPressed = rightPressed = false;
-        state.cancelPointer();
-        state.pointerLeft();
-    }
-    bool beginThumbDrag(const Placement* hit, int x, int y) {
-        thumbDrag = pressThumb(ui, hostSession.frame(), hit, x, y);
-        if (!thumbDrag) return false;
-        access(ui).hoverCapture({});  // the thumb is not a component: keep what is hovered
-        invalidateFrame();
-        return true;
-    }
-    void dragText(int x, int y) {
-        textDragPoint = {x, y};
-        arrangeIfNeeded();
-        if (ui.stopReason()) return;
-        const auto* field = textDrag ? hostSession.frame().find(*textDrag) : nullptr;
-        if (!field || access(ui).focused() != field->id) { textScrollDeadline.reset(); return; }
-        const auto& view = field->view;
-        const bool scrollAbove = y < view.text.y && view.first > 0;
-        const bool scrollBelow = y >= view.text.y + view.text.h && view.first + view.visible < view.lines.size();
-        if (field->multiline && (scrollAbove || scrollBelow)) textScrollDeadline = nowMs() + 60;
-        else textScrollDeadline.reset();
-        const auto selected = hostSession.frame().selectTo(ui, *textDrag, x, y);
-        if (selected && *selected.get()) invalidateFrame();
-    }
+    // Translates a native pointer event, in client pixels, into HostSession calls.
     void pointer(const NativeEvent& event) {
         using Kind = NativeEvent::Kind;
-        auto& state = access(ui);
-        const Frame& frame = hostSession.frame();
-        if (event.kind == Kind::leave) {
-            if (!textDrag && !thumbDrag && sliderDrag.empty()) state.pointerLeft();
-            return;
-        }
-        if (event.kind == Kind::press || event.kind == Kind::rightPress) finishIme();
-        arrangeIfNeeded();
-        if (ui.stopReason()) return;
-        if (event.kind == Kind::wheel || event.kind == Kind::horizontalWheel) {
-            if (event.kind == Kind::horizontalWheel && state.menuOpen()) return;
-            const auto scrolled = event.kind == Kind::wheel
-                ? frame.wheel(ui, event.x, event.y, event.amount, event.shift)
-                : frame.hwheel(ui, event.x, event.y, event.amount);
-            if (scrolled && *scrolled.get()) invalidateFrame();
-            return;
-        }
-        if (event.kind == Kind::rightPress) {
-            state.pointerPressed();
-            // A press outside the open menu only closes it; its release is swallowed with it.
-            rightPressed = !(state.menuOpen() && routeMenuPointer(state, frame, PointerAction::rightPress, event.x, event.y));
-            return;
-        }
-        if (event.kind == Kind::rightRelease && !std::exchange(rightPressed, false)) return;
-        if (event.kind == Kind::press) {
-            leftPressed = true;
-            state.pointerPressed();
-        }
-        if (event.kind == Kind::release && !std::exchange(leftPressed, false)) return;
-        if (state.menuOpen()) {
-            const auto action = event.kind == Kind::press ? PointerAction::press
-                              : event.kind == Kind::release ? PointerAction::release
-                              : event.kind == Kind::rightRelease ? PointerAction::rightRelease : PointerAction::move;
-            if (routeMenuPointer(state, frame, action, event.x, event.y)) leftPressed = false;
-            return;
-        }
-        const auto* hit = hitPlacement(frame, event.x, event.y);
-        const auto option = hit ? frame.optionAt(*hit, event.x, event.y) : std::nullopt;
-        const Id id = hit ? hit->id : Id{};
-        const bool selectsText = hit && componentType(hit->kind).selectsText();
-        if (event.kind == Kind::motion || event.kind == Kind::press)
-            state.pointerOver(frame, event.x, event.y);
-        if (event.kind == Kind::rightRelease) {
-            if (const auto target = pointerMenuTarget(state, frame, event.x, event.y))
-                openPointerMenu(state, frame, *target, event.x, event.y);
-        } else if (event.kind == Kind::motion) {
-            if (textDrag) dragText(event.x, event.y);
-            else if (!sliderDrag.empty()) state.sliderPointer(sliderDrag, event.x);
-            else if (thumbDrag && dragThumb(ui, frame, *thumbDrag, event.x, event.y)) invalidateFrame();
-        } else if (event.kind == Kind::press) {
-            if (!hit || !hit->dropdownPanel) state.closePopup();
-            if (beginThumbDrag(hit, event.x, event.y) || !hit) return;
-            const auto& type = componentType(hit->kind);
-            if (!type.acceptsPointer() || !state.pointerDown(id, option)) return;
-            if (type.hasRowCursor()) reveal.clear(); // the pressed row is already visible
-            const auto* placed = findPlacement(frame, id);
-            if (!placed) return;
-            if (selectsText) {
-                auto handle = state.layoutHandle(id);
-                auto* field = std::get_if<TextFieldHandle>(&handle);
-                auto caret = placementTextHit(frame, id, event.x, event.y);
-                auto cell = placementTextCell(frame, id, event.x, event.y);
-                if (field && state.textPointerDown(id, caret, cell, event.x, event.y, event.shift)) {
-                    textDrag = *field;
-                    state.hoverCapture(id);
-                }
-            } else if (type.beginValueDrag(state, *placed, event.x, hostSession.geometry().scale)) sliderDrag = id;
-        } else if (event.kind == Kind::release) {
-            if (!sliderDrag.empty()) {
-                state.sliderPointer(sliderDrag, event.x);
-                state.pointerUp(sliderDrag);
-            } else if (!textDrag && !thumbDrag && !id.empty()) state.pointerUp(id, option);
-            state.cancelPointer();
-            clearDrag();
-            state.hoverRelease();
-            state.pointerOver(frame, event.x, event.y);
+        const auto button = [&](PointerAction action) {
+            hostSession.pointer({action, event.x, event.y, event.shift, nowMs()});
+        };
+        const auto wheel = [&](bool horizontal) {
+            hostSession.wheel({event.x, event.y, event.amount, horizontal, event.shift});
+        };
+        switch (event.kind) {
+        case Kind::leave: hostSession.pointerLeft(); return;
+        case Kind::motion: button(PointerAction::move); return;
+        case Kind::press: finishIme(); button(PointerAction::press); return;
+        case Kind::release: button(PointerAction::release); return;
+        case Kind::rightPress: finishIme(); button(PointerAction::rightPress); return;
+        case Kind::rightRelease: button(PointerAction::rightRelease); return;
+        case Kind::wheel: wheel(false); return;
+        case Kind::horizontalWheel: wheel(true); return;
+        default: return;
         }
     }
     void dispatch(NativeEvent& event, Desktop& desktop) {
@@ -660,18 +561,18 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                 if (!recovery.failed()) state.closePopup();
                 state.cancelInput();
                 spaceTextTarget.clear();
-                cancelPointer();
+                hostSession.cancelPointer();
             }
             invalidateFrame();
             return;
         case Kind::captureLost:
-            cancelPointer();
+            hostSession.cancelPointer();
             return;
         case Kind::visibility:
             hidden = !event.visible;
             claim.state().setWindowHidden(hidden);
             claim.state().windowActive(focused && !hidden);
-            if (hidden) cancelPointer();
+            if (hidden) hostSession.cancelPointer();
             invalidateFrame();
             return;
         case Kind::leftOutputs:
@@ -752,7 +653,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             const auto wait = retryAt > now ? static_cast<int>(retryAt - now) : 0;
             timeout = timeout < 0 ? wait : std::min(timeout, wait);
         }
-        for (auto deadline : {access(ui).tooltipDeadline(), textScrollDeadline}) if (deadline) {
+        for (auto deadline : {access(ui).tooltipDeadline(), hostSession.dragDeadline()}) if (deadline) {
             int wait = *deadline <= now ? 0 : static_cast<int>(std::min<std::uint64_t>(*deadline - now, INT_MAX));
             timeout = timeout < 0 ? wait : std::min(timeout, wait);
         }
@@ -935,8 +836,7 @@ RunResult Desktop::run() {
                 auto& state = access(host.ui);
                 const auto deadline = state.tooltipDeadline();
                 if (deadline && *deadline <= nowMs()) state.refreshTooltips();
-                if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
-                    host.dragText(host.textDragPoint.first, host.textDragPoint.second);
+                host.hostSession.continueDrag(nowMs());
             }
         }
         host.checkPostFailure();
