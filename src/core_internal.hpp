@@ -87,6 +87,25 @@ struct StopAndRethrow {
     explicit StopAndRethrow(std::string_view site) : where(site) {}
     std::string_view where;
 };
+// How a request reached an operation. Only a typed handle call reports a usage error as a diagnostic (ADR 0022); the
+// semantic tree and the host's own input actions get the same invalidValue result without one.
+enum class CallChannel { typed, semantic };
+// Given to an operation's validation, which answers a usage error with `return usage(u"...");`.
+struct UsageError {
+    UiState& ui;
+    std::string_view operation, component;
+    CallChannel channel;
+    Result operator()(std::u16string message) const;  // defined in core.cpp
+};
+// One public operation, declared once: its name, Result validate(UiState&, const UsageError&) and Result apply(UiState&).
+// The executor (UiState::execute, UiState::runOperation) is the only caller of the two steps. The name is what the usage
+// diagnostic and an internal stop report, so it is a literal and reads the same on every platform.
+template <class Validate, class Apply> struct Operation {
+    std::string_view name;
+    Validate validate;  // changes nothing; it runs again after a semantic capture
+    Apply apply;        // runs once, after validation succeeded
+};
+template <class Validate, class Apply> Operation(std::string_view, Validate, Apply) -> Operation<Validate, Apply>;
 // What one field kind gives the data connection engine (UiState::FieldConnection).
 template <class Handle> struct FieldPolicy;
 template <> struct FieldPolicy<CheckboxHandle> {
@@ -177,6 +196,12 @@ public:
     template <class Body, class R = std::invoke_result_t<Body&>>
     static R publicOperation(UiState* state, Body&& body,
                              std::source_location site = std::source_location::current()) {
+        return publicBoundary(state, std::forward<Body>(body), site.function_name());
+    }
+private:
+    // `where` is what an internal failure's StopReason names.
+    template <class Body, class R = std::invoke_result_t<Body&>>
+    static R publicBoundary(UiState* state, Body&& body, std::string_view where) {
         const bool owner = state && std::this_thread::get_id() == state->owner_;
         auto hasStopped = [&] { return owner && state->stopped(); };
         auto failed = []() -> R {
@@ -200,28 +225,44 @@ public:
                 return result;
             }
         } catch (...) {
-            if (owner) state->stop(StopReasonKind::internalError, site.function_name(), std::current_exception());
+            if (owner) state->stop(StopReasonKind::internalError, where, std::current_exception());
             return failed();
         }
     }
+public:
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operate(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
                      std::source_location site = std::source_location::current()) {
-        return operateHandle(handle, std::forward<Body>(body), gone, site, true);
+        return operateHandle(handle, std::forward<Body>(body), gone, site.function_name(), true);
     }
     // The body owns the operation scope and starts capture after validation.
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operateUnscoped(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
                              std::source_location site = std::source_location::current()) {
-        return operateHandle(handle, std::forward<Body>(body), gone, site, false);
+        return operateHandle(handle, std::forward<Body>(body), gone, site.function_name(), false);
+    }
+    // A typed handle's declared operation: liveness, then runOperation on its component.
+    template <class Handle, class Validate, class Apply>
+    static Result execute(const Handle& handle, Operation<Validate, Apply> operation) {
+        return operateHandle(handle, [&]() -> Result {
+            return handle.ui_->runOperation(handle.id_, CallChannel::typed, std::move(operation));
+        }, componentGone, operation.name, false);
+    }
+    // The executor for a live component: validate, semantic capture, validate again, apply.
+    template <class Validate, class Apply>
+    Result runOperation(const Id& id, CallChannel channel, Operation<Validate, Apply> operation) {
+        OperationScope scope(this, true);
+        const UsageError usage{*this, operation.name, id, channel};
+        if (auto result = scope.beginValidated(id, [&] { return operation.validate(*this, usage); }); !result) return result;
+        return operation.apply(*this);
     }
 private:
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operateHandle(const Handle& handle, Body&& body, std::u16string_view gone,
-                           std::source_location site, bool capture) {
+                           std::string_view where, bool capture) {
         const bool alive = !handle.lifetime_.expired();
         auto* state = alive ? handle.ui_ : nullptr;
-        return publicOperation(state, [&]() -> R {
+        return publicBoundary(state, [&]() -> R {
             OperationScope operation(capture ? state : nullptr);
             if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
                 R answer{};
@@ -241,7 +282,7 @@ private:
                 if (auto access = state->mutationAccess(); !access) return access;
             }
             return body();
-        }, site);
+        }, where);
     }
 public:
     explicit UiState(std::vector<Component> controls);
@@ -957,6 +998,14 @@ private:
     template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);
     template <class Handle> Result useLatestField(const Handle& handle, std::string_view operationName);
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
+    // The declarations behind those write paths and removal. Defined in core.cpp, before their uses. `field` returns
+    // the connection and is called only for a component that is still alive; `id` outlives the operation.
+    template <class Field, class Write> static auto fieldWriteOperation(const Id& id, Field field, Write write, bool immediate);
+    template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
+    template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
+    static auto removeOperation(const Id& id);
+    // CheckboxHandle::toggle, also the checkbox's bound action.
+    static auto checkboxToggle(const Id& id);
     // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new
     // source's subscribe runs first, before anything changes: if it throws, `installed` and `disconnect` keep the old
     // source and its live subscription and the call fails without stopping the Ui. Only then is the old subscription
@@ -992,7 +1041,6 @@ private:
     Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void optionSourceChanged(const Id& id);
     void listSourceChanged(const Id& id);
-    Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
     std::set<Id, std::less<>> confirmationButtons_;
