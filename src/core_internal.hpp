@@ -10,6 +10,7 @@
 #include "word_break.hpp"
 #include <array>
 #include <atomic>
+#include <concepts>
 #include <exception>
 #include <list>
 #include <map>
@@ -75,10 +76,17 @@ struct Component : ComponentConfig {
     ComponentKind kind;
     Component(ComponentKind type, ComponentConfig config) : ComponentConfig(std::move(config)), kind(type) {}
 };
+// What callApplication does when application code throws (ADR 0022); every call site names one.
+struct Contain {};  // the UI environment keeps running; the caller answers with its own failed result
+struct Stop {       // the UI environment stops, recording `where` and the exception's message
+    explicit Stop(std::string_view site) : where(site) {}
+    std::string_view where;
+};
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
+    friend struct ApplicationCallProbe;  // tests/application_calls.cpp
     friend void stopApplicationCallback(const UiState& ui, const char* where) noexcept;
     friend class HostClaim;
     friend class DesktopHost;
@@ -568,6 +576,24 @@ public:
         } catch (...) {
             // Read-only queries may detect a failure on the same, live UI-thread-owned state.
             const_cast<UiState&>(*this).stop(where, std::current_exception());
+            return std::nullopt;
+        }
+    }
+    // The boundary around a framework call into application code. The flags (null entries are skipped) are true for the
+    // duration of the call and false afterwards, however it ends. No value means the call threw.
+    template <class OnThrow, class Flags, class Call>
+        requires std::same_as<OnThrow, Contain> || std::same_as<OnThrow, Stop>
+    std::optional<std::invoke_result_t<Call&>> callApplication([[maybe_unused]] OnThrow onThrow, const Flags& flags,
+                                                               Call&& call) {
+        struct Lower {
+            const Flags& flags;
+            ~Lower() { for (bool* flag : flags) if (flag) *flag = false; }
+        } lower{flags};
+        for (bool* flag : flags) if (flag) *flag = true;
+        try {
+            return call();
+        } catch (...) {
+            if constexpr (std::is_same_v<OnThrow, Stop>) stop(onThrow.where, std::current_exception());
             return std::nullopt;
         }
     }

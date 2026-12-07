@@ -243,20 +243,14 @@ template <class Handle> Result detail::UiState::confirmField(const Handle& handl
         return {};
     }); !result) return result;
     auto& f = fieldsOf<Handle>().at(handle.id_);
-    typename std::decay_t<decltype(f)>::Change change{handle, f.value, f.origin}; f.submitting = true; invoking_ = true;
-    Result result;
-    try { result = f.confirmed(change); }
-    catch (...) {
-        f.submitting = false;
-        invoking_ = false;
-        stop("confirmField: write", std::current_exception());
-        return {Status::failed, u"Modification failed"};
-    }
-    f.submitting = false; invoking_ = false;
+    typename std::decay_t<decltype(f)>::Change change{handle, f.value, f.origin};
+    const auto result = callApplication(Stop{"confirmField: write"}, std::array{&f.submitting, &invoking_},
+                                        [&] { return f.confirmed(change); });
+    if (!result) return {Status::failed, u"Modification failed"};
     if (stopped()) return {Status::failed, {}};
-    if (result) { f.origin = change.value; setError(handle.id_, u""); }
-    else { setError(handle.id_, result.message); focus(handle.id_); }
-    auto notification = notify(); return notification ? result : notification;
+    if (*result) { f.origin = change.value; setError(handle.id_, u""); }
+    else { setError(handle.id_, result->message); focus(handle.id_); }
+    auto notification = notify(); return notification ? *result : notification;
 }
 
 template <class Handle>
@@ -300,18 +294,13 @@ std::function<void()> detail::UiState::sourceNotification(
 template <class FieldType> Result detail::UiState::writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change) {
     if (invalidate_) invalidate_();
     if (!field.immediate || field.submitting) return notify();
-    field.submitting = true;
-    Result result;
-    try { result = field.immediate(change); } catch (...) {
-        field.submitting = false;
-        stop("writeImmediately", std::current_exception());
-        return {Status::failed, u"Modification failed"};
-    }
-    field.submitting = false;
+    const auto result = callApplication(Stop{"writeImmediately"}, std::array{&field.submitting},
+                                        [&] { return field.immediate(change); });
+    if (!result) return {Status::failed, u"Modification failed"};
     if (stopped()) return {Status::failed, {}};
-    if (result) { field.origin = change.value; setError(id, u""); }
-    else setError(id, result.message);
-    auto notification = notify(); return notification ? result : notification;
+    if (*result) { field.origin = change.value; setError(id, u""); }
+    else setError(id, result->message);
+    auto notification = notify(); return notification ? *result : notification;
 }
 bool detail::UiState::removalPending(std::string_view id) const {
     return retiring_ == id || std::find(pendingRemovals_.begin(), pendingRemovals_.end(), id) != pendingRemovals_.end();
@@ -1037,16 +1026,11 @@ Result detail::UiState::selectListItem(const ListHandle& handle, OptionValue val
         if (!origin) return {Status::failed, {}};
         if (*origin == value) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); return {}; }
         Change<ListHandle> change{handle, value, std::move(*origin)};
-        f.writing = true; Result r;
-        try { r = f.immediate(change); }
-        catch (...) {
-            f.writing = false;
-            ui.stop("ListHandle::select: write", std::current_exception());
-            return {Status::failed, u"Modification failed"};
-        }
-        f.writing = false;
+        const auto r = ui.callApplication(Stop{"ListHandle::select: write"}, std::array{&f.writing},
+                                          [&] { return f.immediate(change); });
+        if (!r) return {Status::failed, u"Modification failed"};
         if (ui.stopped()) return {Status::failed, {}};
-        if (r) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); auto n = ui.notify(); if (!n) return n; } return r;
+        if (*r) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); auto n = ui.notify(); if (!n) return n; } return *r;
     });
 }
 Result ListHandle::focus(OptionValue value) const {
@@ -2655,24 +2639,19 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         });
         if (remaining.empty()) return Result{};
         std::vector<ConfirmFieldChange> changes;
+        std::vector<bool*> submitting;
         for (const auto& member : remaining) std::visit([&](const auto& h) {
             auto& f = fieldsOf<std::decay_t<decltype(h)>>().at(h.id_);
             changes.push_back(pendingChange(h, f));
-            f.submitting = true;
+            submitting.push_back(&f.submitting);
         }, member);
-        ConfirmationResult outcome;
-        try { outcome = submit(changes); }
-        catch (...) {
-            stop("connectConfirmation: submit", std::current_exception());
-            for (const auto& member : remaining) std::visit([&](const auto& h) { fieldsOf<std::decay_t<decltype(h)>>().at(h.id_).submitting = false; }, member);
-            return Result{Status::failed, {}};
-        }
-        for (std::size_t i = 0; i < remaining.size(); ++i) std::visit([&](const auto& h) {
-            auto& f = fieldsOf<std::decay_t<decltype(h)>>().at(h.id_);
-            f.submitting = false;
-            if (!stopped() && outcome.result) { adoptWritten(f, changes[i]); setError(h.id_, u""); }
+        const auto answer = callApplication(Stop{"connectConfirmation: submit"}, submitting,
+                                            [&] { return submit(changes); });
+        if (!answer || stopped()) return Result{Status::failed, {}};
+        const ConfirmationResult& outcome = *answer;
+        if (outcome.result) for (std::size_t i = 0; i < remaining.size(); ++i) std::visit([&](const auto& h) {
+            adoptWritten(fieldsOf<std::decay_t<decltype(h)>>().at(h.id_), changes[i]); setError(h.id_, u"");
         }, remaining[i]);
-        if (stopped()) return Result{Status::failed, {}};
         if (!outcome.result) {
             std::optional<std::size_t> first;
             for (const auto& error : outcome.errors) {
@@ -3437,27 +3416,19 @@ Result detail::UiState::submitField(std::string_view id, Field& field, const Tex
             RichText{std::move(change.origin), field.originSpans}});
     }
     const auto* plain = std::get_if<PlainTextWrite>(&write.callback);
-    field.submitting = true;
-    if (command) invoking_ = true;
-    Result result;
-    try { result = rich ? (*rich)(*richChange) : (*plain)(change); }
-    catch (...) {
-        field.submitting = false;
-        if (command) invoking_ = false;
-        stop("submitField: write", std::current_exception());
-        return {Status::failed, u"Modification failed"};
-    }
-    if (command) invoking_ = false;
-    field.submitting = false;
+    const auto result = callApplication(Stop{"submitField: write"},
+                                        std::array{&field.submitting, command ? &invoking_ : nullptr},
+                                        [&] { return rich ? (*rich)(*richChange) : (*plain)(change); });
+    if (!result) return {Status::failed, u"Modification failed"};
     if (stopped()) return {Status::failed, {}};
-    if (result) {
+    if (*result) {
         field.origin = rich ? std::move(richChange->value.text) : std::move(change.value);
         field.originSpans = field.spans;
         setError(id, u"");
     }
-    else { setError(id, result.message); if (command) focus(id); }
+    else { setError(id, result->message); if (command) focus(id); }
     auto notification = notify();
-    return notification ? result : notification;
+    return notification ? *result : notification;
 }
 Result detail::UiState::finishEdit(std::string_view id, Field& field) {
     OperationScope operation(this);
