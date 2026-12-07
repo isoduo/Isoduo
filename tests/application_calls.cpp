@@ -1,5 +1,6 @@
-// The failure boundary around framework calls into application code (ADR 0022), for the field write-backs: what the
-// public handles answer after a write throws, and that every in-progress write flag is lowered again.
+// The failure boundary around framework calls into application code (ADR 0022), for the field write-backs and the
+// event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
+// lowered again.
 #include "check.hpp"
 #include "core_internal.hpp"
 #include <array>
@@ -12,6 +13,20 @@ struct isoduo::detail::ApplicationCallProbe {
     static bool checkboxSubmitting(Ui& ui, const char* id) { return access(ui).bools_.at(id).submitting; }
     static bool listWriting(Ui& ui, const char* id) { return access(ui).lists_.at(id).writing; }
     static bool invoking(Ui& ui) { return access(ui).invoking_; }
+    static std::string executing(Ui& ui) { return access(ui).executing_; }
+    static bool dialogTransitioning(Ui& ui, const char* id) {
+        return access(ui).dialogs_.at(id).transitioning && access(ui).dialogTransitioning_;
+    }
+    static bool anyDialogTransitioning(Ui& ui, const char* id) {
+        return access(ui).dialogs_.at(id).transitioning || access(ui).dialogTransitioning_;
+    }
+    static bool switching(Ui& ui, const char* id) { return access(ui).tabs_.at(id).switching; }
+    static std::size_t listSize(Ui& ui, const char* id) { return access(ui).lists_.at(id).items.size(); }
+    static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
+    static std::size_t pendingFocus(Ui& ui) { return access(ui).pendingFocus_.size(); }
+    static void bindFramework(Ui& ui, const char* id, std::function<Result()> action) {
+        access(ui).bind(id, std::move(action), StopReasonKind::internalError);
+    }
     template <class OnThrow, class Flags, class Call>
     static auto call(Ui& ui, OnThrow onThrow, const Flags& flags, Call&& body) {
         return access(ui).callApplication(onThrow, flags, std::forward<Call>(body));
@@ -27,8 +42,8 @@ using Probe = detail::ApplicationCallProbe;
 
 void checkStopped(Ui& ui, const char* where) {
     const auto& stop = ui.stopReason();
-    check(stop && stop->kind == StopReasonKind::applicationException, "The write exception stops the UI environment");
-    check(stop->where == where && stop->message == "write failed", "The stop names the write site and its message");
+    check(stop && stop->kind == StopReasonKind::applicationException, "The application exception stops the UI environment");
+    check(stop->where == where && stop->message == "write failed", "The stop names the call site and its message");
 }
 
 void containedCall() {
@@ -55,6 +70,24 @@ void answeredCall() {
     const auto answer = Probe::call(*ui, detail::Stop{"site"}, std::array{&flag}, [&] { return flag ? 7 : 0; });
     check(answer && *answer == 7 && !flag, "The call's own answer comes back and the flag is lowered");
     check(!ui->stopReason(), "A normal return keeps the UI running");
+}
+
+void voidCall() {
+    auto ui = test::createUi();
+    bool flag = false, during = false;
+    const auto answered = Probe::call(*ui, detail::Stop{"site"}, std::array{&flag}, [&] { during = flag; });
+    check(answered && during && !flag, "A call without a result still answers, with the flag raised only during it");
+    const auto thrown = Probe::call(*ui, detail::Stop{"site"}, std::array{&flag}, [&] { failWrite(); });
+    check(!thrown && !flag, "A call without a result gives no answer when it throws");
+    checkStopped(*ui, "site");
+}
+
+void stopReasonOfCall() {
+    auto ui = test::createUi();
+    const auto answer = Probe::call(*ui, detail::Stop{"site", StopReasonKind::internalError}, std::array<bool*, 0>{},
+                                    [&]() -> int { failWrite(); });
+    const auto& stop = ui->stopReason();
+    check(!answer && stop && stop->kind == StopReasonKind::internalError, "The call site chooses the stop reason");
 }
 
 void immediateWrite() {
@@ -151,6 +184,103 @@ void confirmationGroup() {
     check(!Probe::textSubmitting(*ui, "text") && !Probe::checkboxSubmitting(*ui, "box") && !Probe::invoking(*ui),
           "No member remains in progress");
 }
+
+void buttonAction() {
+    auto ui = test::createUi();
+    auto button = test::requireValue(ui->addButton({.id = "go"}));
+    bool duringCall = false;
+    check(bool(button.bind([&]() -> Result {
+        duringCall = Probe::invoking(*ui) && Probe::executing(*ui) == "go";
+        failWrite();
+    })), "Bind the action");
+    const auto result = button.invoke();
+    check(result.status == Status::failed && result.message == u"Action failed and the UI stopped",
+          "Invoke reports the failed action");
+    check(duringCall, "The action runs marked as in progress");
+    checkStopped(*ui, "invoke: action");
+    check(!Probe::invoking(*ui) && Probe::executing(*ui).empty(), "No action remains in progress");
+}
+
+// An action the framework binds itself records its own stop reason.
+void frameworkAction() {
+    auto ui = test::createUi();
+    auto button = test::requireValue(ui->addButton({.id = "go"}));
+    Probe::bindFramework(*ui, "go", []() -> Result { failWrite(); });
+    check(button.invoke().status == Status::failed, "Invoke reports the failed action");
+    const auto& stop = ui->stopReason();
+    check(stop && stop->kind == StopReasonKind::internalError && stop->where == "invoke: action",
+          "The stop keeps the action's own reason");
+    check(!Probe::invoking(*ui) && Probe::executing(*ui).empty(), "No action remains in progress");
+}
+
+void dialogResult() {
+    auto ui = test::createUi();
+    auto inside = test::requireValue(ui->addButton({.id = "inside"}));
+    auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+    bool duringCall = false;
+    auto dialog = test::requireValue(ui->addDialog("dialog", {inside}, inside, opener, [&](bool) {
+        duringCall = Probe::dialogTransitioning(*ui, "dialog");
+        failWrite();
+    }));
+    check(bool(dialog.open(opener)), "Open the dialog");
+    const auto result = dialog.settle(true);
+    check(result.status == Status::failed && result.message == u"Dialog result failed", "Settle reports the failed callback");
+    check(duringCall, "The result callback runs with the dialog in transition");
+    checkStopped(*ui, "settleDialog: result callback");
+    check(!Probe::anyDialogTransitioning(*ui, "dialog"), "No dialog remains in transition");
+}
+
+void pageChange() {
+    auto ui = test::createUi();
+    auto tabs = test::requireValue(ui->addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}));
+    bool duringCall = false;
+    check(bool(tabs.onPageChange([&](OptionValue, OptionValue) {
+        duringCall = Probe::switching(*ui, "tabs");
+        failWrite();
+    })), "Observe page changes");
+    const auto result = tabs.activate({"two"});
+    check(result.status == Status::failed && result.message == u"Page change notification failed",
+          "Activate reports the failed notification");
+    check(duringCall, "The notification runs while the page change is in progress");
+    checkStopped(*ui, "activateTab: notify");
+    check(!Probe::switching(*ui, "tabs"), "No page change remains in progress");
+}
+
+void listItems() {
+    auto ui = test::createUi();
+    auto list = test::requireValue(ui->addList({.id = "list"}, {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}}));
+    check(bool(list.connectSource({[] { return std::optional<OptionValue>({"a"}); }, test::ignoreNotifications})),
+          "Connect the source");
+    bool duringWrite = false;
+    check(bool(list.connectImmediate([&](const Change<ListHandle>&) -> Result {
+        duringWrite = Probe::listWriting(*ui, "list");
+        failWrite();
+    })), "Connect the write");
+    const auto result = list.setItems({{{"c"}, u"Gamma"}});
+    check(result.status == Status::failed && result.message == u"Modification failed", "Set items reports the failed write");
+    check(duringWrite, "The write runs marked as in progress");
+    checkStopped(*ui, "ListHandle::setItems: write");
+    check(!Probe::listWriting(*ui, "list"), "The list is no longer writing");
+    check(Probe::listSize(*ui, "list") == 2, "The failed write leaves the items as they were");
+}
+
+void focusNotification() {
+    auto ui = test::createUi();
+    auto text = test::requireValue(ui->addTextField({.id = "text"}));
+    auto button = test::requireValue(ui->addButton({.id = "next"}));
+    bool duringCall = false;
+    check(bool(text.onBlur([&] {
+        duringCall = Probe::notifyingFocus(*ui) && Probe::pendingFocus(*ui) == 1;
+        failWrite();
+    })), "Observe the blur");
+    check(bool(text.focus()), "Focus the text field");
+    const auto result = button.focus();
+    check(result.status == Status::failed && result.message == u"Focus notification failed and the UI stopped",
+          "Focus reports the failed notification");
+    check(duringCall, "The notification runs while focus notifications are being delivered");
+    checkStopped(*ui, "moveFocus: notify");
+    check(!Probe::notifyingFocus(*ui) && Probe::pendingFocus(*ui) == 0, "No focus notification remains in progress");
+}
 }
 
 int main() {
@@ -158,12 +288,20 @@ int main() {
         {"contained call", containedCall},
         {"stopping call", stoppingCall},
         {"answered call", answeredCall},
+        {"void call", voidCall},
+        {"stop reason of call", stopReasonOfCall},
         {"immediate write", immediateWrite},
         {"text immediate write", textImmediateWrite},
         {"text confirmed write", textConfirmedWrite},
         {"field confirmed write", fieldConfirmedWrite},
         {"list selection", listSelection},
         {"confirmation group", confirmationGroup},
+        {"button action", buttonAction},
+        {"framework action", frameworkAction},
+        {"dialog result", dialogResult},
+        {"page change", pageChange},
+        {"list items", listItems},
+        {"focus notification", focusNotification},
     };
     return test::run("application_calls", cases);
 }
