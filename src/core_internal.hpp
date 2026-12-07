@@ -285,8 +285,6 @@ public:
     // The admitted target (see Ui::hover) and whether the overlay is drawn for it.
     std::optional<HoverTarget> hoverTarget() const;
     bool hoverDrawn(std::string_view id, const OptionValue* item) const;
-    Result simulateHover(std::string_view id, const std::optional<OptionValue>& item);
-    Result clearSimulatedHover();
     Query<std::optional<HoverTarget>> hoverQuery() const;
     void refreshTooltips();
     void scrolled(); // input moved a viewport outside popup content
@@ -312,8 +310,6 @@ public:
     void animationTime(std::function<std::chrono::steady_clock::time_point()> source) { animations_.timeSource(std::move(source)); }
     MotionPreference motionPreference() const;
     Result onMotionPreferenceChange(std::function<void(MotionPreference)> callback);
-    Result simulateFrame(std::chrono::steady_clock::duration advance);
-    Result simulateSystemMotion(MotionPreference preference);
     Result setSystemMotion(MotionPreference preference);
     void setWindowHidden(bool hidden);       // minimized / fully covered; true ends running ones
     bool motionEnabled() const;
@@ -688,6 +684,12 @@ private:
     friend class ::isoduo::ListHandle;
     friend class ::isoduo::DialogHandle;
     friend class ::isoduo::TooltipHandle;
+    // The bodies of the public simulation operations; only Ui and SemanticTree reach them.
+    friend class ::isoduo::Ui;
+    Result simulateHover(std::string_view id, const std::optional<OptionValue>& item);
+    Result clearSimulatedHover();
+    Result simulateFrame(std::chrono::steady_clock::duration advance);
+    Result simulateSystemMotion(MotionPreference preference);
     std::function<void(RenderDiagnostic)> usageDiagnostic_;
     std::vector<RenderDiagnostic> drawingUsageDiagnostics_;
     Result textPositionAccess(std::string_view id, unsigned offset, std::string_view usageOperation);

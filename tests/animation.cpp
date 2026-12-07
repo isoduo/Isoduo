@@ -13,6 +13,13 @@ using namespace isoduo;
 using test::check;
 
 namespace {
+// The simulated frame and motion preference are reachable through Ui only, never through the internal interface.
+template <class State>
+concept SimulatesFrame = requires(State& state, std::chrono::steady_clock::duration advance) { state.simulateFrame(advance); };
+template <class State>
+concept SimulatesSystemMotion = requires(State& state) { state.simulateSystemMotion(MotionPreference::reduce); };
+static_assert(!SimulatesFrame<detail::UiState>, "simulateFrame is part of the internal interface");
+static_assert(!SimulatesSystemMotion<detail::UiState>, "simulateSystemMotion is part of the internal interface");
 // What the slider paints at the fake clock's current time.
 struct ThumbProbe : detail::ComponentPaint {
     using ComponentPaint::ComponentPaint;
