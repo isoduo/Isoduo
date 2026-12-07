@@ -146,8 +146,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     bool reportingStop = false;
     bool leftPressed = false, rightPressed = false, hidden = false;
     std::uint64_t retryAt = 0;
-    bool animationScheduled = false;
-    std::uint64_t nextAnimationAt = 0;
     bool painting = false;
     struct WorkScope {
         bool& flag;
@@ -171,6 +169,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
           hostSession(*this, claim, ui, appearance, measure, std::move(page), scroll) {}
     ~Impl() override { release(); }
     ClientGeometry geometry() const override { return window->geometry(); }
+    bool pacesFrames() const override { return config.backend == DesktopBackendKind::wayland; }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
             const auto size = window->geometry();
@@ -204,8 +203,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         }
         window->observePreferences(*preferences);
         refreshPreferences();
-        state.animationTime(std::chrono::steady_clock::now);
-        state.tooltipClock(nowMs);
+        hostSession.startClocks();
         state.setClickClock(nowMs);
         state.onInvalidate([this] { invalidateFrame(); });
         state.onRelayout([this] { if (!hostSession.arranging() && !painting && !closing) arrange(); });
@@ -447,9 +445,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             if (ui.stopReason()) return;
             state.dispatchFrames();
             if (closing || hidden || recovery.failed() || ui.stopReason()) return;
-            const bool transitionFrame = animationScheduled || state.animationRunning();
-            animationScheduled = state.animationRunning();
-            nextAnimationAt = nowMs() + 16;
+            const bool transitionFrame = hostSession.beginAnimationFrame();
             if (!dirty && !transitionFrame) {
                 if (state.framesReady() && config.backend == DesktopBackendKind::wayland) {
                     window->requestFrame();
@@ -458,7 +454,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                 return;
             }
             dirty = false;
-            if (transitionFrame) hostSession.invalidateLayout();
             arrangeIfNeeded();
             if (ui.stopReason()) return;
             const auto listStart = measureFrame ? PerfClock::now() : PerfClock::time_point{};
@@ -507,12 +502,9 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         stopIme();
         access(ui).compositionCancel();
     }
-    void stopRendererAnimations() override {
-        animationScheduled = false;
-        access(ui).finishAnimations();
-    }
+    void stopRendererAnimations() override { hostSession.stopAnimations(); }
     void stopRendererTimers() override {
-        retryAt = nextAnimationAt = 0;
+        retryAt = 0;
         textScrollDeadline.reset();
     }
     void cancelRendererPointerDrag() override { cancelPointer(); }
@@ -737,25 +729,20 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     }
     bool frameReady() {
         if (hidden || recovery.failed() || nowMs() < retryAt) return false;
-        const bool wantsFrame = animationScheduled || access(ui).animationRunning() || access(ui).framesReady();
-        const bool due = config.backend == DesktopBackendKind::wayland || nowMs() >= nextAnimationAt;
-        return (dirty || (wantsFrame && due)) && window->prepareFrame();
+        return (dirty || hostSession.animationDue()) && window->prepareFrame();
     }
     int delay() {
         if (recovery.failed()) return -1;
-        int timeout = -1;
         const auto now = nowMs();
-        if (!hidden && config.backend == DesktopBackendKind::x11 &&
-            (animationScheduled || access(ui).animationRunning() || access(ui).framesReady()))
-            timeout = nextAnimationAt > now ? static_cast<int>(nextAnimationAt - now) : 0;
-        if (dirty && !hidden && retryAt) {
-            const auto wait = retryAt > now ? static_cast<int>(retryAt - now) : 0;
+        int timeout = -1;
+        const auto waitUntil = [&](std::uint64_t deadline) {
+            const int wait = deadline <= now ? 0 : static_cast<int>(std::min<std::uint64_t>(deadline - now, INT_MAX));
             timeout = timeout < 0 ? wait : std::min(timeout, wait);
-        }
-        for (auto deadline : {access(ui).tooltipDeadline(), textScrollDeadline}) if (deadline) {
-            int wait = *deadline <= now ? 0 : static_cast<int>(std::min<std::uint64_t>(*deadline - now, INT_MAX));
-            timeout = timeout < 0 ? wait : std::min(timeout, wait);
-        }
+        };
+        if (const auto next = hostSession.nextDeadline(hidden))
+            waitUntil(std::chrono::floor<std::chrono::milliseconds>(next->time_since_epoch()).count());
+        if (dirty && !hidden && retryAt) waitUntil(retryAt);
+        if (textScrollDeadline) waitUntil(*textScrollDeadline);
         return timeout;
     }
 };
@@ -932,9 +919,7 @@ RunResult Desktop::run() {
             }
             if (host.ui.stopReason()) break;
             if (!host.recovery.failed() && !host.closing) {
-                auto& state = access(host.ui);
-                const auto deadline = state.tooltipDeadline();
-                if (deadline && *deadline <= nowMs()) state.refreshTooltips();
+                host.hostSession.runDueTimers();
                 if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
                     host.dragText(host.textDragPoint.first, host.textDragPoint.second);
             }
