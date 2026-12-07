@@ -385,6 +385,32 @@ void retainedFramesRejectRemovedScrollRegions() {
         }
     }
 }
+// A removed component keeps no state to inspect, so what shows that a read was not applied is the host's repaint
+// request: none may arrive before the removal safe point, where the source is cancelled.
+void sourceReadRequestingRemovalLeavesTheFieldAlone() {
+    for (bool whileConnecting : {true, false}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto box = test::requireValue(ui.addCheckbox({.id = "box", .label = u"Box"}));
+        bool removeOnRead = whileConnecting;
+        int repaints = 0, repaintsAtCancel = -1;
+        std::function<void()> changed;
+        detail::access(ui).onInvalidate([&] { ++repaints; });
+        const std::function<void()> cancel = [&] { repaintsAtCancel = repaints; };
+        const auto connected = box.connectSource({[&] {
+            if (removeOnRead) check(bool(box.remove()), "Removal is accepted inside read");
+            return true;
+        }, [&](std::function<void()> notify) { changed = std::move(notify); return cancel; }});
+        check(bool(connected), "The source connects");
+        if (!whileConnecting) {
+            repaints = 0;
+            removeOnRead = true;
+            changed();
+        }
+        check(repaintsAtCancel == 0, "A read that asked for removal changes nothing before the safe point");
+        check(box.describe().status == Status::notFound && ui.semantics().get({"box"}).status == Status::notFound,
+              "The component is removed");
+    }
+}
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {
     std::map<std::string, std::function<void()>> listeners;
@@ -481,6 +507,7 @@ void failedUnsubscribeAtRemovalStopsTheUi() {
 int main() {
     const test::Case cases[] = {
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
+        {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},

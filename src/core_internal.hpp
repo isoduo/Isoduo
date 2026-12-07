@@ -84,6 +84,11 @@ struct Stop {       // the UI environment stops, recording `where` and the excep
     explicit Stop(std::string_view site) : where(site) {}
     std::string_view where;
 };
+// What one field kind gives the data connection engine (UiState::FieldConnection).
+template <class Handle> struct FieldPolicy;
+template <> struct FieldPolicy<CheckboxHandle> {
+    static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
+};
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
 // What one component instance keeps for its type, type-erased. The type creates it with the component
@@ -709,10 +714,10 @@ private:
     std::map<Id, std::uint64_t, std::less<>> semanticInstances_;
     std::uint64_t nextSemanticInstance_ = 0;
     struct Snapshot { std::u16string text; Selection selection; std::vector<StyleSpan> spans; };
-    // The data connection of every field that writes back to the application (#94): text field, checkbox, radio group,
+    // The write half of every field that keeps a draft (#94): text field, checkbox, radio group,
     // dropdown and slider. One copy of the state and of the rules on it; the public connect_*, confirm, useLatest and
     // draft keep their names and parameters. Change is the field's public change record (Change<TextFieldHandle>, Change<CheckboxHandle>, ...).
-    template <class ChangeType, class Write = std::function<Result(const ChangeType&)>> struct FieldConnection {
+    template <class ChangeType, class Write = std::function<Result(const ChangeType&)>> struct FieldWriting {
         using Change = ChangeType;
         bool connected = false;            // the source has delivered a valid value
         bool submitting = false;           // a write of this field is running
@@ -738,7 +743,7 @@ private:
             return std::visit([](const auto& write) { return bool(write); }, callback);
         }
     };
-    struct Field : FieldConnection<Change<TextFieldHandle>, TextWrite> {
+    struct Field : FieldWriting<Change<TextFieldHandle>, TextWrite> {
         EditSession session;
         std::vector<Snapshot> past, future;  // field history; never shared between fields
         float offset = 0;
@@ -771,18 +776,33 @@ private:
         std::vector<NamedColor> colors;
     };
     std::map<Id, Field, std::less<>> edits_;
-    struct BoolField : FieldConnection<Change<CheckboxHandle>> {
-        Source<bool> source;
-        bool value = false, sourceValue = false, origin = false;
+    // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription and the draft triple.
+    template <class Value, class Handle> struct FieldConnection : FieldWriting<Change<Handle>> {
+        Source<Value> source;
+        Value value{}, sourceValue{}, origin{};  // the draft, the latest source value, the value the draft started from
+        // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
+        Result connect(UiState& ui, const Id& id, Source<Value> next);
+        // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing.
+        void sourceChanged(UiState& ui, const Id& id);
+    private:
+        // Without a draft the field follows the source; a draft, or a write in progress, is kept.
+        void reconcile(Value latest) {
+            const bool clean = !this->connected || value == sourceValue;
+            sourceValue = std::move(latest);
+            this->connected = true;
+            if (clean && !this->submitting) value = origin = sourceValue;
+        }
     };
-    std::map<Id, BoolField, std::less<>> bools_;
-    struct RadioField : FieldConnection<Change<RadioGroupHandle>> {
+    std::map<Id, FieldConnection<bool, CheckboxHandle>, std::less<>> bools_;
+    // The source notification of a field the engine connects.
+    template <class Handle> void fieldSourceChanged(const Id& id) { fieldsOf<Handle>().at(id).sourceChanged(*this, id); }
+    struct RadioField : FieldWriting<Change<RadioGroupHandle>> {
         Source<std::optional<OptionValue>> source;
         std::vector<OptionItem> options;
         std::optional<OptionValue> value, sourceValue, origin;
     };
     std::map<Id, RadioField, std::less<>> radios_;
-    struct DropdownField : FieldConnection<Change<DropdownHandle>> {
+    struct DropdownField : FieldWriting<Change<DropdownHandle>> {
         Source<std::optional<OptionValue>> source;
         std::vector<OptionItem> options;
         std::optional<OptionValue> value, sourceValue, origin, candidate;
@@ -870,7 +890,7 @@ private:
     bool dialogMember(std::string_view id) const;
     Result selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation = {});
     void dropdownSourceChanged(const Id& id);
-    struct NumericField : FieldConnection<Change<SliderHandle>> {
+    struct NumericField : FieldWriting<Change<SliderHandle>> {
         SliderRange range;
         Source<int> source;
         bool sourceInvalid = false;
@@ -935,7 +955,6 @@ private:
     void optionSourceChanged(const Id& id);
     void listSourceChanged(const Id& id);
     Result toggleCheckbox(const Id& id, std::string_view usageOperation = {});
-    void boolSourceChanged(const Id& id);
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
     std::set<Id, std::less<>> confirmationButtons_;
