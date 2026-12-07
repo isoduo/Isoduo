@@ -34,7 +34,7 @@ inline void observePaint(Desktop& desktop, std::function<void()> observe) {
 #ifdef _WIN32
     DesktopHost::fromDesktop(desktop).onPresented = std::move(observe);
 #else
-    LinuxDesktopTest::observeFrames(desktop, [observe = std::move(observe)](const Frame&, const LinuxClientGeometry&) {
+    LinuxDesktopTest::observeFrames(desktop, [observe = std::move(observe)](const Frame&, const ClientGeometry&) {
         observe();
     });
 #endif

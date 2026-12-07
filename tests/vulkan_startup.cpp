@@ -114,7 +114,7 @@ void x11Presentation(DesktopConfig config) {
     auto result = LinuxDesktopTest::create(ui, webAppearance(), page, scroll, config, &hooks);
     check(bool(result.desktop), "Create X11 presentation fixture");
     auto& desktop = *result.desktop;
-    LinuxDesktopTest::observeFrames(desktop, [&](const Frame&, const LinuxClientGeometry& geometry) {
+    LinuxDesktopTest::observeFrames(desktop, [&](const Frame&, const ClientGeometry& geometry) {
         if (++frames == 1) {
             check(!hooks.startupResultOnce, "The timed-out acquire retries and presents");
             hooks.startupResultOnce = {"vkCreateSwapchainKHR", -4}; // VK_ERROR_DEVICE_LOST

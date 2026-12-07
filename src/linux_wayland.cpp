@@ -216,7 +216,7 @@ private:
             return static_cast<int>(std::clamp(std::round(dip * numerator / scaleUnit), 1.0,
                                                static_cast<double>(std::numeric_limits<int>::max())));
         };
-        LinuxClientGeometry next{pixels(logicalWidth_), pixels(logicalHeight_), static_cast<float>(numerator / scaleUnit)};
+        ClientGeometry next{pixels(logicalWidth_), pixels(logicalHeight_), static_cast<float>(numerator / scaleUnit)};
         if (supportsBufferScale && bufferScale_ != integerScale) {
             wl_surface_set_buffer_scale(surface_, integerScale);
             bufferScale_ = integerScale;

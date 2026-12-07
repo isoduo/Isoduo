@@ -1,5 +1,6 @@
 #pragma once
 #include "async_clipboard.hpp"
+#include "client_geometry.hpp"
 #include "isoduo/desktop.hpp"
 #include "linux_ime.hpp"
 #include "linux_preferences.hpp"
@@ -10,11 +11,6 @@
 
 namespace isoduo::detail {
 class EglWindow;
-struct LinuxClientGeometry {
-    int width = 0, height = 0; // drawable pixels
-    float scale = 1.f;
-    bool operator==(const LinuxClientGeometry&) const = default;
-};
 struct NativeEvent {
     enum class Kind {
         redraw, close, destroyed, focus, keyDown, keyUp, motion, leave, press, release,
@@ -50,7 +46,7 @@ public:
     virtual bool x11InputMethodOpen() const { return false; }
     virtual void fullscreenForTest() {}
     virtual void pointerToClient(NativeEvent&) const {}
-    LinuxClientGeometry geometry() const { return geometry_; }
+    ClientGeometry geometry() const { return geometry_; }
     void observePreferences(LinuxPreferenceMonitor& monitor) { preferences_ = &monitor; }
     std::vector<NativeEvent> events;
 
@@ -62,7 +58,7 @@ protected:
     void clipboardDelivered(ClipboardDelivery delivery) {
         events.emplace_back(NativeEvent::Kind::clipboard).clipboard = std::move(delivery);
     }
-    LinuxClientGeometry geometry_;
+    ClientGeometry geometry_;
 
 private:
     LinuxPreferenceMonitor* preferences_ = nullptr;
