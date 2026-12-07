@@ -5,5 +5,12 @@ namespace test {
 struct FakeWindow final : isoduo::detail::HostSession::Window {
     isoduo::detail::ClientGeometry client{600, 400, 1.f};
     isoduo::detail::ClientGeometry geometry() const override { return client; }
+    int redraws = 0;
+    void requestRedraw() override { ++redraws; }
+    bool captured = false;
+    void capturePointer() override { captured = true; }
+    void releasePointer() override { captured = false; }
+    int droppedReveals = 0;
+    void dropReveal() override { ++droppedReveals; }
 };
 }

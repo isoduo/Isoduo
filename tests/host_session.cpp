@@ -7,7 +7,7 @@ using namespace isoduo;
 using test::check;
 
 namespace {
-// A HostSession on a fake window. The page is a column with no padding of `buttons`.
+// A HostSession on a fake window. The page is a column with no padding of `buttons`, then `more`.
 struct World {
     std::unique_ptr<Ui> uiOwner = test::createUi();
     Ui& ui = *uiOwner;
@@ -16,13 +16,42 @@ struct World {
     test::FakeWindow window;
     ScrollState scroll;
     std::vector<ButtonHandle> buttons;
+    std::vector<std::function<layout::Node()>> more;
     bool pageThrows = false;
+    bool scrollingPage = false;
     detail::HostSession session{window, claim, ui, webAppearance(), measure, [this] {
         if (pageThrows) throw std::runtime_error("page");
         std::vector<layout::Node> nodes;
         for (const auto& button : buttons) nodes.push_back(layout::component(button));
-        return layout::column(std::move(nodes), 0, 0);
+        for (const auto& node : more) nodes.push_back(node());
+        auto column = layout::column(std::move(nodes), 0, 0);
+        return scrollingPage ? layout::scroll(std::move(column)) : std::move(column);
     }, scroll};
+
+    // A text field backed by a model, placed after the buttons.
+    TextFieldHandle addField(ComponentConfig config) {
+        auto model = std::make_shared<std::u16string>(config.value);
+        auto field = ui.addTextField(std::move(config)).value.value();
+        check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect the field's source");
+        check(bool(field.connectImmediate([model](const Change<TextFieldHandle>& change) {
+            *model = change.value;
+            return Result{};
+        })), "Connect the field's write");
+        more.push_back([field] { return layout::component(field); });
+        return field;
+    }
+
+    // A 0..100 slider that writes `value` immediately.
+    SliderHandle addSlider(std::string id, std::shared_ptr<int> value) {
+        auto slider = ui.addSlider({.id = std::move(id), .label = u"Level"}, {0, 100, 1}).value.value();
+        check(bool(slider.connectSource({[value] { return *value; }, test::ignoreNotifications})), "Connect the slider's source");
+        check(bool(slider.connectImmediate([value](const Change<SliderHandle>& change) {
+            *value = change.value;
+            return Result{};
+        })), "Connect the slider's write");
+        more.push_back([slider] { return layout::component(slider); });
+        return slider;
+    }
 
     ButtonHandle add(std::string id) {
         buttons.push_back(ui.addButton({.id = std::move(id), .label = u"Go"}).value.value());
@@ -99,6 +128,295 @@ void arrangePageLeavesTheFrame() {
 }
 }
 
+template <class Handle> Rect placementOf(World& world, const Handle& handle) {
+    const auto* placed = world.session.frame().find(handle);
+    check(placed != nullptr, "The component is placed");
+    return placed ? placed->bounds : Rect{};
+}
+void send(World& world, detail::PointerAction action, int x, int y, std::uint64_t now = 0) {
+    world.session.pointer({action, x, y, false, now});
+}
+void click(World& world, int x, int y) {
+    send(world, detail::PointerAction::press, x, y);
+    send(world, detail::PointerAction::release, x, y);
+}
+
+void clickRunsTheButton() {
+    World world;
+    auto button = world.add("button");
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    world.session.arrange();
+    const auto bounds = placementOf(world, button);
+    const int x = bounds.x + bounds.w / 2, y = bounds.y + bounds.h / 2;
+    click(world, x, y);
+    check(runs == 1, "A press and release on the button runs it");
+    send(world, detail::PointerAction::release, x, y);
+    check(runs == 1, "A release without a press runs nothing");
+    send(world, detail::PointerAction::press, x, y);
+    send(world, detail::PointerAction::release, x, bounds.y + bounds.h + 50);
+    check(runs == 1, "A release away from the pressed button runs nothing");
+}
+
+Selection selectionOf(World& world, std::string_view id) { return world.claim.state().edit(id)->selection; }
+
+void textDragSelects() {
+    World world;
+    const auto field = world.addField({.id = "name", .label = u"Name", .value = u"hello world"});
+    world.session.arrange();
+    const auto editor = world.session.frame().find(field)->textField.editor;
+    const int y = editor.y + editor.h / 2, end = editor.x + editor.w - 1;
+    send(world, detail::PointerAction::press, editor.x, y);
+    send(world, detail::PointerAction::move, end, y);
+    check(selectionOf(world, "name").anchor == 0 && selectionOf(world, "name").caret == 11,
+          "Dragging to the end selects from the pressed position");
+    check(!world.session.dragDeadline(), "A single-line drag has nothing to repeat");
+    send(world, detail::PointerAction::release, end, y);
+    send(world, detail::PointerAction::move, editor.x, y);
+    check(selectionOf(world, "name").caret == 11, "A move after the release changes nothing");
+}
+
+void textDragScrollsOnTheHostsClock() {
+    World world;
+    const auto field = world.addField({.id = "lines", .label = u"Lines", .value = u"a\nb\nc\nd\ne\nf\ng\nh",
+                                       .multiline = true, .visibleLines = 3});
+    world.session.arrange();
+    const auto view = world.session.frame().find(field)->view;
+    const int below = view.text.y + view.text.h + 4;
+    send(world, detail::PointerAction::press, view.text.x, view.text.y + view.rowHeight / 2, 1000);
+    send(world, detail::PointerAction::move, view.text.x, below, 1000);
+    const unsigned first = selectionOf(world, "lines").caret;
+    check(world.session.dragDeadline() == 1060u, "A drag below the field repeats 60 ms later");
+    world.session.continueDrag(1059);
+    check(selectionOf(world, "lines").caret == first, "Nothing happens before the deadline");
+    world.session.continueDrag(1060);
+    const unsigned second = selectionOf(world, "lines").caret;
+    check(second > first && world.session.dragDeadline() == 1120u, "At the deadline the selection grows by a line");
+    world.session.stopDragScroll();
+    world.session.continueDrag(2000);
+    check(!world.session.dragDeadline() && selectionOf(world, "lines").caret == second, "A stopped repeat stays stopped");
+    send(world, detail::PointerAction::move, view.text.x, below, 3000);
+    check(world.session.dragDeadline() == 3060u, "The next move starts it again");
+    send(world, detail::PointerAction::release, view.text.x, below, 3000);
+    check(!world.session.dragDeadline(), "The release ends the repeat");
+}
+
+void sliderDragFollowsThePointer() {
+    World world;
+    const auto value = std::make_shared<int>(50);
+    const auto slider = world.addSlider("level", value);
+    world.session.arrange();
+    const auto track = world.session.frame().find(slider)->sliderTrack;
+    const int y = track.y + track.h / 2;
+    send(world, detail::PointerAction::press, track.x + track.w / 2, y);
+    send(world, detail::PointerAction::move, track.x - 40, y);
+    check(*value == 0, "Dragging past the start writes the minimum");
+    send(world, detail::PointerAction::release, track.x + track.w + 40, y);
+    check(*value == 100, "The release writes the position it happens at");
+    send(world, detail::PointerAction::move, track.x - 40, y);
+    check(*value == 100, "A move after the release changes nothing");
+}
+
+void sliderReleaseTargetsTheSliderThatStartedTheDrag() {
+    World world;
+    const auto name = world.addField({.id = "name", .label = u"Name"});
+    const auto held = std::make_shared<int>(50), other = std::make_shared<int>(50);
+    const auto first = world.addSlider("first", held);
+    const auto second = world.addSlider("second", other);
+    // Leaving the field moves focus on to the second slider, while the press that left it holds the first.
+    check(bool(name.onBlur([&] { check(bool(second.focus()), "Focus the second slider"); })), "Connect the blur");
+    check(bool(name.focus()), "The field has focus before the press");
+    world.session.arrange();
+    const auto track = world.session.frame().find(first)->sliderTrack;
+    const int y = track.y + track.h / 2;
+    send(world, detail::PointerAction::press, track.x + track.w / 2, y);
+    check(world.claim.state().focused() == "second", "Focus is elsewhere during the drag");
+    send(world, detail::PointerAction::move, track.x - 40, y);
+    check(*held == 0, "The drag moves the pressed slider");
+    send(world, detail::PointerAction::release, track.x + track.w + 40, y);
+    check(*held == 100, "The release acts on the slider that started the drag");
+    check(*other == 50, "The focused slider keeps its value");
+    check(!world.claim.state().sliderDragX("first"), "The drag is over");
+}
+
+// Buttons enough that the page scrolls in the 400 pixel window.
+void fillPage(World& world) {
+    world.scrollingPage = true;
+    for (int i = 0; i < 40; ++i) world.add("row" + std::to_string(i));
+    world.session.arrange();
+}
+
+void scrollbarDragScrollsThePage() {
+    World world;
+    fillPage(world);
+    check(world.session.frame().regions.size() == 1, "The page has its scrollbar");
+    const auto region = world.session.frame().regions.front();
+    const int x = region.thumb.x + region.thumb.w / 2;
+    const int redraws = world.window.redraws;
+    send(world, detail::PointerAction::press, x, region.thumb.y + 2);
+    check(world.scroll.offset == 0, "A press on the thumb grabs it where it is");
+    send(world, detail::PointerAction::move, x, region.track.y + region.track.h + 100);
+    check(world.scroll.offset == region.maximum, "Dragging the thumb scrolls the page");
+    check(world.window.redraws > redraws, "The scrolled page is drawn again");
+    send(world, detail::PointerAction::release, x, region.track.y + region.track.h + 100);
+    send(world, detail::PointerAction::move, x, region.track.y);
+    check(world.scroll.offset == region.maximum, "A move after the release leaves the page");
+}
+
+void wheelScrollsThePage() {
+    World world;
+    fillPage(world);
+    world.session.wheel({.x = 100, .y = 100, .amount = -48});
+    check(world.scroll.offset == 48 && world.session.layoutNeeded(), "The wheel scrolls the page and asks for a frame");
+}
+
+Rect menuRow(World& world, std::string_view id) {
+    const auto* menu = world.session.frame().menuPanel();
+    check(menu != nullptr, "The menu is placed");
+    if (menu) for (const auto& row : menu->menuRows) if (row.id == id) return row.bounds;
+    return {};
+}
+bool menuIsOpen(World& world) { return test::requireValue(world.ui.contextMenuOpen()); }
+// A right click at a point, then the layout the host paints before the next event.
+void rightClick(World& world, int x, int y) {
+    send(world, detail::PointerAction::rightPress, x, y);
+    send(world, detail::PointerAction::rightRelease, x, y);
+    world.session.arrange();
+}
+
+void rightClickAndClickRunAMenuRow() {
+    World world;
+    const auto field = world.addField({.id = "name", .label = u"Name", .value = u"hello world"});
+    world.session.arrange();
+    const auto editor = world.session.frame().find(field)->textField.editor;
+    const int x = editor.x + 1, y = editor.y + editor.h / 2;
+    rightClick(world, x, y);
+    check(menuIsOpen(world), "A right click opens the field's menu");
+    const auto all = menuRow(world, menuSelectAll);
+    send(world, detail::PointerAction::press, all.x + 2, all.y + 2);
+    check(menuIsOpen(world), "A press on a row keeps the menu open");
+    send(world, detail::PointerAction::release, all.x + 2, all.y + 2);
+    check(!menuIsOpen(world) && selectionOf(world, "name").anchor == 0 && selectionOf(world, "name").caret == 11,
+          "The release runs the row");
+}
+
+void pressOutsideTheMenuOnlyClosesIt() {
+    World world;
+    auto button = world.add("button");
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    MenuItem item;
+    item.id = "item";
+    item.label = u"Item";
+    check(bool(world.ui.addContextMenu(button, {item})), "Attach a menu");
+    world.session.arrange();
+    const auto bounds = placementOf(world, button);
+    const int x = bounds.x + 2, y = bounds.y + 2;
+    for (const auto action : {detail::PointerAction::press, detail::PointerAction::rightPress}) {
+        // The menu opens at the click point, so a point left of it and on the button is outside the menu.
+        rightClick(world, bounds.x + bounds.w - 3, y);
+        check(menuIsOpen(world), "The menu opens");
+        send(world, action, x, y);
+        check(!menuIsOpen(world), "A press outside closes the menu");
+        send(world, action == detail::PointerAction::press ? detail::PointerAction::release
+                                                           : detail::PointerAction::rightRelease, x, y);
+        check(runs == 0 && !menuIsOpen(world), "Its release reaches nothing underneath");
+        world.session.arrange();
+    }
+    click(world, x, y);
+    check(runs == 1, "The next click reaches the button");
+}
+
+void cancelPointerAbandonsThePress() {
+    World world;
+    auto button = world.add("button");
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    const auto value = std::make_shared<int>(50);
+    const auto slider = world.addSlider("level", value);
+    world.session.arrange();
+    const auto bounds = placementOf(world, button);
+    send(world, detail::PointerAction::press, bounds.x + 2, bounds.y + 2);
+    world.session.cancelPointer();
+    send(world, detail::PointerAction::release, bounds.x + 2, bounds.y + 2);
+    check(runs == 0, "A canceled press runs nothing on release");
+
+    const auto track = world.session.frame().find(slider)->sliderTrack;
+    const int y = track.y + track.h / 2;
+    send(world, detail::PointerAction::press, track.x + track.w / 2, y);
+    const int pressed = *value;
+    world.session.cancelPointer();
+    send(world, detail::PointerAction::move, track.x - 40, y);
+    check(*value == pressed, "A canceled drag no longer follows the pointer");
+}
+
+void leaveKeepsHoverOnlyDuringADrag() {
+    World world;
+    world.claim.state().windowActive(true);
+    const auto value = std::make_shared<int>(50);
+    const auto slider = world.addSlider("level", value);
+    world.session.arrange();
+    const auto track = world.session.frame().find(slider)->sliderTrack;
+    const int x = track.x + track.w / 2, y = track.y + track.h / 2;
+    send(world, detail::PointerAction::move, x, y);
+    check(world.claim.state().hoverTarget().has_value(), "A move hovers what is under the pointer");
+    world.session.pointerLeft();
+    check(!world.claim.state().hoverTarget(), "Leaving the window ends the hover");
+    send(world, detail::PointerAction::press, x, y);
+    world.session.pointerLeft();
+    check(world.claim.state().hoverTarget().has_value(), "A held drag keeps its hover when the pointer leaves");
+}
+
+void heldPressesCaptureThePointer() {
+    World world;
+    world.scrollingPage = true;
+    auto button = world.add("button");
+    for (int i = 0; i < 40; ++i) world.add("row" + std::to_string(i));
+    world.session.arrange();
+    const auto bounds = placementOf(world, button);
+    send(world, detail::PointerAction::press, bounds.x + 2, bounds.y + 2);
+    check(world.window.captured, "A press on a component captures the pointer");
+    send(world, detail::PointerAction::release, bounds.x + 2, bounds.y + 2);
+    check(!world.window.captured, "The release frees it");
+    const auto thumb = world.session.frame().regions.front().thumb;
+    send(world, detail::PointerAction::press, thumb.x + thumb.w / 2, thumb.y + 2);
+    check(world.window.captured, "A held scrollbar thumb captures the pointer");
+    world.session.cancelPointer();
+    check(!world.window.captured, "Cancel frees it");
+}
+
+void pressOnAListRowDropsThePendingReveal() {
+    World world;
+    auto button = world.add("button");
+    auto list = world.ui.addList({.id = "list", .label = u"List"}, {{{"one"}, u"One"}, {{"two"}, u"Two"}})
+                    .value.value();
+    check(bool(list.connectSource({[] { return std::optional<OptionValue>{}; }, test::ignoreNotifications})),
+          "Connect the list's source");
+    check(bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "Connect the list's write");
+    world.more.push_back([list] { return layout::component(list); });
+    world.session.arrange();
+    const auto bounds = placementOf(world, button);
+    click(world, bounds.x + 2, bounds.y + 2);
+    check(world.window.droppedReveals == 0, "A button press keeps the pending reveal");
+    const auto row = world.session.frame().find(list)->options.front();
+    click(world, row.x + 2, row.y + 2);
+    check(world.window.droppedReveals == 1, "The pressed row is already visible");
+}
+
+void pointerActsOnACurrentFrame() {
+    World world;
+    const auto first = world.add("first");
+    world.session.arrange();
+    const auto bounds = placementOf(world, first);
+    auto second = world.add("second");
+    int runs = 0;
+    check(bool(second.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    world.session.invalidate();
+    // The second button sits right below the first, in a frame nobody has arranged yet.
+    click(world, bounds.x + 2, bounds.y + bounds.h + 2);
+    check(runs == 1, "The session lays the page out before it routes the pointer");
+}
+
 int main() {
     const test::Case cases[] = {
         {"arrange_updates_the_frame", arrangeUpdatesTheFrame},
@@ -106,6 +424,20 @@ int main() {
         {"throwing_page_stops_the_ui", throwingPageStopsTheUi},
         {"layout_is_needed_after_a_change", layoutIsNeededAfterAChange},
         {"arrange_page_leaves_the_frame", arrangePageLeavesTheFrame},
+        {"click_runs_the_button", clickRunsTheButton},
+        {"text_drag_selects", textDragSelects},
+        {"text_drag_scrolls_on_the_hosts_clock", textDragScrollsOnTheHostsClock},
+        {"slider_drag_follows_the_pointer", sliderDragFollowsThePointer},
+        {"slider_release_targets_the_slider_that_started_the_drag", sliderReleaseTargetsTheSliderThatStartedTheDrag},
+        {"scrollbar_drag_scrolls_the_page", scrollbarDragScrollsThePage},
+        {"wheel_scrolls_the_page", wheelScrollsThePage},
+        {"right_click_and_click_run_a_menu_row", rightClickAndClickRunAMenuRow},
+        {"press_outside_the_menu_only_closes_it", pressOutsideTheMenuOnlyClosesIt},
+        {"cancel_pointer_abandons_the_press", cancelPointerAbandonsThePress},
+        {"leave_keeps_hover_only_during_a_drag", leaveKeepsHoverOnlyDuringADrag},
+        {"held_presses_capture_the_pointer", heldPressesCaptureThePointer},
+        {"press_on_a_list_row_drops_the_pending_reveal", pressOnAListRowDropsThePendingReveal},
+        {"pointer_acts_on_a_current_frame", pointerActsOnACurrentFrame},
     };
     return test::run("host_session", cases);
 }
