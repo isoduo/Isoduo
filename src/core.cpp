@@ -1103,16 +1103,11 @@ Result ListHandle::setItems(std::vector<OptionItem> items) const {
         }
         if (selected && !exists(*selected)) {
             Change<ListHandle> change{*this, std::nullopt, selected};
-            f.writing = true; Result result;
-            try { result = f.immediate(change); }
-            catch (...) {
-                f.writing = false;
-                ui_->stop("ListHandle::setItems: write", std::current_exception());
-                return {Status::failed, u"Modification failed"};
-            }
-            f.writing = false;
+            const auto result = ui_->callApplication(detail::Stop{"ListHandle::setItems: write"}, std::array{&f.writing},
+                                                     [&] { return f.immediate(change); });
+            if (!result) return {Status::failed, u"Modification failed"};
             if (ui_->stopped()) return {Status::failed, {}};
-            if (!result) return result;
+            if (!*result) return *result;
         }
         if (f.cursor && !exists(*f.cursor)) {
             auto old = std::find_if(f.items.begin(), f.items.end(), [&](const auto& item) { return item.value == *f.cursor; });
@@ -2188,11 +2183,9 @@ Result detail::UiState::settleDialog(const Id& id, bool confirmed) {
     auto target = find(source);
     if (!target || !focusable(*target)) target = find(dialog.fallback);
     if (target && focusable(*target)) moveFocus(target->id); else moveFocus({});
-    try { dialog.result(confirmed); }
-    catch (...) {
-        stop("settleDialog: result callback", std::current_exception());
+    // The transition flags cover the whole operation (guard above), so the call raises none of its own.
+    if (!callApplication(Stop{"settleDialog: result callback"}, std::array<bool*, 0>{}, [&] { dialog.result(confirmed); }))
         return {Status::failed, u"Dialog result failed"};
-    }
     if (invalidate_) invalidate_();
     return {};
 }
@@ -2240,13 +2233,8 @@ Result detail::UiState::activateTab(const Id& id, OptionValue page, std::string_
     auto old = t.pages[t.active].value;
     t.active = t.candidate = next;
     refreshTooltips();
-    if (t.changed) {
-        try { t.changed(old, page); }
-        catch (...) {
-            stop("activateTab: notify", std::current_exception());
-            return {Status::failed, u"Page change notification failed"};
-        }
-    }
+    if (t.changed && !callApplication(Stop{"activateTab: notify"}, std::array<bool*, 0>{}, [&] { t.changed(old, page); }))
+        return {Status::failed, u"Page change notification failed"};
     if (invalidate_) invalidate_();
     return {};
 }
@@ -3859,17 +3847,14 @@ Result detail::UiState::invoke(std::string_view id) {
     if (it == actions_.end()) return {Status::notSupported, u"Component does not support this action"};
     const auto kind = it->second.failureKind;
     executing_ = id;
-    invoking_ = true;
     struct Reset {
-        bool& invoking;
         Id& executing;
-        ~Reset() { invoking = false; executing.clear(); }
-    } reset{invoking_, executing_};
-    try { return it->second.callback(); }
-    catch (...) {
-        stop(kind, "invoke: action", std::current_exception());
-        return {Status::failed, u"Action failed and the UI stopped"};
-    }
+        ~Reset() { executing.clear(); }
+    } reset{executing_};
+    auto result = callApplication(Stop{"invoke: action", kind}, std::array{&invoking_},
+                                  [&] { return it->second.callback(); });
+    if (!result) return {Status::failed, u"Action failed and the UI stopped"};
+    return std::move(*result);
 }
 void detail::UiState::bind(Id id, Action action, StopReasonKind failureKind) {
     OperationScope operation(this);
@@ -3939,11 +3924,8 @@ Result detail::UiState::moveFocus(Id next) {
         auto [from, to] = pendingFocus_[i];
         if (auto it = blurCallbacks_.find(from); it != blurCallbacks_.end() && !removalPending(from)) {
             auto callback = it->second;
-            try { callback(); }
-            catch (...) {
-                stop("moveFocus: notify", std::current_exception());
+            if (!callApplication(Stop{"moveFocus: notify"}, std::array<bool*, 0>{}, callback))
                 return {Status::failed, u"Focus notification failed and the UI stopped"};
-            }
         }
         if (!stopped() && focusMoved_) publicOperation(this, [&] { focusMoved_(from, to); });
     }

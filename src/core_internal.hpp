@@ -80,9 +80,11 @@ struct Component : ComponentConfig {
 };
 // What callApplication does when application code throws (ADR 0022); every call site names one.
 struct Contain {};  // the UI environment keeps running; the caller answers with its own failed result
-struct Stop {       // the UI environment stops, recording `where` and the exception's message
-    explicit Stop(std::string_view site) : where(site) {}
+struct Stop {       // the UI environment stops, recording the reason, `where` and the exception's message
+    explicit Stop(std::string_view site, StopReasonKind reason = StopReasonKind::applicationException)
+        : where(site), kind(reason) {}
     std::string_view where;
+    StopReasonKind kind;
 };
 // What one field kind gives the data connection engine (UiState::FieldConnection).
 template <class Handle> struct FieldPolicy;
@@ -607,20 +609,26 @@ public:
         }
     }
     // The boundary around a framework call into application code. The flags (null entries are skipped) are true for the
-    // duration of the call and false afterwards, however it ends. No value means the call threw.
-    template <class OnThrow, class Flags, class Call>
+    // duration of the call and false afterwards, however it ends. No value means the call threw; a call without a result
+    // answers std::monostate when it returns.
+    template <class OnThrow, class Flags, class Call, class Answer = std::invoke_result_t<Call&>>
         requires std::same_as<OnThrow, Contain> || std::same_as<OnThrow, Stop>
-    std::optional<std::invoke_result_t<Call&>> callApplication([[maybe_unused]] OnThrow onThrow, const Flags& flags,
-                                                               Call&& call) {
+    std::optional<std::conditional_t<std::is_void_v<Answer>, std::monostate, Answer>> callApplication(
+        [[maybe_unused]] OnThrow onThrow, const Flags& flags, Call&& call) {
         struct Lower {
             const Flags& flags;
             ~Lower() { for (bool* flag : flags) if (flag) *flag = false; }
         } lower{flags};
         for (bool* flag : flags) if (flag) *flag = true;
         try {
-            return call();
+            if constexpr (std::is_void_v<Answer>) {
+                call();
+                return std::monostate{};
+            } else {
+                return call();
+            }
         } catch (...) {
-            if constexpr (std::is_same_v<OnThrow, Stop>) stop(onThrow.where, std::current_exception());
+            if constexpr (std::is_same_v<OnThrow, Stop>) stop(onThrow.kind, onThrow.where, std::current_exception());
             return std::nullopt;
         }
     }
