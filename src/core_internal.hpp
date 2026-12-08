@@ -532,11 +532,15 @@ public:
     void onInvalidate(std::function<void()> callback) { invalidate_ = std::move(callback); }
     void onRelayout(std::function<void()> callback) { relayout_ = std::move(callback); }
     void setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight);
-    // Sideways scrolling of a vertical-writing label. The state belongs to the label; the offset counts pixels
-    // from the start of the text (right edge). A label that does not scroll is not focusable.
-    ScrollState& verticalScroll(const Id& id) { return verticalScrolls_[id]; }
-    void setVerticalScroll(const Id& id, int maximum, int columnWidth);
+    // Sideways scrolling of vertical writing. `state` belongs to the component and lives until its removal; the offset
+    // counts pixels from the start of the text (right edge). A label that does not scroll is not focusable.
+    void setVerticalScroll(const Id& id, ScrollState& state, int maximum, int columnWidth);
     void clearVerticalScroll(const Id& id);
+    // The state registered for sideways scrolling, null when there is none.
+    ScrollState* sidewaysScroll(std::string_view id) {
+        const auto entry = textScrolls_.find(id);
+        return entry != textScrolls_.end() && entry->second.horizontal ? entry->second.state : nullptr;
+    }
     void onSemanticPending(std::function<void()> callback) {
         semanticSchedule_ = std::move(callback);
         if (semanticSchedule_ && !semanticPending_.empty()) semanticSchedule_();
@@ -1256,7 +1260,6 @@ private:
     std::function<void()> changed_, invalidate_, relayout_;
     struct TextScroll { ScrollState* state; int maximum, lineHeight; bool horizontal = false; };
     std::map<std::string, TextScroll, std::less<>> textScrolls_;
-    std::map<Id, ScrollState, std::less<>> verticalScrolls_;
     std::function<void(const Id&, const Id&)> focusMoved_;
     std::function<void()> beforeFocus_;
     void stop(std::string_view where, std::exception_ptr exception) noexcept;

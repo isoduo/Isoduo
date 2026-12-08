@@ -795,7 +795,7 @@ struct Arranger {
                 // A vertical label never draws outside its own box; too many columns scroll sideways inside it.
                 p.clip = p.bounds; p.clipped = true;
                 if (!measuring && p.columnLayout.maximum > 0) {
-                    ScrollRegion region; region.state = &ui.verticalScroll(p.id); region.horizontal = true;
+                    ScrollRegion region; region.state = ui.sidewaysScroll(p.id); region.horizontal = true;
                     region.component = p.component;
                     region.viewport = region.clip = p.bounds;
                     region.extent = p.columnLayout.extent; region.maximum = p.columnLayout.maximum; region.offset = p.columnLayout.offset;

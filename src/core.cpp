@@ -254,9 +254,10 @@ void detail::UiState::commitRemovals() {
         }
         if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
         actions_.erase(id); confirmationButtons_.erase(id); errors_.erase(id); tooltips_.erase(id); diagnosedNames_.erase(id);
+        textScrolls_.erase(id);  // may point into the instance state released below
         componentType(find(id)->kind).retire(*this, id);
         releaseInstanceState(id);
-        textScrolls_.erase(id); verticalScrolls_.erase(id); visibility_.erase(id);
+        visibility_.erase(id);
         semanticBounds_.erase(id); semanticOptions_.erase(id); semanticPositions_.erase(id);
         std::erase(semanticOrder_, id);
         std::erase_if(controls_, [&](const Component& control) { return control.id == id; });
@@ -3379,8 +3380,8 @@ Result detail::UiState::focusable(const Component& control) const {
 void detail::UiState::setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight) {
     textScrolls_.insert_or_assign(std::move(id), TextScroll{&state, maximum, std::max(1, lineHeight)});
 }
-void detail::UiState::setVerticalScroll(const Id& id, int maximum, int columnWidth) {
-    textScrolls_.insert_or_assign(id, TextScroll{&verticalScrolls_[id], maximum, std::max(1, columnWidth), true});
+void detail::UiState::setVerticalScroll(const Id& id, ScrollState& state, int maximum, int columnWidth) {
+    textScrolls_.insert_or_assign(id, TextScroll{&state, maximum, std::max(1, columnWidth), true});
 }
 void detail::UiState::clearVerticalScroll(const Id& id) {
     if (auto it = textScrolls_.find(id); it != textScrolls_.end() && it->second.horizontal) textScrolls_.erase(it);

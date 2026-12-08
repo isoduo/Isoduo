@@ -10,10 +10,12 @@ namespace isoduo {
 namespace detail {
 template <> struct UiState::TypeModule<LabelHandle> {
     // ---- State: a bound label's read, and the cancellation of its source subscription (empty for a read function
-    // alone). The label reads owner data on demand, so it never holds a copy of the text.
+    // alone). The label reads owner data on demand, so it never holds a copy of the text. And the sideways reading
+    // position of vertical writing, which layout regions point to.
     struct State final : InstanceState {
         std::function<std::u16string()> read;
         std::function<void()> disconnect;
+        ScrollState scroll;
         void unsubscribe() override { if (disconnect) disconnect(); }
     };
     // The text the label shows instead of its own value; nullopt: the value.
@@ -159,6 +161,8 @@ Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, i
 // Columns of the given height from right to left; the box is as wide as its columns or the space offered,
 // and scrolls sideways (offset counted from the right edge) when the columns are wider.
 void arrangeVertical(ComponentLayout& c) {
+    auto* instance = c.ui.instanceState<Module::State>(c.control.id);
+    if (!instance) throw std::logic_error("Component has no label state");
     auto& p = c.placement;
     p.vertical = true;
     const int em = std::max(1, p.textSize);
@@ -186,9 +190,9 @@ void arrangeVertical(ComponentLayout& c) {
     for (const auto& column : columns) tallest = std::max(tallest, column.bounds.h);
     const int area = c.verticalHeight > 0 ? std::max(0, c.verticalHeight - barRoom - 2 * ring) : tallest;
     const int width = std::min(content, c.width), view = std::max(0, width - 2 * ring), maximum = std::max(0, content - view);
-    auto& state = c.ui.verticalScroll(c.control.id);
+    auto& state = instance->scroll;
     const int offset = std::clamp(state.offset, 0, maximum);
-    if (c.settle) { state.offset = offset; c.ui.setVerticalScroll(c.control.id, maximum, pitch); }
+    if (c.settle) { state.offset = offset; c.ui.setVerticalScroll(c.control.id, state, maximum, pitch); }
     int cursor = content;
     for (std::size_t i = 0; i < columns.size(); ++i) {
         auto& column = columns[i];
