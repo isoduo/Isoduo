@@ -783,14 +783,8 @@ ListHandle detail::UiState::addList(Component control, std::vector<OptionItem> i
     return ListHandle(this, componentLifetime(id), id);
 }
 Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!source.read || !source.subscribe)
-                return ui_->rejectUsage("ListHandle::connectSource", u"An option source requires read and subscribe", id_);
-            return {};
-        }); !result) return result;
-        return ui_->lists_.at(id_).connect(*ui_, id_, std::move(source));
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::ListConnection::connectSource(*ui_, *this, std::move(source));
     });
 }
 Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
@@ -937,26 +931,18 @@ Result RadioGroupHandle::enableOption(OptionValue value, bool enabled) const {
     });
 }
 Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!source.read || !source.subscribe)
-                return ui_->rejectUsage("RadioGroupHandle::connectSource", u"An option source requires read and subscribe", id_);
-            return {};
-        }); !result) return result;
-        return ui_->radios_.at(id_).connect(*ui_, id_, std::move(source));
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::RadioConnection::connectSource(*ui_, *this, std::move(source));
     });
 }
 Result RadioGroupHandle::connectImmediate(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->radios_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::RadioConnection::connectWrite(*ui_, *this, std::move(write), true);
     });
 }
 Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->radios_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::RadioConnection::connectWrite(*ui_, *this, std::move(write), false);
     });
 }
 Result RadioGroupHandle::confirm() const {
@@ -1090,26 +1076,18 @@ Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
     });
 }
 Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!source.read || !source.subscribe)
-                return ui_->rejectUsage("DropdownHandle::connectSource", u"An option source requires read and subscribe", id_);
-            return {};
-        }); !result) return result;
-        return ui_->dropdowns_.at(id_).connect(*ui_, id_, std::move(source));
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::DropdownConnection::connectSource(*ui_, *this, std::move(source));
     });
 }
 Result DropdownHandle::connectImmediate(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->dropdowns_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::DropdownConnection::connectWrite(*ui_, *this, std::move(write), true);
     });
 }
 Result DropdownHandle::connectConfirmed(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->dropdowns_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::DropdownConnection::connectWrite(*ui_, *this, std::move(write), false);
     });
 }
 Result DropdownHandle::confirm() const {
@@ -1208,27 +1186,18 @@ Result SliderHandle::useLatest() const {
     });
 }
 Result SliderHandle::connectSource(Source<int> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("SliderHandle::connectSource", u"A numeric source requires read and subscribe", id_);
-        if (auto r = detail::UiState::SliderConnection::validateInitial(*ui_, *this, source, "SliderHandle::connectSource"); !r)
-            return r;
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto r = operation.beginValidated(id_, [&] { return ui_->configurationAccess(id_); }); !r) return r;
-        return ui_->numerics_.at(id_).connect(*ui_, id_, std::move(source));
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::SliderConnection::connectSource(*ui_, *this, std::move(source));
     });
 }
 Result SliderHandle::connectImmediate(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->numerics_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::SliderConnection::connectWrite(*ui_, *this, std::move(write), true);
     });
 }
 Result SliderHandle::connectConfirmed(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->numerics_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::SliderConnection::connectWrite(*ui_, *this, std::move(write), false);
     });
 }
 Result SliderHandle::confirm() const {
@@ -2368,113 +2337,45 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
     return {};
 }
 Result TextFieldHandle::connectImmediate(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (ui_->isRich(id_)) return {Status::notSupported, u"A rich field connects with connect_rich_immediate"};
-        return ui_->connectWrite(id_, std::move(write), true);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::connectWrite(*ui_, *this, std::move(write), true);
     });
 }
 Result TextFieldHandle::connectConfirmed(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (ui_->isRich(id_)) return {Status::notSupported, u"A rich field connects with connect_rich_confirmed"};
-        return ui_->connectWrite(id_, std::move(write), false);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::connectWrite(*ui_, *this, std::move(write), false);
     });
 }
 Result TextFieldHandle::connectRichImmediate(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->connectRichWrite(id_, std::move(write), true); });
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::connectRichWrite(*ui_, *this, std::move(write), true);
+    });
 }
 Result TextFieldHandle::connectRichConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->connectRichWrite(id_, std::move(write), false); });
-}
-Result detail::UiState::connectRichWrite(const Id& id, std::function<Result(const Change<TextFieldHandle, RichText>&)> write, bool immediate) {
-    if (auto result = configurationAccess(id); !result) return result;
-    auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
-    if (!write) return rejectUsage(immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed",
-                                   u"A write callback is required", id);
-    return it->second.connectWrite(*this, id, TextWrite{std::move(write)}, immediate);
-}
-Result detail::UiState::connectWrite(const Id& id, std::function<Result(const Change<TextFieldHandle>&)> write, bool immediate) {
-    if (auto result = configurationAccess(id); !result) return result;
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::invalidValue, u"Write needs an ungrouped connected source"};
-    return it->second.connectWrite(*this, id, TextWrite{std::move(write)}, immediate);
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::connectRichWrite(*ui_, *this, std::move(write), false);
+    });
 }
 Result TextFieldHandle::confirm() const {
     return detail::UiState::operateUnscoped(*this, [&] {
         return detail::UiState::TextConnection::confirm(*ui_, *this, "TextFieldHandle::confirm");
     });
 }
-Result detail::UiState::confirm(const Id& id, std::string_view usageOperation) {
-    OperationScope operation(this, !usageOperation.empty());
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = available(id); !access) return access;
-        const auto it = edits_.find(id);
-        constexpr auto message = u"No confirmed write is connected";
-        if (it == edits_.end() || !it->second.confirmed)
-            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
-        if (it->second.submitting || it->second.session.composing || dispatching_ || invoking_)
-            return {Status::busy, u"Operation is already executing"};
-        return {};
-    }); !result) return result;
-    auto& field = edits_.at(id);
-    return submitField(id, field, field.confirmed, true);
-}
 Result TextFieldHandle::connectSource(Source<std::u16string> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (ui_->isRich(id_)) return {Status::notSupported, u"A rich field connects with connect_rich_source"};
-        return ui_->connectSource(id_, std::move(source));
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::connectSource(*ui_, *this, std::move(source));
     });
 }
 Result TextFieldHandle::connectRichSource(Source<RichText> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (!ui_->isRich(id_)) return {Status::notSupported, u"Not a rich text field"};
-        return ui_->connectSource(id_, std::move(source));
+    return detail::UiState::operateUnscoped(*this, [&] {
+        return detail::UiState::TextConnection::connectRichSource(*ui_, *this, std::move(source));
     });
-}
-Result detail::UiState::connectSource(const Id& id, TextFieldSource source) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        if (!edits_.contains(id)) return {Status::notFound, u"Component no longer exists"};
-        if (std::visit([](const auto& s) { return s.read && s.subscribe; }, source)) return {};
-        if (std::holds_alternative<Source<RichText>>(source))
-            return rejectUsage("TextFieldHandle::connectRichSource", u"A rich text source requires read and subscribe", id);
-        return rejectUsage("TextFieldHandle::connectSource", u"A text source requires read and subscribe", id);
-    }); !result) return result;
-    auto& field = edits_.at(id);
-    if (auto* plain = std::get_if<Source<std::u16string>>(&source))
-        return field.connect(*this, id, {[read = std::move(plain->read)] { return RichText{read(), {}}; },
-                                         std::move(plain->subscribe)});
-    return field.connect(*this, id, std::move(std::get<Source<RichText>>(source)));
 }
 Query<bool> TextFieldHandle::sourceConflict() const { return semanticProperty(describe(), &ComponentSnapshot::sourceConflict); }
 Result TextFieldHandle::useLatest() const {
     return detail::UiState::operateUnscoped(*this, [&] {
         return detail::UiState::TextConnection::useLatest(*ui_, *this, "TextFieldHandle::useLatest");
     });
-}
-Result detail::UiState::useLatest(const Id& id, std::string_view usageOperation) {
-    OperationScope operation(this, !usageOperation.empty());
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        const auto it = edits_.find(id);
-        constexpr auto message = u"Text source is not connected";
-        if (it == edits_.end() || !it->second.connected)
-            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
-        return {};
-    }); !result) return result;
-    auto it = edits_.find(id);
-    auto latest = it->second.sourceValue;
-    auto latestSpans = it->second.sourceSpans;
-    const bool wasSubmitting = it->second.submitting;
-    it->second.submitting = true;
-    auto result = it->second.rich ? setRichValue(id, RichText{latest, latestSpans}) : setValue(id, latest);
-    it->second.submitting = wasSubmitting;
-    if (result) {
-        it->second.origin = std::move(latest);
-        it->second.originSpans = std::move(latestSpans);
-        setError(id, u"");
-    }
-    return result;
 }
 Result TextFieldHandle::setValue(std::u16string value) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
