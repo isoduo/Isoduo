@@ -17,6 +17,7 @@
 
 namespace isoduo::detail {
 // ---- The type objects of the modules, for types() in component_type.cpp.
+const ComponentType& buttonType();
 const ComponentType& checkboxType();
 
 // ---- The removal every handle's remove() runs.
