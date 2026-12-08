@@ -2169,10 +2169,13 @@ struct TextUsageError {
     bool rich = false;
     bool dialogMember = false;
     bool buildsArgument = false;  // the request itself allocates under a checked standard library
+    bool buildsList = false;      // and under every one
 };
 constexpr const char* textUnwired = "Connect an explicit write timing before editing";
 constexpr const char* textSourceMessage = "A text source requires read and subscribe";
 constexpr const char* textRichSourceMessage = "A rich text source requires read and subscribe";
+constexpr const char* textStyleRangeMessage = "begin and end must form a valid UTF-16 text range";
+constexpr const char* textColorMessage = "Color names must be nonempty and distinct";
 const TextUsageError textUsageErrors[] = {
     {"TextFieldHandle::setValue", textUnwired, CheckboxWiring::source,
      [](const TextFieldHandle& field) { return field.setValue(u"New"); }, false, false, true},
@@ -2180,6 +2183,23 @@ const TextUsageError textUsageErrors[] = {
      [](const TextFieldHandle& field) { return field.setValue(u"Longer"); }, false, false, true},
     {"TextFieldHandle::setRichValue", textUnwired, CheckboxWiring::source,
      [](const TextFieldHandle& field) { return field.setRichValue({u"New", {}}); }, true, false, true},
+    // The style and color operations: only a rich field has them.
+    {"TextFieldHandle::setStyle", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.setStyle(0, 1, {.bold = true}); }, true},
+    {"TextFieldHandle::setStyle", textStyleRangeMessage, CheckboxWiring::immediate,
+     [](const TextFieldHandle& field) { return field.setStyle(2, 1, {.bold = true}); }, true},
+    {"TextFieldHandle::setStyle", textStyleRangeMessage, CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.setStyle(0, 4, {.bold = true}); }, true},
+    {"TextFieldHandle::applyStyle", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.applyStyle({.bold = true}); }, true},
+    {"TextFieldHandle::toggleStyle", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.toggleStyle(StyleAttribute::bold); }, true},
+    {"TextFieldHandle::setTypingStyle", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.setTypingStyle({.bold = true}); }, true, false, true},
+    {"TextFieldHandle::setColors", textColorMessage, CheckboxWiring::immediate,
+     [](const TextFieldHandle& field) { return field.setColors({{"", {}, {}}}); }, true, false, true, true},
+    {"TextFieldHandle::setColors", textColorMessage, CheckboxWiring::none,
+     [](const TextFieldHandle& field) { return field.setColors({{"same", {}, {}}, {"same", {}, {}}}); }, true, false, true, true},
     {"TextFieldHandle::resetToSource", "Text source is not connected", CheckboxWiring::none,
      [](const TextFieldHandle& field) { return field.resetToSource(); }},
     {"TextFieldHandle::useLatest", "Text source is not connected", CheckboxWiring::none,
@@ -2274,6 +2294,9 @@ void textFieldUsageErrorsChangeNothing() {
         tree.dispatchEvents();
         check(changes == 0 && events == 0 && f.writes == 0, row.operation);
         check(sameTextState(test::requireValue(f.field.describe()), before), row.operation);
+        if (row.rich)
+            check(test::requireValue(f.field.richValue()).spans.empty() && test::requireValue(f.field.colors()).empty() &&
+                  test::requireValue(f.field.typingStyle()) == TextStyle{}, row.operation);
         check(!f.ui->stopReason(), row.operation);
     }
 }
@@ -2563,6 +2586,7 @@ void textFieldInternalFailureNamesTheOperation() {
         // A checked standard library allocates for the request's own argument, before the operation starts.
         if (row.buildsArgument) continue;
 #endif
+        if (row.buildsList) continue;  // below
         TextFixture f(row);
         const auto result = [&] {
             RejectAllocations reject(0, true);
@@ -2573,6 +2597,119 @@ void textFieldInternalFailureNamesTheOperation() {
               stop->kind == StopReasonKind::internalError, row.operation);
         if (stop->where != row.operation)
             throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+    // A color list allocates as it is built, so it is built before allocations are refused.
+    TextFixture f(CheckboxWiring::none, true, "TextFieldHandle::setColors");
+    std::vector<NamedColor> colors{{"", {}, {}}};
+    const auto result = [&] {
+        RejectAllocations reject(0, true);
+        return f.field.setColors(std::move(colors));
+    }();
+    const auto& stop = f.ui->stopReason();
+    check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+          stop->kind == StopReasonKind::internalError && stop->where == "TextFieldHandle::setColors",
+          "TextFieldHandle::setColors");
+}
+
+// The style operations the semantic tree also offers, asked for through each channel on a field holding "Old". Both give
+// the same answer; only the typed handle reports a usage error as a diagnostic (ADR 0022).
+enum class StyleAsk { range, badRange, typing };
+struct TextStyleRequest {
+    const char* what;
+    StyleAsk ask;
+    CheckboxWiring wiring;
+    TextState state;
+    Status status;
+    int writes = 0;
+    const char* diagnostic = nullptr;  // what the typed handle reports, operation included
+    bool rich = true;
+};
+const TextStyleRequest textStyleRequests[] = {
+    {"style a range", StyleAsk::range, CheckboxWiring::immediate, TextState::ready, Status::ok, 1},
+    {"style a confirmed field", StyleAsk::range, CheckboxWiring::confirmed, TextState::ready, Status::ok},
+    {"style an invalid range", StyleAsk::badRange, CheckboxWiring::immediate, TextState::ready, Status::invalidValue, 0,
+     "TextFieldHandle::setStyle: begin and end must form a valid UTF-16 text range"},
+    {"style unconnected", StyleAsk::range, CheckboxWiring::source, TextState::ready, Status::invalidValue, 0,
+     "TextFieldHandle::setStyle: Connect an explicit write timing before editing"},
+    {"style read-only", StyleAsk::range, CheckboxWiring::immediate, TextState::readOnly, Status::readOnly},
+    {"style disabled", StyleAsk::range, CheckboxWiring::immediate, TextState::disabled, Status::disabled},
+    {"style behind a dialog", StyleAsk::range, CheckboxWiring::immediate, TextState::behindDialog,
+     Status::blockedByModal},
+    {"style removed", StyleAsk::range, CheckboxWiring::immediate, TextState::removed, Status::notFound},
+    {"style a plain field", StyleAsk::range, CheckboxWiring::immediate, TextState::ready, Status::notSupported, 0,
+     nullptr, false},
+    {"type in a style", StyleAsk::typing, CheckboxWiring::immediate, TextState::ready, Status::ok},
+    {"type unconnected", StyleAsk::typing, CheckboxWiring::source, TextState::ready, Status::invalidValue, 0,
+     "TextFieldHandle::setTypingStyle: Connect an explicit write timing before editing"},
+    {"type read-only", StyleAsk::typing, CheckboxWiring::immediate, TextState::readOnly, Status::readOnly},
+    {"type in a plain field", StyleAsk::typing, CheckboxWiring::immediate, TextState::ready, Status::notSupported, 0,
+     nullptr, false},
+};
+
+void textFieldStyleChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : textStyleRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            TextFixture f(row.wiring, row.rich, what.c_str());
+            if (row.state == TextState::readOnly) check(bool(f.field.readOnly(true)), what.c_str());
+            if (row.state == TextState::disabled) check(bool(f.field.enable(false)), what.c_str());
+            if (row.state == TextState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == TextState::removed) check(bool(f.field.remove()), what.c_str());
+            const auto diagnostics = f.ui->diagnostics().size();
+            auto tree = f.ui->semantics();
+
+            const StyleEdit edit = row.ask == StyleAsk::badRange ? StyleEdit{2, 1, {.bold = true}}
+                                                                 : StyleEdit{0, 1, {.bold = true}};
+            const TextStyle bold{.bold = true};
+            Result result;
+            if (row.ask == StyleAsk::typing)
+                result = typed ? f.field.setTypingStyle(bold) : tree.perform({"box"}, Verb::setTypingStyle, bold);
+            else
+                result = typed ? f.field.setStyle(edit.begin, edit.end, edit.change)
+                               : tree.perform({"box"}, Verb::setStyle, edit);
+
+            check(result.status == row.status, what.c_str());
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            check(f.writes == row.writes, (what + " writes").c_str());
+            if (!row.rich || row.state == TextState::removed) continue;
+            const bool styled = bool(result) && row.ask == StyleAsk::range;
+            check(test::requireValue(f.field.richValue()).spans.empty() != styled, (what + " styles").c_str());
+            check(test::requireValue(f.field.typingStyle()).bold == bool(result), (what + " typing").c_str());
+        }
+}
+
+// The color list is owner configuration of a rich field: a disabled or read-only one accepts it.
+void textFieldColorsAnswerFromTheTable() {
+    const std::vector<NamedColor> colors{{"red", {200, 0, 0}, {255, 120, 120}}};
+    struct Row { const char* what; TextState state; bool rich; Status status; };
+    const Row rows[] = {
+        {"ready", TextState::ready, true, Status::ok},
+        {"read-only", TextState::readOnly, true, Status::ok},
+        {"disabled", TextState::disabled, true, Status::ok},
+        {"removed", TextState::removed, true, Status::notFound},
+        {"plain", TextState::ready, false, Status::notSupported},
+    };
+    for (const auto& row : rows) {
+        TextFixture f(CheckboxWiring::none, row.rich, row.what);
+        if (row.state == TextState::readOnly) check(bool(f.field.readOnly(true)), row.what);
+        if (row.state == TextState::disabled) check(bool(f.field.enable(false)), row.what);
+        if (row.state == TextState::removed) check(bool(f.field.remove()), row.what);
+        const auto diagnostics = f.ui->diagnostics().size();
+        check(f.field.setColors(colors).status == row.status, row.what);
+        const auto read = f.field.colors();
+        check(read.status == row.status && (!read || read.get()->size() == 1), row.what);
+        check(f.ui->diagnostics().size() == diagnostics && !f.ui->stopReason(), row.what);
     }
 }
 
@@ -3358,6 +3495,8 @@ int main() {
         {"Text field configuration answers from the table", textFieldConfigurationAnswersFromTheTable},
         {"Text field creation names the operation", textFieldCreationNamesTheOperation},
         {"Text field editing channels accept and refuse alike", textFieldEditingChannelsAcceptAndRefuseAlike},
+        {"Text field style channels accept and refuse alike", textFieldStyleChannelsAcceptAndRefuseAlike},
+        {"Text field colors answer from the table", textFieldColorsAnswerFromTheTable},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},

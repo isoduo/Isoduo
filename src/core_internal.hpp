@@ -653,16 +653,12 @@ public:
     // Owner replaces a field's content: composition, history and display offset start over.
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
     void replaceRich(std::string_view id, RichText value);  // owner refresh of a text field: text and a rich field's spans
-    // Rich text (Component::rich fields; others answer notSupported). Shared by the typed handle, the semantic
-    // layer, Ctrl+B/I/U and any menu: they all run these same functions.
+    // Rich text (Component::rich fields; others answer notSupported). These edits are for no typed handle (the semantic
+    // layer, Ctrl+B/I/U and any menu) and run the typed handle's declarations (components/text_field.cpp).
     Result setRichValue(std::string_view id, RichText value);
-    Result setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change, std::string_view usageOperation = {});
-    Result toggleStyle(std::string_view id, StyleAttribute attribute, std::string_view usageOperation = {});
-    Result applyStyle(std::string_view id, const StyleChange& change, std::string_view usageOperation = {});
-    Query<TextStyle> typingStyle(std::string_view id) const;
-    Result setTypingStyle(std::string_view id, TextStyle style, std::string_view usageOperation = {});
-    Result setColors(std::string_view id, std::vector<NamedColor> colors);
-    Query<std::vector<NamedColor>> colors(std::string_view id) const;
+    Result setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change);
+    Result toggleStyle(std::string_view id, StyleAttribute attribute);
+    Result setTypingStyle(std::string_view id, TextStyle style);
     // The committed spans of a rich field (null for others) and the spans of the visible text, which an
     // IME composition is part of (the preedit takes the typing style), for layout and painting.
     const std::vector<StyleSpan>* styleSpans(std::string_view id) const;

@@ -1,6 +1,6 @@
-// The text field component type module (module.hpp says what a module holds). The editing and clipboard operations are in
-// their own section at the end. The style and color operations, and the layout, scroll and word operations are still in
-// core.cpp.
+// The text field component type module (module.hpp says what a module holds). The editing and clipboard operations, and
+// the style and color operations, are in their own sections at the end. The layout, scroll and word operations are still
+// in core.cpp.
 #include "module.hpp"
 #include "../field_connection.hpp"
 #include "../justify.hpp"
@@ -26,6 +26,7 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
     static const WordBreaker& dictionary(const UiState& ui) { return ui.dictionary(); }
     static Result editKey(UiState& ui, KeyPress key) { return ui.editKey(key); }
     static Result deleteSelection(UiState& ui, std::string_view id) { return ui.deleteSelection(id); }
+    struct Style;  // the style and color operations, at the end of this file
 
     // ---- Operations. Each declaration borrows its id, arguments or handle until it has run.
     // The basic ones: owner configuration, and focus.
@@ -1031,5 +1032,181 @@ Result TextFieldHandle::copy() const {
 }
 Result TextFieldHandle::cut() const {
     return detail::UiState::execute(*this, detail::TextEditingModule::cut(id_));
+}
+}
+
+// ---- Style and color. Only a rich text field (Component::rich) has them; the others answer notSupported.
+namespace isoduo {
+namespace detail {
+// The operations. Each declaration borrows its id and arguments until it has run.
+struct UiState::TypeModule<TextFieldHandle>::Style {
+private:
+    // What a style edit without a range of its own checks.
+    static auto styleAdmission(const Id& id) {
+        return [&id](UiState& ui, const UsageError& usage) -> Result {
+            Field* field = nullptr;
+            return ui.richWritable(id, field, reportedAs(usage));
+        };
+    }
+    static Result styleRange(UiState& ui, const Id& id, unsigned begin, unsigned end, const StyleChange& change) {
+        auto& field = ui.fieldAt<TextFieldHandle>(id);
+        return ui.commitStyle(id, field, applyStyleChange(field.spans, begin, end, change));
+    }
+    static Result typeIn(UiState& ui, Field& field, TextStyle style) {
+        field.typing = std::move(style);
+        field.typingMoves = field.session.selectionChanges;
+        if (ui.invalidate_) ui.invalidate_();
+        return {};
+    }
+
+public:
+    static auto setStyle(const Id& id, unsigned begin, unsigned end, const StyleChange& change) {
+        return Operation{"TextFieldHandle::setStyle",
+            [&id, begin, end](UiState& ui, const UsageError& usage) -> Result {
+                Field* field = nullptr;
+                if (auto access = ui.richWritable(id, field, reportedAs(usage)); !access) return access;
+                const auto& text = field->session.text;
+                auto boundary = [&](unsigned pos) { return pos <= text.size() && !(pos > 0 && pos < text.size() && text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff); };
+                if (begin > end || !boundary(begin) || !boundary(end))
+                    return usage(u"begin and end must form a valid UTF-16 text range");
+                return {};
+            },
+            [&id, begin, end, &change](UiState& ui) { return styleRange(ui, id, begin, end, change); }};
+    }
+    // The selection, or without one the typing style.
+    static auto applyStyle(const Id& id, const StyleChange& change) {
+        return Operation{"TextFieldHandle::applyStyle", styleAdmission(id),
+            [&id, &change](UiState& ui) -> Result {
+                auto& field = ui.fieldAt<TextFieldHandle>(id);
+                const auto first = field.session.begin(), last = field.session.end();
+                if (first != last) return styleRange(ui, id, first, last, change);
+                return typeIn(ui, field, changed(ui.insertionStyle(field, first, last), change));
+            }};
+    }
+    // Off when the whole selection, or without one the typing style, has the attribute; else on.
+    static auto toggleStyle(const Id& id, StyleAttribute attribute) {
+        return Operation{"TextFieldHandle::toggleStyle", styleAdmission(id),
+            [&id, attribute](UiState& ui) -> Result {
+                auto& field = ui.fieldAt<TextFieldHandle>(id);
+                const auto first = field.session.begin(), last = field.session.end();
+                auto flip = [&](bool on) { StyleChange change; (attribute == StyleAttribute::bold ? change.bold : attribute == StyleAttribute::italic ? change.italic : change.underline) = on; return change; };
+                if (first != last)
+                    return styleRange(ui, id, first, last, flip(!allHave(field.spans, field.session.text, first, last, attribute)));
+                const auto current = ui.insertionStyle(field, first, last);
+                const bool on = attribute == StyleAttribute::bold ? current.bold : attribute == StyleAttribute::italic ? current.italic : current.underline;
+                return typeIn(ui, field, changed(current, flip(!on)));
+            }};
+    }
+    static auto setTypingStyle(const Id& id, TextStyle& style) {
+        return Operation{"TextFieldHandle::setTypingStyle", styleAdmission(id),
+            [&id, &style](UiState& ui) { return typeIn(ui, ui.fieldAt<TextFieldHandle>(id), std::move(style)); }};
+    }
+    // Owner configuration.
+    static auto setColors(const Id& id, std::vector<NamedColor>& colors) {
+        return Operation{"TextFieldHandle::setColors",
+            [&id, &colors](UiState& ui, const UsageError& usage) -> Result {
+                if (auto access = ui.configurationAccess(id); !access) return access;
+                if (!ui.isRich(id)) return {Status::notSupported, u"Not a rich text field"};
+                std::set<std::string> names;
+                for (const auto& color : colors)
+                    if (color.name.empty() || !names.insert(color.name).second)
+                        return usage(u"Color names must be nonempty and distinct");
+                return {};
+            },
+            [&id, &colors](UiState& ui) -> Result {
+                ui.fieldAt<TextFieldHandle>(id).colors = std::move(colors);
+                if (ui.invalidate_) ui.invalidate_();
+                return {};
+            }};
+    }
+};
+
+// For no typed handle (the semantic tree, Ctrl+B/I/U and the context menu): the semantic channel, so no usage diagnostic.
+Result UiState::setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change) {
+    const Id target(id);
+    return performDeclared(target, TypeModule<TextFieldHandle>::Style::setStyle(target, begin, end, change));
+}
+Result UiState::toggleStyle(std::string_view id, StyleAttribute attribute) {
+    const Id target(id);
+    return performDeclared(target, TypeModule<TextFieldHandle>::Style::toggleStyle(target, attribute));
+}
+Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
+    const Id target(id);
+    return performDeclared(target, TypeModule<TextFieldHandle>::Style::setTypingStyle(target, style));
+}
+
+// The style of text inserted at [first, last): the temporary typing style while the caret has not moved, else the
+// character before (a paragraph's first character takes the one after it; an empty paragraph is plain).
+TextStyle UiState::insertionStyle(const Field& field, unsigned first, unsigned last) const {
+    if (field.typing && field.typingMoves == field.session.selectionChanges) return *field.typing;
+    const auto& text = field.session.text;
+    if (first > 0 && text[first - 1] != u'\n') return styleAt(field.spans, first - 1);
+    if (last < text.size() && text[last] != u'\n') return styleAt(field.spans, last);
+    return {};
+}
+Result UiState::commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans) {
+    OperationScope operation(this);
+    if (spans == field.spans) return {};
+    auto& session = field.session;
+    field.startDraft(*this);
+    field.past.push_back({session.text, session.selection, field.spans});
+    field.future.clear();
+    field.spans = std::move(spans);
+    ++session.revision;
+    return field.writeDraft(*this, id);
+}
+std::optional<Color> UiState::namedColor(std::string_view id, std::string_view name) const {
+    auto* state = textState(id);
+    if (!state || name.empty()) return std::nullopt;
+    for (const auto& color : state->colors)
+        if (color.name == name) return presentation_.variant == ThemeVariant::dark() ? color.dark : color.light;
+    return std::nullopt;
+}
+const std::vector<StyleSpan>* UiState::styleSpans(std::string_view id) const {
+    auto* state = textState(id);
+    return state && state->rich ? &state->spans : nullptr;
+}
+std::vector<StyleSpan> UiState::visibleStyleSpans(std::string_view id) const {
+    auto* state = textState(id);
+    if (!state || !state->rich) return {};
+    const auto& field = *state;
+    const auto& session = field.session;
+    if (!session.composing) return field.spans;
+    return compositionSpans(field.spans, session.begin(), session.end(), static_cast<unsigned>(session.preedit.size()),
+                                     insertionStyle(field, session.begin(), session.end()));
+}
+}
+
+// The typed handle.
+Result TextFieldHandle::setStyle(unsigned begin, unsigned end, StyleChange change) const {
+    return detail::UiState::execute(*this, TextFieldModule::Style::setStyle(id_, begin, end, change));
+}
+Result TextFieldHandle::toggleStyle(StyleAttribute attribute) const {
+    return detail::UiState::execute(*this, TextFieldModule::Style::toggleStyle(id_, attribute));
+}
+Result TextFieldHandle::applyStyle(StyleChange change) const {
+    return detail::UiState::execute(*this, TextFieldModule::Style::applyStyle(id_, change));
+}
+Query<TextStyle> TextFieldHandle::typingStyle() const {
+    return detail::UiState::operate(*this, [&]() -> Query<TextStyle> {
+        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
+        const auto& field = ui_->fieldAt<TextFieldHandle>(id_);
+        if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+        return {Status::ok, {}, TextFieldModule::insertionStyle(*ui_, field, field.session.begin(), field.session.end())};
+    });
+}
+Result TextFieldHandle::setTypingStyle(TextStyle style) const {
+    return detail::UiState::execute(*this, TextFieldModule::Style::setTypingStyle(id_, style));
+}
+Result TextFieldHandle::setColors(std::vector<NamedColor> colors) const {
+    return detail::UiState::execute(*this, TextFieldModule::Style::setColors(id_, colors));
+}
+Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
+    return detail::UiState::operate(*this, [&]() -> Query<std::vector<NamedColor>> {
+        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
+        const auto& field = ui_->fieldAt<TextFieldHandle>(id_);
+        if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+        return {Status::ok, {}, field.colors};
+    });
 }
 }
