@@ -231,26 +231,33 @@ void everyBuiltInTypeRetiresItsSourceOnce() {
         throwing = false;
     }
 }
-// Tabs have no remove(): the generic flow ends their state with the Ui, and takes a removed member out of its page.
-void tabsStateEndsWithItsUiAndForgetsRemovedMembers() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto member = test::requireValue(ui.addButton({.id = "member", .label = u"Member"}));
-    check(bool(member.bind([] { return Result{}; })), "The member has an action");
-    auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {member}}}));
-    auto capture = std::make_shared<int>(0);
-    std::weak_ptr<int> captured = capture;
-    check(bool(tabs.onPageChange([capture](OptionValue, OptionValue) {})), "The page change callback is held");
-    capture.reset();
-    check(member.invoke().status == Status::hidden, "A member of an inactive page is hidden");
-    check(bool(member.remove()), "A page member can be removed");
-    auto replacement = test::requireValue(ui.addButton({.id = "member", .label = u"Replacement"}));
-    check(bool(replacement.bind([] { return Result{}; })) && bool(replacement.invoke()),
-          "A replacement with the same id belongs to no page");
-    check(bool(tabs.addMember({"two"}, replacement)) && replacement.invoke().status == Status::hidden,
-          "The page accepts the replacement");
-    check(!captured.expired(), "Live tabs keep their callback");
-    uiOwner.reset();
-    check(captured.expired() && tabs.describe().status == Status::notFound, "The end of the Ui releases the tabs");
+// Tabs and navigation lists have no remove(): the generic flow ends their state with the Ui, and takes a removed member
+// out of its page.
+void pagedStateEndsWithItsUiAndForgetsRemovedMembers() {
+    const std::vector<TabPage> twoPages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
+    const auto exercise = [](auto create) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto member = test::requireValue(ui.addButton({.id = "member", .label = u"Member"}));
+        check(bool(member.bind([] { return Result{}; })), "The member has an action");
+        auto pages = create(ui);
+        check(bool(pages.addMember({"two"}, member)), "A page takes the member");
+        auto capture = std::make_shared<int>(0);
+        std::weak_ptr<int> captured = capture;
+        check(bool(pages.onPageChange([capture](OptionValue, OptionValue) {})), "The page change callback is held");
+        capture.reset();
+        check(member.invoke().status == Status::hidden, "A member of an inactive page is hidden");
+        check(bool(member.remove()), "A page member can be removed");
+        auto replacement = test::requireValue(ui.addButton({.id = "member", .label = u"Replacement"}));
+        check(bool(replacement.bind([] { return Result{}; })) && bool(replacement.invoke()),
+              "A replacement with the same id belongs to no page");
+        check(bool(pages.addMember({"two"}, replacement)) && replacement.invoke().status == Status::hidden,
+              "The page accepts the replacement");
+        check(!captured.expired(), "Live pages keep their callback");
+        uiOwner.reset();
+        check(captured.expired() && pages.describe().status == Status::notFound, "The end of the Ui releases the pages");
+    };
+    exercise([&](Ui& ui) { return test::requireValue(ui.addTabs({.id = "pages"}, twoPages)); });
+    exercise([&](Ui& ui) { return test::requireValue(ui.addNavigationList({.id = "pages"}, twoPages, {"one"})); });
 }
 void confirmationLosesRemovedDraftsAndDissolves() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -634,7 +641,7 @@ int main() {
         {"every built-in type retires its source once", everyBuiltInTypeRetiresItsSourceOnce},
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
         {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
-        {"tabs state and members in the generic flow", tabsStateEndsWithItsUiAndForgetsRemovedMembers},
+        {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},

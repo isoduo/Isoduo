@@ -1,6 +1,6 @@
 #include "core_internal.hpp"
 #include "field_connection.hpp"
-#include "components/module.hpp"
+#include "components/pages.hpp"
 #include "menu_ids.hpp"
 #include "palette.hpp"
 #include "component_type.hpp"
@@ -1499,33 +1499,6 @@ bool detail::UiState::retiredComponent(const ComponentHandle& handle) const {
         else return h.ui_ == this && (h.lifetime_.expired() || removalPending(h.id_));
     }, handle);
 }
-NavigationListHandle detail::UiState::addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial) {
-    if (control.id.empty() || find(control.id) || pages.empty())
-        throw std::invalid_argument("pages must contain at least one navigation page");
-    auto selected = std::find_if(pages.begin(), pages.end(), [&](const auto& p) { return p.value == initial && p.enabled; });
-    if (selected == pages.end()) throw std::invalid_argument("initial must identify an enabled page");
-    auto index = static_cast<std::size_t>(selected - pages.begin());
-    std::set<std::string> values;
-    std::set<Id> members;
-    for (const auto& page : pages) {
-        if (page.value.id.empty() || page.value.id.find_first_not_of(" \t\r\n") == std::string::npos || !values.insert(page.value.id).second)
-            throw std::invalid_argument("pages must have distinct IDs that are neither empty nor whitespace");
-        for (const auto& handle : page.members) {
-            auto member = layoutId(handle);
-            if (!member || !find(*member) || removalPending(*member) || pageMembers_.contains(*member) ||
-                dialogMember(*member) || !members.insert(*member).second)
-                throw std::invalid_argument("pages must have distinct live members that belong to no page or dialog");
-        }
-    }
-    OperationScope operation(this);
-    Id id = addInstance(std::move(control));
-    for (std::size_t i = 0; i < pages.size(); ++i)
-        for (const auto& handle : pages[i].members) pageMembers_.emplace(*layoutId(handle), std::make_pair(id, i));
-    auto& state = pagesAt(id);
-    state.pages = std::move(pages);
-    state.active = state.candidate = index;
-    return NavigationListHandle(this, componentLifetime(id), id);
-}
 TooltipHandle detail::UiState::addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs) {
     auto id = layoutId(source);
     if (!id || !find(*id) || removalPending(*id))
@@ -1913,33 +1886,9 @@ Result detail::UiState::focusError(const Id& id) {
     OperationScope operation(this);
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
         auto page = pagesAt(member->second.first).pages[member->second.second].value;
-        if (auto result = activateTab(member->second.first, page); !result) return result;
+        if (auto result = PageModule::activateByInput(*this, member->second.first, page); !result) return result;
     }
     return focus(id);
-}
-Result NavigationListHandle::select(OptionValue page) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page), "NavigationListHandle::select"); });
-}
-Result NavigationListHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
-}
-Result NavigationListHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result NavigationListHandle::focus(OptionValue page) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page), "NavigationListHandle::focus"); });
-}
-Result NavigationListHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
-}
-Result NavigationListHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->onPageChange(id_, std::move(callback)); });
-}
-Query<ComponentSnapshot> NavigationListHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
-Query<OptionValue> NavigationListHandle::selected() const {
-    return detail::UiState::operate(*this, [&]() -> Query<OptionValue> { return ui_->activePage(id_); });
 }
 Result LabelHandle::connectSource(std::function<std::u16string()> read) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result {
@@ -3926,12 +3875,6 @@ Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {
 Query<ProgressHandle> Ui::addProgress(ComponentConfig config) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ProgressHandle> {
         return addComponent<ProgressHandle>(*state_, ComponentKind::progress, std::move(config), [&](auto c) { return state_->addProgress(std::move(c)); });
-    });
-}
-Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::vector<NavigationPage> pages, OptionValue initial) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<NavigationListHandle> {
-        return addComponent<NavigationListHandle>(*state_, ComponentKind::navigationList, std::move(config),
-            [&](auto c) { return state_->addNavigationList(std::move(c), std::move(pages), std::move(initial)); });
     });
 }
 Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<OptionItem> items) {

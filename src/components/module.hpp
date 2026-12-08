@@ -9,6 +9,7 @@
 //      starts with detail::admitCreation and names itself with a literal.
 //   4. The ComponentType class, handed to the registry by a function declared below.
 // UiState keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the reference.
+// What two types do alike is a header beside their modules (pages.hpp: tabs and the navigation list).
 // This header holds what modules share with each other and with the types still in component_type.cpp.
 #include "../component_type.hpp"
 #include "../core_internal.hpp"
@@ -18,6 +19,7 @@
 namespace isoduo::detail {
 // ---- The type objects of the modules, for types() in component_type.cpp.
 const ComponentType& checkboxType();
+const ComponentType& navigationListType();
 const ComponentType& tabsType();
 
 // ---- The removal every handle's remove() runs.

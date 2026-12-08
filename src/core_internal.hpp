@@ -177,6 +177,8 @@ public:
     // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
     // UiState it reaches the lifecycle, focus and engine internals without being named here.
     template <class Handle> struct TypeModule;
+    // What the two paged types' modules share (components/pages.hpp).
+    struct PageModule;
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
@@ -338,15 +340,6 @@ public:
     void deliverDrawingUsageDiagnostics();
     ProgressHandle addProgress(Component control);
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
-    NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
-    Result activateTab(const Id& id, OptionValue page, std::string_view usageOperation = {});
-    Result focusPage(const Id& id, OptionValue page, std::string_view usageOperation = {});
-    Result addPageMember(const Id& id, OptionValue page, ComponentHandle member);
-    Result enablePage(const Id& id, const OptionValue& page, bool enabled);
-    Result onPageChange(const Id& id, std::function<void(OptionValue, OptionValue)> callback);
-    Query<OptionValue> activePage(const Id& id) const;
-    void describePages(std::string_view id, ComponentSnapshot& snapshot) const;
-    Result releasePage(const Id& id, std::optional<std::size_t> pressed, std::optional<std::size_t> released);
     Query<ComponentSnapshot> handleDescribe(std::string_view id) const;
     Result focusError(const Id& id);
     ListHandle addList(Component control, std::vector<OptionItem> items);
@@ -979,7 +972,7 @@ private:
         ScrollState scroll; bool reveal = true;
     };
     std::map<Id, DropdownField, std::less<>> dropdowns_;
-    // The instance state of tabs and of a navigation list (components/tabs.cpp).
+    // The instance state of tabs and of a navigation list (components/pages.hpp).
     struct PagesState final : InstanceState {
         std::vector<TabPage> pages;
         std::size_t active = 0, candidate = 0;
