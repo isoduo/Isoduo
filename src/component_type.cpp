@@ -27,7 +27,6 @@ struct UiState::Internals {
             ui.callApplication(Stop{"Internals::retire: unsubscribe"}, std::array<bool*, 0>{}, entry.mapped().disconnect);
     }
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
-    template <class U> static auto& errors(U& ui) { return ui.errors_; }
     template <class U, class F> static bool sourceMatches(const U& ui, const F& field) { return ui.sourceMatches(field); }
     template <class U, class F> static auto insertionStyle(const U& ui, const F& field, unsigned first, unsigned last) { return ui.insertionStyle(field, first, last); }
     template <class U> static const WordBreaker& dictionary(const U& ui) { return ui.dictionary(); }
