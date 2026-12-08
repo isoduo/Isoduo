@@ -1,5 +1,6 @@
 #include "host_session.hpp"
 #include "component_type.hpp"
+#include "utf.hpp"
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -148,8 +149,90 @@ void HostSession::continueDrag(std::uint64_t now) {
         dragText(textDragPoint_.first, textDragPoint_.second, now);
 }
 
+void HostSession::stopIme() {
+    if (imeField_.empty()) return;
+    imeField_.clear();
+    imeComposing_ = false;
+    window_.updateIme(std::nullopt, false);
+}
+
+void HostSession::syncIme(bool active, bool externalChange) {
+    if (!active) { stopIme(); return; }
+    auto& state = claim_.state();
+    const auto& id = state.focused();
+    const auto* field = state.find(id);
+    const auto* session = state.edit(id);
+    const auto* placement = findPlacement(frame_, id);
+    if (!field || !field->enabled || field->readOnly || !session || !placement || state.menuOpen()) {
+        cancelComposition();
+        stopIme();
+        return;
+    }
+    if (imeField_ != id || (imeComposing_ && !session->composing)) {
+        stopIme();
+        imeField_ = id;
+        ++imeTarget_;
+    }
+    imeComposing_ = session->composing;
+    window_.updateIme(ImeState{imeTarget_, placement->caretRect(session->visibleCaret()), session->text,
+        session->selection.anchor, session->selection.caret, field->multiline}, externalChange);
+}
+
+bool HostSession::composing() const {
+    auto& state = claim_.state();
+    const auto* session = state.edit(state.focused());
+    return session && session->composing;
+}
+void HostSession::finishComposition() {
+    if (ui_.stopReason() || !composing()) return;
+    auto& state = claim_.state();
+    const auto text = state.edit(state.focused())->preedit;
+    stopIme(); // first, so the input method cannot commit the same text
+    state.compositionCommit(text);
+    invalidate();
+}
+
+bool HostSession::cancelComposition() {
+    if (!composing()) return false;
+    stopIme();
+    claim_.state().compositionCancel();
+    invalidate();
+    return true;
+}
+
+void HostSession::editIme(ImeEdit edit) {
+    auto& state = claim_.state();
+    if (imeField_.empty() || imeField_ != state.focused() || edit.target != imeTarget_) return;
+    const auto* session = state.edit(imeField_);
+    if (!session || (imeComposing_ && !session->composing)) return;
+    if (!edit.commit.empty() || edit.deleteBefore || edit.deleteAfter) {
+        unsigned before = 0, after = 0;
+        if (edit.deleteBefore || edit.deleteAfter) {
+            const std::u16string_view text = session->text;
+            const auto left = utf8FromUtf16(text.substr(0, session->begin()));
+            const auto right = utf8FromUtf16(text.substr(session->end()));
+            if (edit.deleteBefore > left.size() || edit.deleteAfter > right.size()) return;
+            const auto start = left.size() - edit.deleteBefore;
+            const auto boundary = [](char byte) { return (static_cast<unsigned char>(byte) & 0xc0) != 0x80; };
+            if (!boundary(left[start]) || !boundary(right[edit.deleteAfter])) return;
+            before = static_cast<unsigned>(utf16FromUtf8(std::string_view(left).substr(start)).size());
+            after = static_cast<unsigned>(utf16FromUtf8(std::string_view(right).substr(0, edit.deleteAfter)).size());
+        }
+        state.compositionCommit(edit.commit, before, after);
+    }
+    if (edit.replacePreedit && state.focused() == imeField_) {
+        if (edit.preedit.empty()) state.compositionCancel();
+        else state.compositionUpdate(std::move(edit.preedit), edit.cursor);
+    }
+    // A native cancel or commit is already reflected by the input method.
+    session = state.edit(imeField_);
+    imeComposing_ = session && session->composing;
+    invalidate();
+}
+
 void HostSession::pointer(const PointerInput& input) {
     auto& state = claim_.state();
+    if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
     arrangeIfNeeded();
     if (ui_.stopReason()) return;
     if (input.action == PointerAction::rightPress) {

@@ -28,7 +28,7 @@ XPoint spot(Rect rect) {
             static_cast<short>(std::clamp(rect.y + rect.h, int(SHRT_MIN), int(SHRT_MAX)))};
 }
 }
-X11Ime::X11Ime(Display* display, Window window, long eventMask, std::function<void(LinuxImeEdit)> deliver)
+X11Ime::X11Ime(Display* display, Window window, long eventMask, std::function<void(ImeEdit)> deliver)
     : display_(display), window_(window), eventMask_(eventMask), deliver_(std::move(deliver)) {
     method_ = openInputMethod(display_);
     if (!method_) return;
@@ -83,7 +83,7 @@ void X11Ime::destroyContext() {
     XDestroyIC(context_);
     context_ = nullptr;
 }
-void X11Ime::update(const std::optional<LinuxImeState>& state) {
+void X11Ime::update(const std::optional<ImeState>& state) {
     const auto next = state ? state->target : 0;
     if (target_ != next) {
         // Each focused editor gets its own XIC. A late callback from the old
@@ -125,7 +125,7 @@ bool X11Ime::lookup(XKeyEvent& key, std::u16string& text) {
     // as its physical keycode. Preserve the ordinary shortcut dispatch.
     if (key.keycode != 0 && (status != XLookupChars || (key.state & (ControlMask | Mod1Mask)))) return false;
     if (!text.empty()) {
-        LinuxImeEdit edit;
+        ImeEdit edit;
         edit.target = target_;
         edit.commit = std::move(text);
         deliver_(std::move(edit));
@@ -186,7 +186,7 @@ void X11Ime::publish(int caret) {
     if (!target_) return;
     cursor_ = std::clamp(caret, 0, static_cast<int>(preedit_.size()));
     Utf32 utf;
-    LinuxImeEdit edit;
+    ImeEdit edit;
     edit.target = target_;
     edit.preedit = utf16FromUtf8(utf.to_bytes(preedit_));
     edit.cursor = static_cast<unsigned>(utf16FromUtf8(utf.to_bytes(preedit_.data(), preedit_.data() + cursor_)).size());

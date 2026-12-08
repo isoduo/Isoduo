@@ -3,6 +3,7 @@
 // HostSession and supplies the window adapter it works through.
 #include "client_geometry.hpp"
 #include "core_internal.hpp"
+#include "ime.hpp"
 #include "isoduo/layout.hpp"
 #include "pointer_routing.hpp"
 #include <chrono>
@@ -51,6 +52,9 @@ public:
         virtual Clock::time_point now() const { return Clock::now(); }
         // True when the window system says when to draw the next frame, so the session reports no time for it.
         virtual bool pacesFrames() const { return false; }
+        // Puts the native input method on a target, or takes it off when empty. externalChange: the field
+        // changed by something other than the input method.
+        virtual void updateIme(const std::optional<ImeState>&, bool /*externalChange*/) {}
     };
 
     HostSession(Window& window, HostClaim& claim, Ui& ui, const Appearance& appearance, TextMeasure& measure,
@@ -121,6 +125,22 @@ public:
     // Lands every running transition and forgets the pending frame time.
     void stopAnimations();
 
+    // Input method. The session holds the target; the window only drives the native input method.
+
+    // Follows the focused field. The target is empty unless `active` (the window takes text input) and focus
+    // is on a placed, writable text field with no menu open; a composition left without a target is canceled.
+    void syncIme(bool active, bool externalChange = true);
+    // Takes the input method off its target and leaves the field's composition alone.
+    void stopIme();
+    // True while the focused field holds uncommitted input method text.
+    bool composing() const;
+    // Commits that text as it stands, as before focus moves or a press.
+    void finishComposition();
+    // Discards that text. False when there was none.
+    bool cancelComposition();
+    // Applies what the input method asks of the current target; anything for an earlier one is dropped.
+    void editIme(ImeEdit edit);
+
 private:
     Frame buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal);
     bool wantsFrame() const;
@@ -152,5 +172,8 @@ private:
     std::optional<ThumbGrab> thumbDrag_;
     bool transitionPending_ = false;  // the last frame left a transition running
     Clock::time_point nextFrameAt_;
+    Id imeField_;               // the target's field; empty without a target
+    std::uint64_t imeTarget_ = 0;
+    bool imeComposing_ = false;  // the input method believes the target holds uncommitted text
 };
 }
