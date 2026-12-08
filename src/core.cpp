@@ -321,6 +321,27 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::writeDraft(UiStat
     return ui.notify();
 }
 template <class Value, class Handle, class Write>
+ConfirmFieldChange detail::UiState::FieldConnection<Value, Handle, Write>::draftChange(const Handle& handle) const {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        const auto& field = static_cast<const Field&>(*this);
+        if (field.rich)
+            return Change<TextFieldHandle, RichText>{handle, RichText{field.session.text, field.spans},
+                                                     RichText{origin, field.originSpans}};
+        return Change<TextFieldHandle>{handle, field.session.text, origin};
+    } else return Change<Handle>{handle, this->value, origin};
+}
+template <class Value, class Handle, class Write>
+void detail::UiState::FieldConnection<Value, Handle, Write>::acceptDraft(const ConfirmFieldChange& written) {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        if (const auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&written)) {
+            origin = rich->value.text;
+            static_cast<Field&>(*this).originSpans = rich->value.spans;
+            return;
+        }
+    }
+    origin = std::get<Change<Handle>>(written).value;
+}
+template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::validateInitial(UiState& ui, const Handle& handle,
         const Source<Value>& next, std::string_view operationName) {
     const auto& id = handle.id_;
@@ -2649,24 +2670,6 @@ Result detail::UiState::configurationAccess(std::string_view id, bool readOnly) 
     if (rendererFailed_ && !readOnly) return {Status::rendererFailed, u"Renderer failed"};
     return {};
 }
-// A confirmation group member's value and last written value as its change record; a rich text field's carries its styles.
-template <class Handle, class FieldState>
-static ConfirmFieldChange pendingChange(const Handle& handle, const FieldState& f) {
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        if (f.rich) return Change<TextFieldHandle, RichText>{handle, RichText{f.session.text, f.spans}, RichText{f.origin, f.originSpans}};
-        return Change<TextFieldHandle>{handle, f.session.text, f.origin};
-    } else return typename FieldState::Change{handle, f.value, f.origin};
-}
-// After the group's write succeeds: the value its change record handed over becomes the member's origin.
-template <class FieldState>
-static void adoptWritten(FieldState& f, const ConfirmFieldChange& written) {
-    if constexpr (std::is_same_v<typename FieldState::Change, Change<TextFieldHandle>>) {
-        if (const auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&written)) {
-            f.origin = rich->value.text; f.originSpans = rich->value.spans; return;
-        }
-    }
-    f.origin = std::get<typename FieldState::Change>(written).value;
-}
 Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<ConfirmField> fields,
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit) {
     if (auto access = mutationAccess(); !access) return access;
@@ -2704,7 +2707,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         std::vector<bool*> submitting;
         for (const auto& member : remaining) std::visit([&](const auto& h) {
             auto& f = fieldsOf<std::decay_t<decltype(h)>>().at(h.id_);
-            changes.push_back(pendingChange(h, f));
+            changes.push_back(f.draftChange(h));
             submitting.push_back(&f.submitting);
         }, member);
         const auto answer = callApplication(Stop{"connectConfirmation: submit"}, submitting,
@@ -2712,7 +2715,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         if (!answer || stopped()) return Result{Status::failed, {}};
         const ConfirmationResult& outcome = *answer;
         if (outcome.result) for (std::size_t i = 0; i < remaining.size(); ++i) std::visit([&](const auto& h) {
-            adoptWritten(fieldsOf<std::decay_t<decltype(h)>>().at(h.id_), changes[i]); setError(h.id_, u"");
+            fieldsOf<std::decay_t<decltype(h)>>().at(h.id_).acceptDraft(changes[i]); setError(h.id_, u"");
         }, remaining[i]);
         if (!outcome.result) {
             std::optional<std::size_t> first;

@@ -877,6 +877,10 @@ private:
         // starts from the source value (an unaccepted one keeps its origin), and an immediate write runs afterwards.
         void startDraft(const UiState& ui);
         Result writeDraft(UiState& ui, std::string_view id);
+        // A confirmation group's two halves of a write: the change record of the draft (a rich field's carries its
+        // styles), and, once the group's entry accepted the batch, that record's value as the new origin.
+        ConfirmFieldChange draftChange(const Handle& handle) const;
+        void acceptDraft(const ConfirmFieldChange& written);
         // The handle's confirm() and useLatest(). Static: the field is looked up only after the semantic capture, which
         // runs application code that may remove it. A text field has its own two: it also looks after composition, history
         // and styles.
