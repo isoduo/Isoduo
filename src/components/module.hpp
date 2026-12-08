@@ -18,6 +18,7 @@
 namespace isoduo::detail {
 // ---- The type objects of the modules, for types() in component_type.cpp.
 const ComponentType& checkboxType();
+const ComponentType& radioGroupType();
 
 // ---- The removal every handle's remove() runs.
 inline auto UiState::removeOperation(const Id& id) {
@@ -44,6 +45,8 @@ template <class T> bool diverged(bool connected, const T& origin, const T& sourc
     return connected && origin != source && value != source;
 }
 bool plainKey(KeyPress key);
+// The arrows, Home and End.
+bool arrowKey(Key key);
 int scaled(float scale, int value);
 // The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
 Rect commandBox(const ComponentPaint& c, int indicator);

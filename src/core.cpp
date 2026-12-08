@@ -80,6 +80,7 @@ bool validOptionIds(const std::vector<OptionItem>& items) {
 }
 }
 bool detail::validTextValue(const ComponentConfig& control, std::u16string_view text) { return validValue(control, text); }
+bool detail::validItemIds(const std::vector<OptionItem>& items) { return validOptionIds(items); }
 bool detail::validTextControl(const Component& control) {
     return validValue(control, control.value) && validVisibleLines(control) && validRichOption(control);
 }
@@ -425,7 +426,6 @@ detail::UiState::~UiState() {
     for (auto& disconnect : deferredDisconnects_) disconnect();
     for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
     for (auto& [id, field] : edits_) if (field.disconnect) field.disconnect();
-    for (auto& [id, field] : radios_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : dropdowns_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : lists_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : numerics_) if (field.disconnect) field.disconnect();
@@ -765,15 +765,6 @@ LabelHandle detail::UiState::addLabel(Component control) {
     Id id = addInstance(std::move(control));
     return LabelHandle(this, componentLifetime(id), id);
 }
-RadioGroupHandle detail::UiState::addRadioGroup(Component control, std::vector<OptionItem> options) {
-    if (control.id.empty() || find(control.id))
-        throw std::invalid_argument("Invalid radio group");
-    if (!validOptionIds(options)) throw std::invalid_argument("items must have distinct nonempty IDs");
-    OperationScope operation(this);
-    auto id = addInstance(std::move(control));
-    RadioField field; field.options = std::move(options); radios_.emplace(id, std::move(field));
-    return RadioGroupHandle(this, componentLifetime(id), id);
-}
 ListHandle detail::UiState::addList(Component control, std::vector<OptionItem> items) {
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid list");
     if (!validOptionIds(items)) throw std::invalid_argument("items must have distinct nonempty IDs");
@@ -905,96 +896,6 @@ Result ListHandle::enable(bool enabled) const {
 }
 Query<ComponentSnapshot> ListHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
-Result RadioGroupHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::RadioConnection::useLatest(*ui_, *this, "RadioGroupHandle::useLatest");
-    });
-}
-Result RadioGroupHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result RadioGroupHandle::enable(bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        ui_->enable(id_, enabled); return {};
-    });
-}
-Result RadioGroupHandle::enableOption(OptionValue value, bool enabled) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        OptionItem* option = nullptr;
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            auto& options = ui_->radios_.at(id_).options;
-            auto it = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.value == value; });
-            if (it == options.end()) return ui_->rejectUsage("RadioGroupHandle::enableOption", u"Unknown option", id_);
-            option = &*it;
-            return {};
-        }); !result) return result;
-        option->enabled = enabled;
-        if (ui_->invalidate_) ui_->invalidate_();
-        return {};
-    });
-}
-Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!source.read || !source.subscribe)
-                return ui_->rejectUsage("RadioGroupHandle::connectSource", u"An option source requires read and subscribe", id_);
-            return {};
-        }); !result) return result;
-        return ui_->radios_.at(id_).connect(*ui_, id_, std::move(source));
-    });
-}
-Result RadioGroupHandle::connectImmediate(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->radios_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
-    });
-}
-Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->radios_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
-    });
-}
-Result RadioGroupHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::RadioConnection::confirm(*ui_, *this, "RadioGroupHandle::confirm");
-    });
-}
-Result RadioGroupHandle::select(OptionValue value) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->selectOption(id_, std::move(value), "RadioGroupHandle::select"); });
-}
-Result detail::UiState::selectOption(const Id& id, OptionValue value, std::string_view usageOperation) {
-    OperationScope operation(this, !usageOperation.empty());
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto r = availableOption(id, value); !r) return r;
-        auto& field = radios_.at(id);
-        auto it = std::find_if(field.options.begin(), field.options.end(), [&](const auto& o) { return o.value == value; });
-        if (it == field.options.end())
-            return usageOperation.empty() ? Result{Status::invalidValue, u"Unknown option"}
-                                          : rejectUsage(usageOperation, u"Unknown option", id);
-        if (!it->enabled) return {Status::disabled, u"Option is disabled"};
-        if (!field.writable())
-            return usageOperation.empty() ? Result{Status::invalidValue, u"Connect an explicit write timing before editing"}
-                                          : rejectUsage(usageOperation, u"Connect an explicit write timing before editing", id);
-        if (dispatching_) return {Status::busy, u"Operation is already executing"};
-        return {};
-    }); !result) return result;
-    auto& field = radios_.at(id);
-    if (field.value == value) return {};
-    return field.edit(*this, RadioGroupHandle(this, componentLifetime(id), id), std::move(value));
-}
-Query<ComponentSnapshot> RadioGroupHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
-Query<std::optional<OptionValue>> RadioGroupHandle::draft() const {
-    return detail::UiState::operate(*this, [&]() -> Query<std::optional<OptionValue>> {
-        auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
-        return {Status::ok, {}, ui_->radios_.at(id_).value};
-    });
 }
 DropdownHandle detail::UiState::addDropdown(Component control, std::vector<OptionItem> options) {
     if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid dropdown");
@@ -2200,9 +2101,6 @@ Result TextFieldHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 Result LabelHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
-}
-Result RadioGroupHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 Result SliderHandle::remove() const {
@@ -4054,12 +3952,6 @@ Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
 Query<LabelHandle> Ui::addLabel(ComponentConfig config) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<LabelHandle> {
         return addComponent<LabelHandle>(*state_, ComponentKind::label, std::move(config), [&](auto c) { return state_->addLabel(std::move(c)); });
-    });
-}
-Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<OptionItem> items) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<RadioGroupHandle> {
-        return addComponent<RadioGroupHandle>(*state_, ComponentKind::radioGroup, std::move(config),
-            [&](auto c) { return state_->addRadioGroup(std::move(c), std::move(items)); });
     });
 }
 Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {

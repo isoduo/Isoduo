@@ -307,6 +307,236 @@ void checkboxInternalFailureNamesTheOperation() {
     }
 }
 
+// The radio group operations, in the same two tables as the checkbox's: every typed usage error, and the requests the
+// semantic tree also offers.
+struct RadioUsageError {
+    const char* operation;
+    const char* message;
+    CheckboxWiring wiring;
+    Result (*request)(const RadioGroupHandle&);
+    bool dialogMember = false;
+    bool takesOption = false;  // the request itself builds an OptionValue
+};
+const RadioUsageError radioUsageErrors[] = {
+    {"RadioGroupHandle::select", "Connect an explicit write timing before editing", CheckboxWiring::source,
+     [](const RadioGroupHandle& radio) { return radio.select({"b"}); }, false, true},
+    {"RadioGroupHandle::select", "Unknown option", CheckboxWiring::immediate,
+     [](const RadioGroupHandle& radio) { return radio.select({"missing"}); }, false, true},
+    {"RadioGroupHandle::enableOption", "Unknown option", CheckboxWiring::immediate,
+     [](const RadioGroupHandle& radio) { return radio.enableOption({"missing"}, false); }, false, true},
+    {"RadioGroupHandle::confirm", "No confirmed write is connected", CheckboxWiring::immediate,
+     [](const RadioGroupHandle& radio) { return radio.confirm(); }},
+    {"RadioGroupHandle::useLatest", "Source is not connected", CheckboxWiring::none,
+     [](const RadioGroupHandle& radio) { return radio.useLatest(); }},
+    {"RadioGroupHandle::connectSource", "An option source requires read and subscribe", CheckboxWiring::confirmed,
+     [](const RadioGroupHandle& radio) { return radio.connectSource({{}, test::ignoreNotifications}); }},
+    {"RadioGroupHandle::connectSource", "An option source requires read and subscribe", CheckboxWiring::confirmed,
+     [](const RadioGroupHandle& radio) {
+         return radio.connectSource({[] { return std::optional<OptionValue>{}; }, {}});
+     }},
+    {"connectImmediate", checkboxWriteMessage, CheckboxWiring::source,
+     [](const RadioGroupHandle& radio) { return radio.connectImmediate({}); }},
+    {"connectImmediate", checkboxWriteMessage, CheckboxWiring::confirmed,
+     [](const RadioGroupHandle& radio) { return radio.connectImmediate([](const auto&) { return Result{}; }); }},
+    {"connectConfirmed", checkboxWriteMessage, CheckboxWiring::source,
+     [](const RadioGroupHandle& radio) { return radio.connectConfirmed({}); }},
+    {"connectConfirmed", checkboxWriteMessage, CheckboxWiring::none,
+     [](const RadioGroupHandle& radio) { return radio.connectConfirmed([](const auto&) { return Result{}; }); }},
+    {"removeComponent", "Dialog references must remain alive", CheckboxWiring::confirmed,
+     [](const RadioGroupHandle& radio) { return radio.remove(); }, true},
+};
+
+// Options "a" and "b"; a connected source reads "a".
+struct RadioFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    RadioGroupHandle radio =
+        test::requireValue(ui->addRadioGroup({.id = "radio"}, {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}}));
+    int writes = 0;
+    RadioFixture(CheckboxWiring wiring, const char* what, bool dialogMember = false) {
+        if (wiring != CheckboxWiring::none)
+            check(bool(radio.connectSource({[] { return std::optional{OptionValue{"a"}}; }, test::ignoreNotifications})),
+                  what);
+        auto write = [this](const auto&) { ++writes; return Result{}; };
+        if (wiring == CheckboxWiring::immediate) check(bool(radio.connectImmediate(write)), what);
+        if (wiring == CheckboxWiring::confirmed) check(bool(radio.connectConfirmed(write)), what);
+        if (!dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {radio, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+
+bool sameRadioState(const ComponentSnapshot& a, const ComponentSnapshot& b) {
+    if (a.enabled != b.enabled || a.error != b.error || a.sourceConflict != b.sourceConflict ||
+        a.items.size() != b.items.size())
+        return false;
+    for (std::size_t i = 0; i < a.items.size(); ++i)
+        if (a.items[i].selected != b.items[i].selected || a.items[i].enabled != b.items[i].enabled) return false;
+    return true;
+}
+
+void radioUsageErrorsChangeNothing() {
+    for (const auto& row : radioUsageErrors) {
+        RadioFixture f(row.wiring, row.operation, row.dialogMember);
+        const auto before = test::requireValue(f.radio.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.radio).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.writes == 0, row.operation);
+        check(sameRadioState(test::requireValue(f.radio.describe()), before), row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+enum class RadioState { ready, disabled, optionDisabled, behindDialog, removed };
+struct RadioRequest {
+    const char* what;
+    Verb verb;
+    const char* option;  // what select asks for
+    CheckboxWiring wiring;
+    RadioState state;
+    Status typed, semantic;
+    int writes = 0;
+    const char* diagnostic = nullptr;  // what the typed handle reports
+};
+constexpr const char* radioUnwired = "RadioGroupHandle::select: Connect an explicit write timing before editing";
+const RadioRequest radioRequests[] = {
+    {"select unconnected", Verb::select, "b", CheckboxWiring::none, RadioState::ready, Status::invalidValue,
+     Status::invalidValue, 0, radioUnwired},
+    {"select read-only source", Verb::select, "b", CheckboxWiring::source, RadioState::ready, Status::invalidValue,
+     Status::invalidValue, 0, radioUnwired},
+    // A node ref that names no option is gone before the radio group is asked.
+    {"select unknown option", Verb::select, "missing", CheckboxWiring::immediate, RadioState::ready,
+     Status::invalidValue, Status::notFound, 0, "RadioGroupHandle::select: Unknown option"},
+    {"select immediate", Verb::select, "b", CheckboxWiring::immediate, RadioState::ready, Status::ok, Status::ok, 1},
+    {"select confirmed", Verb::select, "b", CheckboxWiring::confirmed, RadioState::ready, Status::ok, Status::ok},
+    {"select the selected option", Verb::select, "a", CheckboxWiring::immediate, RadioState::ready, Status::ok,
+     Status::ok},
+    {"select disabled", Verb::select, "b", CheckboxWiring::immediate, RadioState::disabled, Status::disabled,
+     Status::disabled},
+    {"select a disabled option", Verb::select, "b", CheckboxWiring::immediate, RadioState::optionDisabled,
+     Status::disabled, Status::disabled},
+    {"select behind a dialog", Verb::select, "b", CheckboxWiring::immediate, RadioState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"select removed", Verb::select, "b", CheckboxWiring::immediate, RadioState::removed, Status::notFound,
+     Status::notFound},
+    {"focus", Verb::focus, nullptr, CheckboxWiring::none, RadioState::ready, Status::ok, Status::ok},
+    {"focus disabled", Verb::focus, nullptr, CheckboxWiring::none, RadioState::disabled, Status::disabled,
+     Status::disabled},
+    {"focus behind a dialog", Verb::focus, nullptr, CheckboxWiring::none, RadioState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"focus removed", Verb::focus, nullptr, CheckboxWiring::none, RadioState::removed, Status::notFound,
+     Status::notFound},
+    {"confirm", Verb::confirm, nullptr, CheckboxWiring::confirmed, RadioState::ready, Status::ok, Status::ok, 1},
+    {"confirm disabled", Verb::confirm, nullptr, CheckboxWiring::confirmed, RadioState::disabled, Status::disabled,
+     Status::disabled},
+    {"confirm behind a dialog", Verb::confirm, nullptr, CheckboxWiring::confirmed, RadioState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"confirm removed", Verb::confirm, nullptr, CheckboxWiring::confirmed, RadioState::removed, Status::notFound,
+     Status::notFound},
+    {"confirm without a confirmed write", Verb::confirm, nullptr, CheckboxWiring::immediate, RadioState::ready,
+     Status::invalidValue, Status::notSupported, 0, "RadioGroupHandle::confirm: No confirmed write is connected"},
+};
+
+void radioChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : radioRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            RadioFixture f(row.wiring, what.c_str());
+            if (row.state == RadioState::disabled) check(bool(f.radio.enable(false)), what.c_str());
+            if (row.state == RadioState::optionDisabled)
+                check(bool(f.radio.enableOption({"b"}, false)), what.c_str());
+            if (row.state == RadioState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == RadioState::removed) check(bool(f.radio.remove()), what.c_str());
+            const auto before = f.radio.describe();
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto tree = f.ui->semantics();
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            Result result;
+            if (!typed)
+                result = tree.perform(row.option ? NodeRef{"radio", OptionValue{row.option}} : NodeRef{"radio"},
+                                      row.verb);
+            else if (row.verb == Verb::select) result = f.radio.select({row.option});
+            else if (row.verb == Verb::focus) result = f.radio.focus();
+            else result = f.radio.confirm();
+
+            if (result.status != (typed ? row.typed : row.semantic))
+                throw std::runtime_error(what + ": status " + std::to_string(static_cast<int>(result.status)));
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            if (result) {
+                check(f.writes == row.writes, (what + " writes").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0 && f.writes == 0, (what + " notifications").c_str());
+            const auto after = f.radio.describe();
+            check(after.status == before.status, what.c_str());
+            if (before) check(sameRadioState(*after.get(), *before.get()), (what + " state").c_str());
+        }
+}
+
+void radioCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    const std::vector<OptionItem> items{{{"a"}, u"Alpha"}};
+    check(bool(ui->addRadioGroup({.id = "radio"}, items)), "Create the radio group that takes the id");
+    const auto refused = [&](ComponentConfig config, std::vector<OptionItem> options, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addRadioGroup(std::move(config), std::move(options));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addRadioGroup: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, items, "id must not be empty");
+    refused({.id = "radio"}, items, "id 'radio' is already in use; existing component type: radio_group");
+    refused({.id = "spaced", .lineSpacing = 2.0}, items, "config has invalid text alignment, justification, or spacing");
+    refused({.id = "twice"}, {items.front(), items.front()}, "items must have distinct nonempty IDs");
+    refused({.id = "blank"}, {{{""}, u"Blank"}}, "items must have distinct nonempty IDs");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void radioInternalFailureNamesTheOperation() {
+    for (const auto& row : radioUsageErrors) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+        // A checked standard library allocates for the request's own OptionValue, before the operation starts.
+        if (row.takesOption) continue;
+#endif
+        RadioFixture f(row.wiring, row.operation, row.dialogMember);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.radio);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1049,6 +1279,9 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"Radio usage errors change nothing", radioUsageErrorsChangeNothing},
+        {"Radio channels accept and refuse alike", radioChannelsAcceptAndRefuseAlike},
+        {"Radio creation names the operation", radioCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1071,6 +1304,7 @@ int main() {
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
+        {"Radio internal failure names the operation", radioInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();
