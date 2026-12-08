@@ -35,7 +35,6 @@ struct UiState::Internals {
     static auto& drawings(UiState& ui) { return ui.drawings_; }
     template <class U> static auto& progresses(U& ui) { return ui.progresses_; }
     template <class U> static auto& errors(U& ui) { return ui.errors_; }
-    template <class U> static auto& providers(U& ui) { return ui.providers_; }
     template <class U> static auto& shortcuts(U& ui) { return ui.shortcuts_; }
     template <class U, class F> static bool sourceMatches(const U& ui, const F& field) { return ui.sourceMatches(field); }
     template <class U, class F> static auto insertionStyle(const U& ui, const F& field, unsigned first, unsigned last) { return ui.insertionStyle(field, first, last); }
@@ -96,35 +95,6 @@ std::vector<Line> block(LayoutMeasure& measure, std::u16string_view text, int si
 }
 int heightOf(const std::vector<Line>& lines) {
     return lines.empty() ? 0 : lines.back().bounds.y + lines.back().bounds.h - lines.front().bounds.y;
-}
-// A label's text laid out with its alignment, line spacing and paragraph spacing. Lines carry the box
-// the glyphs occupy: x is where the (aligned) text starts, y its top inside the row, h the font's line
-// height. A left-aligned line keeps the full width as before; the others are as wide as their text.
-struct Flowed { std::vector<Line> lines; int height = 0; };
-Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, int width, const Component& control, float scale, TextAlign align) {
-    Flowed out;
-    if (text.empty()) return out;
-    const int line = measure.lineHeight(size), row = textRow(line, control.lineSpacing), gap = paragraphGap(control, scale);
-    int y = 0;
-    const auto pieces = wrapMarked(measure, text, size, width);
-    for (std::size_t i = 0; i < pieces.size(); ++i) {
-        Line placed{{0, y + (row - line) / 2, width, line}, pieces[i].text};
-        if (align == TextAlign::center || align == TextAlign::right) {
-            const int w = static_cast<int>(std::ceil(measure.measure(pieces[i].text, size).width));
-            const int room = std::max(0, width - w);
-            placed.bounds.x = align == TextAlign::center ? room / 2 : room;
-            placed.bounds.w = w;
-        } else if (align == TextAlign::distribute || (align == TextAlign::justify && pieces[i].soft)) {
-            // Stretched to the full width, in pieces; a line with nowhere to stretch stays left-aligned.
-            if (auto stretched = justifyLine(measure, pieces[i].text, size, measure.measure(pieces[i].text, size), static_cast<float>(width), control.justifyMethod))
-                placed.segments = std::move(stretched->segments);
-        }
-        out.lines.push_back(std::move(placed));
-        y += row;
-        if (i + 1 < pieces.size() && !pieces[i].soft) y += gap;
-    }
-    out.height = y;
-    return out;
 }
 std::u16string commandTitle(const ComponentLayout& c) {
     auto title = c.control.label;
@@ -269,12 +239,7 @@ template <class Fields> bool hasConfirmedWrite(const Fields& fields, const Compo
     auto it = fields.find(c.id);
     return it != fields.end() && bool(it->second.confirmed);
 }
-bool isFlowVerb(Verb verb) { return verb == Verb::setTextAlign || verb == Verb::setJustifyMethod || verb == Verb::setLineSpacing || verb == Verb::setParagraphSpacing; }
-// Labels and text fields share the text flow verbs; the same UiState entry points as the typed handles, so the same Status.
-void flowVerbs(const VerbContext& c, std::vector<Verb>& out) {
-    if (c.ui.rendererFailed()) return;
-    for (auto flow : {Verb::setTextAlign, Verb::setJustifyMethod, Verb::setLineSpacing, Verb::setParagraphSpacing}) out.push_back(flow);
-}
+// Labels and text fields share the text flow verbs (flowVerbs); a text field performs them here.
 std::optional<Result> flowPerform(const PerformContext& c) {
     if (c.ref.item || !isFlowVerb(c.verb)) return std::nullopt;
     if (c.verb == Verb::setTextAlign) {
@@ -314,139 +279,6 @@ Result pageRelease(UiState& ui, const PointerRelease& release) {
     if (!release.pressedOption || release.pressedOption != release.option || *release.option >= pages.size()) return {};
     return ui.activateTab(release.id, pages[*release.option].value);
 }
-class Label final : public ComponentType {
-public:
-    void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::providers(ui), id); }
-    void describe(const UiState&, const Component& c, ComponentSnapshot& s) const override {
-        s.name = s.value; s.writingMode = c.writingMode; s.verticalDigits = c.verticalDigits;
-    }
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal}); }
-    std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override {
-        if (c.labelKind == LabelKind::error) {
-            auto& errors = UiState::Internals::errors(ui);
-            auto it = errors.find(c.target);
-            return it == errors.end() ? std::u16string{} : it->second;
-        }
-        auto& providers = UiState::Internals::providers(ui);
-        if (auto it = providers.find(c.id); it != providers.end()) return ui.readSource(it->second.read, "Label::displayText: read");
-        return std::nullopt;
-    }
-    bool acceptsTextProvider() const override { return true; }
-    void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
-        if (!c.item) { out.push_back(Verb::setWritingMode); out.push_back(Verb::setVerticalDigits); }
-        ComponentType::verbs(c, out);
-        if (!c.item) flowVerbs(c, out);
-    }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        if (!c.ref.item && (c.verb == Verb::setWritingMode || c.verb == Verb::setVerticalDigits)) {
-            if (auto result = c.ui.available(c.ref.id); !result) return result;  // hidden, or behind a modal dialog
-            auto handle = c.ui.layoutHandle(c.ref.id);
-            const auto& label = std::get<LabelHandle>(handle);
-            if (c.verb == Verb::setWritingMode) {
-                if (const auto* mode = std::get_if<WritingMode>(&c.argument)) return label.setWritingMode(*mode);
-            } else if (const auto* digits = std::get_if<int>(&c.argument)) return label.setVerticalDigits(*digits);
-            return Result{Status::invalidValue, {}};
-        }
-        return flowPerform(c);
-    }
-    std::string_view name() const override { return "label"; }
-    Role role() const override { return Role::label; }
-    bool supportsTextFlow() const override { return true; }
-    bool admitsDistribute() const override { return true; }
-    bool supportsVerticalWriting() const override { return true; }
-    bool acceptsError() const override { return false; }
-    bool needsName() const override { return false; }
-    bool handlesKey(const UiState&, const Component&, KeyPress) const override { return false; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<LabelHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement;
-        if (c.control.writingMode == WritingMode::vertical) { arrangeVertical(c); return; }  // justify/distribute read as top there (verticalParams)
-        if (c.settle) c.ui.clearVerticalScroll(c.control.id);
-        auto flowed = flowedBlock(c.measure, c.ui.text(c.control.id), p.textSize, c.width, c.control, c.scale, drawnTextAlign(c.control, c.ui.presentation()));
-        p.lines = std::move(flowed.lines);
-        p.bounds = {0, 0, c.width, flowed.height};
-    }
-    // Columns of the given height from right to left; the box is as wide as its columns or the space offered,
-    // and scrolls sideways (offset counted from the right edge) when the columns are wider.
-    static void arrangeVertical(ComponentLayout& c) {
-        auto& p = c.placement;
-        p.vertical = true;
-        const int em = std::max(1, p.textSize);
-        const auto params = verticalParams(c.control, c.scale);
-        const int pitch = std::max(1, static_cast<int>(std::lround(c.measure.lineHeight(em) * params.lineSpacing)));
-        const int bar = scaled(c.scale, 10), gap = scaled(c.scale, 4);
-        const auto text = c.ui.text(c.control.id);
-        auto contentWidth = [&](const std::vector<VerticalColumn>& columns) {
-            int width = 0;
-            for (std::size_t i = 0; i < columns.size(); ++i) width += pitch + (columns[i].lastInParagraph && i + 1 < columns.size() ? params.paragraphSpacing : 0);
-            return width;
-        };
-        auto columns = flowVertical(c.measure, text, em, c.control.verticalDigits, c.verticalHeight);
-        int content = contentWidth(columns);
-        const bool sideways = content > c.width;
-        // A label that scrolls can take focus and is framed by the ring at the edge of its box: the columns, the bar and
-        // the reading position all keep a ring's thickness from that edge (the same room is kept focused or not).
-        const int ring = sideways ? focusRingWidth(c.ui, c.appearance, c.scale) : 0;
-        const int barRoom = sideways ? bar + gap : 0;
-        if (sideways && c.verticalHeight > 0) {  // the bar and the ring take some of the height: wrap again for the shorter columns
-            columns = flowVertical(c.measure, text, em, c.control.verticalDigits, std::max(em, c.verticalHeight - barRoom - 2 * ring));
-            content = contentWidth(columns);
-        }
-        int tallest = 0;
-        for (const auto& column : columns) tallest = std::max(tallest, column.bounds.h);
-        const int area = c.verticalHeight > 0 ? std::max(0, c.verticalHeight - barRoom - 2 * ring) : tallest;
-        const int width = std::min(content, c.width), view = std::max(0, width - 2 * ring), maximum = std::max(0, content - view);
-        auto& state = c.ui.verticalScroll(c.control.id);
-        const int offset = std::clamp(state.offset, 0, maximum);
-        if (c.settle) { state.offset = offset; c.ui.setVerticalScroll(c.control.id, maximum, pitch); }
-        int cursor = content;
-        for (std::size_t i = 0; i < columns.size(); ++i) {
-            auto& column = columns[i];
-            cursor -= pitch;
-            int slack = std::max(0, area - column.bounds.h);
-            int top = params.align == VerticalParams::Align::center ? slack / 2 : params.align == VerticalParams::Align::bottom ? slack : 0;
-            column.bounds = {cursor - (content - view) + offset + ring, top + ring, pitch, column.bounds.h};
-            p.lines.push_back({column.bounds, text.substr(column.begin, column.end - column.begin)});
-            if (column.lastInParagraph && i + 1 < columns.size()) cursor -= params.paragraphSpacing;
-        }
-        p.bounds = {0, 0, width, area + barRoom + 2 * ring};
-        auto& v = p.columnLayout;
-        v.em = em; v.pitch = pitch; v.extent = content; v.maximum = maximum; v.offset = offset;
-        if (maximum > 0) {
-            v.track = {ring, p.bounds.h - ring - bar, view, bar};
-            int thumb = std::min(view, std::max(scaled(c.scale, 24), view * view / std::max(1, content)));
-            v.thumb = {ring + (view - thumb) * (maximum - offset) / maximum, v.track.y, thumb, bar};
-        }
-        v.columns = std::move(columns);
-    }
-    static void paintVertical(ComponentPaint& c, Color color) {
-        const auto& v = c.placement.columnLayout;
-        const auto text = c.ui.text(c.placement.id);
-        auto paint = [&] {
-            for (const auto& column : v.columns) {
-                if (column.bounds.x + column.bounds.w <= c.placement.clip.x || column.bounds.x >= c.placement.clip.x + c.placement.clip.w) continue;
-                for (const auto& piece : column.pieces) {
-                    Rect cell = piece.form == VerticalForm::sideways ? Rect{column.bounds.x, column.bounds.y + piece.y, v.pitch, piece.advance}
-                                                                     : Rect{column.bounds.x + (v.pitch - v.em) / 2, column.bounds.y + piece.y, v.em, v.em};
-                    c.verticalText(std::u16string_view(text).substr(piece.begin, piece.end - piece.begin), piece.form, v.em, cell, color);
-                }
-            }
-        };
-        if (c.semantics.labelKind == LabelKind::error) marked(c, PaintRole::errorText, paint); else paint();
-    }
-    void paint(ComponentPaint& c) const override {
-        if (c.focusVisible) {  // a scrolling text: the ring frames its viewport, the text slides under the band, never over it
-            const auto shape = c.focusRing(c.placement.clip, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
-            c.clip(shape.inner);
-        }
-        if (c.placement.vertical) paintVertical(c, c.palette().text);
-        else if (c.semantics.labelKind == LabelKind::error) paintErrors(c, c.placement.lines, c.placement.textSize, c.palette().text);
-        else paintLines(c, c.placement.lines, c.placement.textSize, c.palette().text);
-    }
-    bool canFocus() const override { return false; }
-    bool canTarget() const override { return true; }
-    bool acceptsPointer() const override { return false; }
-};
 class Text final : public ComponentType {
 public:
     void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::edits(ui), id); }
@@ -1699,13 +1531,12 @@ Slider slider;
 List list;
 Dropdown dropdown;
 RadioGroup radioGroup;
-Label label;
 Text text;
 Button button;
 Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
-        {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
+        {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &labelType()}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
         {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }

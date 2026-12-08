@@ -307,6 +307,243 @@ void checkboxInternalFailureNamesTheOperation() {
     }
 }
 
+// The label's operations are all owner configuration; the text flow ones are declared once for labels and text fields.
+struct LabelUsageError {
+    const char* operation;
+    const char* message;
+    Result (*request)(const LabelHandle&);
+    bool dialogName = false;
+};
+std::u16string labelReading() { return u"read"; }
+constexpr const char* labelSourceMessage = "A label source requires read and subscribe";
+const LabelUsageError labelUsageErrors[] = {
+    {"LabelHandle::connectSource", "A label source requires a reader",
+     [](const LabelHandle& label) { return label.connectSource(std::function<std::u16string()>{}); }},
+    {"LabelHandle::connectSource", labelSourceMessage,
+     [](const LabelHandle& label) { return label.connectSource(Source<std::u16string>{{}, test::ignoreNotifications}); }},
+    {"LabelHandle::connectSource", labelSourceMessage,
+     [](const LabelHandle& label) { return label.connectSource(Source<std::u16string>{labelReading, {}}); }},
+    {"LabelHandle::setWritingMode", "Unknown writing mode",
+     [](const LabelHandle& label) { return label.setWritingMode(static_cast<WritingMode>(-1)); }},
+    {"LabelHandle::setVerticalDigits", "verticalDigits must be between 0 and 3",
+     [](const LabelHandle& label) { return label.setVerticalDigits(4); }},
+    {"setTextAlign", "Unknown text alignment",
+     [](const LabelHandle& label) { return label.setTextAlign(static_cast<TextAlign>(-1)); }},
+    {"setJustifyMethod", "Unknown justification method",
+     [](const LabelHandle& label) { return label.setJustifyMethod(static_cast<JustifyMethod>(-1)); }},
+    {"setLineSpacing", "Line spacing is 1.0 to 3.0 times the line height",
+     [](const LabelHandle& label) { return label.setLineSpacing(0.5); }},
+    {"setParagraphSpacing", "Paragraph spacing is 0 to 48 DIP",
+     [](const LabelHandle& label) { return label.setParagraphSpacing(49); }},
+    {"removeComponent", "Dialog references must remain alive",
+     [](const LabelHandle& label) { return label.remove(); }, true},
+};
+
+// A label showing "text", optionally the name of a closed dialog.
+struct LabelFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    LabelHandle label = test::requireValue(ui->addLabel({.id = "label", .value = u"text"}));
+    explicit LabelFixture(bool dialogName = false) {
+        if (!dialogName) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        test::requireValue(ui->addDialog("dialog", {close, label}, close, opener, [](bool) {}, label));
+    }
+};
+
+void labelUsageErrorsChangeNothing() {
+    for (const auto& row : labelUsageErrors) {
+        LabelFixture f(row.dialogName);
+        const auto before = test::requireValue(f.label.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.label).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && !f.ui->stopReason(), row.operation);
+        check(test::requireValue(f.label.describe()) == before, row.operation);
+    }
+}
+
+// Each request through its channel. The channels refuse the same values; only the typed one diagnoses them.
+enum class LabelState { ready, behindDialog, removed };
+struct LabelRequest {
+    const char* what;
+    Verb verb;
+    Argument argument;
+    Result (*typed)(const LabelHandle&);
+    LabelState state;
+    Status typedStatus, semanticStatus;
+    const char* diagnostic = nullptr;  // of the typed call
+};
+Result verticalLabel(const LabelHandle& label) { return label.setWritingMode(WritingMode::vertical); }
+Result twoDigits(const LabelHandle& label) { return label.setVerticalDigits(2); }
+Result centeredLabel(const LabelHandle& label) { return label.setTextAlign(TextAlign::center); }
+Result perCharacterLabel(const LabelHandle& label) { return label.setJustifyMethod(JustifyMethod::perCharacter); }
+Result spacedLabel(const LabelHandle& label) { return label.setLineSpacing(1.5); }
+Result paragraphLabel(const LabelHandle& label) { return label.setParagraphSpacing(8); }
+const LabelRequest labelRequests[] = {
+    {"setWritingMode", Verb::setWritingMode, WritingMode::vertical, verticalLabel, LabelState::ready, Status::ok,
+     Status::ok},
+    {"setVerticalDigits", Verb::setVerticalDigits, 2, twoDigits, LabelState::ready, Status::ok, Status::ok},
+    {"setTextAlign", Verb::setTextAlign, TextAlign::center, centeredLabel, LabelState::ready, Status::ok, Status::ok},
+    {"setJustifyMethod", Verb::setJustifyMethod, JustifyMethod::perCharacter, perCharacterLabel, LabelState::ready,
+     Status::ok, Status::ok},
+    {"setLineSpacing", Verb::setLineSpacing, 1.5, spacedLabel, LabelState::ready, Status::ok, Status::ok},
+    {"setParagraphSpacing", Verb::setParagraphSpacing, 8, paragraphLabel, LabelState::ready, Status::ok, Status::ok},
+    {"unknown writing mode", Verb::setWritingMode, static_cast<WritingMode>(-1),
+     [](const LabelHandle& label) { return label.setWritingMode(static_cast<WritingMode>(-1)); }, LabelState::ready,
+     Status::invalidValue, Status::invalidValue, "LabelHandle::setWritingMode: Unknown writing mode"},
+    {"too many vertical digits", Verb::setVerticalDigits, 4,
+     [](const LabelHandle& label) { return label.setVerticalDigits(4); }, LabelState::ready, Status::invalidValue,
+     Status::invalidValue, "LabelHandle::setVerticalDigits: verticalDigits must be between 0 and 3"},
+    {"unknown alignment", Verb::setTextAlign, static_cast<TextAlign>(-1),
+     [](const LabelHandle& label) { return label.setTextAlign(static_cast<TextAlign>(-1)); }, LabelState::ready,
+     Status::invalidValue, Status::invalidValue, "setTextAlign: Unknown text alignment"},
+    {"unknown justification", Verb::setJustifyMethod, static_cast<JustifyMethod>(-1),
+     [](const LabelHandle& label) { return label.setJustifyMethod(static_cast<JustifyMethod>(-1)); },
+     LabelState::ready, Status::invalidValue, Status::invalidValue, "setJustifyMethod: Unknown justification method"},
+    {"line spacing out of range", Verb::setLineSpacing, 0.5,
+     [](const LabelHandle& label) { return label.setLineSpacing(0.5); }, LabelState::ready, Status::invalidValue,
+     Status::invalidValue, "setLineSpacing: Line spacing is 1.0 to 3.0 times the line height"},
+    {"paragraph spacing out of range", Verb::setParagraphSpacing, 49,
+     [](const LabelHandle& label) { return label.setParagraphSpacing(49); }, LabelState::ready, Status::invalidValue,
+     Status::invalidValue, "setParagraphSpacing: Paragraph spacing is 0 to 48 DIP"},
+    // The writing verbs act for a user, who cannot reach behind a dialog; the text flow verbs configure, as the owner does.
+    {"setWritingMode behind a dialog", Verb::setWritingMode, WritingMode::vertical, verticalLabel,
+     LabelState::behindDialog, Status::ok, Status::blockedByModal},
+    {"setVerticalDigits behind a dialog", Verb::setVerticalDigits, 2, twoDigits, LabelState::behindDialog, Status::ok,
+     Status::blockedByModal},
+    {"setTextAlign behind a dialog", Verb::setTextAlign, TextAlign::center, centeredLabel, LabelState::behindDialog,
+     Status::ok, Status::ok},
+    {"setWritingMode removed", Verb::setWritingMode, WritingMode::vertical, verticalLabel, LabelState::removed,
+     Status::notFound, Status::notFound},
+    {"setVerticalDigits removed", Verb::setVerticalDigits, 2, twoDigits, LabelState::removed, Status::notFound,
+     Status::notFound},
+    {"setTextAlign removed", Verb::setTextAlign, TextAlign::center, centeredLabel, LabelState::removed,
+     Status::notFound, Status::notFound},
+    {"setJustifyMethod removed", Verb::setJustifyMethod, JustifyMethod::perCharacter, perCharacterLabel,
+     LabelState::removed, Status::notFound, Status::notFound},
+    {"setLineSpacing removed", Verb::setLineSpacing, 1.5, spacedLabel, LabelState::removed, Status::notFound,
+     Status::notFound},
+    {"setParagraphSpacing removed", Verb::setParagraphSpacing, 8, paragraphLabel, LabelState::removed,
+     Status::notFound, Status::notFound},
+};
+// The label property a request writes, as the snapshot shows it.
+bool shows(const ComponentSnapshot& s, Verb verb, const Argument& argument) {
+    switch (verb) {
+    case Verb::setWritingMode: return s.writingMode == std::get<WritingMode>(argument);
+    case Verb::setVerticalDigits: return s.verticalDigits == std::get<int>(argument);
+    case Verb::setTextAlign: return s.textAlign == std::get<TextAlign>(argument);
+    case Verb::setJustifyMethod: return s.justifyMethod == std::get<JustifyMethod>(argument);
+    case Verb::setLineSpacing: return s.lineSpacing == std::get<double>(argument);
+    default: return s.paragraphSpacing == std::get<int>(argument);
+    }
+}
+
+void labelChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : labelRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            LabelFixture f;
+            if (row.state == LabelState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == LabelState::removed) check(bool(f.label.remove()), what.c_str());
+            const auto before = f.label.describe();
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto tree = f.ui->semantics();
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            const Result result = typed ? row.typed(f.label) : tree.perform({"label"}, row.verb, row.argument);
+
+            check(result.status == (typed ? row.typedStatus : row.semanticStatus), what.c_str());
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            if (result) {
+                check(shows(test::requireValue(f.label.describe()), row.verb, row.argument), (what + " state").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0, (what + " notifications").c_str());
+            const auto after = f.label.describe();
+            check(after.status == before.status, what.c_str());
+            if (before) check(*after.get() == *before.get(), (what + " state").c_str());
+        }
+}
+
+// Connecting and removing have no semantic verb, and a label offers the semantic tree no input.
+void labelOwnerOperationsAndUnofferedVerbs() {
+    {
+        LabelFixture f;
+        check(bool(f.label.connectSource(labelReading)) && test::requireValue(f.label.describe()).value == u"read",
+              "A reader supplies the text");
+        check(bool(f.label.connectSource(Source<std::u16string>{[] { return std::u16string(u"source"); },
+                                                              test::ignoreNotifications})) &&
+              test::requireValue(f.label.describe()).value == u"source", "A source replaces the reader");
+        auto tree = f.ui->semantics();
+        for (const Verb verb : {Verb::focus, Verb::invoke, Verb::toggle, Verb::confirm})
+            check(tree.perform({"label"}, verb).status == Status::notSupported, "A label offers no input");
+        check(bool(f.label.remove()), "Remove the label");
+        check(f.label.remove().status == Status::notFound &&
+              f.label.connectSource(labelReading).status == Status::notFound, "A removed label refuses");
+        check(f.ui->diagnostics().empty() && !f.ui->stopReason(), "None of this is a usage error");
+    }
+    LabelFixture f;
+    check(f.label.connectSource(Source<std::u16string>{labelReading, [](std::function<void()>) -> std::function<void()> {
+              throw std::runtime_error("subscribe failed");
+          }}).status == Status::failed && test::requireValue(f.label.describe()).value == u"text" && !f.ui->stopReason(),
+          "A first subscription that throws leaves the label unbound");
+}
+
+void labelCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addLabel({.id = "label"})), "Create the label that takes the id");
+    const auto refused = [&](ComponentConfig config, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addLabel(std::move(config));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addLabel: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, "id must not be empty");
+    refused({.id = "label"}, "id 'label' is already in use; existing component type: label");
+    refused({.id = "spaced", .lineSpacing = 9.0}, "config has invalid text alignment, justification, or spacing");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void labelInternalFailureNamesTheOperation() {
+    for (const auto& row : labelUsageErrors) {
+        LabelFixture f(row.dialogName);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.label);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1049,6 +1286,10 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"Label usage errors change nothing", labelUsageErrorsChangeNothing},
+        {"Label channels accept and refuse alike", labelChannelsAcceptAndRefuseAlike},
+        {"Label owner operations and unoffered verbs", labelOwnerOperationsAndUnofferedVerbs},
+        {"Label creation names the operation", labelCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1071,6 +1312,7 @@ int main() {
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
+        {"Label internal failure names the operation", labelInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

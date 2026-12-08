@@ -127,13 +127,6 @@ Query<std::u16string> EditSession::visible() const noexcept {
         return {Status::ok, {}, detail::compositionText(*this)};
     });
 }
-namespace {
-// A handle query that reads one member of the handle's own description: the description's failure, or the member.
-template <class Value, class Owner> Query<Value> semanticProperty(Query<ComponentSnapshot> semantics, Value Owner::*member) {
-    if (!semantics) return {semantics.status, std::move(semantics.message), std::nullopt};
-    return {Status::ok, {}, std::move(*semantics.value).*member};
-}
-}
 detail::UiState::OperationScope::OperationScope(UiState* state, bool deferCapture)
     : state_(state && std::this_thread::get_id() == state->owner_ ? state : nullptr),
       uncaught_(std::uncaught_exceptions()) {
@@ -430,7 +423,6 @@ detail::UiState::~UiState() {
     for (auto& [id, field] : lists_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : numerics_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : progresses_) if (field.disconnect) field.disconnect();
-    for (auto& [id, bound] : providers_) if (bound.disconnect) bound.disconnect();
 }
 namespace {
 bool validDrawingRect(DipRect rect) {
@@ -757,13 +749,6 @@ ButtonHandle detail::UiState::addButton(Component control) {
     OperationScope operation(this);
     Id id = addInstance(std::move(control));
     return ButtonHandle(this, componentLifetime(id), id);
-}
-LabelHandle detail::UiState::addLabel(Component control) {
-    if (control.id.empty() || find(control.id))
-        throw std::invalid_argument("Invalid label component");
-    OperationScope operation(this);
-    Id id = addInstance(std::move(control));
-    return LabelHandle(this, componentLifetime(id), id);
 }
 RadioGroupHandle detail::UiState::addRadioGroup(Component control, std::vector<OptionItem> options) {
     if (control.id.empty() || find(control.id))
@@ -2093,79 +2078,12 @@ Query<ComponentSnapshot> NavigationListHandle::describe() const {
 Query<OptionValue> NavigationListHandle::selected() const {
     return detail::UiState::operate(*this, [&]() -> Query<OptionValue> { return ui_->activePage(id_); });
 }
-Result LabelHandle::connectSource(std::function<std::u16string()> read) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!read)
-                return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires a reader", id_);
-            return {};
-        }); !result) return result;
-        return ui_->bindText(id_, std::move(read));
-    });
-}
-Result LabelHandle::connectSource(Source<std::u16string> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!source.read || !source.subscribe)
-                return ui_->rejectUsage("LabelHandle::connectSource", u"A label source requires read and subscribe", id_);
-            return {};
-        }); !result) return result;
-        return ui_->bindText(id_, std::move(source.read), std::move(source.subscribe));
-    });
-}
 Result detail::UiState::writingSupport(const Component& control) {
     if (control.verticalDigits < 0 || control.verticalDigits > maxVerticalDigits)
         return {Status::invalidValue, u"verticalDigits must be between 0 and 3"};
     if (!detail::componentType(control.kind).supportsVerticalWriting() && control.writingMode == WritingMode::vertical)
         return {Status::invalidValue, u"writingMode can be vertical only for labels"};
     return {};
-}
-Result LabelHandle::setWritingMode(WritingMode mode) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (mode != WritingMode::horizontal && mode != WritingMode::vertical)
-                return ui_->rejectUsage("LabelHandle::setWritingMode", u"Unknown writing mode", id_);
-            return {};
-        }); !result) return result;
-        ui_->setLabelWriting(id_, mode, std::nullopt);
-        return {};
-    });
-}
-Query<WritingMode> LabelHandle::writingMode() const {
-    return detail::UiState::operate(*this, [&]() -> Query<WritingMode> {
-        if (auto result = ui_->configurationAccess(id_, true); !result) return {result.status, result.message, std::nullopt};
-        return {Status::ok, {}, ui_->find(id_)->writingMode};
-    });
-}
-Result LabelHandle::setVerticalDigits(int digits) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (digits < 0 || digits > maxVerticalDigits)
-                return ui_->rejectUsage("LabelHandle::setVerticalDigits", u"verticalDigits must be between 0 and 3", id_);
-            return {};
-        }); !result) return result;
-        ui_->setLabelWriting(id_, std::nullopt, digits);
-        return {};
-    });
-}
-Query<int> LabelHandle::verticalDigits() const {
-    return detail::UiState::operate(*this, [&]() -> Query<int> {
-        if (auto result = ui_->configurationAccess(id_, true); !result) return {result.status, result.message, std::nullopt};
-        return {Status::ok, {}, ui_->find(id_)->verticalDigits};
-    });
-}
-void detail::UiState::setLabelWriting(std::string_view id, std::optional<WritingMode> mode, std::optional<int> digits) {
-    OperationScope operation(this);
-    auto* control = const_cast<Component*>(find(id));
-    if (!control) return;
-    bool changed = (mode && *mode != control->writingMode) || (digits && *digits != control->verticalDigits);
-    if (mode) control->writingMode = *mode;
-    if (digits) control->verticalDigits = *digits;
-    if (changed && invalidate_) invalidate_();
 }
 Result ButtonHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -2197,9 +2115,6 @@ Result ButtonHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 Result TextFieldHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
-}
-Result LabelHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 Result RadioGroupHandle::remove() const {
@@ -2597,65 +2512,55 @@ Result detail::UiState::setVisibleLines(std::string_view id, unsigned lines) {
     if (invalidate_) invalidate_();
     return {};
 }
-// Text flow (#80): owner configuration shared by the typed handles and the semantic verbs.
-Result detail::UiState::setTextAlign(std::string_view id, TextAlign align) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        const auto* control = find(id);
-        if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields align their text"};
-        if (!validTextAlign(align)) return rejectUsage("setTextAlign", u"Unknown text alignment", id);
-        if (!admitsTextAlign(control->kind, align)) return rejectUsage("setTextAlign", u"Only a label can distribute its text", id);
-        return {};
-    }); !result) return result;
-    auto* control = const_cast<Component*>(find(id));
-    control->textAlign = align;
+// Text flow (#80): owner configuration of labels and text fields. textFlowOperation (components/module.hpp) is the one
+// declaration; these say which values a component takes and keep an accepted one.
+Result detail::UiState::checkTextFlow(std::string_view id, TextAlign align, const UsageError& usage) const {
+    const auto* control = find(id);
+    if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields align their text"};
+    if (!validTextAlign(align)) return usage(u"Unknown text alignment");
+    if (!admitsTextAlign(control->kind, align)) return usage(u"Only a label can distribute its text");
+    return {};
+}
+Result detail::UiState::checkTextFlow(std::string_view id, JustifyMethod method, const UsageError& usage) const {
+    if (!supportsTextFlow(find(id)->kind)) return {Status::notSupported, u"Only labels and text fields justify their text"};
+    if (!validJustifyMethod(method)) return usage(u"Unknown justification method");
+    return {};
+}
+Result detail::UiState::checkTextFlow(std::string_view id, double multiple, const UsageError& usage) const {
+    if (!supportsTextFlow(find(id)->kind)) return {Status::notSupported, u"Only labels and text fields have line spacing"};
+    if (!validLineSpacing(multiple)) return usage(u"Line spacing is 1.0 to 3.0 times the line height");
+    return {};
+}
+Result detail::UiState::checkTextFlow(std::string_view id, int dip, const UsageError& usage) const {
+    if (!supportsTextFlow(find(id)->kind)) return {Status::notSupported, u"Only labels and text fields have paragraph spacing"};
+    if (!validParagraphSpacing(dip)) return usage(u"Paragraph spacing is 0 to 48 DIP");
+    return {};
+}
+template <class Value> void detail::UiState::storeTextFlowValue(std::string_view id, Value ComponentConfig::*property, Value value) {
+    const_cast<Component*>(find(id))->*property = value;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
-    return {};
+}
+void detail::UiState::storeTextFlow(std::string_view id, TextAlign align) { storeTextFlowValue(id, &ComponentConfig::textAlign, align); }
+void detail::UiState::storeTextFlow(std::string_view id, JustifyMethod method) { storeTextFlowValue(id, &ComponentConfig::justifyMethod, method); }
+void detail::UiState::storeTextFlow(std::string_view id, double multiple) { storeTextFlowValue(id, &ComponentConfig::lineSpacing, multiple); }
+void detail::UiState::storeTextFlow(std::string_view id, int dip) { storeTextFlowValue(id, &ComponentConfig::paragraphSpacing, dip); }
+// The entry points of the text field's typed handle and semantic verbs, until it moves to its module.
+Result detail::UiState::setTextAlign(std::string_view id, TextAlign align) {
+    const Id component(id);
+    return runOperation(component, CallChannel::typed, textFlowOperation("setTextAlign", component, align));
 }
 Result detail::UiState::setJustifyMethod(std::string_view id, JustifyMethod method) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        const auto* control = find(id);
-        if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields justify their text"};
-        if (!validJustifyMethod(method)) return rejectUsage("setJustifyMethod", u"Unknown justification method", id);
-        return {};
-    }); !result) return result;
-    auto* control = const_cast<Component*>(find(id));
-    control->justifyMethod = method;
-    ++layoutRevision_;
-    if (invalidate_) invalidate_();
-    return {};
+    const Id component(id);
+    return runOperation(component, CallChannel::typed, textFlowOperation("setJustifyMethod", component, method));
 }
 Result detail::UiState::setLineSpacing(std::string_view id, double multiple) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto r = configurationAccess(id); !r) return r;
-        const auto* control = find(id);
-        if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields have line spacing"};
-        if (!validLineSpacing(multiple))
-            return rejectUsage("setLineSpacing", u"Line spacing is 1.0 to 3.0 times the line height", id);
-        return {};
-    }); !result) return result;
-    auto* control = const_cast<Component*>(find(id));
-    control->lineSpacing = multiple;
-    ++layoutRevision_;
-    if (invalidate_) invalidate_();
-    return {};
+    const Id component(id);
+    return runOperation(component, CallChannel::typed, textFlowOperation("setLineSpacing", component, multiple));
 }
 Result detail::UiState::setParagraphSpacing(std::string_view id, int dip) {
-    OperationScope operation(this, true);
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        const auto* control = find(id);
-        if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields have paragraph spacing"};
-        if (!validParagraphSpacing(dip)) return rejectUsage("setParagraphSpacing", u"Paragraph spacing is 0 to 48 DIP", id);
-        return {};
-    }); !result) return result;
-    auto* control = const_cast<Component*>(find(id));
-    control->paragraphSpacing = dip;
-    ++layoutRevision_;
-    if (invalidate_) invalidate_();
-    return {};
+    const Id component(id);
+    return runOperation(component, CallChannel::typed, textFlowOperation("setParagraphSpacing", component, dip));
 }
 // Text flow (#80, #84): one implementation for the text field and the label (#94). The setters run the UiState operations
 // above, the getters read the handle's own description; both handles declare the same eight operations.
@@ -2675,22 +2580,6 @@ Result TextFieldHandle::setParagraphSpacing(int dip) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
 }
 Query<int> TextFieldHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
-Result LabelHandle::setTextAlign(TextAlign align) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setTextAlign(id_, align); });
-}
-Query<TextAlign> LabelHandle::textAlign() const { return semanticProperty(describe(), &ComponentSnapshot::textAlign); }
-Result LabelHandle::setJustifyMethod(JustifyMethod method) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setJustifyMethod(id_, method); });
-}
-Query<JustifyMethod> LabelHandle::justifyMethod() const { return semanticProperty(describe(), &ComponentSnapshot::justifyMethod); }
-Result LabelHandle::setLineSpacing(double multiple) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setLineSpacing(id_, multiple); });
-}
-Query<double> LabelHandle::lineSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::lineSpacing); }
-Result LabelHandle::setParagraphSpacing(int dip) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setParagraphSpacing(id_, dip); });
-}
-Query<int> LabelHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
 Result detail::UiState::setScrollLine(std::string_view id, unsigned first, bool reportUsage) {
     OperationScope operation(this, reportUsage);
     if (auto result = operation.beginValidated(id, [&]() -> Result {
@@ -2715,9 +2604,6 @@ Query<unsigned> detail::UiState::scrollLine(std::string_view id) const {
 }
 Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(describe(), &ComponentSnapshot::value); }
 Query<ComponentSnapshot> ButtonHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
-Query<ComponentSnapshot> LabelHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 // What every component handle's describe() answers once its lifetime has been checked.
@@ -2775,25 +2661,6 @@ std::u16string detail::UiState::text(std::string_view id) const {
     if (!control) return {};
     if (auto shown = componentType(control->kind).displayText(*this, *control)) return *shown;
     return control->value;
-}
-Result detail::UiState::bindText(std::string_view id, std::function<std::u16string()> provider,
-                                  decltype(Source<std::u16string>::subscribe) subscribe) {
-    OperationScope operation(this);
-    const auto* control = find(id);
-    if (!control || !componentType(control->kind).acceptsTextProvider() || !provider) throw std::invalid_argument("Text binding requires a label and a provider");
-    auto [entry, added] = providers_.try_emplace(control->id);
-    auto& bound = entry->second;
-    if (subscribe) {
-        auto changed = sourceNotification(componentLifetime(control->id), control->id);
-        auto result = replaceSource(bound.read, bound.disconnect, std::move(provider), [&](const auto&) { return subscribe(changed); });
-        if (added && !bound.read) providers_.erase(entry);  // a first binding whose subscribe threw leaves the label unbound
-        return result;
-    }
-    bound.read = std::move(provider);
-    if (auto disconnect = std::exchange(bound.disconnect, {});
-        disconnect && !callApplication(Stop{"bindText: unsubscribe"}, std::array<bool*, 0>{}, disconnect))
-        return {Status::failed, u"Unsubscription failed"};
-    return {};
 }
 const detail::Component* detail::UiState::find(std::string_view id) const {
     auto it = std::find_if(controls_.begin(), controls_.end(), [&](const auto& control) { return control.id == id; });
@@ -4049,11 +3916,6 @@ Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
 Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ButtonHandle> {
         return addComponent<ButtonHandle>(*state_, ComponentKind::button, std::move(config), [&](auto c) { return state_->addButton(std::move(c)); });
-    });
-}
-Query<LabelHandle> Ui::addLabel(ComponentConfig config) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<LabelHandle> {
-        return addComponent<LabelHandle>(*state_, ComponentKind::label, std::move(config), [&](auto c) { return state_->addLabel(std::move(c)); });
     });
 }
 Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<OptionItem> items) {
