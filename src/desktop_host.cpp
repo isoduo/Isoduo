@@ -235,22 +235,12 @@ void DesktopHost::resumeAfterRendererRebuild() {
     scheduleTimer();
     InvalidateRect(window_, nullptr, FALSE);
 }
-void DesktopHost::cleanUpAfterRendererFailure() {
-    hostSession_.cancelComposition();
-    stopRendererAnimations();
-    stopRendererTimers();
-    cancelRendererPointerDrag();
-    discardRendererFrame();
-}
-void DesktopHost::stopRendererAnimations() { hostSession_.stopAnimations(); }
-void DesktopHost::stopRendererTimers() {
-    hostSession_.stopDragScroll();
+void DesktopHost::stopTimers() {
     pendingPaintTime_.reset();
     cancelTimer();
     for (auto timer : {dragScrollTimer, presentRetryTimer}) KillTimer(window_, timer);
 }
-void DesktopHost::cancelRendererPointerDrag() { cancelPointer(); }
-void DesktopHost::discardRendererFrame() {
+void DesktopHost::discardFrame() {
     paintObservations_.clear(); // Renderer::draw discards the failed submission.
 }
 void DesktopHost::closeAfterRendererFailure() {

@@ -4,6 +4,7 @@
 namespace isoduo::detail {
 class DiagnosticQueue;
 class HostClaim;
+class HostSession;
 
 class RendererRecovery {
 public:
@@ -12,15 +13,13 @@ public:
         virtual ~Host() = default;
         virtual std::unique_ptr<Renderer> createRenderer() = 0;
         virtual std::vector<const AtlasPage*> rendererAtlasPages() const = 0;
-        // The renderer just failed: end input method composition, pointer drags, animations and timers, and
-        // drop the frame being drawn. HostSession::rendererFailed() does this for a host that works through it.
-        virtual void cleanUpAfterRendererFailure() = 0;
         virtual void closeAfterRendererFailure() = 0;
         virtual void resumeAfterRendererRebuild() = 0;
     };
 
-    RendererRecovery(Host& host, HostClaim& claim, DiagnosticQueue& diagnostics, RendererTestHooks* hooks)
-        : host_(host), claim_(claim), diagnostics_(diagnostics), hooks_(hooks) {}
+    RendererRecovery(Host& host, HostSession& session, HostClaim& claim, DiagnosticQueue& diagnostics,
+                     RendererTestHooks* hooks)
+        : host_(host), session_(session), claim_(claim), diagnostics_(diagnostics), hooks_(hooks) {}
 
     void initialize();
     Result rebuild(bool painting);
@@ -38,6 +37,7 @@ public:
 
 private:
     Host& host_;
+    HostSession& session_; // drops what was in flight when the renderer fails
     HostClaim& claim_;
     DiagnosticQueue& diagnostics_;
     RendererTestHooks* hooks_;

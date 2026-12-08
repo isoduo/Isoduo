@@ -559,6 +559,34 @@ static void frozenOverlays(const Appearance& appearance) {
     pendingNow = 6999; pending.tooltipTime(pendingNow); check(!test::requireValue(tip.visible()), "tooltip delay remains pending");
     pendingNow = 7000; pending.tooltipTime(pendingNow); check(test::requireValue(tip.visible()), "tooltip appears after remaining delay");
 }
+// What the Win32 window does when the session drops what was in flight: the composing text is discarded, the held
+// drag gives up the capture and the failed frame leaves no observations.
+static void inFlightAtFailure(const Appearance& appearance) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    std::u16string model = u"Station";
+    auto name = ui.addTextField({.id="name", .label=u"Name"}).value.value();
+    check(bool(name.connectSource({[&] { return model; }, test::ignoreNotifications})) &&
+          bool(name.connectImmediate([&](const Change<TextFieldHandle>& change) { model = change.value; return Result{}; })),
+          "in-flight field connection");
+    ScrollState scroll; RendererTestHooks hooks;
+    DesktopHost host(ui, appearance, [&] { return layout::component(name); }, scroll, {}, false, true, &hooks);
+    host.observePaint(true);
+    host.paint();
+    check(!host.rendererFailed() && !host.paintObservations().empty(), "in-flight first frame");
+    const auto text = host.frame().find(name)->view.text;
+    SendMessageW(host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(text.x + 2, text.y + text.h / 2));
+    auto& state = access(ui);
+    check(GetCapture() == host.window(), "in-flight press holds the capture");
+    check(bool(state.compositionUpdate(u"ni", 2)), "in-flight composition");
+    hooks.contextLostAtFrame = 1;
+    host.paint();
+    check(host.rendererFailed(), "in-flight failure");
+    const auto* session = state.edit("name");
+    check(session && !session->composing && session->preedit.empty() && session->text == u"Station",
+          "renderer failure discards the composing text");
+    check(GetCapture() != host.window(), "renderer failure releases the capture");
+    check(host.paintObservations().empty(), "renderer failure drops the failed frame");
+}
 static void presentationDuringFailure(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
     check(bool(form.handles.name.setValue(u"Station W")), "PS10 prepare Latin text");
@@ -840,7 +868,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         for (auto appearance : {&webAppearance(), &materialAppearance()}) {
-            closeRequest(*appearance); titleUpdates(*appearance); startup(*appearance); frozenOverlays(*appearance); failure(*appearance,false,true); failure(*appearance,false,true,true); failure(*appearance,true,true); failure(*appearance,false,false); contextLost(*appearance);
+            closeRequest(*appearance); titleUpdates(*appearance); startup(*appearance); frozenOverlays(*appearance); inFlightAtFailure(*appearance); failure(*appearance,false,true); failure(*appearance,false,true,true); failure(*appearance,true,true); failure(*appearance,false,false); contextLost(*appearance);
             publicLifecycle(*appearance,true); publicLifecycle(*appearance,false);
         }
         std::cout << "RF01-RF05, RF07 failure seam checks passed\n"; return 0;

@@ -122,8 +122,8 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     std::optional<LinuxPreferenceMonitor> preferences;
     std::unique_ptr<LinuxWindow> window;
     std::shared_ptr<VulkanSession> vulkanSession;
-    RendererRecovery recovery{*this, claim, diagnostics, hooks};
     HostSession hostSession;
+    RendererRecovery recovery{*this, hostSession, claim, diagnostics, hooks};
     std::optional<LinuxAccessibility> accessibility;
     // Work posted from any thread; it runs on the owner thread inside run(). Guarded by postMutex.
     std::mutex postMutex;
@@ -180,7 +180,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             });
     }
     std::vector<const AtlasPage*> rendererAtlasPages() const override { return text.atlasPages(); }
-    void cleanUpAfterRendererFailure() override { hostSession.rendererFailed(); }
     void closeAfterRendererFailure() override { closing = true; }
     void resumeAfterRendererRebuild() override { invalidateFrame(); }
     void attach() {
