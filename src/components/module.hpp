@@ -1,7 +1,8 @@
 #pragma once
 // What a component type module is made of. A module is one file, src/components/<type>.cpp, holding all one type owns:
 //   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
-//      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>.
+//      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
+//      derived from it when the type keeps more (dropdown.cpp).
 //      The module needs no map in UiState, no retire() and no adopt().
 //   2. detail::UiState::TypeModule<XxxHandle>: the type's operations and creation. Each operation is declared once
 //      (detail::Operation) and both channels run that declaration.
@@ -20,6 +21,7 @@ namespace isoduo::detail {
 const ComponentType& checkboxType();
 const ComponentType& progressType();
 const ComponentType& radioGroupType();
+const ComponentType& dropdownType();
 
 // ---- The removal every handle's remove() runs.
 inline auto UiState::removeOperation(const Id& id) {
@@ -47,7 +49,13 @@ template <class T> bool diverged(bool connected, const T& origin, const T& sourc
 }
 bool plainKey(KeyPress key);
 // The arrows, Home and End.
-bool arrowKey(Key key);
+inline bool arrowKey(Key key) {
+    return key == Key::left || key == Key::right || key == Key::up || key == Key::down || key == Key::home || key == Key::end;
+}
+// The width a line of text keeps when it starts at `textX` instead of at its natural `gap` (a ring pushes text inward) and `trailing`
+// pixels stay free on the right.
+inline int roomAfter(int width, int trailing, int textX, int gap) { return std::max(0, width - trailing - (textX - gap)); }
+template <class F> void marked(ComponentPaint& c, PaintRole role, F&& paint) { c.role(role); paint(); c.role(PaintRole::content); }
 int scaled(float scale, int value);
 inline std::u16string numberText(int value) { auto digits = std::to_string(value); return {digits.begin(), digits.end()}; }
 // Plain text wrapped to a width, one row per line, and the height of such rows.

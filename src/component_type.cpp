@@ -27,7 +27,6 @@ struct UiState::Internals {
             ui.callApplication(Stop{"Internals::retire: unsubscribe"}, std::array<bool*, 0>{}, entry.mapped().disconnect);
     }
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
-    template <class U> static auto& dropdowns(U& ui) { return ui.dropdowns_; }
     template <class U> static auto& tabs(U& ui) { return ui.tabs_; }
     template <class U> static auto& lists(U& ui) { return ui.lists_; }
     template <class U> static auto& numerics(U& ui) { return ui.numerics_; }
@@ -38,7 +37,6 @@ struct UiState::Internals {
     template <class U, class F> static bool sourceMatches(const U& ui, const F& field) { return ui.sourceMatches(field); }
     template <class U, class F> static auto insertionStyle(const U& ui, const F& field, unsigned first, unsigned last) { return ui.insertionStyle(field, first, last); }
     template <class U> static const WordBreaker& dictionary(const U& ui) { return ui.dictionary(); }
-    static Result selectDropdown(UiState& ui, const Id& id, OptionValue value) { return ui.selectDropdown(id, std::move(value)); }
     static double sliderDisplayRatio(const UiState& ui, std::string_view id) { return ui.sliderDisplayRatio(id); }
     static void sliderStartedMoving(UiState& ui, const Id& id, double from, int valueBefore) { ui.sliderStartedMoving(id, from, valueBefore); }
     static Result editKey(UiState& ui, KeyPress key) { return ui.editKey(key); }
@@ -47,9 +45,6 @@ struct UiState::Internals {
 Palette ComponentPaint::palette() const { return ui.effectivePalette(appearance); }
 ComponentPresentation ComponentPaint::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
 ComponentPresentation ComponentLayout::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
-// The width a line of text keeps when it starts at `textX` instead of at its natural `gap` (a ring pushes text inward) and `trailing`
-// pixels stay free on the right.
-static int roomAfter(int width, int trailing, int textX, int gap) { return std::max(0, width - trailing - (textX - gap)); }
 int textRow(int lineHeight, double lineSpacing) {
     return std::max(lineHeight, static_cast<int>(std::lround(lineHeight * lineSpacing)));
 }
@@ -172,7 +167,6 @@ int errorLines(ComponentLayout& c, int y, const ComponentSnapshot& semantics, in
     if (!semantics.invalid) return y;
     return stackLines(c, c.placement.errorLines, semantics.error, y, inset, inset > 0 ? std::max(1, c.width - 2 * inset) : c.width);
 }
-template<class F> void marked(ComponentPaint& c, PaintRole role, F&& paint) { c.role(role); paint(); c.role(PaintRole::content); }
 void paintErrors(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color) {
     marked(c, PaintRole::errorText, [&] { for (const auto& line : lines) c.text(line.text, pixels, line.bounds.x, line.bounds.y, color); });
 }
@@ -252,9 +246,6 @@ void Command::paint(ComponentPaint& c) const {
     paintLines(c, item.lines, item.textSize, enabled ? p.text : p.muted);
 }
 int Command::naturalWidth(const ComponentLayout& c) const { return commandWidth(c); }
-bool arrowKey(Key key) {
-    return key == Key::left || key == Key::right || key == Key::up || key == Key::down || key == Key::home || key == Key::end;
-}
 namespace {
 // A text field the user can change now: not read only, not composing, with a source and a write timing. The edit operations
 // and the editing items of the context menu both follow this one rule.
@@ -1062,141 +1053,6 @@ public:
         return UiState::selectListItem(std::get<ListHandle>(ui.layoutHandle(release.id)), *release.pressedValue);
     }
 };
-class Dropdown final : public ComponentType {
-public:
-    void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::dropdowns(ui), id); }
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::candidate, S::error, S::conflict}); }
-    bool opensPopup() const override { return true; }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
-        auto& dropdowns = UiState::Internals::dropdowns(ui);
-        auto it = dropdowns.find(c.id);
-        if (it == dropdowns.end()) return;
-        const auto& f = it->second;
-        s.sourceConflict = diverged(f.connected, f.origin, f.sourceValue, f.value);
-        s.expanded = ui.popupOpen(c.id); s.candidate = f.candidate;
-        for (const auto& option : f.policy.options) {
-            bool selected = f.value && *f.value == option.value;
-            s.items.push_back({option.value, option.label, option.enabled, selected});
-            if (selected) s.value = option.label;
-        }
-    }
-    void describeAdmissions(const UiState& ui, const Component& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        auto& dropdowns = UiState::Internals::dropdowns(ui);
-        auto it = dropdowns.find(c.id);
-        if (it != dropdowns.end() && it->second.writable()) out.push_back(Admission::select);
-    }
-    void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
-        if (c.item) {
-            if (c.admits(Admission::select)) out.push_back(Verb::select);
-            if (c.admits(Admission::focus) && c.semantics.expanded) out.push_back(Verb::focus);
-            return;
-        }
-        ComponentType::verbs(c, out);
-        if (c.admits(Admission::select)) { out.push_back(Verb::open); out.push_back(Verb::cancel); }
-    }
-    bool confirmPending(const UiState& ui, const Component& c) const override { return hasConfirmedWrite(UiState::Internals::dropdowns(ui), c); }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        auto handle = c.ui.layoutHandle(c.ref.id);
-        auto& dropdown = std::get<DropdownHandle>(handle);
-        if (c.ref.item && c.verb == Verb::select) return dropdown.select(*c.ref.item);
-        if (c.ref.item && c.verb == Verb::focus) return dropdown.focus(*c.ref.item);
-        if (!c.ref.item && c.verb == Verb::open) return dropdown.open();
-        if (!c.ref.item && c.verb == Verb::cancel) return dropdown.cancel();
-        return std::nullopt;
-    }
-    std::string_view name() const override { return "dropdown"; }
-    Role role() const override { return Role::dropdown; }
-    std::optional<Role> itemRole() const override { return Role::dropdownOption; }
-    bool requiresTypedCreation() const override { return true; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<DropdownHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement; auto s = *c.ui.describe(c.control.id);
-        // The box (and its ring) frames the name, the value row and any error text: all of it keeps a ring's thickness
-        // from the edge, focused or not.
-        const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        int line = c.measure.lineHeight(p.textSize), row = std::max(AppearanceCalls(c.appearance, c.ui).buttonHeight(line, c.scale, c.ui.presentation().density), line + 2 * ring);
-        p.lines.push_back({{ring, ring, std::max(0, c.width - 2 * ring), line}, s.name + (s.enabled ? u"" : c.presentation().disabledSuffix)});
-        const int valueX = std::max(scaled(c.scale, c.presentation().gap), ring);
-        p.lines.push_back({{valueX, ring + line + (row - line) / 2, roomAfter(c.width, scaled(c.scale, c.presentation().bodySpacing), valueX, scaled(c.scale, c.presentation().gap)), line}, s.value.empty() ? c.presentation().noSelection : s.value});
-        int y = ring + line + row;
-        y = conflictLines(c, y, s.sourceConflict, ring);
-        y = errorLines(c, y, s, ring);
-        if (y > ring + line + row) y += ring;  // text under the value row also keeps clear of the bottom edge
-        p.bounds = {0, 0, c.width, y};
-    }
-    void paint(ComponentPaint& c) const override {
-        auto palette = c.palette();
-        auto bounds = c.placement.bounds;
-        if (c.placement.dropdownPanel) {
-            c.clip(bounds);
-            c.fill(bounds, palette.surface);
-            if (c.placement.options.empty()) paintLines(c, c.placement.lines, c.placement.textSize, palette.muted);
-            for (std::size_t i = 0; i < c.placement.options.size() &&
-                 c.placement.optionStart + i < c.semantics.items.size(); ++i) {
-                const auto& o = c.semantics.items[c.placement.optionStart + i];
-                const auto& r = c.placement.options[i];
-                if (c.semantics.candidate && *c.semantics.candidate == o.value) marked(c, PaintRole::selection, [&] { c.fill(r, palette.selection); });
-                if (c.hovered(o.value)) c.hover(r);
-                const auto& line = c.placement.lines[i];
-                c.text(o.enabled ? o.label : o.label + c.presentation().disabledSuffix, c.placement.textSize, line.bounds.x, line.bounds.y, o.enabled ? palette.text : palette.muted);
-            }
-            return;
-        }
-        const int radius = scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius());
-        const auto shape = c.focusVisible ? c.focusRing(bounds, radius, palette.surface, c.semantics.invalid)
-            : c.frame(bounds, radius, scaled(c.scale, c.presentation().inset), c.semantics.invalid ? palette.error : c.semantics.enabled ? palette.outline : palette.border, palette.surface,
-                      c.semantics.invalid ? PaintRole::errorIndicator : PaintRole::content);
-        if (c.hovered()) c.hover(shape.inner, shape.innerRadius);
-        paintLines(c, c.placement.lines, c.placement.textSize, c.semantics.enabled ? palette.text : palette.muted);
-        if (c.placement.lines.size() > 1) {
-            const auto& line = c.placement.lines[1].bounds;
-            // The marker's room is never less than a ring plus a glyph (at most one em wide), so it stays inside the ring.
-            const int markerRoom = std::max(scaled(c.scale, c.presentation().dropdownMarkerSpace), focusRingWidth(c.ui, c.appearance, c.scale) + c.placement.textSize);
-            c.text(c.presentation().dropdownMarker, c.placement.textSize, bounds.x + std::max(0, bounds.w - markerRoom), line.y,
-                   c.semantics.enabled ? palette.text : palette.muted);
-        }
-        paintLines(c, c.placement.descriptionLines, c.placement.textSize, palette.muted);
-        paintErrors(c, c.placement.errorLines, c.placement.textSize, palette.error);
-    }
-    bool handlesKey(const UiState& ui, const Component& c, KeyPress key) const override {
-        return plainKey(key) && (key.key == Key::enter || key.key == Key::space || (ui.popupOpen(c.id) && (arrowKey(key.key) || key.key == Key::escape)));
-    }
-    Result keyDown(UiState& ui, KeyPress key) const override {
-        UiState::OperationScope operation(&ui);
-        const Id& focus = ui.focused();
-        auto& f = UiState::Internals::dropdowns(ui).at(focus);
-        if (key.key == Key::escape) { ui.closePopup(); return {}; }
-        if (key.key == Key::enter || key.key == Key::space) {
-            if (key.repeat) return {};
-            if (!ui.popupOpen(focus)) return std::get<DropdownHandle>(ui.layoutHandle(focus)).open();
-            auto candidate = f.candidate; ui.closePopup(); return candidate ? UiState::Internals::selectDropdown(ui, focus, *candidate) : Result{};
-        }
-        if (!ui.popupOpen(focus)) return {};
-        int direction = key.key == Key::down || key.key == Key::right ? 1 : key.key == Key::up || key.key == Key::left ? -1 : 0;
-        if (key.key == Key::home) direction = 1;
-        if (key.key == Key::end) direction = -1;
-        if (!direction) return {};
-        const auto& options = f.policy.options;
-        int n = static_cast<int>(options.size()), index = direction > 0 ? -1 : n;
-        if (key.key != Key::home && key.key != Key::end) for (int i = 0; i < n; ++i) if (f.candidate && options[i].value == *f.candidate) { index = i; break; }
-        f.reveal = true;
-        for (int i = index + direction; i >= 0 && i < n; i += direction) if (options[i].enabled) { f.candidate = options[i].value; break; }
-        ui.invalidate(); return {};
-    }
-    void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override {
-        const auto& options = UiState::Internals::dropdowns(ui).at(c.id).policy.options;
-        ui.armPointer(c.id, option, ui.popupOpen(c.id) && option && *option < options.size() ? std::optional<OptionValue>(options[*option].value) : std::nullopt);
-    }
-    Result pointerUp(UiState& ui, const PointerRelease& release) const override {
-        const auto& options = UiState::Internals::dropdowns(ui).at(release.id).policy.options;
-        if (release.pressedValue) {
-            if (!ui.popupOpen(release.id) || !release.option || *release.option >= options.size() || options[*release.option].value != *release.pressedValue) return {};
-            ui.closePopup(); return UiState::Internals::selectDropdown(ui, release.id, *release.pressedValue);
-        }
-        if (release.pressedOption || release.option) return {};
-        return std::get<DropdownHandle>(ui.layoutHandle(release.id)).open();
-    }
-};
 class Slider final : public ComponentType {
 public:
     void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::numerics(ui), id); }
@@ -1540,7 +1396,6 @@ Tabs tabs;
 DrawingArea drawingArea;
 Slider slider;
 List list;
-Dropdown dropdown;
 Label label;
 Text text;
 Button button;
@@ -1548,7 +1403,7 @@ Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
         {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
-        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroupType()}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progressType()}, {ComponentKind::navigationList, &navigationList}};
+        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroupType()}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdownType()}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progressType()}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }
 // Test registrations belong to the thread owning their UI. Built-in lookups remain immutable

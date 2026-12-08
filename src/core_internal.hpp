@@ -177,8 +177,16 @@ public:
 Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
 // Whether a text field of this configuration can hold this text.
 bool validTextValue(const ComponentConfig& control, std::u16string_view text);
-// Whether every item of a component has a nonempty id of its own.
-bool validItemIds(const std::vector<OptionItem>& items);
+// Whether items have distinct nonempty IDs, as every list of options needs.
+bool validOptionIds(const std::vector<OptionItem>& items);
+// What the generic popup code (closing, layout, painting, semantic bounds) uses of a component whose type opens a popup
+// (ComponentType::popup). It refers into the component's instance state.
+struct PopupParts {
+    ScrollState& scroll;
+    bool& reveal;                          // the next layout scrolls the candidate into view, once
+    std::optional<OptionValue>& candidate;  // dropped when the popup closes
+    std::size_t items;
+};
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -354,7 +362,6 @@ public:
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void deliverDrawingUsageDiagnostics();
-    DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
     NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
     Result activateTab(const Id& id, OptionValue page, std::string_view usageOperation = {});
@@ -390,8 +397,9 @@ public:
     Query<std::optional<HoverTarget>> hoverQuery() const;
     void refreshTooltips();
     void scrolled(); // input moved a viewport outside popup content
-    ScrollState& dropdownScroll(const Id& id) { return dropdowns_.at(id).scroll; }
-    bool dropdownReveal(const Id& id) { return std::exchange(dropdowns_.at(id).reveal, false); }
+    // The popup of a component, if it has one; popupAt for a component known to have one.
+    std::optional<PopupParts> popupParts(std::string_view id);
+    PopupParts popupAt(std::string_view id);
     void popupScrolled() { if (invalidate_) invalidate_(); }
     DialogHandle addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name);
     NodeRef semanticParent(const NodeRef& ref) const;
@@ -937,7 +945,7 @@ private:
     using TextConnection = FieldConnection<std::u16string, TextFieldHandle, TextWrite>;
     // The instance state of a field type: its data connection (or a record derived from one), whose source
     // subscription ends with the component.
-    template <class Connection> struct FieldInstance final : InstanceState {
+    template <class Connection> struct FieldInstance : InstanceState {
         Connection connection;
         void unsubscribe() override { if (connection.disconnect) connection.disconnect(); }
     };
@@ -978,11 +986,6 @@ private:
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
     struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
-    struct DropdownField : DropdownConnection {  // the items are the policy's
-        std::optional<OptionValue> candidate;
-        ScrollState scroll; bool reveal = true;
-    };
-    std::map<Id, DropdownField, std::less<>> dropdowns_;
     struct TabsState {
         std::vector<TabPage> pages;
         std::size_t active = 0, candidate = 0;
@@ -1059,7 +1062,6 @@ private:
     Id activeDialog_;
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
-    Result selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation = {});
     using SliderConnection = FieldConnection<int, SliderHandle>;
     std::map<Id, SliderConnection, std::less<>> numerics_;
     // The field state behind a field's handle, by handle kind (the one place that pairs a kind with where it is kept:
@@ -1078,7 +1080,10 @@ private:
             auto* state = instanceState<FieldInstance<RadioField>>(id);
             return state ? &state->connection : nullptr;
         }
-        else if constexpr (std::is_same_v<Handle, DropdownHandle>) return entry(dropdowns_);
+        else if constexpr (std::is_same_v<Handle, DropdownHandle>) {
+            auto* state = instanceState<FieldInstance<DropdownConnection>>(id);
+            return state ? &state->connection : nullptr;
+        }
         else if constexpr (std::is_same_v<Handle, ListHandle>) return entry(lists_);
         else { static_assert(std::is_same_v<Handle, SliderHandle>); return entry(numerics_); }
     }

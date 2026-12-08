@@ -625,7 +625,7 @@ Query<bool> Frame::wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly) con
             }
             if (!type->opensPopup()) return {Status::ok, {}, false};
             if (!owner.popupOpen(it->id)) continue;  // the frame can outlive a dismissed panel
-            const auto& state = owner.dropdownScroll(it->id);
+            const auto& state = owner.popupAt(it->id).scroll;
             auto region = std::find_if(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return r.state == &state; });
             if (region == regions.end()) return {Status::ok, {}, false};
             return scrollRegion(*this, owner, *region, std::int64_t(state.offset) - delta);
@@ -1146,11 +1146,12 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
         int y = h <= belowSpace ? below : above - h;
         popup.bounds = {x, y, w, h};
         if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).noOptions});
-        auto& state = detail::access(ui).dropdownScroll(source.id);
+        const auto parts = detail::access(ui).popupAt(source.id);
+        auto& state = parts.scroll;
         int extent = row * static_cast<int>(s->items.size());
         int maximum = std::max(0, extent - h);
         state.offset = std::clamp(state.offset, 0, maximum);
-        if (detail::access(ui).dropdownReveal(source.id) && s->candidate) {
+        if (std::exchange(parts.reveal, false) && s->candidate) {
             for (std::size_t i=0; i<s->items.size(); ++i) if (s->items[i].value == *s->candidate) {
                 int top = static_cast<int>(i) * row;
                 if (top < state.offset) state.offset = top;

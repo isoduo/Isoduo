@@ -213,6 +213,8 @@ public:
     // The type opens a popup that holds its items (a dropdown): the popup owns the wheel and a press outside it closes it, its
     // items show no bounds while it is closed and start no tooltip.
     virtual bool opensPopup() const { return false; }
+    // The parts of that popup for one component; nullopt: the component has none.
+    virtual std::optional<PopupParts> popup(UiState&, std::string_view /*id*/) const { return std::nullopt; }
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a
     // press does not move the row under the pointer, and the keyboard menu hangs from the current row.
     virtual bool hasRowCursor() const { return false; }

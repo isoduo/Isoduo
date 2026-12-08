@@ -200,7 +200,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
         detail::componentType(item.kind).paint(adapter);
         if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.endGroup();
         if (item.dropdownPanel) for (const auto& region : frame.regions) {
-            if (region.state != &detail::access(ui).dropdownScroll(item.id) || !region.thumb.h) continue;
+            if (region.state != &detail::access(ui).popupAt(item.id).scroll || !region.thumb.h) continue;
             canvas.rounded(region.track, region.track.w / 2, p.panel);
             canvas.rounded(region.thumb, region.thumb.w / 2, p.outline);
         }

@@ -677,6 +677,241 @@ void radioInternalFailureNamesTheOperation() {
     }
 }
 
+// The same for the dropdown: every typed operation that has a usage error. Option "a" is enabled and selected by the
+// source, "b" enabled, "c" disabled.
+const std::vector<OptionItem> dropdownItems{{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C", false}};
+enum class DropdownWiring { none, source, immediate, confirmed };
+struct DropdownFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    DropdownHandle drop = test::requireValue(ui->addDropdown({.id = "drop"}, dropdownItems));
+    std::vector<OptionItem> duplicates{dropdownItems.front(), dropdownItems.front()};  // built before allocations fail
+    int writes = 0;
+    DropdownFixture(DropdownWiring wiring, const char* what, bool dialogMember = false) {
+        if (wiring != DropdownWiring::none)
+            check(bool(drop.connectSource({[] { return std::optional{OptionValue{"a"}}; }, test::ignoreNotifications})), what);
+        auto write = [this](const auto&) { ++writes; return Result{}; };
+        if (wiring == DropdownWiring::immediate) check(bool(drop.connectImmediate(write)), what);
+        if (wiring == DropdownWiring::confirmed) check(bool(drop.connectConfirmed(write)), what);
+        if (!dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {drop, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+struct DropdownUsageError {
+    const char* operation;
+    const char* message;
+    DropdownWiring wiring;
+    Result (*request)(DropdownFixture&);
+    bool dialogMember = false;
+};
+const DropdownUsageError dropdownUsageErrors[] = {
+    {"DropdownHandle::open", "Connect an explicit write timing before editing", DropdownWiring::source,
+     [](DropdownFixture& f) { return f.drop.open(); }},
+    {"DropdownHandle::select", "Connect an explicit write timing before editing", DropdownWiring::source,
+     [](DropdownFixture& f) { return f.drop.select({"b"}); }},
+    {"DropdownHandle::select", "Unknown option", DropdownWiring::immediate,
+     [](DropdownFixture& f) { return f.drop.select({"missing"}); }},
+    {"DropdownHandle::focus", "Unknown option", DropdownWiring::immediate,
+     [](DropdownFixture& f) { return f.drop.focus({"missing"}); }},
+    {"DropdownHandle::focus", "The dropdown is closed", DropdownWiring::immediate,
+     [](DropdownFixture& f) { return f.drop.focus({"b"}); }},
+    {"DropdownHandle::setItems", "Items require distinct nonempty IDs", DropdownWiring::immediate,
+     [](DropdownFixture& f) { return f.drop.setItems(std::move(f.duplicates)); }},
+    {"DropdownHandle::confirm", "No confirmed write is connected", DropdownWiring::immediate,
+     [](DropdownFixture& f) { return f.drop.confirm(); }},
+    {"DropdownHandle::useLatest", "Source is not connected", DropdownWiring::none,
+     [](DropdownFixture& f) { return f.drop.useLatest(); }},
+    {"DropdownHandle::connectSource", "An option source requires read and subscribe", DropdownWiring::confirmed,
+     [](DropdownFixture& f) { return f.drop.connectSource({{}, test::ignoreNotifications}); }},
+    {"connectImmediate", checkboxWriteMessage, DropdownWiring::source,
+     [](DropdownFixture& f) { return f.drop.connectImmediate({}); }},
+    {"connectConfirmed", checkboxWriteMessage, DropdownWiring::none,
+     [](DropdownFixture& f) { return f.drop.connectConfirmed([](const auto&) { return Result{}; }); }},
+    {"removeComponent", "Dialog references must remain alive", DropdownWiring::confirmed,
+     [](DropdownFixture& f) { return f.drop.remove(); }, true},
+};
+
+void dropdownUsageErrorsChangeNothing() {
+    for (const auto& row : dropdownUsageErrors) {
+        DropdownFixture f(row.wiring, row.operation, row.dialogMember);
+        const auto before = test::requireValue(f.drop.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.writes == 0, row.operation);
+        check(test::requireValue(f.drop.describe()) == before, row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+// The dropdown operations the semantic tree also offers, asked for through each channel.
+enum class DropdownState { ready, expanded, disabled, behindDialog, removed };
+struct DropdownRequest {
+    const char* what;
+    Verb verb;
+    const char* item;  // null: the dropdown itself
+    DropdownWiring wiring;
+    DropdownState state;
+    Status typed, semantic;
+    const char* diagnostic = nullptr;  // what the typed handle reports
+    int writes = 0;
+};
+const DropdownRequest dropdownRequests[] = {
+    {"select unconnected", Verb::select, "b", DropdownWiring::none, DropdownState::ready, Status::invalidValue,
+     Status::invalidValue, "DropdownHandle::select: Connect an explicit write timing before editing"},
+    {"select read-only source", Verb::select, "b", DropdownWiring::source, DropdownState::ready, Status::invalidValue,
+     Status::invalidValue, "DropdownHandle::select: Connect an explicit write timing before editing"},
+    {"select immediate", Verb::select, "b", DropdownWiring::immediate, DropdownState::ready, Status::ok, Status::ok,
+     nullptr, 1},
+    {"select confirmed", Verb::select, "b", DropdownWiring::confirmed, DropdownState::ready, Status::ok, Status::ok},
+    {"select a disabled option", Verb::select, "c", DropdownWiring::immediate, DropdownState::ready, Status::disabled,
+     Status::disabled},
+    {"select disabled", Verb::select, "b", DropdownWiring::immediate, DropdownState::disabled, Status::disabled,
+     Status::disabled},
+    {"select behind a dialog", Verb::select, "b", DropdownWiring::immediate, DropdownState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"select removed", Verb::select, "b", DropdownWiring::immediate, DropdownState::removed, Status::notFound,
+     Status::notFound},
+    {"open unconnected", Verb::open, nullptr, DropdownWiring::source, DropdownState::ready, Status::invalidValue,
+     Status::invalidValue, "DropdownHandle::open: Connect an explicit write timing before editing"},
+    {"open", Verb::open, nullptr, DropdownWiring::immediate, DropdownState::ready, Status::ok, Status::ok},
+    {"open disabled", Verb::open, nullptr, DropdownWiring::immediate, DropdownState::disabled, Status::disabled,
+     Status::disabled},
+    {"open behind a dialog", Verb::open, nullptr, DropdownWiring::immediate, DropdownState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"open removed", Verb::open, nullptr, DropdownWiring::immediate, DropdownState::removed, Status::notFound,
+     Status::notFound},
+    {"cancel", Verb::cancel, nullptr, DropdownWiring::immediate, DropdownState::expanded, Status::ok, Status::ok},
+    {"cancel disabled", Verb::cancel, nullptr, DropdownWiring::immediate, DropdownState::disabled, Status::disabled,
+     Status::disabled},
+    {"cancel removed", Verb::cancel, nullptr, DropdownWiring::immediate, DropdownState::removed, Status::notFound,
+     Status::notFound},
+    {"focus an option of a closed list", Verb::focus, "b", DropdownWiring::immediate, DropdownState::ready,
+     Status::invalidValue, Status::invalidValue, "DropdownHandle::focus: The dropdown is closed"},
+    {"focus an option", Verb::focus, "b", DropdownWiring::immediate, DropdownState::expanded, Status::ok, Status::ok},
+    {"focus a disabled option", Verb::focus, "c", DropdownWiring::immediate, DropdownState::expanded, Status::disabled,
+     Status::disabled},
+    {"focus an option removed", Verb::focus, "b", DropdownWiring::immediate, DropdownState::removed, Status::notFound,
+     Status::notFound},
+    {"focus", Verb::focus, nullptr, DropdownWiring::none, DropdownState::ready, Status::ok, Status::ok},
+    {"focus disabled", Verb::focus, nullptr, DropdownWiring::none, DropdownState::disabled, Status::disabled,
+     Status::disabled},
+    {"focus behind a dialog", Verb::focus, nullptr, DropdownWiring::none, DropdownState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"focus removed", Verb::focus, nullptr, DropdownWiring::none, DropdownState::removed, Status::notFound,
+     Status::notFound},
+    {"confirm", Verb::confirm, nullptr, DropdownWiring::confirmed, DropdownState::ready, Status::ok, Status::ok,
+     nullptr, 1},
+    {"confirm disabled", Verb::confirm, nullptr, DropdownWiring::confirmed, DropdownState::disabled, Status::disabled,
+     Status::disabled},
+    {"confirm removed", Verb::confirm, nullptr, DropdownWiring::confirmed, DropdownState::removed, Status::notFound,
+     Status::notFound},
+    {"confirm without a confirmed write", Verb::confirm, nullptr, DropdownWiring::immediate, DropdownState::ready,
+     Status::invalidValue, Status::notSupported, "DropdownHandle::confirm: No confirmed write is connected"},
+};
+
+void dropdownChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : dropdownRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            DropdownFixture f(row.wiring, what.c_str());
+            if (row.state == DropdownState::expanded) check(bool(f.drop.open()), what.c_str());
+            if (row.state == DropdownState::disabled) check(bool(f.drop.enable(false)), what.c_str());
+            if (row.state == DropdownState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == DropdownState::removed) check(bool(f.drop.remove()), what.c_str());
+            const auto before = f.drop.describe();
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto tree = f.ui->semantics();
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            std::optional<OptionValue> item;
+            if (row.item) item = OptionValue{row.item};
+            Result result;
+            if (!typed) result = tree.perform({"drop", item}, row.verb);
+            else if (row.verb == Verb::select) result = f.drop.select(*item);
+            else if (row.verb == Verb::open) result = f.drop.open();
+            else if (row.verb == Verb::cancel) result = f.drop.cancel();
+            else if (row.verb == Verb::confirm) result = f.drop.confirm();
+            else result = item ? f.drop.focus(*item) : f.drop.focus();
+
+            check(result.status == (typed ? row.typed : row.semantic), what.c_str());
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            check(f.writes == row.writes, (what + " writes").c_str());
+            if (result) {
+                const auto after = test::requireValue(f.drop.describe());
+                if (row.verb == Verb::select)
+                    check(test::requireValue(f.drop.draft()) == item, (what + " draft").c_str());
+                if (row.verb == Verb::open) check(after.expanded && after.candidate == OptionValue{"a"}, what.c_str());
+                if (row.verb == Verb::cancel) check(!after.expanded && !after.candidate, what.c_str());
+                if (row.verb == Verb::focus) check(after.focused && (!item || after.candidate == item), what.c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0, (what + " notifications").c_str());
+            const auto after = f.drop.describe();
+            check(after.status == before.status, what.c_str());
+            if (before) check(*after.get() == *before.get(), (what + " state").c_str());
+        }
+}
+
+void dropdownCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addDropdown({.id = "drop"}, dropdownItems)), "Create the dropdown that takes the id");
+    const auto refused = [&](ComponentConfig config, std::vector<OptionItem> items, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addDropdown(std::move(config), std::move(items));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addDropdown: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, dropdownItems, "id must not be empty");
+    refused({.id = "drop"}, dropdownItems, "id 'drop' is already in use; existing component type: dropdown");
+    refused({.id = "spaced", .lineSpacing = 2.0}, dropdownItems,
+            "config has invalid text alignment, justification, or spacing");
+    refused({.id = "twice"}, {dropdownItems.front(), dropdownItems.front()}, "items must have distinct nonempty IDs");
+    check(!ui->semantics().get({"twice"}), "A refused creation adds nothing");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void dropdownInternalFailureNamesTheOperation() {
+    for (const auto& row : dropdownUsageErrors) {
+        DropdownFixture f(row.wiring, row.operation, row.dialogMember);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1426,6 +1661,9 @@ int main() {
         {"Radio usage errors change nothing", radioUsageErrorsChangeNothing},
         {"Radio channels accept and refuse alike", radioChannelsAcceptAndRefuseAlike},
         {"Radio creation names the operation", radioCreationNamesTheOperation},
+        {"Dropdown usage errors change nothing", dropdownUsageErrorsChangeNothing},
+        {"Dropdown channels accept and refuse alike", dropdownChannelsAcceptAndRefuseAlike},
+        {"Dropdown creation names the operation", dropdownCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1449,6 +1687,7 @@ int main() {
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
         {"Radio internal failure names the operation", radioInternalFailureNamesTheOperation},
+        {"Dropdown internal failure names the operation", dropdownInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

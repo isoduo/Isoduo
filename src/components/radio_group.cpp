@@ -208,7 +208,7 @@ Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<Op
     constexpr std::string_view operation = "Ui::addRadioGroup";
     return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<RadioGroupHandle> {
         detail::Component component(ComponentKind::radioGroup, std::move(config));
-        const Result validItems = detail::validItemIds(items)
+        const Result validItems = detail::validOptionIds(items)
             ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         if (auto admitted = detail::admitCreation(*state_, component, operation, validItems); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};
