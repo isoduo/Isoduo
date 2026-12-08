@@ -185,7 +185,7 @@ void everyBuiltInTypeRetiresItsSourceOnce() {
         // A type moved into its own module (src/components/) retires through the one generic release.
         const bool moved = kind.kind == ComponentKind::checkbox || kind.kind == ComponentKind::progress ||
                            kind.kind == ComponentKind::radioGroup || kind.kind == ComponentKind::dropdown ||
-                           kind.kind == ComponentKind::list;
+                           kind.kind == ComponentKind::list || kind.kind == ComponentKind::textField;
         const std::string_view site = moved ? "releaseInstanceState: unsubscribe" : "Internals::retire: unsubscribe";
         bool changed = false;
         int reads = 0, cancellations = 0;

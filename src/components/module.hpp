@@ -3,7 +3,7 @@
 //   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
 //      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
 //      derived from it when the type keeps more (dropdown.cpp).
-//      The module needs no map in UiState, no retire() and no adopt().
+//      The module needs no map in UiState and no retire(); adopt() only if it refuses a control supplied as data.
 //   2. detail::UiState::TypeModule<XxxHandle>: the type's operations and creation. Each operation is declared once
 //      (detail::Operation) and both channels run that declaration.
 //   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation
@@ -23,6 +23,7 @@ const ComponentType& progressType();
 const ComponentType& radioGroupType();
 const ComponentType& dropdownType();
 const ComponentType& listType();
+const ComponentType& textFieldType();
 
 // ---- The removal every handle's remove() runs.
 inline auto UiState::removeOperation(const Id& id) {
@@ -39,6 +40,14 @@ inline auto UiState::removeOperation(const Id& id) {
             return {};
         }};
 }
+
+inline bool isFlowVerb(Verb verb) { return verb == Verb::setTextAlign || verb == Verb::setJustifyMethod || verb == Verb::setLineSpacing || verb == Verb::setParagraphSpacing; }
+inline void flowVerbs(const VerbContext& c, std::vector<Verb>& out) {
+    if (c.ui.rendererFailed()) return;
+    for (auto flow : {Verb::setTextAlign, Verb::setJustifyMethod, Verb::setLineSpacing, Verb::setParagraphSpacing}) out.push_back(flow);
+}
+// A text flow verb performed through the UiState entry point of its typed setter; nullopt: not a text flow verb.
+std::optional<Result> flowPerform(const PerformContext& c);
 
 // ---- Presentation and input shared between types; defined in component_type.cpp.
 inline bool supports(ComponentState state, std::initializer_list<ComponentState> states) {
@@ -69,6 +78,13 @@ int conflictLines(ComponentLayout& c, int y, bool conflict, int inset = 0);
 int errorLines(ComponentLayout& c, int y, const ComponentSnapshot& semantics, int inset = 0);
 void paintLines(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color);
 void paintErrors(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color);
+// A justified line is drawn piece by piece, every piece at its own x, so nothing (a ligature, kerning) spans the added width.
+// Calls draw(text of the piece, x of the piece from the line's start) for each segment lying inside [from, to) of the line;
+// the caller turns x into a pixel the way its component rounds it. Offsets are relative to the line text's start.
+template<class Draw> void drawSegments(const std::vector<TextSegment>& segments, std::u16string_view lineText, unsigned from, unsigned to, Draw&& draw) {
+    for (const auto& piece : segments)
+        if (piece.begin >= from && piece.end <= to) draw(lineText.substr(piece.begin, piece.end - piece.begin), piece.x);
+}
 // Legacy toggle/navigation use the button presentation, but have no button activation behavior.
 class Command : public ComponentType {
 public:
@@ -81,4 +97,12 @@ protected:
     // What the box must hold besides its title: the checkbox's square.
     virtual int indicatorPx(const UiState&, const Appearance&, float) const { return 0; }
 };
+}
+
+namespace isoduo {
+// A handle query that reads one member of the handle's own description: the description's failure, or the member.
+template <class Value, class Owner> Query<Value> semanticProperty(Query<ComponentSnapshot> semantics, Value Owner::*member) {
+    if (!semantics) return {semantics.status, std::move(semantics.message), std::nullopt};
+    return {Status::ok, {}, std::move(*semantics.value).*member};
+}
 }

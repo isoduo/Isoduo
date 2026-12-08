@@ -10,7 +10,7 @@
 // A stopped UI refuses every public operation, so the in-progress flags are only observable from inside.
 namespace isoduo::detail {
 struct ApplicationCallProbe {
-    static bool textSubmitting(Ui& ui, const char* id) { return access(ui).edits_.at(id).submitting; }
+    static bool textSubmitting(Ui& ui, const char* id) { return access(ui).textState(id)->submitting; }
     static bool checkboxSubmitting(Ui& ui, const char* id) { return access(ui).fieldAt<CheckboxHandle>(id).submitting; }
     static bool listSubmitting(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).submitting; }
     static bool invoking(Ui& ui) { return access(ui).invoking_; }

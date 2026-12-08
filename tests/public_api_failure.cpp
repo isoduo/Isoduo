@@ -1149,6 +1149,289 @@ void listInternalFailureNamesTheOperation() {
     }
 }
 
+// The text field's own operations (creation, basic operations and data connection) that have a usage error. A rich field
+// has its own source and writes. CheckboxWiring says what is connected before the request.
+struct TextUsageError {
+    const char* operation;
+    const char* message;
+    CheckboxWiring wiring;
+    Result (*request)(const TextFieldHandle&);
+    bool rich = false;
+    bool dialogMember = false;
+    bool buildsArgument = false;  // the request itself allocates under a checked standard library
+};
+constexpr const char* textUnwired = "Connect an explicit write timing before editing";
+constexpr const char* textSourceMessage = "A text source requires read and subscribe";
+constexpr const char* textRichSourceMessage = "A rich text source requires read and subscribe";
+const TextUsageError textUsageErrors[] = {
+    {"TextFieldHandle::setValue", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.setValue(u"New"); }, false, false, true},
+    {"TextFieldHandle::setValue", "Enter valid single-line text (up to 4 UTF-16 code units)", CheckboxWiring::immediate,
+     [](const TextFieldHandle& field) { return field.setValue(u"Longer"); }, false, false, true},
+    {"TextFieldHandle::setRichValue", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.setRichValue({u"New", {}}); }, true, false, true},
+    {"TextFieldHandle::resetToSource", "Text source is not connected", CheckboxWiring::none,
+     [](const TextFieldHandle& field) { return field.resetToSource(); }},
+    {"TextFieldHandle::useLatest", "Text source is not connected", CheckboxWiring::none,
+     [](const TextFieldHandle& field) { return field.useLatest(); }},
+    {"TextFieldHandle::confirm", "No confirmed write is connected", CheckboxWiring::immediate,
+     [](const TextFieldHandle& field) { return field.confirm(); }},
+    {"TextFieldHandle::connectSource", textSourceMessage, CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.connectSource({{}, test::ignoreNotifications}); }},
+    {"TextFieldHandle::connectSource", textSourceMessage, CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.connectSource({[] { return std::u16string(); }, {}}); }},
+    {"TextFieldHandle::connectRichSource", textRichSourceMessage, CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.connectRichSource({{}, test::ignoreNotifications}); }, true},
+    {"TextFieldHandle::connectRichSource", textRichSourceMessage, CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.connectRichSource({[] { return RichText{}; }, {}}); }, true},
+    {"connectImmediate", checkboxWriteMessage, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.connectImmediate({}); }},
+    {"connectImmediate", checkboxWriteMessage, CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.connectImmediate([](const auto&) { return Result{}; }); }},
+    {"connectConfirmed", checkboxWriteMessage, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.connectConfirmed({}); }},
+    {"connectConfirmed", checkboxWriteMessage, CheckboxWiring::none,
+     [](const TextFieldHandle& field) { return field.connectConfirmed([](const auto&) { return Result{}; }); }},
+    {"TextFieldHandle::connectRichImmediate", "A write callback is required", CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.connectRichImmediate({}); }, true},
+    {"TextFieldHandle::connectRichConfirmed", "A write callback is required", CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.connectRichConfirmed({}); }, true},
+    {"connectImmediate", checkboxWriteMessage, CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.connectRichImmediate([](const auto&) { return Result{}; }); }, true},
+    {"connectConfirmed", checkboxWriteMessage, CheckboxWiring::none,
+     [](const TextFieldHandle& field) { return field.connectRichConfirmed([](const auto&) { return Result{}; }); }, true},
+    {"removeComponent", "Dialog references must remain alive", CheckboxWiring::confirmed,
+     [](const TextFieldHandle& field) { return field.remove(); }, false, true},
+};
+
+// A text field "box" holding "Old", at most four code units long; a rich one is multi-line.
+struct TextFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    TextFieldHandle field;
+    int writes = 0;
+    explicit TextFixture(const TextUsageError& row) : TextFixture(row.wiring, row.rich, row.operation, row.dialogMember) {}
+    TextFixture(CheckboxWiring wiring, bool rich, const char* what, bool dialogMember = false) {
+        field = test::requireValue(ui->addTextField({.id = "box", .maxLength = 4, .multiline = rich, .rich = rich}));
+        if (wiring != CheckboxWiring::none)
+            check(bool(rich ? field.connectRichSource({[] { return RichText{u"Old", {}}; }, test::ignoreNotifications})
+                            : field.connectSource({[] { return std::u16string(u"Old"); }, test::ignoreNotifications})), what);
+        auto write = [this](const auto&) { ++writes; return Result{}; };
+        if (wiring == CheckboxWiring::immediate)
+            check(bool(rich ? field.connectRichImmediate(write) : field.connectImmediate(write)), what);
+        if (wiring == CheckboxWiring::confirmed)
+            check(bool(rich ? field.connectRichConfirmed(write) : field.connectConfirmed(write)), what);
+        if (!dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {field, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+
+bool sameTextState(const ComponentSnapshot& a, const ComponentSnapshot& b) {
+    return a.value == b.value && a.enabled == b.enabled && a.readOnly == b.readOnly && a.error == b.error &&
+           a.sourceConflict == b.sourceConflict && a.focused == b.focused;
+}
+
+void textFieldUsageErrorsChangeNothing() {
+    for (const auto& row : textUsageErrors) {
+        TextFixture f(row);
+        const auto before = test::requireValue(f.field.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.field).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1, row.operation);
+        if (f.ui->diagnostics().back() != std::string("Isoduo usageError ") + row.operation + ": " + row.message)
+            throw std::runtime_error("Diagnosed as \"" + f.ui->diagnostics().back() + "\"");
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.writes == 0, row.operation);
+        check(sameTextState(test::requireValue(f.field.describe()), before), row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+// The text field operations the semantic tree also offers, asked for through each channel. Both give the same answer;
+// only the typed handle reports a usage error as a diagnostic (ADR 0022).
+enum class TextState { ready, readOnly, disabled, behindDialog, removed };
+enum class TextAsk { focus, setValue, tooLong, confirm };
+struct TextRequest {
+    const char* what;
+    TextAsk ask;
+    CheckboxWiring wiring;
+    TextState state;
+    Status typed, semantic;
+    int writes = 0;
+    const char* diagnostic = nullptr;  // what the typed handle reports, after the operation name's "TextFieldHandle::"
+};
+constexpr const char* unwiredValue = "Connect an explicit write timing before editing";
+const TextRequest textRequests[] = {
+    {"focus", TextAsk::focus, CheckboxWiring::none, TextState::ready, Status::ok, Status::ok},
+    {"focus read-only", TextAsk::focus, CheckboxWiring::none, TextState::readOnly, Status::ok, Status::ok},
+    {"focus disabled", TextAsk::focus, CheckboxWiring::none, TextState::disabled, Status::disabled, Status::disabled},
+    {"focus behind a dialog", TextAsk::focus, CheckboxWiring::none, TextState::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"focus removed", TextAsk::focus, CheckboxWiring::none, TextState::removed, Status::notFound, Status::notFound},
+    {"set unconnected", TextAsk::setValue, CheckboxWiring::none, TextState::ready, Status::invalidValue,
+     Status::invalidValue, 0, unwiredValue},
+    {"set read-only source", TextAsk::setValue, CheckboxWiring::source, TextState::ready, Status::invalidValue,
+     Status::invalidValue, 0, unwiredValue},
+    {"set immediate", TextAsk::setValue, CheckboxWiring::immediate, TextState::ready, Status::ok, Status::ok, 1},
+    {"set confirmed", TextAsk::setValue, CheckboxWiring::confirmed, TextState::ready, Status::ok, Status::ok},
+    {"set a read-only field", TextAsk::setValue, CheckboxWiring::immediate, TextState::readOnly, Status::readOnly,
+     Status::readOnly},
+    {"set disabled", TextAsk::setValue, CheckboxWiring::immediate, TextState::disabled, Status::disabled,
+     Status::disabled},
+    {"set behind a dialog", TextAsk::setValue, CheckboxWiring::immediate, TextState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"set removed", TextAsk::setValue, CheckboxWiring::immediate, TextState::removed, Status::notFound,
+     Status::notFound},
+    {"set too long", TextAsk::tooLong, CheckboxWiring::immediate, TextState::ready, Status::invalidValue,
+     Status::invalidValue, 0, ""},
+    {"confirm", TextAsk::confirm, CheckboxWiring::confirmed, TextState::ready, Status::ok, Status::ok, 1},
+    {"confirm read-only", TextAsk::confirm, CheckboxWiring::confirmed, TextState::readOnly, Status::ok, Status::ok, 1},
+    {"confirm disabled", TextAsk::confirm, CheckboxWiring::confirmed, TextState::disabled, Status::disabled,
+     Status::disabled},
+    {"confirm behind a dialog", TextAsk::confirm, CheckboxWiring::confirmed, TextState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"confirm removed", TextAsk::confirm, CheckboxWiring::confirmed, TextState::removed, Status::notFound,
+     Status::notFound},
+    // A node without a confirmed write has no confirm action at all, as for every field type.
+    {"confirm without a confirmed write", TextAsk::confirm, CheckboxWiring::immediate, TextState::ready,
+     Status::invalidValue, Status::notSupported, 0, "No confirmed write is connected"},
+};
+
+void textFieldChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : textRequests)
+        for (const bool rich : {false, true})
+            for (const bool typed : {true, false}) {
+                const auto what = std::string(row.what) + (rich ? " rich" : "") + (typed ? " (typed)" : " (semantic)");
+                TextFixture f(row.wiring, rich, what.c_str());
+                if (row.state == TextState::readOnly) check(bool(f.field.readOnly(true)), what.c_str());
+                if (row.state == TextState::disabled) check(bool(f.field.enable(false)), what.c_str());
+                if (row.state == TextState::behindDialog) {
+                    const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                    const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                    const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                    const auto dialog = test::requireValue(
+                        f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                    check(bool(dialog.open()), what.c_str());
+                }
+                if (row.state == TextState::removed) check(bool(f.field.remove()), what.c_str());
+                const auto before = f.field.describe();
+                const auto diagnostics = f.ui->diagnostics().size();
+                int changes = 0, events = 0;
+                check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+                auto tree = f.ui->semantics();
+                auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+                const std::u16string value = row.ask == TextAsk::tooLong ? u"Longer" : u"New";
+                Result result;
+                if (row.ask == TextAsk::focus)
+                    result = typed ? f.field.focus() : tree.perform({"box"}, Verb::focus);
+                else if (row.ask == TextAsk::confirm)
+                    result = typed ? f.field.confirm() : tree.perform({"box"}, Verb::confirm);
+                else if (rich)
+                    result = typed ? f.field.setRichValue({value, {}})
+                                   : tree.perform({"box"}, Verb::setValue, RichText{value, {}});
+                else
+                    result = typed ? f.field.setValue(value) : tree.perform({"box"}, Verb::setValue, value);
+
+                check(result.status == (typed ? row.typed : row.semantic), what.c_str());
+                const bool reported = typed && row.diagnostic;
+                check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+                if (reported) {
+                    const bool editsValue = row.ask == TextAsk::setValue || row.ask == TextAsk::tooLong;
+                    const std::string operation = std::string("Isoduo usageError TextFieldHandle::") +
+                        (editsValue ? (rich ? "setRichValue: " : "setValue: ") : "confirm: ");
+                    check(f.ui->diagnostics().back().starts_with(operation + row.diagnostic), what.c_str());
+                }
+                check(!f.ui->stopReason(), what.c_str());
+                check(f.writes == row.writes, (what + " writes").c_str());
+                if (result) {
+                    if (row.ask == TextAsk::setValue)
+                        check(test::requireValue(f.field.draft()) == u"New", (what + " draft").c_str());
+                    continue;
+                }
+                tree.dispatchEvents();
+                check(changes == 0 && events == 0, (what + " notifications").c_str());
+                const auto after = f.field.describe();
+                check(after.status == before.status, what.c_str());
+                if (before) check(sameTextState(*after.get(), *before.get()), (what + " state").c_str());
+            }
+}
+
+// The basic operations the semantic tree has no verb for: owner configuration, through the typed handle only. A disabled
+// field accepts them; a removed one answers notFound, to them and to describe().
+struct TextConfiguration {
+    const char* what;
+    Result (*request)(const TextFieldHandle&);
+};
+const TextConfiguration textConfigurations[] = {
+    {"remove", [](const TextFieldHandle& field) { return field.remove(); }},
+    {"setError", [](const TextFieldHandle& field) { return field.setError(u"Wrong"); }},
+    {"enable", [](const TextFieldHandle& field) { return field.enable(true); }},
+    {"readOnly", [](const TextFieldHandle& field) { return field.readOnly(true); }},
+    {"onBlur", [](const TextFieldHandle& field) { return field.onBlur([] {}); }},
+};
+
+void textFieldConfigurationAnswersFromTheTable() {
+    for (const auto& row : textConfigurations) {
+        TextFixture f(CheckboxWiring::immediate, false, row.what);
+        check(bool(f.field.enable(false)), row.what);
+        const auto diagnostics = f.ui->diagnostics().size();
+        check(bool(row.request(f.field)), row.what);
+        check(f.ui->diagnostics().size() == diagnostics && !f.ui->stopReason() && f.writes == 0, row.what);
+        TextFixture gone(CheckboxWiring::immediate, false, row.what);
+        check(bool(gone.field.remove()), row.what);
+        check(row.request(gone.field).status == Status::notFound && gone.field.describe().status == Status::notFound,
+              row.what);
+    }
+}
+
+void textFieldCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addTextField({.id = "box"})), "Create the text field that takes the id");
+    const auto refused = [&](ComponentConfig config, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addTextField(std::move(config));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addTextField: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, "id must not be empty");
+    refused({.id = "box"}, "id 'box' is already in use; existing component type: text");
+    refused({.id = "wide", .textAlign = TextAlign::distribute}, "config has invalid text alignment, justification, or spacing");
+    constexpr const char* invalid = "config.value, config.visibleLines, or config.rich is invalid for the text field";
+    refused({.id = "long", .value = u"Longer", .maxLength = 4}, invalid);
+    refused({.id = "single", .rich = true}, invalid);
+    refused({.id = "none", .multiline = true, .visibleLines = 0}, invalid);
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void textFieldInternalFailureNamesTheOperation() {
+    for (const auto& row : textUsageErrors) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+        // A checked standard library allocates for the request's own argument, before the operation starts.
+        if (row.buildsArgument) continue;
+#endif
+        TextFixture f(row);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.field);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1904,6 +2187,10 @@ int main() {
         {"List usage errors change nothing", listUsageErrorsChangeNothing},
         {"List channels accept and refuse alike", listChannelsAcceptAndRefuseAlike},
         {"List creation names the operation", listCreationNamesTheOperation},
+        {"Text field usage errors change nothing", textFieldUsageErrorsChangeNothing},
+        {"Text field channels accept and refuse alike", textFieldChannelsAcceptAndRefuseAlike},
+        {"Text field configuration answers from the table", textFieldConfigurationAnswersFromTheTable},
+        {"Text field creation names the operation", textFieldCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1929,6 +2216,7 @@ int main() {
         {"Radio internal failure names the operation", radioInternalFailureNamesTheOperation},
         {"Dropdown internal failure names the operation", dropdownInternalFailureNamesTheOperation},
         {"List internal failure names the operation", listInternalFailureNamesTheOperation},
+        {"Text field internal failure names the operation", textFieldInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

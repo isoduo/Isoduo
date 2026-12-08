@@ -351,7 +351,6 @@ public:
     explicit UiState(std::vector<Component> controls);
     ~UiState();
     // Called only by Ui::add_x (through addComponent in core.cpp), which builds `control` with the matching kind (#96).
-    TextFieldHandle addTextField(Component control);
     ButtonHandle addButton(Component control);
     LabelHandle addLabel(Component control);
     SliderHandle addSlider(Component control, SliderRange range);
@@ -444,7 +443,6 @@ public:
     std::optional<double> sliderAnimatedRatio(std::string_view id) const;
     // Pointer x the thumb is drawn at while the pointer holds it (a drag, or any press with motion off).
     std::optional<int> sliderHeldX(std::string_view id) const;
-    Result resetToSource(const Id& id, std::string_view usageOperation = {});
     bool isRich(std::string_view id) const;
     ComponentHandle layoutHandle(std::string_view id);
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
@@ -474,7 +472,7 @@ public:
     void invalidate() { if (invalidate_) invalidate_(); }
     bool rendererFailed() const { return rendererFailed_; }
     bool hasAction(std::string_view id) const { return actions_.contains(id); }
-    bool textComposing(std::string_view id) const { auto it = edits_.find(id); return it != edits_.end() && it->second.session.composing; }
+    bool textComposing(std::string_view id) const { const auto* field = textState(id); return field && field->session.composing; }
     // The per-type state and the engines a component type reaches into (the maps and helpers declared private below).
     // Only declared here: the definition lives in component_type.cpp, so no other file can use it.
     struct Internals;
@@ -513,7 +511,7 @@ public:
     // Current display text: field content, or label text (bound provider wins over static value).
     std::u16string text(std::string_view id) const;
     EditSession* edit(std::string_view id);
-    Result setValue(std::string_view id, std::u16string value, std::string_view usageOperation = {});
+    Result setValue(std::string_view id, std::u16string value);  // an edit of a text field, for no typed handle
     Result invoke(std::string_view id);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value) const;
@@ -613,7 +611,7 @@ public:
     // visible line back (view.first): layout is the only place that knows where lines break.
     void settleLines(std::string_view id, TextFieldView& view, int textSize, int width);
     const TextFieldView* fieldView(std::string_view id) const;  // lines as last arranged; null for other kinds
-    ScrollState& lineScroll(const Id& id) { return edits_.at(id).multi.scroll; }
+    ScrollState& lineScroll(const Id& id);
     bool scrollLinesTo(std::string_view id, unsigned first);  // clamps; true when the position changed
     // A pointer click or drag: like select, but may place the caret at the end of a wrapped line.
     Result selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream);
@@ -666,7 +664,6 @@ public:
     // Rich text (Component::rich fields; others answer notSupported). Shared by the typed handle, the semantic
     // layer, Ctrl+B/I/U and any menu: they all run these same functions.
     Result setRichValue(std::string_view id, RichText value);
-    Query<RichText> richValue(std::string_view id) const;
     Result setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change, std::string_view usageOperation = {});
     Result toggleStyle(std::string_view id, StyleAttribute attribute, std::string_view usageOperation = {});
     Result applyStyle(std::string_view id, const StyleChange& change, std::string_view usageOperation = {});
@@ -814,9 +811,6 @@ private:
     Result invalidTextOffset(std::string_view id, std::string_view usageOperation);
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
-    // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
-    // The engine reads both as RichText: a plain source's text has no styles.
-    using TextFieldSource = std::variant<Source<std::u16string>, Source<RichText>>;
     std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
     PresentationSettings presentation_;
     std::function<void()> presentationChanged_;
@@ -877,14 +871,11 @@ private:
         // value changes only the field's error, which the next accepted value restores.
         void sourceChanged(UiState& ui, const Id& id);
         // The handle's connectSource(): admits the source, validates the initial value where the policy refuses
-        // values, and connects. A plain text field's is read as RichText without styles.
+        // values, and connects. A text field declares its own (components/text_field.cpp).
         static Result connectSource(UiState& ui, const Handle& handle, Source<Value> next);
         // The handle's connectImmediate() and connectConfirmed().
         static Result connectWrite(UiState& ui, const Handle& handle,
                                    std::function<Result(const Change<Handle>&)> write, bool immediate);
-        // The same three of a field created with Component::rich (text fields only).
-        static Result connectRichSource(UiState& ui, const Handle& handle, Source<RichText> next);
-        static Result connectRichWrite(UiState& ui, const Handle& handle, RichTextWrite write, bool immediate);
         // The immediate write of a kind without a draft, answering with the write's own result. The caller has admitted
         // it and says where a throwing write stops the UI.
         Result writeThrough(UiState& ui, std::string_view where, const Change<Handle>& change);
@@ -903,8 +894,6 @@ private:
         static Result confirm(UiState& ui, const Handle& handle, std::string_view operationName);
         static Result useLatest(UiState& ui, const Handle& handle, std::string_view operationName);
     private:
-        // Both source connections of a text field: a plain source's text is read as RichText without styles.
-        static Result connectText(UiState& ui, const Id& id, TextFieldSource next);
         // The value the field shows for a source value: the value itself unless the policy has `shown`.
         Value shownFor(const Value& latest) const {
             if constexpr (requires { policy.shown(latest); }) return policy.shown(latest);
@@ -974,7 +963,15 @@ private:
         std::uint64_t typingMoves = 0;
         std::vector<NamedColor> colors;
     };
-    std::map<Id, Field, std::less<>> edits_;
+    // The state of a text field, in its instance record until the removal safe point; null for any other component.
+    Field* textState(std::string_view id) {
+        auto* state = instanceState<FieldInstance<Field>>(id);
+        return state ? &state->connection : nullptr;
+    }
+    const Field* textState(std::string_view id) const {
+        const auto* state = instanceState<FieldInstance<Field>>(id);
+        return state ? &state->connection : nullptr;
+    }
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
     struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
@@ -1066,7 +1063,7 @@ private:
             auto* state = instanceState<FieldInstance<CheckboxConnection>>(id);
             return state ? &state->connection : nullptr;
         }
-        else if constexpr (std::is_same_v<Handle, TextFieldHandle>) return entry(edits_);
+        else if constexpr (std::is_same_v<Handle, TextFieldHandle>) return textState(id);
         else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) {
             auto* state = instanceState<FieldInstance<RadioField>>(id);
             return state ? &state->connection : nullptr;

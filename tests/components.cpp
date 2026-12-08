@@ -1598,6 +1598,25 @@ void labelReadFunctionIsReadOnDemandAndReplaced() {
     check(label.connectSource(std::function<std::u16string()>{}).status == Status::invalidValue, "An empty function is refused");
 }
 
+// After the renderer failed, an application can still show an error on a text field and read it; every other basic and
+// data connection operation is refused.
+void textFieldOperationsAfterARendererFailure() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto field = test::requireValue(ui.addTextField({.id = "field"}));
+    check(bool(field.connectSource({[] { return std::u16string(u"Old"); }, [](auto) { return [] {}; }})), "Connect first");
+    detail::access(ui).rendererFailed(true);
+    check(bool(field.setError(u"Wrong")) && test::requireValue(field.describe()).error == u"Wrong", "The error is shown");
+    const Result refused[] = {
+        field.remove(), field.focus(), field.enable(false), field.readOnly(true), field.onBlur([] {}),
+        field.setValue(u"New"), field.resetToSource(), field.useLatest(), field.confirm(),
+        field.connectSource({[] { return std::u16string(); }, [](auto) { return [] {}; }}),
+        field.connectImmediate([](const auto&) { return Result{}; }),
+    };
+    for (const auto& result : refused) check(result.status == Status::rendererFailed, "A change is refused");
+    const auto after = test::requireValue(field.describe());
+    check(after.value == u"Old" && after.enabled && !after.readOnly, "Refused changes leave the field alone");
+}
+
 void pointerDispatchRechecksARemovedFocusTarget() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "button"}).value.value();
@@ -1852,6 +1871,7 @@ int main() {
         {"#103 throwing subscribe keeps the connection", throwingSubscribeKeepsThePreviousConnection},
         {"#103 synchronous notification during subscribe", synchronousNotificationDuringSubscribeIsSafe},
         {"X04 registered component state applicability", componentTypeReportsStateApplicability},
+        {"Text field operations after a renderer failure", textFieldOperationsAfterARendererFailure},
         {"G07 revalidate after focus callback", pointerDispatchRechecksARemovedFocusTarget},
         {"G07 removal releases confirmation connection", removingConfirmationButtonReleasesItsFields},
         {"G07 bounded removal storage", repeatedRemovalReclaimsComponentStorage},

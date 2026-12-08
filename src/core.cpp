@@ -128,13 +128,6 @@ Query<std::u16string> EditSession::visible() const noexcept {
         return {Status::ok, {}, detail::compositionText(*this)};
     });
 }
-namespace {
-// A handle query that reads one member of the handle's own description: the description's failure, or the member.
-template <class Value, class Owner> Query<Value> semanticProperty(Query<ComponentSnapshot> semantics, Value Owner::*member) {
-    if (!semantics) return {semantics.status, std::move(semantics.message), std::nullopt};
-    return {Status::ok, {}, std::move(*semantics.value).*member};
-}
-}
 detail::UiState::OperationScope::OperationScope(UiState* state, bool deferCapture)
     : state_(state && std::this_thread::get_id() == state->owner_ ? state : nullptr),
       uncaught_(std::uncaught_exceptions()) {
@@ -425,7 +418,6 @@ detail::UiState::~UiState() {
     for (auto& [id, instance] : instances_) instance.lifetime.reset();  // every handle expires before any unsubscribe
     for (auto& disconnect : deferredDisconnects_) disconnect();
     for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
-    for (auto& [id, field] : edits_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : numerics_) if (field.disconnect) field.disconnect();
     for (auto& [id, bound] : providers_) if (bound.disconnect) bound.disconnect();
 }
@@ -712,16 +704,6 @@ Query<ComponentSnapshot> DrawingAreaHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 
-TextFieldHandle detail::UiState::addTextField(Component control) {
-    if (control.id.empty() || find(control.id) || !detail::validTextControl(control))
-        throw std::invalid_argument("config.value, config.visibleLines, or config.rich is invalid for the text field");
-    OperationScope operation(this);
-    Field field;
-    field.session.text = control.value; field.rich = control.rich;
-    Id id = addInstance(std::move(control));
-    edits_.emplace(id, std::move(field));
-    return TextFieldHandle(this, componentLifetime(id), id);
-}
 ButtonHandle detail::UiState::addButton(Component control) {
     if (control.id.empty() || find(control.id))
         throw std::invalid_argument("Invalid button component");
@@ -1783,9 +1765,6 @@ Result detail::UiState::removeComponent(const Id& id) {
 Result ButtonHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
-Result TextFieldHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
-}
 Result LabelHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
@@ -1797,9 +1776,6 @@ Result DrawingAreaHandle::remove() const {
 }
 
 
-Result TextFieldHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
 Result SliderHandle::onBlur(std::function<void()> callback) const {
     return detail::UiState::operate(*this, [&]() -> Result {
         if (auto result = ui_->configurationAccess(id_); !result) return result;
@@ -1807,49 +1783,6 @@ Result SliderHandle::onBlur(std::function<void()> callback) const {
         else ui_->blurCallbacks_.erase(id_);
         return {};
     });
-}
-Result TextFieldHandle::onBlur(std::function<void()> callback) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (callback) ui_->blurCallbacks_.insert_or_assign(id_, std::move(callback));
-        else ui_->blurCallbacks_.erase(id_);
-        return {};
-    });
-}
-Result TextFieldHandle::setError(std::u16string message) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->setError(id_, std::move(message)); });
-}
-Result TextFieldHandle::enable(bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        ui_->enable(id_, enabled);
-        return {};
-    });
-}
-Result TextFieldHandle::readOnly(bool isReadOnly) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        ui_->setReadOnly(id_, isReadOnly);
-        return {};
-    });
-}
-Result TextFieldHandle::resetToSource() const {
-    return detail::UiState::operateUnscoped(*this, [&] { return ui_->resetToSource(id_, "TextFieldHandle::resetToSource"); });
-}
-Result detail::UiState::resetToSource(const Id& id, std::string_view usageOperation) {
-    OperationScope operation(this, !usageOperation.empty());
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        const auto it = edits_.find(id);
-        constexpr auto message = u"Text source is not connected";
-        if (it == edits_.end() || !it->second.connected)
-            return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
-        return {};
-    }); !result) return result;
-    auto it = edits_.find(id);
-    replaceRich(id, RichText{it->second.sourceValue, it->second.sourceSpans});
-    it->second.origin = it->second.sourceValue;
-    it->second.originSpans = it->second.sourceSpans;
-    return setError(id, u"");
 }
 Result ButtonHandle::invoke() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->invoke(id_); });
@@ -1942,58 +1875,6 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
     }, StopReasonKind::internalError);
     return {};
 }
-Result TextFieldHandle::connectImmediate(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::connectWrite(*ui_, *this, std::move(write), true);
-    });
-}
-Result TextFieldHandle::connectConfirmed(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::connectWrite(*ui_, *this, std::move(write), false);
-    });
-}
-Result TextFieldHandle::connectRichImmediate(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::connectRichWrite(*ui_, *this, std::move(write), true);
-    });
-}
-Result TextFieldHandle::connectRichConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::connectRichWrite(*ui_, *this, std::move(write), false);
-    });
-}
-Result TextFieldHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::confirm(*ui_, *this, "TextFieldHandle::confirm");
-    });
-}
-Result TextFieldHandle::connectSource(Source<std::u16string> source) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::connectSource(*ui_, *this, std::move(source));
-    });
-}
-Result TextFieldHandle::connectRichSource(Source<RichText> source) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::connectRichSource(*ui_, *this, std::move(source));
-    });
-}
-Query<bool> TextFieldHandle::sourceConflict() const { return semanticProperty(describe(), &ComponentSnapshot::sourceConflict); }
-Result TextFieldHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::TextConnection::useLatest(*ui_, *this, "TextFieldHandle::useLatest");
-    });
-}
-Result TextFieldHandle::setValue(std::u16string value) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        return ui_->setValue(id_, std::move(value), "TextFieldHandle::setValue");
-    });
-}
-Result TextFieldHandle::setRichValue(RichText value) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setRichValue(id_, std::move(value)); });
-}
-Query<RichText> TextFieldHandle::richValue() const {
-    return detail::UiState::operate(*this, [&]() -> Query<RichText> { return ui_->richValue(id_); });
-}
 Result TextFieldHandle::setStyle(unsigned begin, unsigned end, StyleChange change) const {
     return detail::UiState::operateUnscoped(*this, [&] { return ui_->setStyle(id_, begin, end, change, "TextFieldHandle::setStyle"); });
 }
@@ -2014,9 +1895,6 @@ Result TextFieldHandle::setColors(std::vector<NamedColor> colors) const {
 }
 Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
     return detail::UiState::operate(*this, [&]() -> Query<std::vector<NamedColor>> { return ui_->colors(id_); });
-}
-Query<ComponentSnapshot> TextFieldHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 Result TextFieldHandle::setVisibleLines(unsigned lines) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->setVisibleLines(id_, lines); });
@@ -2095,7 +1973,7 @@ Result detail::UiState::setVisibleLines(std::string_view id, unsigned lines) {
     }); !result) return result;
     auto* control = const_cast<Component*>(find(id));
     control->visibleLines = lines;
-    auto& m = edits_.find(id)->second.multi;
+    auto& m = fieldAt<TextFieldHandle>(id).multi;
     if (m.placed) {  // keep the position valid for the new page size until the next arrange settles it
         m.view.visible = lines;
         const auto count = static_cast<unsigned>(m.view.lines.size());
@@ -2203,13 +2081,13 @@ Result detail::UiState::setScrollLine(std::string_view id, unsigned first, bool 
     if (auto result = operation.beginValidated(id, [&]() -> Result {
         if (auto r = available(id); !r) return r;
         if (!find(id)->multiline) return {Status::notSupported, u"Not a multi-line field"};
-        const auto& m = edits_.find(id)->second.multi;
+        const auto& m = textState(id)->multi;
         const auto count = static_cast<unsigned>(m.view.lines.size());
         if (!m.placed || first <= (count > m.view.visible ? count - m.view.visible : 0)) return {};
         if (reportUsage) return rejectUsage("TextFieldHandle::setScrollLine", u"firstVisibleLine is past the last scroll position", id);
         return {Status::invalidValue, u"No such scroll position"};
     }); !result) return result;
-    auto& m = edits_.find(id)->second.multi;
+    auto& m = fieldAt<TextFieldHandle>(id).multi;
     if (!m.placed) { m.pendingFirst = first; if (invalidate_) invalidate_(); return {}; }  // clamped by the first arrange
     scrollLinesTo(id, first);
     return {};
@@ -2217,10 +2095,9 @@ Result detail::UiState::setScrollLine(std::string_view id, unsigned first, bool 
 Query<unsigned> detail::UiState::scrollLine(std::string_view id) const {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
     if (!find(id)->multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
-    const auto& m = edits_.find(id)->second.multi;
+    const auto& m = textState(id)->multi;
     return {Status::ok, {}, m.pendingFirst.value_or(m.first)};
 }
-Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(describe(), &ComponentSnapshot::value); }
 Query<ComponentSnapshot> ButtonHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
@@ -2308,7 +2185,7 @@ const detail::Component* detail::UiState::find(std::string_view id) const {
 }
 EditSession* detail::UiState::edit(std::string_view id) {
     OperationScope operation(this);
-    auto it = edits_.find(id); return it == edits_.end() ? nullptr : &it->second.session;
+    auto* state = textState(id); return !state ? nullptr : &state->session;
 }
 Result detail::UiState::available(std::string_view id, bool ignoreRendererFailure) const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
@@ -2334,33 +2211,17 @@ Result detail::UiState::availableOption(std::string_view id, const OptionValue& 
     }
     return result;
 }
-Result detail::UiState::setValue(std::string_view id, std::u16string value, std::string_view usageOperation) {
-    OperationScope operation(this, !usageOperation.empty());
-    Field* field = nullptr;
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = writable(id, field, usageOperation); !access) return access;
-        if (field->session.text == value && field->spans.empty()) return {};
-        return validateTextValue(id, value, usageOperation);
-    }); !result) return result;
-    if (field->session.text == value && field->spans.empty()) return {};
-    const auto end = static_cast<unsigned>(field->session.text.size());
-    // On a rich field the new text is unstyled: the inserted spans are empty, not the typing style.
-    static const std::vector<StyleSpan> unstyled;
-    // Undo selects the replaced value. Leave the actual selection alone until validation succeeds.
-    const auto length = static_cast<unsigned>(value.size());
-    return commitReplacement(id, *field, 0, end, length, std::move(value), field->rich ? &unstyled : nullptr, Selection{0, end});
-}
 Result detail::UiState::writable(std::string_view id, Field*& field, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::invalidValue, u"Component is not a text field"};
+    auto* state = textState(id);
+    if (!state) return {Status::invalidValue, u"Component is not a text field"};
     if (find(id)->readOnly) return {Status::readOnly, u"Field is read-only"};
-    if (!it->second.writable()) {
+    if (!state->writable()) {
         constexpr auto message = u"Connect an explicit write timing before editing";
         return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
     }
-    if (it->second.session.composing || dispatching_) return {Status::busy, u"An operation is already in progress"};
-    field = &it->second;
+    if (state->session.composing || dispatching_) return {Status::busy, u"An operation is already in progress"};
+    field = state;
     return {};
 }
 // Every content change funnels through here so history, value mirror and notification agree.
@@ -2417,8 +2278,8 @@ TextStyle detail::UiState::insertionStyle(const Field& field, unsigned first, un
     return {};
 }
 bool detail::UiState::isRich(std::string_view id) const {
-    auto it = edits_.find(id);
-    return it != edits_.end() && it->second.rich;
+    auto* state = textState(id);
+    return state && state->rich;
 }
 Result detail::UiState::richWritable(std::string_view id, Field*& field, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
@@ -2435,26 +2296,6 @@ Result detail::UiState::commitStyle(std::string_view id, Field& field, std::vect
     field.spans = std::move(spans);
     ++session.revision;
     return field.writeDraft(*this, id);
-}
-Result detail::UiState::setRichValue(std::string_view id, RichText value) {
-    OperationScope operation(this, true);
-    Field* field = nullptr;
-    Query<RichText> normal;
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = richWritable(id, field, "TextFieldHandle::setRichValue"); !access) return access;
-        // The length limit belongs to the component, whose identity is checked after capture.
-        if (!normal.get()) normal = normalizeRichValue(std::move(value), find(id)->maxLength);
-        if (!normal) return rejectUsage("TextFieldHandle::setRichValue", std::move(normal.message), id);
-        return {};
-    }); !result) return result;
-    field->session.select(0, static_cast<unsigned>(field->session.text.size()));
-    return replaceRange(id, *field, 0, static_cast<unsigned>(field->session.text.size()), normal.get()->text, &normal.get()->spans);
-}
-Query<RichText> detail::UiState::richValue(std::string_view id) const {
-    if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-    auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-    return {Status::ok, {}, RichText{it->second.session.text, it->second.spans}};
 }
 Result detail::UiState::setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change,
                                  std::string_view usageOperation) {
@@ -2473,10 +2314,10 @@ Result detail::UiState::setStyle(std::string_view id, unsigned begin, unsigned e
 }
 Query<TextStyle> detail::UiState::typingStyle(std::string_view id) const {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-    auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-    const auto& session = it->second.session;
-    return {Status::ok, {}, insertionStyle(it->second, session.begin(), session.end())};
+    auto* state = textState(id);
+    if (!state || !state->rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+    const auto& session = state->session;
+    return {Status::ok, {}, insertionStyle(*state, session.begin(), session.end())};
 }
 Result detail::UiState::setTypingStyle(std::string_view id, TextStyle style, std::string_view usageOperation) {
     OperationScope operation(this, !usageOperation.empty());
@@ -2514,40 +2355,40 @@ Result detail::UiState::toggleStyle(std::string_view id, StyleAttribute attribut
 Result detail::UiState::setColors(std::string_view id, std::vector<NamedColor> colors) {
     OperationScope operation(this, true);
     if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        auto it = edits_.find(id);
-        if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field"};
+        auto* state = textState(id);
+        if (!state || !state->rich) return {Status::notSupported, u"Not a rich text field"};
         std::set<std::string> names;
         for (const auto& color : colors)
             if (color.name.empty() || !names.insert(color.name).second)
                 return rejectUsage("TextFieldHandle::setColors", u"Color names must be nonempty and distinct", id);
         return {};
     }); !result) return result;
-    auto it = edits_.find(id);
-    it->second.colors = std::move(colors);
+    auto* state = textState(id);
+    state->colors = std::move(colors);
     if (invalidate_) invalidate_();
     return {};
 }
 Query<std::vector<NamedColor>> detail::UiState::colors(std::string_view id) const {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-    auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-    return {Status::ok, {}, it->second.colors};
+    auto* state = textState(id);
+    if (!state || !state->rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+    return {Status::ok, {}, state->colors};
 }
 std::optional<Color> detail::UiState::namedColor(std::string_view id, std::string_view name) const {
-    auto it = edits_.find(id);
-    if (it == edits_.end() || name.empty()) return std::nullopt;
-    for (const auto& color : it->second.colors)
+    auto* state = textState(id);
+    if (!state || name.empty()) return std::nullopt;
+    for (const auto& color : state->colors)
         if (color.name == name) return presentation_.variant == ThemeVariant::dark() ? color.dark : color.light;
     return std::nullopt;
 }
 const std::vector<StyleSpan>* detail::UiState::styleSpans(std::string_view id) const {
-    auto it = edits_.find(id);
-    return it != edits_.end() && it->second.rich ? &it->second.spans : nullptr;
+    auto* state = textState(id);
+    return state && state->rich ? &state->spans : nullptr;
 }
 std::vector<StyleSpan> detail::UiState::visibleStyleSpans(std::string_view id) const {
-    auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.rich) return {};
-    const auto& field = it->second;
+    auto* state = textState(id);
+    if (!state || !state->rich) return {};
+    const auto& field = *state;
     const auto& session = field.session;
     if (!session.composing) return field.spans;
     return detail::compositionSpans(field.spans, session.begin(), session.end(), static_cast<unsigned>(session.preedit.size()),
@@ -2571,30 +2412,6 @@ Result detail::UiState::travel(std::string_view id, bool forward) {
     field->typing.reset();
     session.select(snapshot.selection.anchor, snapshot.selection.caret);
     return field->writeDraft(*this, id);
-}
-Result detail::UiState::submitField(std::string_view id, Field& field, const TextWrite& write, bool command) {
-    auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetime(id), Id(id)), field.session.text, field.origin};
-    const auto* rich = std::get_if<RichTextWrite>(&write.callback);
-    std::optional<Change<TextFieldHandle, RichText>> richChange;
-    if (rich) {
-        richChange.emplace(Change<TextFieldHandle, RichText>{
-            std::move(change.field), RichText{std::move(change.value), field.spans},
-            RichText{std::move(change.origin), field.originSpans}});
-    }
-    const auto* plain = std::get_if<PlainTextWrite>(&write.callback);
-    const auto result = callApplication(Stop{"submitField: write"},
-                                        std::array{&field.submitting, command ? &invoking_ : nullptr},
-                                        [&] { return rich ? (*rich)(*richChange) : (*plain)(change); });
-    if (!result) return {Status::failed, u"Modification failed"};
-    if (stopped()) return {Status::failed, {}};
-    if (*result) {
-        field.origin = rich ? std::move(richChange->value.text) : std::move(change.value);
-        field.originSpans = field.spans;
-        setError(id, u"");
-    }
-    else { setError(id, result->message); if (command) focus(id); }
-    auto notification = notify();
-    return notification ? *result : notification;
 }
 Result detail::UiState::undo(std::string_view id) {
     OperationScope operation(this); return travel(id, false); }
@@ -2667,9 +2484,9 @@ Query<std::string> Clipboard::readRich() noexcept {
 Result detail::UiState::copy(std::string_view id) {
     OperationScope operation(this);
     if (auto result = available(id); !result) return result;
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::invalidValue, u"Component is not a text field"};
-    return writeSelection(id, it->second, ClipboardAction::copy);
+    auto* state = textState(id);
+    if (!state) return {Status::invalidValue, u"Component is not a text field"};
+    return writeSelection(id, *state, ClipboardAction::copy);
 }
 Result detail::UiState::writeSelection(std::string_view id, Field& field, ClipboardAction action) {
     const auto& session = field.session;
@@ -2747,30 +2564,30 @@ Result detail::UiState::completeClipboard(ClipboardDelivery delivery) {
     return applyClipboard(pending.target, delivery.data.text, delivery.data.rich);
 }
 float detail::UiState::textOffset(std::string_view id) const {
-    auto it = edits_.find(id);
-    return it == edits_.end() ? 0.f : it->second.offset;
+    auto* state = textState(id);
+    return !state ? 0.f : state->offset;
 }
 void detail::UiState::setTextOffset(std::string_view id, float offset) {
     OperationScope operation(this);
-    if (auto it = edits_.find(id); it != edits_.end()) it->second.offset = std::max(0.f, offset);
+    if (auto* state = textState(id)) state->offset = std::max(0.f, offset);
 }
 unsigned detail::UiState::textAnchor(std::string_view id, int textSize) const {
-    auto it = edits_.find(id);
-    return it != edits_.end() && it->second.offsetTextSize && it->second.offsetTextSize != textSize
-        ? it->second.offsetAnchor : 0;
+    auto* state = textState(id);
+    return state && state->offsetTextSize && state->offsetTextSize != textSize
+        ? state->offsetAnchor : 0;
 }
 void detail::UiState::setTextAnchor(std::string_view id, int textSize, unsigned anchor) {
-    if (auto it = edits_.find(id); it != edits_.end()) { it->second.offsetTextSize = textSize; it->second.offsetAnchor = anchor; }
+    if (auto* state = textState(id)) { state->offsetTextSize = textSize; state->offsetAnchor = anchor; }
 }
 const TextFieldView* detail::UiState::fieldView(std::string_view id) const {
-    auto it = edits_.find(id);
-    return it != edits_.end() && it->second.multi.placed ? &it->second.multi.view : nullptr;
+    auto* state = textState(id);
+    return state && state->multi.placed ? &state->multi.view : nullptr;
 }
 void detail::UiState::settleLines(std::string_view id, TextFieldView& view, int textSize, int width) {
     OperationScope operation(this);
-    auto it = edits_.find(id);
-    if (it == edits_.end() || view.lines.empty()) return;
-    auto& f = it->second;
+    auto* state = textState(id);
+    if (!state || view.lines.empty()) return;
+    auto& f = *state;
     auto& m = f.multi;
     const auto& session = f.session;
     auto text = detail::compositionText(session);
@@ -2799,11 +2616,12 @@ void detail::UiState::settleLines(std::string_view id, TextFieldView& view, int 
     if (relaid) { m.text = std::move(text); m.styles = std::move(styles); m.size = textSize; m.width = width; m.revision = layoutRevision_; }
     m.scroll.offset = static_cast<int>(first) * view.rowHeight;
 }
+ScrollState& detail::UiState::lineScroll(const Id& id) { return fieldAt<TextFieldHandle>(id).multi.scroll; }
 bool detail::UiState::scrollLinesTo(std::string_view id, unsigned first) {
     OperationScope operation(this);
-    auto it = edits_.find(id);
-    if (it == edits_.end() || !it->second.multi.placed) return false;
-    auto& m = it->second.multi;
+    auto* state = textState(id);
+    if (!state || !state->multi.placed) return false;
+    auto& m = state->multi;
     const auto count = static_cast<unsigned>(m.view.lines.size());
     first = std::min(first, count > m.view.visible ? count - m.view.visible : 0);
     if (first == m.first) return false;
@@ -2816,7 +2634,7 @@ bool detail::UiState::scrollLinesTo(std::string_view id, unsigned first) {
 Result detail::UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
     OperationScope operation(this);
     if (auto result = select(id, anchor, caret); !result) return result;
-    auto& session = edits_.find(id)->second.session;
+    auto& session = fieldAt<TextFieldHandle>(id).session;
     session.caretUpstream = upstream && session.selection.caret == caret;
     return {};
 }
@@ -2824,10 +2642,10 @@ Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned ca
     OperationScope operation(this, reportUsage);
     if (auto result = operation.beginValidated(id, [&]() -> Result {
         if (auto result = available(id); !result) return result;
-        auto it = edits_.find(id);
-        if (it == edits_.end()) return {Status::invalidValue, u"Component is not a text field"};
-        if (it->second.session.composing) return {Status::busy, u"Finish or cancel text composition first"};
-        const auto& text = it->second.session.text;
+        auto* state = textState(id);
+        if (!state) return {Status::invalidValue, u"Component is not a text field"};
+        if (state->session.composing) return {Status::busy, u"Finish or cancel text composition first"};
+        const auto& text = state->session.text;
         auto boundary = [&](unsigned pos) {
             return pos <= text.size() && !(pos > 0 && pos < text.size() &&
                 text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff);
@@ -2838,37 +2656,37 @@ Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned ca
         }
         return {};
     }); !result) return result;
-    auto it = edits_.find(id);
-    it->second.session.select(anchor, caret);
-    it->second.drag = {};
+    auto* state = textState(id);
+    state->session.select(anchor, caret);
+    state->drag = {};
     return {};
 }
 // ---- Words, paragraphs and multi-click (#83) --------------------------------------------------
 Result detail::UiState::setWordSegmentation(std::string_view id, WordSegmentation mode) {
     OperationScope operation(this, true);
     if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        auto it = edits_.find(id);
-        if (it == edits_.end()) return {Status::notSupported, u"Not a text field"};
+        auto* state = textState(id);
+        if (!state) return {Status::notSupported, u"Not a text field"};
         if (mode != WordSegmentation::dictionary && mode != WordSegmentation::perCharacter && mode != WordSegmentation::scriptRun)
             return rejectUsage("setWordSegmentation", u"Unknown word segmentation", id);
         return {};
     }); !result) return result;
-    auto it = edits_.find(id);
-    it->second.segmentation = mode;
-    it->second.drag = {};
+    auto* state = textState(id);
+    state->segmentation = mode;
+    state->drag = {};
     return {};
 }
 Query<WordSegmentation> detail::UiState::wordSegmentation(std::string_view id) const {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::notSupported, u"Not a text field", std::nullopt};
-    return {Status::ok, {}, it->second.segmentation};
+    auto* state = textState(id);
+    if (!state) return {Status::notSupported, u"Not a text field", std::nullopt};
+    return {Status::ok, {}, state->segmentation};
 }
 Query<WordSegmentation> detail::UiState::wordSegmentationInUse(std::string_view id) const {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::notSupported, u"Not a text field", std::nullopt};
-    return {Status::ok, {}, segmentationInUse(it->second.session.text, it->second.segmentation, dictionary())};
+    auto* state = textState(id);
+    if (!state) return {Status::notSupported, u"Not a text field", std::nullopt};
+    return {Status::ok, {}, segmentationInUse(state->session.text, state->segmentation, dictionary())};
 }
 Result detail::UiState::invalidTextOffset(std::string_view id, std::string_view usageOperation) {
     constexpr auto message = u"Offset is past the end of the text";
@@ -2877,58 +2695,58 @@ Result detail::UiState::invalidTextOffset(std::string_view id, std::string_view 
 }
 Result detail::UiState::textPositionAccess(std::string_view id, unsigned offset, std::string_view usageOperation) {
     if (auto r = configurationAccess(id, true); !r) return r;
-    const auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::notSupported, u"Not a text field"};
-    if (offset > it->second.session.text.size()) return invalidTextOffset(id, usageOperation);
+    const auto* state = textState(id);
+    if (!state) return {Status::notSupported, u"Not a text field"};
+    if (offset > state->session.text.size()) return invalidTextOffset(id, usageOperation);
     return {};
 }
 Query<TextSpan> detail::UiState::wordAt(std::string_view id, unsigned offset, std::string_view usageOperation) {
     OperationScope operation(usageOperation.empty() ? nullptr : this, true);
     if (auto result = operation.beginValidated(id, [&] { return textPositionAccess(id, offset, usageOperation); }); !result)
         return {result.status, std::move(result.message), {}};
-    const auto it = edits_.find(id);
-    const auto& text = it->second.session.text;
-    return {Status::ok, {}, wordSpan(text, wordsOf(it->second), offset)};
+    const auto* state = textState(id);
+    const auto& text = state->session.text;
+    return {Status::ok, {}, wordSpan(text, wordsOf(*state), offset)};
 }
 Query<TextSpan> detail::UiState::paragraphAt(std::string_view id, unsigned offset, std::string_view usageOperation) {
     OperationScope operation(usageOperation.empty() ? nullptr : this, true);
     if (auto result = operation.beginValidated(id, [&] { return textPositionAccess(id, offset, usageOperation); }); !result)
         return {result.status, std::move(result.message), {}};
-    const auto it = edits_.find(id);
-    const auto& text = it->second.session.text;
+    const auto* state = textState(id);
+    const auto& text = state->session.text;
     return {Status::ok, {}, paragraphSpan(text, offset)};
 }
 Query<unsigned> detail::UiState::wordStop(std::string_view id, unsigned offset, bool forward, std::string_view usageOperation) {
     OperationScope operation(usageOperation.empty() ? nullptr : this, true);
     if (auto result = operation.beginValidated(id, [&] { return textPositionAccess(id, offset, usageOperation); }); !result)
         return {result.status, std::move(result.message), {}};
-    const auto it = edits_.find(id);
-    const auto& text = it->second.session.text;
-    return {Status::ok, {}, nextWordStop(text, wordsOf(it->second), offset, forward)};
+    const auto* state = textState(id);
+    const auto& text = state->session.text;
+    return {Status::ok, {}, nextWordStop(text, wordsOf(*state), offset, forward)};
 }
 std::vector<unsigned> detail::UiState::wordUnitBoundaries(std::string_view id) const {
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {};
-    return wordUnitBounds(it->second.session.text, wordsOf(it->second));
+    auto* state = textState(id);
+    if (!state) return {};
+    return wordUnitBounds(state->session.text, wordsOf(*state));
 }
 std::vector<unsigned> detail::UiState::paragraphBoundaries(std::string_view id) const {
-    auto it = edits_.find(id);
-    return it == edits_.end() ? std::vector<unsigned>{} : paragraphBounds(it->second.session.text);
+    auto* state = textState(id);
+    return !state ? std::vector<unsigned>{} : paragraphBounds(state->session.text);
 }
 Result detail::UiState::selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm,
                                    std::string_view usageOperation) {
     OperationScope operation(this, !usageOperation.empty());
     if (auto result = operation.beginValidated(id, [&]() -> Result {
         if (auto result = available(id); !result) return result;
-        auto it = edits_.find(id);
-        if (it == edits_.end()) return {Status::invalidValue, u"Component is not a text field"};
-        auto& field = it->second;
+        auto* state = textState(id);
+        if (!state) return {Status::invalidValue, u"Component is not a text field"};
+        auto& field = *state;
         if (field.session.composing) return {Status::busy, u"Finish or cancel text composition first"};
         const auto& text = field.session.text;
         if (offset > text.size()) return invalidTextOffset(id, usageOperation);
         return {};
     }); !result) return result;
-    auto& field = edits_.find(id)->second;
+    auto& field = fieldAt<TextFieldHandle>(id);
     const auto& text = field.session.text;
     const bool word = unit == Field::UnitDrag::Unit::word;
     const TextSpan span = word ? wordSpan(text, wordsOf(field), offset) : paragraphSpan(text, offset);
@@ -2956,15 +2774,15 @@ Result detail::UiState::textPointerDown(std::string_view id, TextHit caret, unsi
     const unsigned count = countClick(Id(id), x, y);
     if (count == 2) return doubleClick(id, cell);
     if (count == 3) return tripleClick(id, cell);
-    auto it = edits_.find(id);
-    const unsigned anchor = extend && it != edits_.end() ? it->second.session.selection.anchor : caret.offset;
+    auto* state = textState(id);
+    const unsigned anchor = extend && state ? state->session.selection.anchor : caret.offset;
     return selectPointer(id, anchor, caret.offset, caret.upstream);
 }
 Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsigned cell) {
     OperationScope operation(this);
-    auto it = edits_.find(id);
-    if (it == edits_.end()) return {Status::invalidValue, u"Component is not a text field"};
-    auto& field = it->second;
+    auto* state = textState(id);
+    if (!state) return {Status::invalidValue, u"Component is not a text field"};
+    auto& field = *state;
     auto& drag = field.drag;
     const auto& selection = field.session.selection;
     const bool armed = drag.unit != Field::UnitDrag::Unit::character && drag.last.anchor == selection.anchor && drag.last.caret == selection.caret;
@@ -2984,14 +2802,15 @@ Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsi
 }
 void detail::UiState::endTextDrag() {
     OperationScope operation(this);
-    for (auto& [id, field] : edits_) field.drag = {};
+    for (auto& [id, instance] : instances_)
+        if (auto* field = textState(id)) field->drag = {};
 }
 Result detail::UiState::invoke(std::string_view id) {
     OperationScope operation(this);
     if (auto result = available(id); !result) return result;
     if (dispatching_ || invoking_) return {Status::busy, u"An operation is already in progress"};
-    for (const auto& [key, field] : edits_)
-        if (field.session.composing) return {Status::busy, u"Finish text composition first"};
+    for (const auto& [key, instance] : instances_)
+        if (const auto* field = textState(key); field && field->session.composing) return {Status::busy, u"Finish text composition first"};
     auto it = actions_.find(id);
     if (it == actions_.end()) return {Status::notSupported, u"Component does not support this action"};
     const auto kind = it->second.failureKind;
@@ -3043,7 +2862,7 @@ Result detail::UiState::moveFocus(Id next) {
     keyArmed_.clear(); pointerArmed_.clear(); endSliderDrag(false);
     if (!composing_.empty()) {
         // E01 default, matching the native IME on blur: leftover preedit is committed once.
-        auto preedit = edits_.at(composing_).session.preedit;
+        auto preedit = fieldAt<TextFieldHandle>(composing_).session.preedit;
         compositionCommit(preedit);
     }
     auto previous = std::exchange(focus_, std::move(next));
@@ -3080,7 +2899,7 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
         pendingClipboard_.reset();
         composing_ = focus_;
     }
-    setComposition(edits_.at(composing_).session, std::move(preedit), caret);
+    setComposition(fieldAt<TextFieldHandle>(composing_).session, std::move(preedit), caret);
     return {};
 }
 Result detail::UiState::compositionCommit(std::u16string_view text, unsigned before, unsigned after) {
@@ -3088,7 +2907,7 @@ Result detail::UiState::compositionCommit(std::u16string_view text, unsigned bef
     auto target = composing_.empty() ? focus_ : composing_;
     if (auto result = available(target); !result) return result;
     compositionCancel();
-    if (!edits_.contains(target)) return {Status::invalidValue, u"No text field can receive composition"};
+    if (!textState(target)) return {Status::invalidValue, u"No text field can receive composition"};
     Field* field = nullptr;
     if (auto result = writable(target, field); !result) return result;
     if (!validSingleLine(text, text.size())) return {Status::invalidValue, u"Invalid input method text"};
@@ -3101,7 +2920,7 @@ Result detail::UiState::compositionCommit(std::u16string_view text, unsigned bef
 Result detail::UiState::compositionCancel() {
     OperationScope operation(this);
     if (composing_.empty()) return {};
-    edits_.at(composing_).session.cancelComposition();
+    fieldAt<TextFieldHandle>(composing_).session.cancelComposition();
     composing_.clear();
     return {};
 }
@@ -3225,7 +3044,7 @@ unsigned step(std::u16string_view text, unsigned pos, int direction) {
 }
 Result detail::UiState::editKey(KeyPress key) {
     OperationScope operation(this);
-    auto& session = edits_.at(focus_).session;
+    auto& session = fieldAt<TextFieldHandle>(focus_).session;
     if (session.composing) return {Status::busy, u"The input method handles keystrokes during composition"};
     const auto size = static_cast<unsigned>(session.text.size());
     auto move = [&](unsigned pos) { session.select(key.shift ? session.selection.anchor : pos, pos); return Result{}; };
@@ -3235,7 +3054,7 @@ Result detail::UiState::editKey(KeyPress key) {
     if (key.ctrl && !key.letter && (key.key == Key::left || key.key == Key::right || key.key == Key::backspace || key.key == Key::del)) {
         const bool forward = key.key == Key::right || key.key == Key::del;
         if (key.key == Key::left || key.key == Key::right)
-            return move(nextWordStop(session.text, wordsOf(edits_.at(focus_)), session.selection.caret, forward));
+            return move(nextWordStop(session.text, wordsOf(fieldAt<TextFieldHandle>(focus_)), session.selection.caret, forward));
         Field* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         if (session.begin() == session.end())
@@ -3287,7 +3106,7 @@ Result detail::UiState::editKey(KeyPress key) {
 // The lines cursor keys move over: the last arrange's when they still describe the text, else a fresh
 // arrange from the host, else the hard lines alone (no wrapping, one pixel per column).
 TextFieldView detail::UiState::verticalView(const Id& id) {
-    auto& field = edits_.find(id)->second;
+    auto& field = fieldAt<TextFieldHandle>(id);
     auto fresh = [&] {
         return field.multi.placed && field.multi.revision == layoutRevision_ && field.multi.text == detail::compositionText(field.session) &&
                field.multi.styles == visibleStyleSpans(id);
@@ -3315,7 +3134,7 @@ TextFieldView detail::UiState::verticalView(const Id& id) {
 Result detail::UiState::moveLineEdge(const Id& id, bool end, bool shift) {
     OperationScope operation(this);
     auto view = verticalView(id);
-    auto& session = edits_.find(id)->second.session;
+    auto& session = fieldAt<TextFieldHandle>(id).session;
     const auto& line = view.lines[view.lineOf(session.selection.caret)];
     const unsigned target = end ? line.end : line.begin;
     session.select(shift ? session.selection.anchor : target, target);
@@ -3324,7 +3143,7 @@ Result detail::UiState::moveLineEdge(const Id& id, bool end, bool shift) {
 }
 Result detail::UiState::moveLines(const Id& id, int direction, unsigned count, bool shift) {
     OperationScope operation(this);
-    auto& field = edits_.find(id)->second;
+    auto& field = fieldAt<TextFieldHandle>(id);
     auto& session = field.session;
     auto view = verticalView(id);
     const unsigned from = view.lineOf(session.selection.caret);
@@ -3422,22 +3241,6 @@ void detail::UiState::setReadOnly(std::string_view id, bool readOnly) {
 void detail::UiState::check(std::string_view id, bool checked) {
     OperationScope operation(this);
     if (auto* control = const_cast<Component*>(find(id))) control->checked = checked;
-}
-void detail::UiState::replaceRich(std::string_view id, RichText rich) {
-    OperationScope operation(this);
-    auto* control = const_cast<Component*>(find(id));
-    auto it = edits_.find(id);
-    if (!control || it == edits_.end() || !validValue(*control, rich.text)) throw std::invalid_argument("Invalid owner refresh");
-    if (composing_ == control->id) compositionCancel();
-    auto& field = it->second;
-    field.session.cancelComposition();
-    if (field.session.text != rich.text || field.spans != rich.spans) ++field.session.revision;
-    field.session.text = std::move(rich.text);
-    field.spans = field.rich ? std::move(rich.spans) : std::vector<StyleSpan>{};
-    field.typing.reset();
-    field.session.select(field.session.selection.anchor, field.session.selection.caret);
-    field.past.clear(); field.future.clear(); field.offset = 0; field.offsetTextSize = 0; field.offsetAnchor = 0;
-    field.multi.first = field.multi.anchor = 0; field.multi.caret = ~0u; field.multi.pendingFirst.reset();  // show the caret afresh
 }
 Ui::Ui() : state_(std::make_unique<detail::UiState>(std::vector<detail::Component>{})), semantics_(new SemanticTree(*state_)) {}
 
@@ -3538,11 +3341,6 @@ static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, Co
     catch (const std::invalid_argument& error) {
         return rejectCreation<Handle>(state, site.function_name(), id, detail::utf16FromUtf8(error.what()));
     }
-}
-Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TextFieldHandle> {
-        return addComponent<TextFieldHandle>(*state_, ComponentKind::textField, std::move(config), [&](auto c) { return state_->addTextField(std::move(c)); });
-    });
 }
 Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ButtonHandle> {

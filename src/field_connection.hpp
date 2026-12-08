@@ -5,7 +5,7 @@
 #include "rich_text.hpp"
 
 namespace isoduo {
-// The source connection of every field kind but a text field, whose plain and rich sources share connectText.
+// The source connection of every field kind but a text field, which declares its own for its plain and rich sources.
 template <class Handle, class Value>
 auto detail::UiState::sourceOperation(const Handle& handle, Source<Value>& source) {
     return Operation{FieldPolicy<Handle>::sourceConnection,
@@ -184,68 +184,19 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::connect(UiState& 
 template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::connectSource(
         UiState& ui, const Handle& handle, Source<Value> next) {
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        if (ui.isRich(handle.id_)) return {Status::notSupported, u"A rich field connects with connect_rich_source"};
-        return connectText(ui, handle.id_, std::move(next));
-    } else {
-        // The initial value is read before the semantic capture, and only for a source that is otherwise admitted.
-        if constexpr (requires(FieldPolicy<Handle> judge, const Value& value) { judge.refusal(value); }) {
-            if (auto access = ui.configurationAccess(handle.id_); !access) return access;
-            if (next.read && next.subscribe)
-                if (auto result = validateInitial(ui, handle, next, FieldPolicy<Handle>::sourceConnection); !result)
-                    return result;
-        }
-        return ui.runOperation(handle.id_, CallChannel::typed, sourceOperation(handle, next));
+    // The initial value is read before the semantic capture, and only for a source that is otherwise admitted.
+    if constexpr (requires(FieldPolicy<Handle> judge, const Value& value) { judge.refusal(value); }) {
+        if (auto access = ui.configurationAccess(handle.id_); !access) return access;
+        if (next.read && next.subscribe)
+            if (auto result = validateInitial(ui, handle, next, FieldPolicy<Handle>::sourceConnection); !result)
+                return result;
     }
-}
-template <class Value, class Handle, class Write>
-Result detail::UiState::FieldConnection<Value, Handle, Write>::connectRichSource(
-        UiState& ui, const Handle& handle, Source<RichText> next) {
-    static_assert(std::is_same_v<Handle, TextFieldHandle>);
-    if (auto result = ui.configurationAccess(handle.id_); !result) return result;
-    if (!ui.isRich(handle.id_)) return {Status::notSupported, u"Not a rich text field"};
-    return connectText(ui, handle.id_, std::move(next));
-}
-template <class Value, class Handle, class Write>
-Result detail::UiState::FieldConnection<Value, Handle, Write>::connectText(
-        UiState& ui, const Id& id, TextFieldSource next) {
-    const bool rich = std::holds_alternative<Source<RichText>>(next);
-    return ui.runOperation(id, CallChannel::typed, Operation{
-        rich ? FieldPolicy<Handle>::richSourceConnection : FieldPolicy<Handle>::sourceConnection,
-        [&id, &next, rich](UiState& state, const UsageError& usage) -> Result {
-            if (auto access = state.configurationAccess(id); !access) return access;
-            if (!state.fieldOf<Handle>(id)) return {Status::notFound, std::u16string(componentGone)};
-            if (std::visit([](const auto& s) { return s.read && s.subscribe; }, next)) return {};
-            return usage(std::u16string(rich ? FieldPolicy<Handle>::richSourceRefusal : FieldPolicy<Handle>::sourceRefusal));
-        },
-        [&id, &next](UiState& state) -> Result {
-            auto& field = state.fieldAt<Handle>(id);
-            if (auto* plain = std::get_if<Source<std::u16string>>(&next))
-                return field.connect(state, id, {[read = std::move(plain->read)] { return RichText{read(), {}}; },
-                                                 std::move(plain->subscribe)});
-            return field.connect(state, id, std::move(std::get<Source<RichText>>(next)));
-        }});
+    return ui.runOperation(handle.id_, CallChannel::typed, sourceOperation(handle, next));
 }
 template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::connectWrite(UiState& ui, const Handle& handle,
         std::function<Result(const Change<Handle>&)> write, bool immediate) {
     const auto& id = handle.id_;
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>)
-        if (ui.isRich(id))
-            return {Status::notSupported, immediate ? u"A rich field connects with connect_rich_immediate"
-                                                    : u"A rich field connects with connect_rich_confirmed"};
-    return ui.runOperation(id, CallChannel::typed, fieldWriteOperation(id,
-        [&id](UiState& state) -> auto& { return state.fieldAt<Handle>(id); }, Write{std::move(write)}, immediate));
-}
-template <class Value, class Handle, class Write>
-Result detail::UiState::FieldConnection<Value, Handle, Write>::connectRichWrite(
-        UiState& ui, const Handle& handle, RichTextWrite write, bool immediate) {
-    static_assert(std::is_same_v<Handle, TextFieldHandle>);
-    const auto& id = handle.id_;
-    if (auto result = ui.configurationAccess(id); !result) return result;
-    if (!ui.isRich(id)) return {Status::notSupported, u"Not a rich text field"};
-    if (!write) return ui.rejectUsage(immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed",
-                                      u"A write callback is required", id);
     return ui.runOperation(id, CallChannel::typed, fieldWriteOperation(id,
         [&id](UiState& state) -> auto& { return state.fieldAt<Handle>(id); }, Write{std::move(write)}, immediate));
 }
