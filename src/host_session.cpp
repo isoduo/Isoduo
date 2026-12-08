@@ -380,4 +380,13 @@ void HostSession::stopAnimations() {
     nextLookAt_.reset();
     claim_.state().finishAnimations();
 }
+
+void HostSession::rendererFailed() {
+    cancelComposition(); // an input method that is not composing is left alone
+    stopAnimations();
+    stopDragScroll();
+    window_.stopTimers();
+    cancelPointer();
+    window_.discardFrame();
+}
 }

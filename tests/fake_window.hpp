@@ -14,6 +14,9 @@ struct FakeWindow final : isoduo::detail::HostSession::Window {
     bool paced = false;
     isoduo::detail::HostSession::Clock::time_point now() const override { return time; }
     bool pacesFrames() const override { return paced; }
+    int timerStops = 0, discardedFrames = 0;
+    void stopTimers() override { ++timerStops; }
+    void discardFrame() override { ++discardedFrames; }
     // What the native input method was last told.
     struct Ime {
         std::uint64_t target;

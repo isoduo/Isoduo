@@ -165,6 +165,8 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     void updateIme(const std::optional<ImeState>& state, bool externalChange) override {
         window->updateIme(state, externalChange);
     }
+    void stopTimers() override { retryAt = 0; } // the pending X11 frame retry
+    void discardFrame() override { window->discardFrame(); }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
             const auto size = window->geometry();
@@ -178,6 +180,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             });
     }
     std::vector<const AtlasPage*> rendererAtlasPages() const override { return text.atlasPages(); }
+    void cleanUpAfterRendererFailure() override { hostSession.rendererFailed(); }
     void closeAfterRendererFailure() override { closing = true; }
     void resumeAfterRendererRebuild() override { invalidateFrame(); }
     void attach() {
@@ -419,17 +422,6 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             recovery.fail(error);
         }
     }
-    void cancelRendererIme() override {
-        hostSession.stopIme();
-        access(ui).compositionCancel();
-    }
-    void stopRendererAnimations() override { hostSession.stopAnimations(); }
-    void stopRendererTimers() override {
-        retryAt = 0;
-        hostSession.stopDragScroll();
-    }
-    void cancelRendererPointerDrag() override { hostSession.cancelPointer(); }
-    void discardRendererFrame() override { window->discardFrame(); }
     // Translates a native pointer event, in client pixels, into HostSession calls.
     void pointer(const NativeEvent& event) {
         using Kind = NativeEvent::Kind;
