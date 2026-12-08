@@ -31,13 +31,6 @@ std::u16string compositionText(const EditSession& session);
 inline const char* stopReasonCode(StopReasonKind kind) noexcept {
     return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
 }
-struct DrawingTextLayout {
-    std::vector<std::u16string> lines;
-    int pixels = 0, lineHeight = 0;
-    double x = 0, y = 0;
-    FontStyle face{};
-    float width = 0;
-};
 class LayoutMeasure {
 public:
     explicit LayoutMeasure(TextMeasure& measure, UiState* ui = nullptr) noexcept : measure_(measure), ui_(ui) {}
@@ -354,10 +347,14 @@ public:
     TextFieldHandle addTextField(Component control);
     LabelHandle addLabel(Component control);
     SliderHandle addSlider(Component control, SliderRange range);
-    DrawingAreaHandle addDrawingArea(Component control);
+    // Defined in components/drawing_area.cpp, which holds the drawing areas' state.
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void deliverDrawingUsageDiagnostics();
+    // A registered draw callback is still waiting for an arrange to run it.
+    bool drawingsPending() const;
+    // Keeps the message in diagnostics() and sends it to the platform's debug output.
+    void recordDiagnostic(const std::string& message);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
     NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
     Result activateTab(const Id& id, OptionValue page, std::string_view usageOperation = {});
@@ -1118,26 +1115,9 @@ private:
     std::list<std::function<void()>> deferredDisconnects_;
     std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
                                              void (UiState::*changed)(const Id&) = nullptr);
-    struct DrawingPrimitive {
-        Rect rect, clip;
-        int radius;
-        Color color;
-        unsigned char opacity;
-        std::optional<DrawingTextLayout> text{};
-    };
-    struct DrawingAreaState {
-        std::function<Result(const DrawingEnvironment&)> draw;
-        std::shared_ptr<std::function<Result(const FrameInfo&)>> frame;
-        std::uint64_t request = 0, admitted = 0;
-        DrawingContent content;
-        std::vector<DrawingPrimitive> primitives;
-        float scale = 0;
-        bool diagnosedHeight = false;
-    };
     std::uint64_t nextRequest_ = 0;
     FrameClock::time_point frameTime_{};
     bool dispatchingFrames_ = false;
-    std::map<Id, DrawingAreaState, std::less<>> drawings_;
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
     // One record per component, from its creation to its removal safe point: the token its handles watch and

@@ -233,6 +233,27 @@ void everyBuiltInTypeRetiresItsSourceOnce() {
         throwing = false;
     }
 }
+// A drawing area has no source; what the application hands it are its draw and frame callbacks. The generic release
+// drops them with the component, or with the Ui.
+void drawingAreaCallbacksAreReleasedWithTheComponent() {
+    for (const bool removed : {true, false}) {
+        auto uiOwner = test::createUi();
+        auto area = test::requireValue(uiOwner->addDrawingArea({.id = "removed", .label = u"Fallback"}));
+        auto capture = std::make_shared<int>(0);
+        std::weak_ptr<int> captured = capture;
+        check(bool(area.onDraw([capture](const DrawingEnvironment&) { return Result{}; })), "Register a draw callback");
+        check(bool(area.onFrame([capture](const FrameInfo&) { return Result{}; })), "Register a frame callback");
+        check(bool(area.requestFrame()), "Leave a frame request behind");
+        capture.reset();
+        check(!captured.expired(), "The component keeps its callbacks");
+        if (removed) {
+            check(bool(area.remove()) && captured.expired(), "Removal releases the callbacks");
+            check(!test::requireValue(uiOwner->animating()), "Removal withdraws the frame request");
+        }
+        uiOwner.reset();
+        check(captured.expired(), "The end of the Ui releases the callbacks");
+    }
+}
 void confirmationLosesRemovedDraftsAndDissolves() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addTextField({.id = "first", .label = u"First"}).value.value();
@@ -613,6 +634,7 @@ int main() {
     const test::Case cases[] = {
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
         {"every built-in type retires its source once", everyBuiltInTypeRetiresItsSourceOnce},
+        {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
         {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
