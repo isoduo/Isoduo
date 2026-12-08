@@ -30,5 +30,7 @@ struct FakeWindow final : isoduo::detail::HostSession::Window {
                              state->multiline, externalChange};
         else ime.reset();
     }
+    bool obscured = false;
+    bool covered() const override { return obscured; }
 };
 }

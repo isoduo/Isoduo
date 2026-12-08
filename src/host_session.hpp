@@ -55,6 +55,8 @@ public:
         // Puts the native input method on a target, or takes it off when empty. externalChange: the field
         // changed by something other than the input method.
         virtual void updateIme(const std::optional<ImeState>&, bool /*externalChange*/) {}
+        // True while other windows cover this one and the window system will not say when it shows again.
+        virtual bool covered() const { return false; }
     };
 
     HostSession(Window& window, HostClaim& claim, Ui& ui, const Appearance& appearance, TextMeasure& measure,
@@ -118,12 +120,19 @@ public:
     // Makes the window's time the UI's tooltip and animation clock. Releasing the claim removes it.
     void startClocks();
     // The next time the host has to act; empty when only a native event can bring more work. A hidden window
-    // draws no frames, but its tooltip delays still expire.
-    std::optional<Clock::time_point> nextDeadline(bool hidden) const;
-    // Does the work that is due by now: shows the tooltips whose delay has passed.
-    void runDueTimers();
-    // True when a running transition or an application frame request wants a frame now.
-    bool animationDue() const;
+    // draws no frames, but its tooltip delays still expire. A covered window with a frame request is looked at
+    // again after a while. A host that also needs the time it asked at passes it as now.
+    std::optional<Clock::time_point> nextDeadline(bool hidden) { return nextDeadline(hidden, window_.now()); }
+    std::optional<Clock::time_point> nextDeadline(bool hidden, Clock::time_point now);
+    // Does the work that is due. A host whose native timer fired passes the deadline it set the timer for:
+    // such a timer counts as reached even if the window's clock is a little behind it.
+    void runDueTimers() { runDueTimers(window_.now()); }
+    void runDueTimers(Clock::time_point reached);
+    // True when a running transition or an application frame request wants a frame by then.
+    bool animationDue() const { return animationDue(window_.now()); }
+    bool animationDue(Clock::time_point reached) const;
+    // True when the next frame has to be drawn, not just offered to the application's frame callbacks.
+    bool transitionFramePending() const;
     // The host is about to draw. True when this frame advances a transition, including the frame that lands it;
     // the layout is then out of date.
     bool beginAnimationFrame();
@@ -183,5 +192,6 @@ private:
     Id imeField_;               // the target's field; empty without a target
     std::uint64_t imeTarget_ = 0;
     bool imeComposing_ = false;  // the input method believes the target holds uncommitted text
+    std::optional<Clock::time_point> nextLookAt_;  // when to look at a covered window again
 };
 }
