@@ -307,6 +307,146 @@ void checkboxInternalFailureNamesTheOperation() {
     }
 }
 
+// The progress bar's operations: it has no user input, so these are all owner configuration.
+struct ProgressUsageError {
+    const char* operation;
+    const char* message;
+    Result (*request)(const ProgressHandle&);
+    bool dialogMember = false;
+};
+constexpr const char* progressSourceMessage = "A numeric source requires read and subscribe";
+const ProgressUsageError progressUsageErrors[] = {
+    {"ProgressHandle::connectSource", progressSourceMessage,
+     [](const ProgressHandle& bar) { return bar.connectSource({{}, test::ignoreNotifications}); }},
+    {"ProgressHandle::connectSource", progressSourceMessage,
+     [](const ProgressHandle& bar) { return bar.connectSource({[] { return 60; }, {}}); }},
+    {"removeComponent", "Dialog references must remain alive",
+     [](const ProgressHandle& bar) { return bar.remove(); }, true},
+};
+
+// A progress bar showing 40%, optionally a member of a closed dialog.
+struct ProgressFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    ProgressHandle bar = test::requireValue(ui->addProgress({.id = "bar"}));
+    explicit ProgressFixture(const char* what, bool dialogMember = false) {
+        check(bool(bar.connectSource({[] { return 40; }, test::ignoreNotifications})), what);
+        if (!dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {bar, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+
+void progressUsageErrorsChangeNothing() {
+    for (const auto& row : progressUsageErrors) {
+        ProgressFixture f(row.operation, row.dialogMember);
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.bar).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && !f.ui->stopReason(), row.operation);
+        check(test::requireValue(f.bar.describe()).value == u"40%", row.operation);
+    }
+}
+
+// Each request through its channel. The semantic tree offers a progress bar no action, and refuses without a diagnostic.
+enum class ProgressState { ready, behindDialog, removed };
+struct ProgressRequest {
+    const char* what;
+    std::optional<Verb> verb;  // empty: a typed handle call
+    Result (*typed)(const ProgressHandle&);
+    ProgressState state;
+    Status expected;
+    Argument argument{};
+};
+Result reconnectProgress(const ProgressHandle& bar) {
+    return bar.connectSource({[] { return 70; }, test::ignoreNotifications});
+}
+Result removeProgress(const ProgressHandle& bar) { return bar.remove(); }
+const ProgressRequest progressRequests[] = {
+    {"connectSource", {}, reconnectProgress, ProgressState::ready, Status::ok},
+    {"connectSource behind a dialog", {}, reconnectProgress, ProgressState::behindDialog, Status::ok},
+    {"connectSource removed", {}, reconnectProgress, ProgressState::removed, Status::notFound},
+    {"remove", {}, removeProgress, ProgressState::ready, Status::ok},
+    {"remove removed", {}, removeProgress, ProgressState::removed, Status::notFound},
+    {"semantic focus", Verb::focus, nullptr, ProgressState::ready, Status::notSupported},
+    {"semantic invoke", Verb::invoke, nullptr, ProgressState::ready, Status::notSupported},
+    {"semantic toggle", Verb::toggle, nullptr, ProgressState::ready, Status::notSupported},
+    {"semantic setValue", Verb::setValue, nullptr, ProgressState::ready, Status::notSupported, 50},
+    {"semantic confirm", Verb::confirm, nullptr, ProgressState::ready, Status::notSupported},
+    {"semantic focus removed", Verb::focus, nullptr, ProgressState::removed, Status::notFound},
+};
+
+void progressChannelsAnswerFromTheTable() {
+    for (const auto& row : progressRequests) {
+        ProgressFixture f(row.what);
+        if (row.state == ProgressState::behindDialog) {
+            const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+            const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+            const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+            const auto dialog = test::requireValue(
+                f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+            check(bool(dialog.open()), row.what);
+        }
+        if (row.state == ProgressState::removed) check(bool(f.bar.remove()), row.what);
+        const auto diagnostics = f.ui->diagnostics().size();
+        auto tree = f.ui->semantics();
+
+        const Result result = row.verb ? tree.perform({"bar"}, *row.verb, row.argument) : row.typed(f.bar);
+
+        if (result.status != row.expected)
+            throw std::runtime_error(std::string(row.what) + " answered " + std::to_string(static_cast<int>(result.status)));
+        check(f.ui->diagnostics().size() == diagnostics && !f.ui->stopReason(), row.what);
+        if (row.state == ProgressState::removed || (row.typed == removeProgress && result)) {
+            check(f.bar.describe().status == Status::notFound, row.what);
+            continue;
+        }
+        const auto after = test::requireValue(f.bar.describe());
+        check(after.value == (row.typed == reconnectProgress && result ? u"70%" : u"40%") && after.readOnly &&
+              after.verbs.empty(), row.what);
+    }
+}
+
+void progressCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addProgress({.id = "bar"})), "Create the progress bar that takes the id");
+    const auto refused = [&](ComponentConfig config, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addProgress(std::move(config));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addProgress: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, "id must not be empty");
+    refused({.id = "bar"}, "id 'bar' is already in use; existing component type: progress");
+    refused({.id = "spaced", .lineSpacing = 2.0}, "config has invalid text alignment, justification, or spacing");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void progressInternalFailureNamesTheOperation() {
+    for (const auto& row : progressUsageErrors) {
+        ProgressFixture f(row.operation, row.dialogMember);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.bar);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1049,6 +1189,10 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"Progress usage errors change nothing", progressUsageErrorsChangeNothing},
+        {"Progress channels answer from the table", progressChannelsAnswerFromTheTable},
+        {"Progress creation names the operation", progressCreationNamesTheOperation},
+        {"Progress internal failure names the operation", progressInternalFailureNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},

@@ -336,7 +336,6 @@ public:
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void deliverDrawingUsageDiagnostics();
-    ProgressHandle addProgress(Component control);
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
     TabsHandle addTabs(Component control, std::vector<TabPage> pages);
     NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
@@ -1114,7 +1113,6 @@ private:
     std::list<std::function<void()>> deferredDisconnects_;
     std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
                                              void (UiState::*changed)(const Id&) = nullptr);
-    struct ProgressField { Source<int> source; std::function<void()> disconnect; };
     struct DrawingPrimitive {
         Rect rect, clip;
         int radius;
@@ -1135,7 +1133,6 @@ private:
     FrameClock::time_point frameTime_{};
     bool dispatchingFrames_ = false;
     std::map<Id, DrawingAreaState, std::less<>> drawings_;
-    std::map<Id, ProgressField, std::less<>> progresses_;
     Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
