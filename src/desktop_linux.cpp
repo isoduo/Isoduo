@@ -634,16 +634,6 @@ void LinuxDesktopTest::setVisible(Desktop& desktop, bool visible) {
 void LinuxDesktopTest::queueCloseRequest(Desktop& desktop) {
     desktop.impl_->window->events.emplace_back(NativeEvent::Kind::close);
 }
-void LinuxDesktopTest::click(Desktop& desktop, int x, int y) {
-    auto& host = *desktop.impl_;
-    for (auto kind : {NativeEvent::Kind::press, NativeEvent::Kind::release}) {
-        NativeEvent event(kind);
-        event.x = x;
-        event.y = y;
-        host.pointer(event);
-        if (host.ui.stopReason()) return;
-    }
-}
 void LinuxDesktopTest::observeFrames(Desktop& desktop, std::function<void(const Frame&, const ClientGeometry&)> observer) {
     desktop.impl_->observeFrame = std::move(observer);
 }
