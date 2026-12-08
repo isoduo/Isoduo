@@ -18,6 +18,7 @@
 namespace isoduo::detail {
 // ---- The type objects of the modules, for types() in component_type.cpp.
 const ComponentType& checkboxType();
+const ComponentType& drawingAreaType();
 
 // ---- The removal every handle's remove() runs.
 inline auto UiState::removeOperation(const Id& id) {

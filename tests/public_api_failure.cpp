@@ -307,6 +307,166 @@ void checkboxInternalFailureNamesTheOperation() {
     }
 }
 
+// The drawing area's operations, asked for through the typed handle. The semantic tree offers none of them (a drawing
+// area is a passive image), so its channel is the table below this one.
+enum class DrawingState { ready, disabled, behindDialog, removed };
+struct DrawingRequest {
+    const char* operation;
+    Result (*request)(const DrawingAreaHandle&);
+};
+const DrawingRequest drawingRequests[] = {
+    {"DrawingAreaHandle::onDraw", [](const DrawingAreaHandle& area) { return area.onDraw({}); }},
+    {"DrawingAreaHandle::onFrame", [](const DrawingAreaHandle& area) { return area.onFrame({}); }},
+    {"DrawingAreaHandle::enable", [](const DrawingAreaHandle& area) { return area.enable(false); }},
+    {"DrawingAreaHandle::requestFrame", [](const DrawingAreaHandle& area) { return area.requestFrame(); }},
+    {"DrawingAreaHandle::cancelFrame", [](const DrawingAreaHandle& area) { return area.cancelFrame(); }},
+    {"DrawingAreaHandle::requestRedraw", [](const DrawingAreaHandle& area) { return area.requestRedraw(); }},
+};
+
+struct DrawingFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    DrawingAreaHandle area = test::requireValue(ui->addDrawingArea({.id = "area", .label = u"Chart"}));
+    DrawingFixture(DrawingState state, bool frameCallback, const char* what) {
+        check(bool(area.onDraw([](const DrawingEnvironment&) { return Result{}; })), what);
+        if (frameCallback) check(bool(area.onFrame([](const FrameInfo&) { return Result{}; })), what);
+        if (state == DrawingState::disabled) check(bool(area.enable(false)), what);
+        if (state == DrawingState::behindDialog) {
+            const auto close = test::requireValue(ui->addButton({.id = "close"}));
+            const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+            const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+            const auto dialog = test::requireValue(
+                ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+            check(bool(dialog.open()), what);
+        }
+        if (state == DrawingState::removed) check(bool(area.remove()), what);
+    }
+};
+
+// A refused request leaves the area as it was and notifies nobody.
+template <class Request>
+void refusedDrawingRequestChangesNothing(DrawingFixture& f, Request request, const std::string& what,
+                                         Status expected, const char* diagnostic) {
+    const auto before = f.area.describe();
+    const auto content = f.area.content();
+    const auto diagnostics = f.ui->diagnostics().size();
+    int changes = 0, events = 0;
+    check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+    auto tree = f.ui->semantics();
+    auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+    const Result result = request(tree);
+    check(result.status == expected, what.c_str());
+    check(f.ui->diagnostics().size() == diagnostics + (diagnostic ? 1 : 0), (what + " diagnostics").c_str());
+    if (diagnostic)
+        check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + diagnostic, what.c_str());
+    tree.dispatchEvents();
+    check(changes == 0 && events == 0 && !f.ui->stopReason(), (what + " notifications").c_str());
+    const auto after = f.area.describe();
+    check(after.status == before.status && f.area.content().status == content.status, what.c_str());
+    if (before)
+        check(after.get()->enabled == before.get()->enabled && *f.area.content().get() == *content.get(),
+              (what + " state").c_str());
+}
+
+void drawingTypedChannelAcceptsAndRefuses() {
+    for (const auto& row : drawingRequests)
+        for (const auto state : {DrawingState::ready, DrawingState::disabled, DrawingState::behindDialog,
+                                 DrawingState::removed}) {
+            const auto what = std::string(row.operation) + " in state " + std::to_string(static_cast<int>(state));
+            DrawingFixture f(state, true, what.c_str());
+            const Status expected = state == DrawingState::removed ? Status::notFound : Status::ok;
+            if (expected == Status::ok) {
+                const auto diagnostics = f.ui->diagnostics().size();
+                check(bool(row.request(f.area)) && f.ui->diagnostics().size() == diagnostics && !f.ui->stopReason(),
+                      what.c_str());
+                continue;
+            }
+            refusedDrawingRequestChangesNothing(f, [&](SemanticTree&) { return row.request(f.area); }, what, expected,
+                                                nullptr);
+        }
+    // The one usage error: a frame requested from an area without a frame callback.
+    for (const auto state : {DrawingState::ready, DrawingState::disabled, DrawingState::behindDialog}) {
+        const auto what = "requestFrame without a callback in state " + std::to_string(static_cast<int>(state));
+        DrawingFixture f(state, false, what.c_str());
+        refusedDrawingRequestChangesNothing(f, [&](SemanticTree&) { return f.area.requestFrame(); }, what,
+            Status::invalidValue, "DrawingAreaHandle::requestFrame: No frame callback registered");
+    }
+}
+
+struct DrawingSemanticRequest {
+    Verb verb;
+    DrawingState state;
+    Status expected;
+};
+const DrawingSemanticRequest drawingSemanticRequests[] = {
+    {Verb::focus, DrawingState::ready, Status::notSupported},
+    {Verb::invoke, DrawingState::ready, Status::notSupported},
+    {Verb::toggle, DrawingState::ready, Status::notSupported},
+    {Verb::confirm, DrawingState::ready, Status::notSupported},
+    {Verb::contextMenu, DrawingState::ready, Status::notSupported},
+    {Verb::focus, DrawingState::disabled, Status::notSupported},
+    {Verb::contextMenu, DrawingState::disabled, Status::disabled},
+    {Verb::focus, DrawingState::behindDialog, Status::notSupported},
+    {Verb::contextMenu, DrawingState::behindDialog, Status::blockedByModal},
+    {Verb::focus, DrawingState::removed, Status::notFound},
+    {Verb::invoke, DrawingState::removed, Status::notFound},
+};
+
+void drawingSemanticChannelOffersNoOperation() {
+    for (const auto& row : drawingSemanticRequests) {
+        const auto what = "semantic verb " + std::to_string(static_cast<int>(row.verb)) + " in state " +
+                          std::to_string(static_cast<int>(row.state));
+        DrawingFixture f(row.state, true, what.c_str());
+        if (row.state != DrawingState::removed)
+            check(test::requireValue(f.ui->semantics().get({"area"})).verbs.empty(), what.c_str());
+        refusedDrawingRequestChangesNothing(f, [&](SemanticTree& tree) { return tree.perform({"area"}, row.verb); },
+                                            what, row.expected, nullptr);
+    }
+}
+
+void drawingCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addDrawingArea({.id = "area"})), "Create the drawing area that takes the id");
+    const auto refused = [&](ComponentConfig config, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addDrawingArea(std::move(config));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addDrawingArea: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, "id must not be empty");
+    refused({.id = "area"}, "id 'area' is already in use; existing component type: drawingArea");
+    refused({.id = "spaced", .lineSpacing = 2.0}, "config has invalid text alignment, justification, or spacing");
+    refused({.id = "valued", .value = u"x"}, "config contains fields a drawing area does not support");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+// A framework failure inside an operation stops the UI under the declared name, which every platform spells alike.
+// These are the two that allocate themselves: storing the frame callback and diagnosing a request without one.
+void drawingInternalFailureNamesTheOperation() {
+    const struct {
+        const char* operation;
+        Result (*request)(const DrawingAreaHandle&);
+    } rows[] = {
+        {"DrawingAreaHandle::onFrame",
+         [](const DrawingAreaHandle& area) { return area.onFrame([](const FrameInfo&) { return Result{}; }); }},
+        {"DrawingAreaHandle::requestFrame", [](const DrawingAreaHandle& area) { return area.requestFrame(); }},
+    };
+    for (const auto& row : rows) {
+        DrawingFixture f(DrawingState::ready, false, row.operation);  // no frame callback yet
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.area);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1049,6 +1209,9 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"Drawing area typed channel", drawingTypedChannelAcceptsAndRefuses},
+        {"Drawing area semantic channel", drawingSemanticChannelOffersNoOperation},
+        {"Drawing area creation names the operation", drawingCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1071,6 +1234,7 @@ int main() {
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
+        {"Drawing area internal failure names the operation", drawingInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();
