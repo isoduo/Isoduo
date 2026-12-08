@@ -323,6 +323,8 @@ public:
     ButtonHandle addButton(Component control);
     LabelHandle addLabel(Component control);
     CheckboxHandle addCheckbox(Component control);
+    // A semantic verb on a checkbox, run from the declaration its typed handle uses; nullopt: the checkbox has none.
+    std::optional<Result> performCheckbox(const Id& id, Verb verb);
     RadioGroupHandle addRadioGroup(Component control, std::vector<OptionItem> options);
     SliderHandle addSlider(Component control, SliderRange range);
     DrawingAreaHandle addDrawingArea(Component control);
@@ -1068,8 +1070,16 @@ private:
     template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
     template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
     static auto removeOperation(const Id& id);
-    // CheckboxHandle::toggle, also the checkbox's bound action.
+    // The checkbox operations both channels run. checkboxToggle is also the checkbox's bound action.
     static auto checkboxToggle(const Id& id);
+    static auto checkboxFocus(const Id& id);
+    static auto checkboxConfirm(const CheckboxHandle& handle);
+    // runOperation for a semantic request. As with a typed handle call, an internal stop names the declared operation.
+    template <class Validate, class Apply>
+    Result performDeclared(const Id& id, Operation<Validate, Apply> operation) {
+        const auto name = operation.name;
+        return publicBoundary(this, [&] { return runOperation(id, CallChannel::semantic, std::move(operation)); }, name);
+    }
     // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new
     // source's subscribe runs first, before anything changes: if it throws, `installed` and `disconnect` keep the old
     // source and its live subscription and the call fails without stopping the Ui. Only then is the old subscription
