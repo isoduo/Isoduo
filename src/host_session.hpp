@@ -43,8 +43,6 @@ public:
         // The session needs a current frame before it can act. A host that has more to do around layout
         // overrides this and calls arrange() itself.
         virtual void arrangeFrame(HostSession& session) { session.arrange(); }
-        // Forgets a pending scroll-into-view target.
-        virtual void dropReveal() {}
         // Keeps the pointer's events coming while a press is held, also outside the window. Wayland and X11
         // do this by themselves.
         virtual void capturePointer() {}
@@ -61,7 +59,8 @@ public:
           page_(std::move(page)), scroll_(scroll) {}
 
     // Lays the page out for the window's geometry and makes the result the current frame. A rejected
-    // layout keeps the previous frame, minus the entries of removed components.
+    // layout keeps the previous frame, minus the entries of removed components. Without a `reveal` of
+    // its own it scrolls the pending target into view; either way the pending target is used up.
     void arrange(std::string_view reveal = {});
     // Lays the page out for any geometry and leaves the current frame alone.
     Frame arrangePage(const ClientGeometry& geometry, std::string_view reveal);
@@ -76,6 +75,17 @@ public:
     const ClientGeometry& geometry() const { return geometry_; }
     // True while the page is being laid out.
     bool arranging() const { return arranging_; }
+
+    // Scrolls `target` into view at the next arrange(). It replaces an earlier pending target.
+    void reveal(Id target);
+    // Forgets the pending target.
+    void dropReveal() { reveal_.clear(); }
+    // The target the next arrange() scrolls into view, or empty.
+    const Id& revealTarget() const { return reveal_; }
+    // A key press has reached the UI: a key that moves a row cursor reveals the focused component's row.
+    void revealRowCursor(Key key);
+    // Input has run: a component that gained focus through it is revealed.
+    void afterInput(std::string_view focusBefore);
 
     // The UI changed: the frame needs layout and the window another draw.
     void invalidate();
@@ -129,6 +139,7 @@ private:
     std::function<layout::Node()> page_;
     ScrollState& scroll_;
     Frame frame_;
+    Id reveal_;
     ClientGeometry geometry_;
     bool layoutDirty_ = true;
     bool arranging_ = false;

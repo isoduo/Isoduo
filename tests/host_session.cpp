@@ -19,9 +19,11 @@ struct World {
     std::vector<ButtonHandle> buttons;
     std::vector<std::function<layout::Node()>> more;
     bool pageThrows = false;
+    std::function<void()> duringPage; // runs inside the page function
     bool scrollingPage = false;
     detail::HostSession session{window, claim, ui, webAppearance(), measure, [this] {
         if (pageThrows) throw std::runtime_error("page");
+        if (duringPage) duringPage();
         std::vector<layout::Node> nodes;
         for (const auto& button : buttons) nodes.push_back(layout::component(button));
         for (const auto& node : more) nodes.push_back(node());
@@ -397,22 +399,125 @@ void heldPressesCaptureThePointer() {
     check(!world.window.captured, "Cancel frees it");
 }
 
-void pressOnAListRowDropsThePendingReveal() {
+// True when the whole component is inside the window.
+bool visible(World& world, const ButtonHandle& button) {
+    const auto bounds = placementOf(world, button);
+    return bounds.y >= 0 && bounds.y + bounds.h <= world.window.client.height;
+}
+
+void revealScrollsTheTargetIntoViewOnce() {
     World world;
-    auto button = world.add("button");
-    auto list = world.ui.addList({.id = "list", .label = u"List"}, {{{"one"}, u"One"}, {{"two"}, u"Two"}})
-                    .value.value();
+    fillPage(world);
+    const auto last = world.buttons.back();
+    check(!visible(world, last), "The last button starts below the window");
+    const int redraws = world.window.redraws;
+    world.session.reveal("row39");
+    check(world.session.layoutNeeded() && world.window.redraws > redraws, "A reveal asks for a frame");
+    world.session.arrange();
+    check(visible(world, last), "The target is scrolled into view");
+    check(world.session.revealTarget().empty(), "The target is used up");
+    world.scroll.offset = 0;
+    world.session.arrange();
+    check(world.scroll.offset == 0, "The next layout leaves the page where it is scrolled");
+}
+
+void revealAskedForDuringLayoutWaitsForTheNextOne() {
+    World world;
+    fillPage(world);
+    world.session.reveal("row39");
+    world.duringPage = [&] {
+        world.duringPage = {};
+        world.session.reveal("row0");
+    };
+    world.session.arrange();
+    check(visible(world, world.buttons.back()), "The layout under way keeps its target");
+    check(world.session.revealTarget() == "row0", "The later request is still pending");
+    world.session.arrange();
+    check(visible(world, world.buttons.front()), "The next layout honors it");
+}
+
+void layoutKeepsItsOwnCopyOfTheTarget() {
+    World world;
+    fillPage(world);
+    std::string target = "row39";
+    world.duringPage = [&] { target = "row0"; };
+    world.session.arrange(target);
+    check(visible(world, world.buttons.back()), "Page code that changes the caller's string leaves the target");
+}
+
+void focusMovedByInputIsScrolledIntoView() {
+    World world;
+    fillPage(world);
+    auto first = world.buttons.front(), last = world.buttons.back();
+    check(bool(first.focus()), "The first button has focus");
+    const auto before = world.claim.state().focused();
+    check(bool(last.focus()), "Input moves focus off screen");
+    world.session.afterInput(before);
+    world.session.arrange();
+    check(visible(world, last), "The newly focused button is scrolled into view");
+}
+
+void inputThatKeepsFocusKeepsTheScroll() {
+    World world;
+    fillPage(world);
+    auto first = world.buttons.front();
+    check(bool(first.focus()), "The first button has focus");
+    world.session.wheel({.x = 100, .y = 100, .amount = -480});
+    const int scrolled = world.scroll.offset;
+    check(scrolled > 0, "The wheel scrolls the focused button away");
+    world.session.arrange();
+    world.session.afterInput(world.claim.state().focused());
+    world.session.arrange();
+    check(world.scroll.offset == scrolled, "Input that keeps focus leaves the scroll");
+}
+
+ListHandle addList(World& world, int rows) {
+    std::vector<OptionItem> items;
+    for (int i = 0; i < rows; ++i) items.push_back({{"item" + std::to_string(i)}, u"Item"});
+    auto list = world.ui.addList({.id = "list", .label = u"List"}, std::move(items)).value.value();
     check(bool(list.connectSource({[] { return std::optional<OptionValue>{}; }, test::ignoreNotifications})),
           "Connect the list's source");
     check(bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "Connect the list's write");
     world.more.push_back([list] { return layout::component(list); });
+    return list;
+}
+
+void rowCursorKeyScrollsItsRowIntoView() {
+    World world;
+    world.scrollingPage = true;
+    const auto list = addList(world, 40);
     world.session.arrange();
+    check(bool(list.focus({"item0"})), "The list has focus");
+    world.session.arrange();
+    auto& state = world.claim.state();
+    state.keyDown({Key::end, false, false, false, 0});
+    world.session.revealRowCursor(Key::other);
+    check(world.session.revealTarget().empty(), "A key that moves no row cursor reveals nothing");
+    world.session.revealRowCursor(Key::end);
+    world.session.arrange();
+    const auto row = world.session.frame().find(list)->options.back();
+    check(row.y >= 0 && row.y + row.h <= world.window.client.height, "The row the cursor moved to is scrolled into view");
+}
+
+void pressOnAListRowDropsThePendingReveal() {
+    World world;
+    const auto name = world.addField({.id = "name", .label = u"Name"});
+    auto button = world.add("button");
+    const auto list = addList(world, 2);
+    // Leaving the field asks for a reveal while the press is still being handled.
+    check(bool(name.onBlur([&] { world.session.reveal("name"); })), "Connect the blur");
+    world.session.arrange();
+    check(bool(name.focus()), "The field has focus");
     const auto bounds = placementOf(world, button);
-    click(world, bounds.x + 2, bounds.y + 2);
-    check(world.window.droppedReveals == 0, "A button press keeps the pending reveal");
+    send(world, detail::PointerAction::press, bounds.x + 2, bounds.y + 2);
+    check(world.session.revealTarget() == "name", "A button press keeps the pending reveal");
+    send(world, detail::PointerAction::release, bounds.x + 2, bounds.y + 2);
+
+    check(bool(name.focus()), "The field has focus again");
+    world.session.arrange();
     const auto row = world.session.frame().find(list)->options.front();
-    click(world, row.x + 2, row.y + 2);
-    check(world.window.droppedReveals == 1, "The pressed row is already visible");
+    send(world, detail::PointerAction::press, row.x + 2, row.y + 2);
+    check(world.session.revealTarget().empty(), "The pressed row is already visible");
 }
 
 void pointerActsOnACurrentFrame() {
@@ -577,6 +682,12 @@ int main() {
         {"leave_keeps_hover_only_during_a_drag", leaveKeepsHoverOnlyDuringADrag},
         {"held_presses_capture_the_pointer", heldPressesCaptureThePointer},
         {"press_on_a_list_row_drops_the_pending_reveal", pressOnAListRowDropsThePendingReveal},
+        {"reveal_scrolls_the_target_into_view_once", revealScrollsTheTargetIntoViewOnce},
+        {"reveal_asked_for_during_layout_waits_for_the_next_one", revealAskedForDuringLayoutWaitsForTheNextOne},
+        {"layout_keeps_its_own_copy_of_the_target", layoutKeepsItsOwnCopyOfTheTarget},
+        {"focus_moved_by_input_is_scrolled_into_view", focusMovedByInputIsScrolledIntoView},
+        {"input_that_keeps_focus_keeps_the_scroll", inputThatKeepsFocusKeepsTheScroll},
+        {"row_cursor_key_scrolls_its_row_into_view", rowCursorKeyScrollsItsRowIntoView},
         {"pointer_acts_on_a_current_frame", pointerActsOnACurrentFrame},
         {"tooltip_appears_at_the_reported_time", tooltipAppearsAtTheReportedTime},
         {"hidden_window_keeps_tooltip_times_only", hiddenWindowKeepsTooltipTimesOnly},

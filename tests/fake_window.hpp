@@ -10,8 +10,6 @@ struct FakeWindow final : isoduo::detail::HostSession::Window {
     bool captured = false;
     void capturePointer() override { captured = true; }
     void releasePointer() override { captured = false; }
-    int droppedReveals = 0;
-    void dropReveal() override { ++droppedReveals; }
     isoduo::detail::HostSession::Clock::time_point time{std::chrono::seconds(10)};
     bool paced = false;
     isoduo::detail::HostSession::Clock::time_point now() const override { return time; }
