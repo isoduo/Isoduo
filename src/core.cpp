@@ -1,6 +1,6 @@
 #include "core_internal.hpp"
 #include "field_connection.hpp"
-#include "components/module.hpp"
+#include "components/pages.hpp"
 #include "menu_ids.hpp"
 #include "palette.hpp"
 #include "component_type.hpp"
@@ -237,7 +237,7 @@ void detail::UiState::commitRemovals() {
         if (tooltipHover_ == id) tooltipHover_.clear();
         for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
         if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-            auto& members = tabs_.at(member->second.first).pages[member->second.second].members;
+            auto& members = pagesAt(member->second.first).pages[member->second.second].members;
             std::erase_if(members, [&](const ComponentHandle& handle) { return layoutId(handle) == id; });
             pageMembers_.erase(member);
         }
@@ -540,54 +540,6 @@ bool detail::UiState::retiredComponent(const ComponentHandle& handle) const {
         if constexpr (std::is_same_v<std::decay_t<decltype(h)>, std::monostate>) return false;
         else return h.ui_ == this && (h.lifetime_.expired() || removalPending(h.id_));
     }, handle);
-}
-TabsHandle detail::UiState::addTabs(Component control, std::vector<TabPage> pages) {
-    if (control.id.empty() || find(control.id) || pages.empty() || !pages.front().enabled)
-        throw std::invalid_argument("pages must start with an enabled tab");
-    std::set<std::string> values;
-    std::set<Id> members;
-    for (const auto& page : pages) {
-        if (page.value.id.empty() || !values.insert(page.value.id).second)
-            throw std::invalid_argument("pages must have distinct nonempty IDs");
-        for (const auto& handle : page.members) {
-            auto member = layoutId(handle);
-            if (!member || removalPending(*member) || pageMembers_.contains(*member) || !members.insert(*member).second)
-                throw std::invalid_argument("pages must have distinct live members that belong to no page");
-        }
-    }
-    OperationScope operation(this);
-    Id id = addInstance(std::move(control));
-    for (std::size_t i = 0; i < pages.size(); ++i)
-        for (const auto& handle : pages[i].members) pageMembers_.emplace(*layoutId(handle), std::make_pair(id, i));
-    tabs_.emplace(id, TabsState{std::move(pages), 0, 0, false, {}});
-    bind(id, [this, id] { auto& t = tabs_.at(id); return activateTab(id, t.pages[t.candidate].value); },
-         StopReasonKind::internalError);
-    return TabsHandle(this, componentLifetime(id), id);
-}
-NavigationListHandle detail::UiState::addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial) {
-    if (control.id.empty() || find(control.id) || pages.empty())
-        throw std::invalid_argument("pages must contain at least one navigation page");
-    auto selected = std::find_if(pages.begin(), pages.end(), [&](const auto& p) { return p.value == initial && p.enabled; });
-    if (selected == pages.end()) throw std::invalid_argument("initial must identify an enabled page");
-    auto index = static_cast<std::size_t>(selected - pages.begin());
-    std::set<std::string> values;
-    std::set<Id> members;
-    for (const auto& page : pages) {
-        if (page.value.id.empty() || page.value.id.find_first_not_of(" \t\r\n") == std::string::npos || !values.insert(page.value.id).second)
-            throw std::invalid_argument("pages must have distinct IDs that are neither empty nor whitespace");
-        for (const auto& handle : page.members) {
-            auto member = layoutId(handle);
-            if (!member || !find(*member) || removalPending(*member) || pageMembers_.contains(*member) ||
-                dialogMember(*member) || !members.insert(*member).second)
-                throw std::invalid_argument("pages must have distinct live members that belong to no page or dialog");
-        }
-    }
-    OperationScope operation(this);
-    Id id = addInstance(std::move(control));
-    for (std::size_t i = 0; i < pages.size(); ++i)
-        for (const auto& handle : pages[i].members) pageMembers_.emplace(*layoutId(handle), std::make_pair(id, i));
-    tabs_.emplace(id, TabsState{std::move(pages), index, index, false, {}});
-    return NavigationListHandle(this, componentLifetime(id), id);
 }
 TooltipHandle detail::UiState::addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs) {
     auto id = layoutId(source);
@@ -972,168 +924,13 @@ Query<bool> DialogHandle::isOpen() const {
         return {Status::ok, {}, ui_->modal_ && ui_->activeDialog_ == id_};
     }, detail::UiState::uiGone);
 }
-Result detail::UiState::activateTab(const Id& id, OptionValue page, std::string_view usageOperation) {
-    std::size_t next = 0;
-    OperationScope operation(this, !usageOperation.empty());
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto r = availableOption(id, page); !r) return r;
-        auto& t = tabs_.at(id);
-        if (t.switching) return {Status::busy, u"Page change is already in progress"};
-        auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
-        if (it == t.pages.end())
-            return usageOperation.empty() ? Result{Status::invalidValue, u"Unknown page"}
-                                          : rejectUsage(usageOperation, u"Unknown page", id);
-        if (!it->enabled) return {Status::disabled, u"Page is disabled"};
-        next = static_cast<std::size_t>(it - t.pages.begin());
-        return {};
-    }); !result) return result;
-    auto& t = tabs_.at(id);
-    t.switching = true;
-    struct SwitchingGuard { bool& flag; ~SwitchingGuard() { flag = false; } } guard{t.switching};
-    if (next == t.active) { t.candidate = next; return {}; }
-    // Finish an edit while its page is still admitted.
-    if (auto member = pageMembers_.find(focus_); member != pageMembers_.end() && member->second.first == id && member->second.second == t.active)
-        if (auto r = moveFocus(id); !r) return r;
-    closePopup();
-    closeMenu();
-    auto old = t.pages[t.active].value;
-    t.active = t.candidate = next;
-    refreshTooltips();
-    if (t.changed && !callApplication(Stop{"activateTab: notify"}, std::array<bool*, 0>{}, [&] { t.changed(old, page); }))
-        return {Status::failed, u"Page change notification failed"};
-    if (invalidate_) invalidate_();
-    return {};
-}
 Result detail::UiState::focusError(const Id& id) {
     OperationScope operation(this);
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-        auto& tabs = tabs_.at(member->second.first);
-        auto page = tabs.pages[member->second.second].value;
-        if (auto result = activateTab(member->second.first, page); !result) return result;
+        auto page = pagesAt(member->second.first).pages[member->second.second].value;
+        if (auto result = PageModule::activateByInput(*this, member->second.first, page); !result) return result;
     }
     return focus(id);
-}
-Result detail::UiState::focusPage(const Id& id, OptionValue page, std::string_view usageOperation) {
-    std::size_t index = 0;
-    OperationScope operation(usageOperation.empty() ? nullptr : this, true);
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto r = availableOption(id, page); !r) return r;
-        auto& t = tabs_.at(id);
-        const auto target = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& item) { return item.value == page; });
-        if (target == t.pages.end())
-            return usageOperation.empty() ? Result{Status::notFound, {}}
-                                          : rejectUsage(usageOperation, u"Unknown page", id);
-        if (!target->enabled) return {Status::disabled, {}};
-        index = static_cast<std::size_t>(target - t.pages.begin());
-        return {};
-    }); !result) return result;
-    auto& t = tabs_.at(id);
-    if (auto r = focus(id); !r) return r;
-    // Blur callbacks can change page admission while focus moves.
-    if (auto r = availableOption(id, page); !r) return r;
-    if (!t.pages[index].enabled) return {Status::disabled, {}};
-    t.candidate = index;
-    if (revealRequested_) revealRequested_(id);
-    if (invalidate_) invalidate_();
-    return {};
-}
-Result detail::UiState::addPageMember(const Id& id, OptionValue page, ComponentHandle component) {
-    OperationScope operation(this, true);
-    std::optional<Id> member;
-    std::size_t index = 0;
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        member = layoutId(component);
-        if (!member || !find(*member) || removalPending(*member) || pageMembers_.contains(*member) ||
-            dialogMember(*member))
-            return rejectUsage("addMember", u"The member must be live in this UI and belong to no page or dialog", id);
-        const auto& pages = tabs_.at(id).pages;
-        auto it = std::find_if(pages.begin(), pages.end(), [&](const auto& p) { return p.value == page; });
-        if (it == pages.end()) return rejectUsage("addMember", u"Unknown page", id);
-        index = static_cast<std::size_t>(it - pages.begin());
-        return {};
-    }); !result) return result;
-    auto& t = tabs_.at(id);
-    t.pages[index].members.push_back(std::move(component));
-    pageMembers_.emplace(*member, std::make_pair(id, index));
-    if (invalidate_) invalidate_();
-    return {};
-}
-// Tabs and a navigation list are one component inside (#94): both handles run these operations, and differ only in the
-// names of activate / select and active / selected.
-Result detail::UiState::enablePage(const Id& id, const OptionValue& page, bool enabled) {
-    OperationScope operation(this, true);
-    std::size_t index = 0;
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        const auto& t = tabs_.at(id);
-        auto it = std::find_if(t.pages.begin(), t.pages.end(), [&](const auto& p) { return p.value == page; });
-        if (it == t.pages.end()) return rejectUsage("enablePage", u"Unknown page", id);
-        index = static_cast<std::size_t>(it - t.pages.begin());
-        if (!enabled && index == t.active) return rejectUsage("enablePage", u"Active page cannot be disabled", id);
-        return {};
-    }); !result) return result;
-    auto& t = tabs_.at(id);
-    t.pages[index].enabled = enabled;
-    if (!enabled && index == t.candidate) t.candidate = t.active;
-    if (invalidate_) invalidate_();
-    return {};
-}
-Result detail::UiState::onPageChange(const Id& id, std::function<void(OptionValue, OptionValue)> callback) {
-    if (auto r = configurationAccess(id); !r) return r;
-    tabs_.at(id).changed = std::move(callback);
-    return {};
-}
-Query<OptionValue> detail::UiState::activePage(const Id& id) const {
-    if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-    const auto& t = tabs_.at(id);
-    return {Status::ok, {}, t.pages[t.active].value};
-}
-Result TabsHandle::activate(OptionValue page) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page), "TabsHandle::activate"); });
-}
-Result TabsHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
-}
-Result TabsHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result TabsHandle::focus(OptionValue page) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page), "TabsHandle::focus"); });
-}
-Result TabsHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
-}
-Result TabsHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->onPageChange(id_, std::move(callback)); });
-}
-Query<ComponentSnapshot> TabsHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
-Query<OptionValue> TabsHandle::active() const {
-    return detail::UiState::operate(*this, [&]() -> Query<OptionValue> { return ui_->activePage(id_); });
-}
-Result NavigationListHandle::select(OptionValue page) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->activateTab(id_, std::move(page), "NavigationListHandle::select"); });
-}
-Result NavigationListHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->addPageMember(id_, std::move(page), std::move(component)); });
-}
-Result NavigationListHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result NavigationListHandle::focus(OptionValue page) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->focusPage(id_, std::move(page), "NavigationListHandle::focus"); });
-}
-Result NavigationListHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->enablePage(id_, page, enabled); });
-}
-Result NavigationListHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->onPageChange(id_, std::move(callback)); });
-}
-Query<ComponentSnapshot> NavigationListHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
-Query<OptionValue> NavigationListHandle::selected() const {
-    return detail::UiState::operate(*this, [&]() -> Query<OptionValue> { return ui_->activePage(id_); });
 }
 Result detail::UiState::writingSupport(const Component& control) {
     if (control.verticalDigits < 0 || control.verticalDigits > maxVerticalDigits)
@@ -1604,7 +1401,7 @@ Result detail::UiState::available(std::string_view id, bool ignoreRendererFailur
     auto control = find(id);
     if (!control || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
     if (rendererFailed_ && !ignoreRendererFailure) return {Status::rendererFailed, u"Renderer failed"};
-    if (auto member = pageMembers_.find(id); member != pageMembers_.end() && tabs_.at(member->second.first).active != member->second.second)
+    if (auto member = pageMembers_.find(id); member != pageMembers_.end() && pagesAt(member->second.first).active != member->second.second)
         return {Status::hidden, u"Page is hidden"};
     if (control->page == "dialog" && (!modal_ || (dialogMember(id) && (activeDialog_.empty() || std::find(dialogs_.at(activeDialog_).members.begin(), dialogs_.at(activeDialog_).members.end(), id) == dialogs_.at(activeDialog_).members.end())))) return {Status::hidden, u"Dialog is closed"};
     if (!control->enabled) return {Status::disabled, u"Action is disabled"};
@@ -2836,18 +2633,6 @@ Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
         return addComponent<TextFieldHandle>(*state_, ComponentKind::textField, std::move(config), [&](auto c) { return state_->addTextField(std::move(c)); });
     });
 }
-Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TabsHandle> {
-        return addComponent<TabsHandle>(*state_, ComponentKind::tabs, std::move(config),
-            [&](auto c) { return state_->addTabs(std::move(c), std::move(pages)); });
-    });
-}
-Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::vector<NavigationPage> pages, OptionValue initial) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<NavigationListHandle> {
-        return addComponent<NavigationListHandle>(*state_, ComponentKind::navigationList, std::move(config),
-            [&](auto c) { return state_->addNavigationList(std::move(c), std::move(pages), std::move(initial)); });
-    });
-}
 Query<TooltipHandle> Ui::addTooltip(std::string id, ComponentHandle source, std::u16string text, unsigned delayMs) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TooltipHandle> {
         if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
@@ -3025,7 +2810,7 @@ std::string detail::UiState::semanticPage(std::string_view id) const {
     if (c->page == "dialog") return "modal";
     auto it = pageMembers_.find(id);
     if (it == pageMembers_.end()) return "shared";
-    return tabs_.at(it->second.first).pages[it->second.second].value.id;
+    return pagesAt(it->second.first).pages[it->second.second].value.id;
 }
 Query<NodeSnapshot> SemanticTree::get(const NodeRef& ref) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<NodeSnapshot> {

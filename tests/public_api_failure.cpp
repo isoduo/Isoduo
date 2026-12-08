@@ -1922,6 +1922,243 @@ void labelInternalFailureNamesTheOperation() {
     }
 }
 
+// The same for the two paged types, which differ in their typed names. Page "one" is current; "two" is enabled and holds
+// nothing; "off" is disabled.
+const std::vector<TabPage> tabPages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"off"}, u"Off", false, {}}};
+template <class Handle> struct Paged;
+template <> struct Paged<TabsHandle> {
+    static constexpr const char* chooseName = "TabsHandle::activate";
+    static constexpr const char* focusName = "TabsHandle::focus";
+    static TabsHandle create(Ui& ui) { return test::requireValue(ui.addTabs({.id = "pages"}, tabPages)); }
+    static Result choose(const TabsHandle& pages, OptionValue page) { return pages.activate(std::move(page)); }
+    static Query<OptionValue> chosen(const TabsHandle& pages) { return pages.active(); }
+};
+template <> struct Paged<NavigationListHandle> {
+    static constexpr const char* chooseName = "NavigationListHandle::select";
+    static constexpr const char* focusName = "NavigationListHandle::focus";
+    static NavigationListHandle create(Ui& ui) {
+        return test::requireValue(ui.addNavigationList({.id = "pages"}, tabPages, {"one"}));
+    }
+    static Result choose(const NavigationListHandle& pages, OptionValue page) { return pages.select(std::move(page)); }
+    static Query<OptionValue> chosen(const NavigationListHandle& pages) { return pages.selected(); }
+};
+template <class Handle> struct PagedFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    Handle pages = Paged<Handle>::create(*ui);
+    ButtonHandle member = test::requireValue(ui->addButton({.id = "member"}));
+    int changes = 0;
+    PagedFixture() { check(bool(pages.onPageChange([this](OptionValue, OptionValue) { ++changes; })), "Observe page changes"); }
+};
+template <class Handle> struct PagedUsageError {
+    const char* operation;
+    const char* message;
+    Result (*request)(PagedFixture<Handle>&);
+};
+template <class Handle> const PagedUsageError<Handle> pagedUsageErrors[] = {
+    {Paged<Handle>::chooseName, "Unknown page",
+     [](PagedFixture<Handle>& f) { return Paged<Handle>::choose(f.pages, {"missing"}); }},
+    {Paged<Handle>::focusName, "Unknown page", [](PagedFixture<Handle>& f) { return f.pages.focus({"missing"}); }},
+    {"enablePage", "Unknown page", [](PagedFixture<Handle>& f) { return f.pages.enablePage({"missing"}, false); }},
+    {"enablePage", "Active page cannot be disabled",
+     [](PagedFixture<Handle>& f) { return f.pages.enablePage({"one"}, false); }},
+    {"addMember", "Unknown page", [](PagedFixture<Handle>& f) { return f.pages.addMember({"missing"}, f.member); }},
+    {"addMember", "The member must be live in this UI and belong to no page or dialog",
+     [](PagedFixture<Handle>& f) { return f.pages.addMember({"two"}, ComponentHandle{}); }},
+};
+
+template <class Handle> void pagedUsageErrorsChangeNothing() {
+    for (const auto& row : pagedUsageErrors<Handle>) {
+        PagedFixture<Handle> f;
+        const auto before = test::requireValue(f.pages.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.changes == 0, row.operation);
+        check(test::requireValue(f.pages.describe()) == before, row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+// The paged operations the semantic tree also offers, asked for through each channel. `choose` is the tabs' activate and
+// the navigation list's select; the semantic tree calls both select.
+enum class PagesCondition { ready, behindDialog, changing };
+struct PagedRequest {
+    const char* what;
+    Verb verb;
+    const char* page;  // null: the control itself
+    PagesCondition condition;
+    Status typed, semantic;
+    bool diagnosed = false;  // the typed handle reports an unknown page
+};
+const PagedRequest pagedRequests[] = {
+    {"choose", Verb::select, "two", PagesCondition::ready, Status::ok, Status::ok},
+    {"choose the current page", Verb::select, "one", PagesCondition::ready, Status::ok, Status::ok},
+    {"choose a disabled page", Verb::select, "off", PagesCondition::ready, Status::disabled, Status::disabled},
+    // The semantic tree has no node for a page that does not exist.
+    {"choose an unknown page", Verb::select, "missing", PagesCondition::ready, Status::invalidValue, Status::notFound,
+     true},
+    {"choose behind a dialog", Verb::select, "two", PagesCondition::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"choose during a page change", Verb::select, "one", PagesCondition::changing, Status::busy, Status::busy},
+    {"focus a page", Verb::focus, "two", PagesCondition::ready, Status::ok, Status::ok},
+    {"focus a disabled page", Verb::focus, "off", PagesCondition::ready, Status::disabled, Status::disabled},
+    {"focus an unknown page", Verb::focus, "missing", PagesCondition::ready, Status::invalidValue, Status::notFound,
+     true},
+    {"focus a page behind a dialog", Verb::focus, "two", PagesCondition::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"focus", Verb::focus, nullptr, PagesCondition::ready, Status::ok, Status::ok},
+    {"focus behind a dialog", Verb::focus, nullptr, PagesCondition::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+};
+
+template <class Handle> void pagedChannelsAcceptAndRefuseAlike() {
+    using Type = Paged<Handle>;
+    for (const auto& row : pagedRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            PagedFixture<Handle> f;
+            auto tree = f.ui->semantics();
+            const auto request = [&]() -> Result {
+                if (!typed)
+                    return tree.perform(row.page ? NodeRef{"pages", OptionValue{row.page}} : NodeRef{"pages"}, row.verb);
+                if (!row.page) return f.pages.focus();
+                if (row.verb == Verb::select) return Type::choose(f.pages, {row.page});
+                return f.pages.focus({row.page});
+            };
+            if (row.condition == PagesCondition::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            Result during;
+            std::size_t reportedDuring = 0;
+            if (row.condition == PagesCondition::changing) {
+                check(bool(f.pages.onPageChange([&](OptionValue, OptionValue) {
+                    const auto diagnostics = f.ui->diagnostics().size();
+                    during = request();
+                    reportedDuring = f.ui->diagnostics().size() - diagnostics;
+                })), what.c_str());
+                check(bool(Type::choose(f.pages, {"two"})), what.c_str());
+                check(during.status == (typed ? row.typed : row.semantic) && reportedDuring == 0, what.c_str());
+                check(test::requireValue(Type::chosen(f.pages)) == OptionValue{"two"}, what.c_str());
+                continue;
+            }
+            const auto before = test::requireValue(f.pages.describe());
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            const auto result = request();
+
+            check(result.status == (typed ? row.typed : row.semantic), what.c_str());
+            const bool reported = typed && row.diagnosed;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported) {
+                const auto* name = row.verb == Verb::select ? Type::chooseName : Type::focusName;
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + name + ": Unknown page",
+                      what.c_str());
+            }
+            check(!f.ui->stopReason(), what.c_str());
+            const auto after = test::requireValue(f.pages.describe());
+            if (result) {
+                const bool chooses = row.verb == Verb::select && std::string_view(row.page) == "two";
+                check(f.changes == (chooses ? 1 : 0), (what + " page changes").c_str());
+                check(test::requireValue(Type::chosen(f.pages)) == OptionValue{chooses ? "two" : "one"}, what.c_str());
+                if (row.verb == Verb::focus)
+                    check(after.focused && after.candidate == OptionValue{row.page ? row.page : "one"},
+                          (what + " focus").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0 && f.changes == 0, (what + " notifications").c_str());
+            check(after == before, (what + " state").c_str());
+        }
+}
+
+void tabsCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addTabs({.id = "tabs"}, tabPages)), "Create the tabs that take the id");
+    const auto member = test::requireValue(ui->addButton({.id = "member"}));
+    const auto refused = [&](ComponentConfig config, std::vector<TabPage> pages, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addTabs(std::move(config), std::move(pages));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addTabs: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, tabPages, "id must not be empty");
+    refused({.id = "tabs"}, tabPages, "id 'tabs' is already in use; existing component type: tabs");
+    refused({.id = "spaced", .lineSpacing = 2.0}, tabPages,
+            "config has invalid text alignment, justification, or spacing");
+    refused({.id = "none"}, {}, "pages must start with an enabled tab");
+    refused({.id = "off"}, {{{"one"}, u"One", false, {}}}, "pages must start with an enabled tab");
+    refused({.id = "twice"}, {{{"one"}, u"One", true, {}}, {{"one"}, u"Again", true, {}}},
+            "pages must have distinct nonempty IDs");
+    refused({.id = "shared"}, {{{"one"}, u"One", true, {member}}, {{"two"}, u"Two", true, {member}}},
+            "pages must have distinct live members that belong to no page");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+    check(bool(ui->addTabs({.id = "free"}, {{{"one"}, u"One", true, {member}}})), "A refusal takes no member");
+}
+
+void navigationListCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addNavigationList({.id = "pages"}, tabPages, {"one"})), "Create the list that takes the id");
+    const auto member = test::requireValue(ui->addButton({.id = "member"}));
+    const auto refused = [&](ComponentConfig config, std::vector<NavigationPage> pages, OptionValue initial,
+                             const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addNavigationList(std::move(config), std::move(pages), std::move(initial));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addNavigationList: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, tabPages, {"one"}, "id must not be empty");
+    refused({.id = "pages"}, tabPages, {"one"}, "id 'pages' is already in use; existing component type: navigation_list");
+    refused({.id = "spaced", .lineSpacing = 2.0}, tabPages, {"one"},
+            "config has invalid text alignment, justification, or spacing");
+    refused({.id = "none"}, {}, {"one"}, "pages must contain at least one navigation page");
+    refused({.id = "unknown"}, tabPages, {"missing"}, "initial must identify an enabled page");
+    refused({.id = "off"}, tabPages, {"off"}, "initial must identify an enabled page");
+    refused({.id = "blank"}, {{{"  "}, u"Blank", true, {}}}, {"  "},
+            "pages must have distinct IDs that are neither empty nor whitespace");
+    refused({.id = "twice"}, {{{"one"}, u"One", true, {}}, {{"one"}, u"Again", true, {}}}, {"one"},
+            "pages must have distinct IDs that are neither empty nor whitespace");
+    refused({.id = "shared"}, {{{"one"}, u"One", true, {member}}, {{"two"}, u"Two", true, {member}}}, {"one"},
+            "pages must have distinct live members that belong to no page or dialog");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+    check(bool(ui->addNavigationList({.id = "free"}, {{{"one"}, u"One", true, {member}}}, {"one"})),
+          "A refusal takes no member");
+}
+
+template <class Handle> void pagedInternalFailureNamesTheOperation() {
+    for (const auto& row : pagedUsageErrors<Handle>) {
+        PagedFixture<Handle> f;
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -2664,6 +2901,12 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"Tabs usage errors change nothing", pagedUsageErrorsChangeNothing<TabsHandle>},
+        {"Tabs channels accept and refuse alike", pagedChannelsAcceptAndRefuseAlike<TabsHandle>},
+        {"Tabs creation names the operation", tabsCreationNamesTheOperation},
+        {"Navigation list usage errors change nothing", pagedUsageErrorsChangeNothing<NavigationListHandle>},
+        {"Navigation list channels accept and refuse alike", pagedChannelsAcceptAndRefuseAlike<NavigationListHandle>},
+        {"Navigation list creation names the operation", navigationListCreationNamesTheOperation},
         {"Label usage errors change nothing", labelUsageErrorsChangeNothing},
         {"Label channels accept and refuse alike", labelChannelsAcceptAndRefuseAlike},
         {"Label owner operations and unoffered verbs", labelOwnerOperationsAndUnofferedVerbs},
@@ -2712,6 +2955,9 @@ int main() {
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
+        {"Tabs internal failure names the operation", pagedInternalFailureNamesTheOperation<TabsHandle>},
+        {"Navigation list internal failure names the operation",
+         pagedInternalFailureNamesTheOperation<NavigationListHandle>},
         {"Label internal failure names the operation", labelInternalFailureNamesTheOperation},
         {"Slider internal failure names the operation", sliderInternalFailureNamesTheOperation},
         {"Radio internal failure names the operation", radioInternalFailureNamesTheOperation},

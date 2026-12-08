@@ -194,6 +194,8 @@ public:
     // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
     // UiState it reaches the lifecycle, focus and engine internals without being named here.
     template <class Handle> struct TypeModule;
+    // What the two paged types' modules share (components/pages.hpp).
+    struct PageModule;
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
@@ -353,14 +355,6 @@ public:
     bool drawingsPending() const;
     // Keeps the message in diagnostics() and sends it to the platform's debug output.
     void recordDiagnostic(const std::string& message);
-    TabsHandle addTabs(Component control, std::vector<TabPage> pages);
-    NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
-    Result activateTab(const Id& id, OptionValue page, std::string_view usageOperation = {});
-    Result focusPage(const Id& id, OptionValue page, std::string_view usageOperation = {});
-    Result addPageMember(const Id& id, OptionValue page, ComponentHandle member);
-    Result enablePage(const Id& id, const OptionValue& page, bool enabled);
-    Result onPageChange(const Id& id, std::function<void(OptionValue, OptionValue)> callback);
-    Query<OptionValue> activePage(const Id& id) const;
     Query<ComponentSnapshot> handleDescribe(std::string_view id) const;
     Result focusError(const Id& id);
     TooltipHandle addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs);
@@ -477,8 +471,9 @@ public:
     // Internal inspection seam for reclamation regressions.
     std::array<std::size_t, 9> storageCounts() const {
         std::size_t members = 0;
-        for (const auto& [id, tabs] : tabs_)
-            for (const auto& page : tabs.pages) members += page.members.size();
+        for (const auto& [id, instance] : instances_)
+            if (const auto* state = dynamic_cast<const PagesState*>(instance.state.get()))
+                for (const auto& page : state->pages) members += page.members.size();
         return {controls_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
                 tooltips_.size(), instances_.size(),
                 confirmationMembers_.size(), pendingRemovals_.size()};
@@ -969,13 +964,24 @@ private:
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
     struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
-    struct TabsState {
+    // The instance state of tabs and of a navigation list (components/pages.hpp).
+    struct PagesState final : InstanceState {
         std::vector<TabPage> pages;
         std::size_t active = 0, candidate = 0;
         bool switching = false;
         std::function<void(OptionValue, OptionValue)> changed;
     };
-    std::map<Id, TabsState, std::less<>> tabs_;
+    // The pages of a component known to have them; a missing state is an internal framework error.
+    PagesState& pagesAt(std::string_view id) {
+        auto* state = instanceState<PagesState>(id);
+        if (!state) throw std::logic_error("Component has no pages");
+        return *state;
+    }
+    const PagesState& pagesAt(std::string_view id) const {
+        const auto* state = instanceState<PagesState>(id);
+        if (!state) throw std::logic_error("Component has no pages");
+        return *state;
+    }
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
     using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
     // The connection's sourceValue is the selection the source last notified; reads that need the live one ask again.
