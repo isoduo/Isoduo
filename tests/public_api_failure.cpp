@@ -307,6 +307,225 @@ void checkboxInternalFailureNamesTheOperation() {
     }
 }
 
+// The same for the slider. Its range is 0 to 10 in steps of 2, and its source reads 4.
+enum class SliderWiring { none, source, immediate, confirmed };
+struct SliderUsageError {
+    const char* operation;
+    const char* message;
+    SliderWiring wiring;
+    Result (*request)(const SliderHandle&);
+    bool dialogMember = false;
+};
+constexpr const char* sliderWriteMessage = "Provide a write callback for an ungrouped connected source";
+const SliderUsageError sliderUsageErrors[] = {
+    {"SliderHandle::setValue", "Value is outside the slider range", SliderWiring::immediate,
+     [](const SliderHandle& slider) { return slider.setValue(11); }},
+    {"SliderHandle::setValue", "Connect an explicit write timing before editing", SliderWiring::source,
+     [](const SliderHandle& slider) { return slider.setValue(6); }},
+    {"SliderHandle::confirm", "No confirmed write is connected", SliderWiring::immediate,
+     [](const SliderHandle& slider) { return slider.confirm(); }},
+    {"SliderHandle::useLatest", "Source is not connected", SliderWiring::none,
+     [](const SliderHandle& slider) { return slider.useLatest(); }},
+    {"SliderHandle::connectSource", "A numeric source requires read and subscribe", SliderWiring::confirmed,
+     [](const SliderHandle& slider) { return slider.connectSource({{}, test::ignoreNotifications}); }},
+    {"SliderHandle::connectSource", "A numeric source requires read and subscribe", SliderWiring::confirmed,
+     [](const SliderHandle& slider) { return slider.connectSource({[] { return 4; }, {}}); }},
+    {"SliderHandle::connectSource", "Source value is outside the slider's valid values", SliderWiring::confirmed,
+     [](const SliderHandle& slider) { return slider.connectSource({[] { return 3; }, test::ignoreNotifications}); }},
+    {"connectImmediate", sliderWriteMessage, SliderWiring::source,
+     [](const SliderHandle& slider) { return slider.connectImmediate({}); }},
+    {"connectImmediate", sliderWriteMessage, SliderWiring::confirmed,
+     [](const SliderHandle& slider) { return slider.connectImmediate([](const auto&) { return Result{}; }); }},
+    {"connectConfirmed", sliderWriteMessage, SliderWiring::source,
+     [](const SliderHandle& slider) { return slider.connectConfirmed({}); }},
+    {"connectConfirmed", sliderWriteMessage, SliderWiring::none,
+     [](const SliderHandle& slider) { return slider.connectConfirmed([](const auto&) { return Result{}; }); }},
+    {"removeComponent", "Dialog references must remain alive", SliderWiring::confirmed,
+     [](const SliderHandle& slider) { return slider.remove(); }, true},
+};
+
+struct SliderFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    SliderHandle slider = test::requireValue(ui->addSlider({.id = "level"}, {0, 10, 2}));
+    int writes = 0;
+    explicit SliderFixture(const SliderUsageError& row) : SliderFixture(row.wiring, row.operation, row.dialogMember) {}
+    SliderFixture(SliderWiring wiring, const char* what, bool dialogMember = false) {
+        if (wiring != SliderWiring::none)
+            check(bool(slider.connectSource({[] { return 4; }, test::ignoreNotifications})), what);
+        auto write = [this](const auto&) { ++writes; return Result{}; };
+        if (wiring == SliderWiring::immediate) check(bool(slider.connectImmediate(write)), what);
+        if (wiring == SliderWiring::confirmed) check(bool(slider.connectConfirmed(write)), what);
+        if (!dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {slider, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+
+bool sameSliderState(const ComponentSnapshot& after, const ComponentSnapshot& before) {
+    return after.numericValue == before.numericValue && after.enabled == before.enabled && after.error == before.error &&
+           after.sourceConflict == before.sourceConflict;
+}
+
+void sliderUsageErrorsChangeNothing() {
+    for (const auto& row : sliderUsageErrors) {
+        SliderFixture f(row);
+        const auto before = test::requireValue(f.slider.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.slider).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.writes == 0, row.operation);
+        check(sameSliderState(test::requireValue(f.slider.describe()), before), row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+// The slider operations the semantic tree also offers, asked for through each channel.
+enum class SliderState { ready, readOnly, disabled, behindDialog, removed };
+struct SliderRequest {
+    const char* what;
+    Verb verb;
+    SliderWiring wiring;
+    SliderState state;
+    Status typed, semantic;
+    const char* diagnostic = nullptr;  // what the typed handle reports
+    int value = 6;                     // the argument of setValue
+};
+const SliderRequest sliderRequests[] = {
+    {"setValue unconnected", Verb::setValue, SliderWiring::none, SliderState::ready, Status::invalidValue,
+     Status::invalidValue, "SliderHandle::setValue: Connect an explicit write timing before editing"},
+    {"setValue read-only source", Verb::setValue, SliderWiring::source, SliderState::ready, Status::invalidValue,
+     Status::invalidValue, "SliderHandle::setValue: Connect an explicit write timing before editing"},
+    {"setValue outside the range", Verb::setValue, SliderWiring::immediate, SliderState::ready, Status::invalidValue,
+     Status::invalidValue, "SliderHandle::setValue: Value is outside the slider range", 11},
+    {"setValue immediate", Verb::setValue, SliderWiring::immediate, SliderState::ready, Status::ok, Status::ok},
+    {"setValue confirmed", Verb::setValue, SliderWiring::confirmed, SliderState::ready, Status::ok, Status::ok},
+    {"setValue read-only component", Verb::setValue, SliderWiring::immediate, SliderState::readOnly, Status::readOnly,
+     Status::readOnly},
+    {"setValue disabled", Verb::setValue, SliderWiring::immediate, SliderState::disabled, Status::disabled,
+     Status::disabled},
+    {"setValue behind a dialog", Verb::setValue, SliderWiring::immediate, SliderState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"setValue removed", Verb::setValue, SliderWiring::immediate, SliderState::removed, Status::notFound,
+     Status::notFound},
+    {"focus", Verb::focus, SliderWiring::none, SliderState::ready, Status::ok, Status::ok},
+    {"focus disabled", Verb::focus, SliderWiring::none, SliderState::disabled, Status::disabled, Status::disabled},
+    {"focus behind a dialog", Verb::focus, SliderWiring::none, SliderState::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"focus removed", Verb::focus, SliderWiring::none, SliderState::removed, Status::notFound, Status::notFound},
+    {"confirm", Verb::confirm, SliderWiring::confirmed, SliderState::ready, Status::ok, Status::ok},
+    {"confirm disabled", Verb::confirm, SliderWiring::confirmed, SliderState::disabled, Status::disabled,
+     Status::disabled},
+    {"confirm behind a dialog", Verb::confirm, SliderWiring::confirmed, SliderState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"confirm removed", Verb::confirm, SliderWiring::confirmed, SliderState::removed, Status::notFound,
+     Status::notFound},
+    {"confirm without a confirmed write", Verb::confirm, SliderWiring::immediate, SliderState::ready,
+     Status::invalidValue, Status::notSupported, "SliderHandle::confirm: No confirmed write is connected"},
+};
+
+void sliderChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : sliderRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            auto ui = test::createUi();
+            const auto slider = test::requireValue(
+                ui->addSlider({.id = "level", .readOnly = row.state == SliderState::readOnly}, {0, 10, 2}));
+            int writes = 0;
+            if (row.wiring != SliderWiring::none)
+                check(bool(slider.connectSource({[] { return 4; }, test::ignoreNotifications})), what.c_str());
+            auto write = [&](const auto&) { ++writes; return Result{}; };
+            if (row.wiring == SliderWiring::immediate) check(bool(slider.connectImmediate(write)), what.c_str());
+            if (row.wiring == SliderWiring::confirmed) check(bool(slider.connectConfirmed(write)), what.c_str());
+            if (row.state == SliderState::disabled) check(bool(slider.enable(false)), what.c_str());
+            if (row.state == SliderState::behindDialog) {
+                const auto close = test::requireValue(ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == SliderState::removed) check(bool(slider.remove()), what.c_str());
+            const auto before = slider.describe();
+            const auto diagnostics = ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(ui->onChange([&] { ++changes; })), what.c_str());
+            auto tree = ui->semantics();
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            Result result;
+            if (!typed)
+                result = row.verb == Verb::setValue ? tree.perform({"level"}, row.verb, row.value)
+                                                    : tree.perform({"level"}, row.verb);
+            else if (row.verb == Verb::setValue) result = slider.setValue(row.value);
+            else if (row.verb == Verb::focus) result = slider.focus();
+            else result = slider.confirm();
+
+            check(result.status == (typed ? row.typed : row.semantic), what.c_str());
+            const bool reported = typed && row.diagnostic;
+            check(ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!ui->stopReason(), what.c_str());
+            if (result) {
+                check(writes == (row.verb != Verb::focus && !(row.verb == Verb::setValue &&
+                                                              row.wiring == SliderWiring::confirmed) ? 1 : 0),
+                      (what + " writes").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0 && writes == 0, (what + " notifications").c_str());
+            const auto after = slider.describe();
+            check(after.status == before.status, what.c_str());
+            if (before) check(sameSliderState(*after.get(), *before.get()), (what + " state").c_str());
+        }
+}
+
+void sliderCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addSlider({.id = "level"}, {0, 10, 2})), "Create the slider that takes the id");
+    const auto refused = [&](ComponentConfig config, SliderRange range, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addSlider(std::move(config), range);
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addSlider: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, {0, 10, 2}, "id must not be empty");
+    refused({.id = "level"}, {0, 10, 2}, "id 'level' is already in use; existing component type: slider");
+    refused({.id = "spaced", .lineSpacing = 2.0}, {0, 10, 2},
+            "config has invalid text alignment, justification, or spacing");
+    refused({.id = "empty-range"}, {10, 10, 2}, "range needs minimum < maximum and a positive step");
+    refused({.id = "no-step"}, {0, 10, 0}, "range needs minimum < maximum and a positive step");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void sliderInternalFailureNamesTheOperation() {
+    for (const auto& row : sliderUsageErrors) {
+        SliderFixture f(row);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.slider);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 // The progress bar's operations: it has no user input, so these are all owner configuration.
 struct ProgressUsageError {
     const char* operation;
@@ -2208,6 +2427,9 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"Slider usage errors change nothing", sliderUsageErrorsChangeNothing},
+        {"Slider channels accept and refuse alike", sliderChannelsAcceptAndRefuseAlike},
+        {"Slider creation names the operation", sliderCreationNamesTheOperation},
         {"Progress usage errors change nothing", progressUsageErrorsChangeNothing},
         {"Progress channels answer from the table", progressChannelsAnswerFromTheTable},
         {"Progress creation names the operation", progressCreationNamesTheOperation},
@@ -2249,6 +2471,7 @@ int main() {
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
+        {"Slider internal failure names the operation", sliderInternalFailureNamesTheOperation},
         {"Radio internal failure names the operation", radioInternalFailureNamesTheOperation},
         {"Dropdown internal failure names the operation", dropdownInternalFailureNamesTheOperation},
         {"List internal failure names the operation", listInternalFailureNamesTheOperation},

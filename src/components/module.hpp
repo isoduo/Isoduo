@@ -25,6 +25,7 @@ const ComponentType& progressType();
 const ComponentType& radioGroupType();
 const ComponentType& dropdownType();
 const ComponentType& listType();
+const ComponentType& sliderType();
 
 // ---- The removal every handle's remove() runs.
 inline auto UiState::removeOperation(const Id& id) {

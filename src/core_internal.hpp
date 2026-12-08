@@ -346,7 +346,6 @@ public:
     // Called only by Ui::add_x (through addComponent in core.cpp), which builds `control` with the matching kind (#96).
     TextFieldHandle addTextField(Component control);
     LabelHandle addLabel(Component control);
-    SliderHandle addSlider(Component control, SliderRange range);
     // Defined in components/drawing_area.cpp, which holds the drawing areas' state.
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
@@ -398,7 +397,6 @@ public:
     Result openDialog(const Id& id, const ComponentHandle* opener);
     Result settleDialog(const Id& id, bool confirmed);
     void closePopup();
-    Result sliderSetValue(const Id& id, int value);
     // A pointer drag converts the mouse x to a value against the track captured at press, so a layout
     // that moves under the pointer cannot change the value. The thumb is drawn at the pointer, not the value.
     Result sliderPointerDown(const Id& id, int x, Rect track, float scale = 1.f);
@@ -438,8 +436,6 @@ public:
     bool animationRunning() const;            // host: schedule the next frame only while true
     // Thumb position as a 0..1 share of the track while a transition runs; nothing otherwise.
     std::optional<double> sliderAnimatedRatio(std::string_view id) const;
-    // Pointer x the thumb is drawn at while the pointer holds it (a drag, or any press with motion off).
-    std::optional<int> sliderHeldX(std::string_view id) const;
     Result resetToSource(const Id& id, std::string_view usageOperation = {});
     bool isRich(std::string_view id) const;
     ComponentHandle layoutHandle(std::string_view id);
@@ -1052,7 +1048,8 @@ private:
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
     using SliderConnection = FieldConnection<int, SliderHandle>;
-    std::map<Id, SliderConnection, std::less<>> numerics_;
+    // heading: the value the thumb's running slide goes to (#75).
+    struct SliderField : SliderConnection { std::optional<int> heading; };
     // The field state behind a field's handle, by handle kind (the one place that pairs a kind with where it is kept:
     // the instance record for a type with its own module, else its map). Null when the component has none.
     template <class Handle> auto* fieldOf(std::string_view id) {
@@ -1077,7 +1074,11 @@ private:
             auto* state = instanceState<FieldInstance<ListField>>(id);
             return state ? &state->connection : nullptr;
         }
-        else { static_assert(std::is_same_v<Handle, SliderHandle>); return entry(numerics_); }
+        else {
+            static_assert(std::is_same_v<Handle, SliderHandle>);
+            auto* state = instanceState<FieldInstance<SliderField>>(id);
+            return state ? &state->connection : nullptr;
+        }
     }
     // The same for a component known to have it; a missing one is an internal framework error.
     template <class Handle> auto& fieldAt(std::string_view id) {
@@ -1167,11 +1168,7 @@ private:
     MotionPreference systemMotion_ = MotionPreference::noPreference;
     std::shared_ptr<std::function<void(MotionPreference)>> motionChanged_;
     bool windowHidden_ = false;
-    std::map<Id, int, std::less<>> sliderTargets_;  // value each running thumb transition is heading to
-    static std::string sliderAnimationKey(std::string_view id) { return "slider:" + std::string(id); }
     bool sliderTransitionLive(std::string_view id) const;
-    double sliderDisplayRatio(std::string_view id) const;
-    void sliderStartedMoving(const Id& id, double from, int valueBefore);
     void endSliderDrag(bool slide);  // slide: the release of a drag eases to the tick; an interruption lands at once
     void sliderLand(std::string_view id);  // drop a running thumb transition: the thumb is at its value now
     std::optional<std::size_t> pointerOption_;
