@@ -151,14 +151,9 @@ private:
     std::thread::id owner_ = std::this_thread::get_id();
     RendererTestHooks* hooks_ = nullptr;
     RenderBackendKind renderBackend_ = RenderBackendKind::openGL;
-    RendererRecovery recovery_{*this, claim_, diagnostics_, hooks_};
+    RendererRecovery recovery_{*this, hostSession_, claim_, diagnostics_, hooks_};
     std::unique_ptr<Renderer> createRenderer() override;
     std::vector<const AtlasPage*> rendererAtlasPages() const override;
-    void cleanUpAfterRendererFailure() override;
-    void stopRendererAnimations();
-    void stopRendererTimers();
-    void cancelRendererPointerDrag();
-    void discardRendererFrame();
     void closeAfterRendererFailure() override;
     void resumeAfterRendererRebuild() override;
     DebugContext debugContext_ = DebugContext::buildDefault;
@@ -207,6 +202,8 @@ private:
     void followComposition();          // re-anchor the input method after a scroll
     void relayout();                    // arrange again now, outside a paint
     bool covered() const override { return covered_; }
+    void stopTimers() override;        // the renderer failed
+    void discardFrame() override;
     void scheduleTimer();              // set the native timer for the next time HostSession reports
     void cancelTimer();
     void runTimer();                   // the native timer fired

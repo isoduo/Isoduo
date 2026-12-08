@@ -1,6 +1,7 @@
 #include "renderer_recovery.hpp"
 #include "core_internal.hpp"
 #include "diagnostic_queue.hpp"
+#include "host_session.hpp"
 
 namespace isoduo::detail {
 void RendererRecovery::initialize() {
@@ -46,7 +47,7 @@ void RendererRecovery::fail(const FrameError& error) {
     if (failure_) return;
     failure_ = error.failure;
     claim_.state().rendererFailed(true);
-    host_.cleanUpAfterRendererFailure();
+    session_.rendererFailed();
     for (auto code : error.codes) diagnostics_.push(frameDiagnostic(code));
     notificationPending_ = true;
 }
