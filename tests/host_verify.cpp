@@ -2169,6 +2169,45 @@ void sliderNative(const Appearance& appearance, Report& report) {
         ", native drag=" + std::to_string(dragged) + " (held=" + std::to_string(held) + ", released=" + std::to_string(released) + ", canceled=" + std::to_string(canceled) + "), apply=" + std::to_string(applied) + ", disabled=" + std::to_string(disabled));
 }
 
+// The native release must reach the slider that was pressed, wherever application code moved focus during the
+// press. The core-seam twin is slider_release_targets_the_slider_that_started_the_drag in tests/host_session.cpp.
+void sliderReleaseAfterBlurNative(const Appearance& appearance, Report& report) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    int held = 50, other = 50;
+    auto name = test::requireValue(ui.addTextField({.id = "name", .label = u"Name"}));
+    auto first = test::requireValue(ui.addSlider({.id = "first", .label = u"First"}, {0, 100, 1}));
+    auto second = test::requireValue(ui.addSlider({.id = "second", .label = u"Second"}, {0, 100, 1}));
+    bool connected = true;
+    for (auto [slider, value] : {std::pair{first, &held}, std::pair{second, &other}}) {
+        connected = connected && bool(slider.connectSource({[value] { return *value; }, test::ignoreNotifications})) &&
+            bool(slider.connectImmediate([value](const Change<SliderHandle>& change) { *value = change.value; return Result{}; }));
+    }
+    connected = connected && bool(name.onBlur([&] { second.focus(); }));
+    DesktopHost host(ui, appearance, [&] {
+        return layout::column({layout::component(name), layout::component(first), layout::component(second)});
+    }, scroll, DesktopConfig{}, false, true);
+    ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    host.forceScale(1.f);
+    host.clientSize(500, 400);
+    connected = connected && bool(name.focus());
+    host.pump();
+    host.paint();
+    const auto track = host.frame().find(first)->sliderTrack;
+    const int y = track.y + track.h / 2;
+    auto post = [&](UINT message, WPARAM w, int x) { PostMessageW(host.window(), message, w, MAKELPARAM(x, y)); host.pump(); };
+    post(WM_LBUTTONDOWN, MK_LBUTTON, track.x + track.w / 2);
+    const bool elsewhere = detail::access(ui).focused() == "second";
+    post(WM_MOUSEMOVE, MK_LBUTTON, track.x);
+    const int moved = held;
+    post(WM_LBUTTONUP, 0, track.x + track.w);
+    const bool ended = !detail::access(ui).sliderDragX("first");
+    report.check("F09-slider-release-target", connected && elsewhere && moved == 0 && held == 100 && other == 50 && ended,
+        "connected=" + std::to_string(connected) + ", focus moved at press=" + std::to_string(elsewhere) +
+        ", pressed slider after move=" + std::to_string(moved) + ", after release=" + std::to_string(held) +
+        ", focused slider=" + std::to_string(other) + ", drag ended=" + std::to_string(ended));
+}
+
 // #75: the host drives the shared animation clock. Frames are scheduled only while a transition runs,
 // the Windows animation preference (simulated here) and a hidden window end and prevent transitions.
 void sliderAnimationNative(const Appearance& appearance, Report& report) {
@@ -4398,6 +4437,7 @@ int run(const std::filesystem::path& folder) {
         registeredComponentUsesNativeHost(*appearance, report, folder);
         checkboxAndRadioNative(*appearance, report);
         sliderNative(*appearance, report);
+        sliderReleaseAfterBlurNative(*appearance, report);
         sliderAnimationNative(*appearance, report);
         dropdownNative(*appearance, report);
         spaceActivationDoesNotLeak(*appearance, report);

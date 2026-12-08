@@ -162,8 +162,6 @@ private:
     void resumeAfterRendererRebuild() override;
     DebugContext debugContext_ = DebugContext::buildDefault;
     std::string reveal_;                        // focus target to scroll into view on the next arrange
-    enum class Drag { none, text, thumb, slider } drag_ = Drag::none;
-    std::optional<ThumbGrab> thumbGrab_;
     static constexpr UINT postedWorkMessage_ = WM_APP + 47;  // Desktop::post wakes the window thread
     std::mutex postMutex_;                      // guards admission, work and failure handoff
     HWND postWindow_ = nullptr;                 // cleared before destroying the native window
@@ -175,7 +173,6 @@ private:
     void reportRejectedPosts();
     void runPosted();
     char16_t pendingHigh_ = 0;
-    bool swallowLeft_ = false, swallowRight_ = false;  // a press that only closed a menu: its release is dropped too
     bool menuSysSwallow_ = false, dropSpaceChar_ = false;
     void openPointerMenu(int x, int y);
     std::vector<std::wstring> imeLog_, trace_;
@@ -184,6 +181,16 @@ private:
     std::vector<PaintObservation> paintObservations_;
 
     ClientGeometry geometry() const override;  // the client area and the scale it is drawn at
+    void requestRedraw() override;
+    void arrangeFrame(HostSession&) override { relayout(); }
+    void capturePointer() override { SetCapture(window_); }
+    void releasePointer() override;
+    bool releasingCapture_ = false;    // our own release also reports WM_CAPTURECHANGED
+    // Hands a native button or move message to the session; x and y are client pixels.
+    void sendPointer(PointerAction action, int x, int y, WPARAM keys);
+    void sendWheel(WPARAM w, LPARAM l, bool horizontal);
+    void cancelPointer();              // the held press ends without acting
+    void scheduleDragScroll();         // the native timer follows the session's drag deadline
     void prepareAtlas(float scale);
     void updateLayout();               // make the current frame match the client area, if it has one
     Frame arrangeAt(int width, int height, float scale);  // offscreen: the current frame is left alone
@@ -195,7 +202,6 @@ private:
     template<class Target> void draw(Target& canvas, const Frame& frame, float scale, bool windowFocused);
     void finishComposition();         // ask the IME to commit before focus moves
     void syncIme();
-    void dragText(int x, int y);       // pointer drag over the focused text field
     void followComposition();          // re-anchor the input method after a scroll
     void relayout();                    // arrange again now, outside a paint
     void scheduleTooltip();
