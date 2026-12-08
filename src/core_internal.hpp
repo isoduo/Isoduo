@@ -345,7 +345,6 @@ public:
     ~UiState();
     // Called only by Ui::add_x (through addComponent in core.cpp), which builds `control` with the matching kind (#96).
     TextFieldHandle addTextField(Component control);
-    LabelHandle addLabel(Component control);
     // Defined in components/drawing_area.cpp, which holds the drawing areas' state.
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
@@ -543,11 +542,15 @@ public:
     void onInvalidate(std::function<void()> callback) { invalidate_ = std::move(callback); }
     void onRelayout(std::function<void()> callback) { relayout_ = std::move(callback); }
     void setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight);
-    // Sideways scrolling of a vertical-writing label. The state belongs to the label; the offset counts pixels
-    // from the start of the text (right edge). A label that does not scroll is not focusable.
-    ScrollState& verticalScroll(const Id& id) { return verticalScrolls_[id]; }
-    void setVerticalScroll(const Id& id, int maximum, int columnWidth);
+    // Sideways scrolling of vertical writing. `state` belongs to the component and lives until its removal; the offset
+    // counts pixels from the start of the text (right edge). A label that does not scroll is not focusable.
+    void setVerticalScroll(const Id& id, ScrollState& state, int maximum, int columnWidth);
     void clearVerticalScroll(const Id& id);
+    // The state registered for sideways scrolling, null when there is none.
+    ScrollState* sidewaysScroll(std::string_view id) {
+        const auto entry = textScrolls_.find(id);
+        return entry != textScrolls_.end() && entry->second.horizontal ? entry->second.state : nullptr;
+    }
     void onSemanticPending(std::function<void()> callback) {
         semanticSchedule_ = std::move(callback);
         if (semanticSchedule_ && !semanticPending_.empty()) semanticSchedule_();
@@ -557,11 +560,6 @@ public:
     void onFocus(std::function<void(const Id& from, const Id& to)> callback) { focusMoved_ = std::move(callback); }
     // Native input methods must finalize before core changes the focused editing target.
     void beforeFocus(std::function<void()> callback) { beforeFocus_ = std::move(callback); }
-    // A label whose text is read from owner data on demand, so the label never holds a copy. With `subscribe`, the
-    // owner's notifications ask for a repaint until the Ui ends or the label is bound again; binding again cancels the
-    // previous subscription once the new one exists (replaceSource: a throwing subscribe keeps the old binding).
-    Result bindText(std::string_view id, std::function<std::u16string()> provider,
-                     decltype(Source<std::u16string>::subscribe) subscribe = {});
     // Focus. Declaration order is the Tab order; labels and unavailable controls are skipped.
     const Id& focused() const { return focus_; }
     Result focus(std::string_view id);
@@ -651,9 +649,8 @@ public:
     void enable(std::string_view id, bool enabled);  // disabling the focused control releases focus
     void setReadOnly(std::string_view id, bool readOnly);
     void check(std::string_view id, bool checked);
-    // Label owner configuration (vertical writing). A change asks the host for a new frame.
+    // Whether the component's type can hold its vertical writing properties.
     static Result writingSupport(const Component& control);
-    void setLabelWriting(std::string_view id, std::optional<WritingMode> mode, std::optional<int> digits);
     // Owner replaces a field's content: composition, history and display offset start over.
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
     void replaceRich(std::string_view id, RichText value);  // owner refresh of a text field: text and a rich field's spans
@@ -1101,6 +1098,17 @@ private:
     template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
     template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
     static auto removeOperation(const Id& id);
+    template <class Value> static auto textFlowOperation(std::string_view name, const Id& id, Value value);
+    // What textFlowOperation asks and does, by property: alignment, justification, line and paragraph spacing.
+    Result checkTextFlow(std::string_view id, TextAlign align, const UsageError& usage) const;
+    Result checkTextFlow(std::string_view id, JustifyMethod method, const UsageError& usage) const;
+    Result checkTextFlow(std::string_view id, double multiple, const UsageError& usage) const;
+    Result checkTextFlow(std::string_view id, int dip, const UsageError& usage) const;
+    void storeTextFlow(std::string_view id, TextAlign align);
+    void storeTextFlow(std::string_view id, JustifyMethod method);
+    void storeTextFlow(std::string_view id, double multiple);
+    void storeTextFlow(std::string_view id, int dip);
+    template <class Value> void storeTextFlowValue(std::string_view id, Value ComponentConfig::*property, Value value);
     // runOperation for a semantic request. As with a typed handle call, an internal stop names the declared operation.
     template <class Validate, class Apply>
     Result performDeclared(const Id& id, Operation<Validate, Apply> operation) {
@@ -1229,13 +1237,8 @@ private:
     std::function<void()> changed_, invalidate_, relayout_;
     struct TextScroll { ScrollState* state; int maximum, lineHeight; bool horizontal = false; };
     std::map<std::string, TextScroll, std::less<>> textScrolls_;
-    std::map<Id, ScrollState, std::less<>> verticalScrolls_;
     std::function<void(const Id&, const Id&)> focusMoved_;
     std::function<void()> beforeFocus_;
-    // A bound label's read, and the cancellation of its source subscription (empty for a read function alone).
-    // A subscription ends on replacement, at the component's removal safe point, or with ~UiState.
-    struct TextProvider { std::function<std::u16string()> read; std::function<void()> disconnect; };
-    std::map<Id, TextProvider, std::less<>> providers_;
     void stop(std::string_view where, std::exception_ptr exception) noexcept;
     void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
     // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.

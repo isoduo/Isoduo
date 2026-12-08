@@ -536,7 +536,7 @@ void ownerHearsFocusMovesAndSemanticsListActions() {
     check(detail::access(ui).describe("apply")->verbs.empty() &&
           has(detail::access(ui).describe("note")->verbs, Verb::setTextAlign), "Disabled buttons offer nothing; labels offer their configuration verbs");
     int count = 0;
-    detail::access(ui).bindText("note", [&] { return u"套用 " + std::u16string(1, char16_t(u'0' + count)) + u" 次"; });
+    std::get<LabelHandle>(detail::access(ui).layoutHandle("note")).connectSource([&] { return u"套用 " + std::u16string(1, char16_t(u'0' + count)) + u" 次"; });
     count = 2;
     check(detail::access(ui).text("note") == u"套用 2 次" && detail::access(ui).describe("note")->value == u"套用 2 次", "Bound label reads the owner's data on demand");
 }

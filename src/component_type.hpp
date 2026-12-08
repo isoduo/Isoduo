@@ -174,8 +174,6 @@ public:
     virtual bool supportsVerticalWriting() const { return false; }
     // Ui::setError is refused for a type that reports no errors of its own; a focusable control of such a type needs a name.
     virtual bool acceptsError() const { return true; }
-    // Ui::bindText is for a type whose text the application can supply on demand.
-    virtual bool acceptsTextProvider() const { return false; }
     virtual bool needsName() const { return true; }
     // ---- Input.
     // Whether the focused control takes this key itself (keyDown runs) or leaves it to the application's shortcuts.

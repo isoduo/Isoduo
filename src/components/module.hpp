@@ -26,6 +26,7 @@ const ComponentType& radioGroupType();
 const ComponentType& dropdownType();
 const ComponentType& listType();
 const ComponentType& sliderType();
+const ComponentType& labelType();
 
 // ---- The removal every handle's remove() runs.
 inline auto UiState::removeOperation(const Id& id) {
@@ -41,6 +42,24 @@ inline auto UiState::removeOperation(const Id& id) {
             ui.pendingRemovals_.push_back(id);
             return {};
         }};
+}
+
+// ---- The text flow operations of labels and text fields, each declared once; `name` is the public setter's.
+template <class Value> auto UiState::textFlowOperation(std::string_view name, const Id& id, Value value) {
+    return Operation{name,
+        [&id, value](UiState& ui, const UsageError& usage) -> Result {
+            if (auto r = ui.configurationAccess(id); !r) return r;
+            return ui.checkTextFlow(id, value, usage);
+        },
+        [&id, value](UiState& ui) -> Result {
+            ui.storeTextFlow(id, value);
+            return {};
+        }};
+}
+inline bool isFlowVerb(Verb verb) { return verb == Verb::setTextAlign || verb == Verb::setJustifyMethod || verb == Verb::setLineSpacing || verb == Verb::setParagraphSpacing; }
+inline void flowVerbs(const VerbContext& c, std::vector<Verb>& out) {
+    if (c.ui.rendererFailed()) return;
+    for (auto flow : {Verb::setTextAlign, Verb::setJustifyMethod, Verb::setLineSpacing, Verb::setParagraphSpacing}) out.push_back(flow);
 }
 
 // ---- Presentation and input shared between types; defined in component_type.cpp.
@@ -84,4 +103,12 @@ protected:
     // What the box must hold besides its title: the checkbox's square.
     virtual int indicatorPx(const UiState&, const Appearance&, float) const { return 0; }
 };
+}
+
+namespace isoduo {
+// A handle query that reads one member of the handle's own description: the description's failure, or the member.
+template <class Value, class Owner> Query<Value> semanticProperty(Query<ComponentSnapshot> semantics, Value Owner::*member) {
+    if (!semantics) return {semantics.status, std::move(semantics.message), std::nullopt};
+    return {Status::ok, {}, std::move(*semantics.value).*member};
+}
 }
