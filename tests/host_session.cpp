@@ -984,7 +984,7 @@ void losingTheTargetCancelsTheComposition() {
     check(!typing.world.session.composing(), "Its composition is canceled");
 }
 
-// Core-seam twin of IMT01 and IMT02 in tests/host_verify.cpp.
+// Core-seam twin of IMT01 in tests/host_verify.cpp.
 void menuOrMissingPlacementLeavesNoTarget() {
     Typing typing(u"ab");
     check(bool(typing.world.claim.state().keyDown({Key::menu})) && typing.world.claim.state().menuOpen(),

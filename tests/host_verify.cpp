@@ -1607,20 +1607,15 @@ void multilineNative(const Appearance& appearance, Report& report, const std::fi
     detail::access(ui).compositionCancel();
 }
 
-// The input method is on the window only while the focused field is a target: placed, with no menu open.
-// tests/host_session.cpp holds the core-seam twin.
+// Native translation of the input method target: a target puts the input context on the window, no target takes it
+// off. Which fields are targets is checked in tests/host_session.cpp and tests/host_session_ime_recovery.cpp.
 void inputMethodTargetNative(const Appearance& appearance, Report& report) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll;
-    auto addField = [&](const char* id) {
-        auto field = ui.addTextField({.id = id, .label = u"Name"}).value.value();
-        field.connectSource({[] { return std::u16string(); }, [](std::function<void()>) { return [] {}; }});
-        field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
-        return field;
-    };
-    auto placed = addField("placed");
-    auto unplaced = addField("unplaced");
+    auto name = ui.addTextField({.id = "name", .label = u"Name"}).value.value();
+    name.connectSource({[] { return std::u16string(); }, [](std::function<void()>) { return [] {}; }});
+    name.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
     DesktopConfig options; options.title = u"Isoduo input method target verification";
-    DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(placed)}, 12, 12); }, scroll, options, true, true);
+    DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(name)}, 12, 12); }, scroll, options, true, true);
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
     host.forceScale(1.f);
     host.clientSize(600, 400);
@@ -1636,7 +1631,7 @@ void inputMethodTargetNative(const Appearance& appearance, Report& report) {
         PostMessageW(hwnd, WM_KEYUP, vk, keyLparam(vk, false, true));
         host.pump();
     };
-    placed.focus(); host.pump(); host.paint();
+    name.focus(); host.pump(); host.paint();
     const bool onField = onWindow();
     key(VK_APPS);
     const bool menuOpened = detail::access(ui).menuOpen(), underMenu = onWindow();
@@ -1645,16 +1640,6 @@ void inputMethodTargetNative(const Appearance& appearance, Report& report) {
     report.check("IMT01-menu", onField && menuOpened && !underMenu && afterMenu,
         "An open menu takes the input method off the window and closing it brings it back; field=" + std::to_string(onField) +
         ", menu=" + std::to_string(menuOpened) + ", under menu=" + std::to_string(underMenu) + ", after=" + std::to_string(afterMenu));
-
-    unplaced.focus(); host.pump();
-    detail::access(ui).compositionUpdate(u"x", 1);
-    host.paint();
-    const auto* session = detail::access(ui).edit("unplaced");
-    const bool offUnplaced = !onWindow(), canceled = session && !session->composing;
-    placed.focus(); host.pump();
-    report.check("IMT02-not-laid-out", offUnplaced && canceled && onWindow(),
-        "A focused field that the page does not lay out gets no input method and keeps no composition; off=" +
-        std::to_string(offUnplaced) + ", canceled=" + std::to_string(canceled));
 }
 
 // #81 twin of tests/richtext.cpp on a real window with the real fonts: Ctrl+B through WM_KEYDOWN, what the host
