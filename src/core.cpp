@@ -426,7 +426,6 @@ detail::UiState::~UiState() {
     for (auto& disconnect : deferredDisconnects_) disconnect();
     for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
     for (auto& [id, field] : edits_) if (field.disconnect) field.disconnect();
-    for (auto& [id, field] : lists_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : numerics_) if (field.disconnect) field.disconnect();
     for (auto& [id, bound] : providers_) if (bound.disconnect) bound.disconnect();
 }
@@ -736,132 +735,6 @@ LabelHandle detail::UiState::addLabel(Component control) {
     OperationScope operation(this);
     Id id = addInstance(std::move(control));
     return LabelHandle(this, componentLifetime(id), id);
-}
-ListHandle detail::UiState::addList(Component control, std::vector<OptionItem> items) {
-    if (control.id.empty() || find(control.id)) throw std::invalid_argument("Invalid list");
-    if (!validOptionIds(items)) throw std::invalid_argument("items must have distinct nonempty IDs");
-    OperationScope operation(this);
-    auto id = addInstance(std::move(control));
-    ListField field; field.items = std::move(items); lists_.emplace(id, std::move(field));
-    return ListHandle(this, componentLifetime(id), id);
-}
-Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::ListConnection::connectSource(*ui_, *this, std::move(source));
-    });
-}
-Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::ListConnection::connectImmediateOnly(*ui_, id_, std::move(write));
-    });
-}
-Result ListHandle::select(OptionValue value) const {
-    return detail::UiState::selectListItem(*this, std::move(value), "ListHandle::select");
-}
-Result detail::UiState::selectListItem(const ListHandle& handle, OptionValue value, std::string_view usageOperation) {
-    return operateUnscoped(handle, [&]() -> Result {
-        auto& ui = *handle.ui_;
-        const auto& id = handle.id_;
-        OperationScope operation(&ui, !usageOperation.empty());
-        auto invalid = [&](std::u16string message) -> Result {
-            if (!usageOperation.empty()) return ui.rejectUsage(usageOperation, std::move(message), id);
-            return {Status::invalidValue, std::move(message)};
-        };
-        if (auto result = operation.beginValidated(id, [&]() -> Result {
-            if (auto access = ui.availableOption(id, value); !access) return access;
-            const auto& field = ui.lists_.at(id);
-            const auto item = std::find_if(field.items.begin(), field.items.end(), [&](const auto& row) { return row.value == value; });
-            const bool readOnly = ui.find(id)->readOnly;
-            if (item == field.items.end() && !readOnly) return invalid(u"Invalid list item");
-            if (item != field.items.end() && !item->enabled) return {Status::disabled, u"List item is disabled"};
-            if (readOnly) return {Status::readOnly, u"List is read only"};
-            if (!field.source.read || !field.immediate) return invalid(u"Connect an immediate write");
-            if (ui.dispatching_ || field.submitting) return {Status::busy, u"Operation is already executing"};
-            return {};
-        }); !result) return result;
-        auto& f = ui.lists_.at(id);
-        auto origin = ui.readSource(f.source.read, "ListHandle::select: read");
-        if (!origin) return {Status::failed, {}};
-        if (*origin == value) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); return {}; }
-        Change<ListHandle> change{handle, value, std::move(*origin)};
-        const auto r = f.writeThrough(ui, "ListHandle::select: write", change);
-        if (r) { f.cursor = value; if (ui.invalidate_) ui.invalidate_(); auto n = ui.notify(); if (!n) return n; }
-        return r;
-    });
-}
-Result ListHandle::focus(OptionValue value) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginValidated(id_, [&]() -> Result {
-            if (auto result = ui_->configurationAccess(id_, true); !result) return result;
-            auto& list = ui_->lists_.at(id_);
-            auto item = std::find_if(list.items.begin(), list.items.end(), [&](const auto& row) { return row.value == value; });
-            if (item == list.items.end()) return ui_->rejectUsage("ListHandle::focus", u"Unknown item", id_);
-            if (auto result = ui_->availableOption(id_, value); !result) return result;
-            if (!item->enabled) return {Status::disabled, {}};
-            return {};
-        }); !result) return result;
-        auto& list = ui_->lists_.at(id_);
-        if (auto result = ui_->focus(id_); !result) return result;
-        list.cursor = std::move(value);
-        if (ui_->revealRequested_) ui_->revealRequested_(id_);
-        if (ui_->invalidate_) ui_->invalidate_();
-        return {};
-    }, detail::UiState::goneWithoutText);
-}
-Result ListHandle::setItems(std::vector<OptionItem> items) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        auto exists = [&](const OptionValue& value) {
-            return std::any_of(items.begin(), items.end(), [&](const auto& item) { return item.enabled && item.value == value; });
-        };
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!validOptionIds(items))
-                return ui_->rejectUsage("ListHandle::setItems", u"Items require distinct nonempty IDs", id_);
-            const auto& field = ui_->lists_.at(id_);
-            if (ui_->dispatching_ || field.submitting)
-                return {Status::busy, u"Operation is already executing"};
-            if (!field.immediate && field.sourceValue && !exists(*field.sourceValue))
-                return ui_->rejectUsage("ListHandle::setItems", u"Cannot clear selection without a write connection", id_);
-            return {};
-        }); !result) return result;
-        auto& f = ui_->lists_.at(id_);
-        std::optional<OptionValue> selected;
-        if (f.immediate && f.source.read) {
-            // A write still reports the live selection immediately before it runs.
-            const auto read = f.source.read;
-            auto result = ui_->readSource(read, "ListHandle::setItems: read");
-            if (!result) return {Status::failed, {}};
-            if (lifetime_.expired()) return {Status::notFound, std::u16string(detail::UiState::componentGone)};
-            if (auto access = ui_->configurationAccess(id_); !access) return access;
-            selected = std::move(*result);
-        }
-        if (selected && !exists(*selected)) {
-            Change<ListHandle> change{*this, std::nullopt, selected};
-            if (auto result = f.writeThrough(*ui_, "ListHandle::setItems: write", change); !result) return result;
-        }
-        if (f.cursor && !exists(*f.cursor)) {
-            auto old = std::find_if(f.items.begin(), f.items.end(), [&](const auto& item) { return item.value == *f.cursor; });
-            std::optional<OptionValue> replacement;
-            if (old != f.items.end()) {
-                for (auto it = old + 1; it != f.items.end(); ++it) if (exists(it->value)) { replacement = it->value; break; }
-                if (!replacement) for (auto it = old; it != f.items.begin();) { --it; if (exists(it->value)) { replacement = it->value; break; } }
-            }
-            f.cursor = replacement;
-        }
-        f.items = std::move(items); if (ui_->invalidate_) ui_->invalidate_(); return {};
-    });
-}
-Result ListHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result ListHandle::enable(bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r; ui_->enable(id_, enabled); return {};
-    });
-}
-Query<ComponentSnapshot> ListHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 std::optional<detail::PopupParts> detail::UiState::popupParts(std::string_view id) {
     const auto* control = find(id);
@@ -1923,9 +1796,6 @@ Result DrawingAreaHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 
-Result ListHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
-}
 
 Result TextFieldHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
@@ -3178,18 +3048,9 @@ Result detail::UiState::moveFocus(Id next) {
     }
     auto previous = std::exchange(focus_, std::move(next));
     refreshTooltips();
-    if (auto it = lists_.find(focus_); it != lists_.end()) {
-        auto& f = it->second;
-        std::optional<OptionValue> selected;
-        if (f.source.read) {
-            auto read = readSource(f.source.read, "moveFocus: read list selection");
-            if (!read) return {Status::failed, {}};
-            selected = std::move(*read);
-        }
-        auto valid = [&](const auto& item) { return item.enabled && selected && item.value == *selected; };
-        auto target = std::find_if(f.items.begin(), f.items.end(), valid);
-        if (target == f.items.end()) target = std::find_if(f.items.begin(), f.items.end(), [](const auto& item) { return item.enabled; });
-        f.cursor = target == f.items.end() ? std::optional<OptionValue>{} : std::optional<OptionValue>{target->value};
+    if (const auto* control = find(focus_)) {
+        const Id arrived = control->id;  // the type may run application code that adds components
+        if (auto result = componentType(control->kind).focusArrived(*this, arrived); !result) return result;
     }
     if (!focusMoved_ && blurCallbacks_.empty()) return {};
     pendingFocus_.emplace_back(std::move(previous), focus_);
@@ -3716,12 +3577,6 @@ Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::v
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<NavigationListHandle> {
         return addComponent<NavigationListHandle>(*state_, ComponentKind::navigationList, std::move(config),
             [&](auto c) { return state_->addNavigationList(std::move(c), std::move(pages), std::move(initial)); });
-    });
-}
-Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> items) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ListHandle> {
-        return addComponent<ListHandle>(*state_, ComponentKind::list, std::move(config),
-            [&](auto c) { return state_->addList(std::move(c), std::move(items)); });
     });
 }
 Query<TooltipHandle> Ui::addTooltip(std::string id, ComponentHandle source, std::u16string text, unsigned delayMs) {

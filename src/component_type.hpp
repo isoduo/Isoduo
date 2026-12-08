@@ -218,6 +218,9 @@ public:
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a
     // press does not move the row under the pointer, and the keyboard menu hangs from the current row.
     virtual bool hasRowCursor() const { return false; }
+    // The control has just taken the focus, before anything is told about it (a list places its entry cursor). A failed
+    // result is the answer of the focus move.
+    virtual Result focusArrived(UiState&, const Id&) const { return {}; }
     // Associated labels (name, description, error) are drawn inside the placement and share its semantic bounds.
     virtual bool labelsInPlacement() const { return false; }
     // The type's focus indicator shows while the control is focused even without keyboard cues (an editable text field).

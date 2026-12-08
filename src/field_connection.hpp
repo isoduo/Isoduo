@@ -260,19 +260,6 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::useLatest(
     return ui.runOperation(handle.id_, CallChannel::typed, useLatestOperation(handle, operationName));
 }
 template <class Value, class Handle, class Write>
-Result detail::UiState::FieldConnection<Value, Handle, Write>::connectImmediateOnly(
-        UiState& ui, const Id& id, Write write) {
-    OperationScope operation(&ui, true);
-    if (auto result = operation.beginConfigured(id, [&]() -> Result {
-        // An installed source is enough: it need not have delivered a value yet.
-        if (!ui.fieldAt<Handle>(id).source.read || !write)
-            return ui.rejectUsage(FieldPolicy<Handle>::writeConnection, std::u16string(FieldPolicy<Handle>::writeRefusal), id);
-        return {};
-    }); !result) return result;
-    ui.fieldAt<Handle>(id).immediate = std::move(write);
-    return {};
-}
-template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::writeThrough(
         UiState& ui, std::string_view where, const Change<Handle>& change) {
     const auto result = ui.callApplication(Stop{where}, std::array{&this->submitting},
