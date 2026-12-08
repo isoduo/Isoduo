@@ -1031,23 +1031,6 @@ void detail::UiState::storeTextFlow(std::string_view id, TextAlign align) { stor
 void detail::UiState::storeTextFlow(std::string_view id, JustifyMethod method) { storeTextFlowValue(id, &ComponentConfig::justifyMethod, method); }
 void detail::UiState::storeTextFlow(std::string_view id, double multiple) { storeTextFlowValue(id, &ComponentConfig::lineSpacing, multiple); }
 void detail::UiState::storeTextFlow(std::string_view id, int dip) { storeTextFlowValue(id, &ComponentConfig::paragraphSpacing, dip); }
-// The entry points of the text field's typed handle and semantic verbs, until it moves to its module.
-Result detail::UiState::setTextAlign(std::string_view id, TextAlign align) {
-    const Id component(id);
-    return runOperation(component, CallChannel::typed, textFlowOperation("setTextAlign", component, align));
-}
-Result detail::UiState::setJustifyMethod(std::string_view id, JustifyMethod method) {
-    const Id component(id);
-    return runOperation(component, CallChannel::typed, textFlowOperation("setJustifyMethod", component, method));
-}
-Result detail::UiState::setLineSpacing(std::string_view id, double multiple) {
-    const Id component(id);
-    return runOperation(component, CallChannel::typed, textFlowOperation("setLineSpacing", component, multiple));
-}
-Result detail::UiState::setParagraphSpacing(std::string_view id, int dip) {
-    const Id component(id);
-    return runOperation(component, CallChannel::typed, textFlowOperation("setParagraphSpacing", component, dip));
-}
 // What every component handle's describe() answers once its lifetime has been checked.
 Query<ComponentSnapshot> detail::UiState::handleDescribe(std::string_view id) const {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};

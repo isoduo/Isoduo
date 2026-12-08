@@ -166,18 +166,6 @@ void Command::paint(ComponentPaint& c) const {
     paintLines(c, item.lines, item.textSize, enabled ? p.text : p.muted);
 }
 int Command::naturalWidth(const ComponentLayout& c) const { return commandWidth(c); }
-// Labels and text fields share the text flow verbs (flowVerbs); a text field performs them here.
-std::optional<Result> flowPerform(const PerformContext& c) {
-    if (c.ref.item || !isFlowVerb(c.verb)) return std::nullopt;
-    if (c.verb == Verb::setTextAlign) {
-        if (auto align = std::get_if<TextAlign>(&c.argument)) return c.ui.setTextAlign(c.ref.id, *align);
-    } else if (c.verb == Verb::setJustifyMethod) {
-        if (auto method = std::get_if<JustifyMethod>(&c.argument)) return c.ui.setJustifyMethod(c.ref.id, *method);
-    } else if (c.verb == Verb::setLineSpacing) {
-        if (auto multiple = std::get_if<double>(&c.argument)) return c.ui.setLineSpacing(c.ref.id, *multiple);
-    } else if (auto dip = std::get_if<int>(&c.argument)) return c.ui.setParagraphSpacing(c.ref.id, *dip);
-    return c.invalidArgument();
-}
 namespace {
 Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {

@@ -610,11 +610,6 @@ public:
     bool scrollLinesTo(std::string_view id, unsigned first);  // clamps; true when the position changed
     // A pointer click or drag: like select, but may place the caret at the end of a wrapped line.
     Result selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream);
-    // Text flow (#80) of a label, from its typed handle and semantic verbs.
-    Result setTextAlign(std::string_view id, TextAlign align);
-    Result setJustifyMethod(std::string_view id, JustifyMethod method);
-    Result setLineSpacing(std::string_view id, double multiple);
-    Result setParagraphSpacing(std::string_view id, int dip);
     // Words, paragraphs and multi-click (#83). Queries and selections share select()'s admission rules.
     void setWordBreaker(std::shared_ptr<const WordBreaker> breaker) { wordBreaker_ = std::move(breaker); }  // null: the system ICU
     // The word and paragraph reads of the semantic tree: no usage diagnostic (components/text_field.cpp).

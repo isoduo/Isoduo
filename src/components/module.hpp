@@ -65,8 +65,6 @@ inline void flowVerbs(const VerbContext& c, std::vector<Verb>& out) {
     if (c.ui.rendererFailed()) return;
     for (auto flow : {Verb::setTextAlign, Verb::setJustifyMethod, Verb::setLineSpacing, Verb::setParagraphSpacing}) out.push_back(flow);
 }
-// A text flow verb performed through the UiState entry point of its typed setter; nullopt: not a text flow verb.
-std::optional<Result> flowPerform(const PerformContext& c);
 
 // ---- Presentation and input shared between types; defined in component_type.cpp.
 inline bool supports(ComponentState state, std::initializer_list<ComponentState> states) {
