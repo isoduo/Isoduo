@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "fake_measure.hpp"
 #include "isoduo/diagnostics.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -2713,6 +2714,260 @@ void textFieldColorsAnswerFromTheTable() {
     }
 }
 
+// ---- The text field's layout, scroll and word operations.
+// A multi-line field "box" of five display lines showing two, laid out once so that it has a last scroll position; or a
+// single-line field of the same name.
+struct TextViewFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    TextFieldHandle field;
+    test::FakeMeasure measure;
+    ScrollState page;
+    explicit TextViewFixture(bool multiline = true) {
+        field = test::requireValue(ui->addTextField(
+            {.id = "box", .value = multiline ? u"one two\nthree\nfour\nfive\nsix" : u"one two",
+             .multiline = multiline, .visibleLines = 2}));
+        arrange(layout::component(field), *ui, webAppearance(), measure, 300, 400, 1.f, page);
+    }
+};
+
+struct TextViewUsageError {
+    const char* operation;
+    const char* message;
+    Result (*request)(const TextFieldHandle&);
+};
+template <class Value> Result answerOf(const Query<Value>& query) { return {query.status, query.message}; }
+constexpr const char* visibleLinesMessage = "visibleLines must be between 1 and 1000";
+constexpr const char* lineSpacingMessage = "Line spacing is 1.0 to 3.0 times the line height";
+constexpr const char* paragraphSpacingMessage = "Paragraph spacing is 0 to 48 DIP";
+constexpr const char* offsetMessage = "Offset is past the end of the text";
+const TextViewUsageError textViewUsageErrors[] = {
+    {"setVisibleLines", visibleLinesMessage, [](const TextFieldHandle& field) { return field.setVisibleLines(0); }},
+    {"setVisibleLines", visibleLinesMessage, [](const TextFieldHandle& field) { return field.setVisibleLines(1001); }},
+    {"TextFieldHandle::setScrollLine", "firstVisibleLine is past the last scroll position",
+     [](const TextFieldHandle& field) { return field.setScrollLine(99); }},
+    {"setTextAlign", "Unknown text alignment",
+     [](const TextFieldHandle& field) { return field.setTextAlign(static_cast<TextAlign>(-1)); }},
+    {"setTextAlign", "Only a label can distribute its text",
+     [](const TextFieldHandle& field) { return field.setTextAlign(TextAlign::distribute); }},
+    {"setJustifyMethod", "Unknown justification method",
+     [](const TextFieldHandle& field) { return field.setJustifyMethod(static_cast<JustifyMethod>(-1)); }},
+    {"setLineSpacing", lineSpacingMessage, [](const TextFieldHandle& field) { return field.setLineSpacing(0.5); }},
+    {"setLineSpacing", lineSpacingMessage, [](const TextFieldHandle& field) { return field.setLineSpacing(3.5); }},
+    {"setParagraphSpacing", paragraphSpacingMessage,
+     [](const TextFieldHandle& field) { return field.setParagraphSpacing(-1); }},
+    {"setParagraphSpacing", paragraphSpacingMessage,
+     [](const TextFieldHandle& field) { return field.setParagraphSpacing(49); }},
+    {"setWordSegmentation", "Unknown word segmentation",
+     [](const TextFieldHandle& field) { return field.setWordSegmentation(static_cast<WordSegmentation>(-1)); }},
+    {"TextFieldHandle::wordAt", offsetMessage,
+     [](const TextFieldHandle& field) { return answerOf(field.wordAt(99)); }},
+    {"TextFieldHandle::paragraphAt", offsetMessage,
+     [](const TextFieldHandle& field) { return answerOf(field.paragraphAt(99)); }},
+    {"TextFieldHandle::nextWordStop", offsetMessage,
+     [](const TextFieldHandle& field) { return answerOf(field.nextWordStop(99)); }},
+    {"TextFieldHandle::previousWordStop", offsetMessage,
+     [](const TextFieldHandle& field) { return answerOf(field.previousWordStop(99)); }},
+    {"TextFieldHandle::selectWord", offsetMessage,
+     [](const TextFieldHandle& field) { return field.selectWord(99); }},
+    {"TextFieldHandle::selectParagraph", offsetMessage,
+     [](const TextFieldHandle& field) { return field.selectParagraph(99); }},
+    {"TextFieldHandle::doubleClick", offsetMessage,
+     [](const TextFieldHandle& field) { return field.doubleClick(99); }},
+    {"TextFieldHandle::tripleClick", offsetMessage,
+     [](const TextFieldHandle& field) { return field.tripleClick(99); }},
+};
+
+void textFieldViewUsageErrorsChangeNothing() {
+    for (const auto& row : textViewUsageErrors) {
+        TextViewFixture f;
+        auto tree = f.ui->semantics();
+        const auto before = test::requireValue(tree.get({"box"}));
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.field).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1, row.operation);
+        if (f.ui->diagnostics().back() != std::string("Isoduo usageError ") + row.operation + ": " + row.message)
+            throw std::runtime_error("Diagnosed as \"" + f.ui->diagnostics().back() + "\"");
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && !f.ui->stopReason(), row.operation);
+        check(test::requireValue(tree.get({"box"})) == before &&
+              test::requireValue(f.field.visibleLines()) == 2, row.operation);
+    }
+}
+
+// The layout, scroll and word operations the semantic tree also offers, asked for through each channel. Both give the
+// same answer; only the typed handle reports a usage error as a diagnostic (ADR 0022).
+enum class TextViewState { ready, disabled, behindDialog, removed, singleLine };
+struct TextViewRequest {
+    const char* what;
+    Result (*typed)(const TextFieldHandle&);
+    Result (*semantic)(SemanticTree&);
+    TextViewState state;
+    Status status;
+    const char* diagnostic = nullptr;                // what the typed handle reports
+    bool (*applied)(const NodeSnapshot&) = nullptr;  // what an accepted request leaves behind
+};
+Result scrollToSecond(const TextFieldHandle& field) { return field.setScrollLine(1); }
+Result scrollToSecondVerb(SemanticTree& tree) { return tree.perform({"box"}, Verb::scroll, 1); }
+bool scrolledToSecond(const NodeSnapshot& n) { return n.scroll && n.scroll->firstLine == 1; }
+Result centerText(const TextFieldHandle& field) { return field.setTextAlign(TextAlign::center); }
+Result centerTextVerb(SemanticTree& tree) { return tree.perform({"box"}, Verb::setTextAlign, TextAlign::center); }
+bool centered(const NodeSnapshot& n) { return n.textAlign == TextAlign::center; }
+Result byCharacter(const TextFieldHandle& field) {
+    return field.setWordSegmentation(WordSegmentation::perCharacter);
+}
+Result byCharacterVerb(SemanticTree& tree) {
+    return tree.perform({"box"}, Verb::setWordSegmentation, WordSegmentation::perCharacter);
+}
+bool segmentsByCharacter(const NodeSnapshot& n) { return n.wordSegmentation == WordSegmentation::perCharacter; }
+Result secondWord(const TextFieldHandle& field) { return field.selectWord(5); }
+Result secondWordVerb(SemanticTree& tree) { return tree.perform({"box"}, Verb::selectWord, 5); }
+bool selectsSecondWord(const NodeSnapshot& n) {
+    return n.textSelection && n.textSelection->anchor == 4 && n.textSelection->caret == 7;
+}
+bool selectsFirstParagraph(const NodeSnapshot& n) {
+    return n.textSelection && n.textSelection->anchor == 0 && n.textSelection->caret == 7;
+}
+const TextViewRequest textViewRequests[] = {
+    {"scroll", scrollToSecond, scrollToSecondVerb, TextViewState::ready, Status::ok, nullptr, scrolledToSecond},
+    {"scroll disabled", scrollToSecond, scrollToSecondVerb, TextViewState::disabled, Status::disabled},
+    {"scroll behind a dialog", scrollToSecond, scrollToSecondVerb, TextViewState::behindDialog,
+     Status::blockedByModal},
+    {"scroll removed", scrollToSecond, scrollToSecondVerb, TextViewState::removed, Status::notFound},
+    {"scroll a single line", scrollToSecond, scrollToSecondVerb, TextViewState::singleLine, Status::notSupported},
+    {"scroll past the end", [](const TextFieldHandle& field) { return field.setScrollLine(99); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::scroll, 99); }, TextViewState::ready,
+     Status::invalidValue, "TextFieldHandle::setScrollLine: firstVisibleLine is past the last scroll position"},
+    {"align", centerText, centerTextVerb, TextViewState::ready, Status::ok, nullptr, centered},
+    {"align disabled", centerText, centerTextVerb, TextViewState::disabled, Status::ok, nullptr, centered},
+    {"align behind a dialog", centerText, centerTextVerb, TextViewState::behindDialog, Status::ok, nullptr, centered},
+    {"align removed", centerText, centerTextVerb, TextViewState::removed, Status::notFound},
+    {"distribute", [](const TextFieldHandle& field) { return field.setTextAlign(TextAlign::distribute); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::setTextAlign, TextAlign::distribute); },
+     TextViewState::ready, Status::invalidValue, "setTextAlign: Only a label can distribute its text"},
+    {"justify by character",
+     [](const TextFieldHandle& field) { return field.setJustifyMethod(JustifyMethod::perCharacter); },
+     [](SemanticTree& tree) {
+         return tree.perform({"box"}, Verb::setJustifyMethod, JustifyMethod::perCharacter);
+     }, TextViewState::ready, Status::ok, nullptr,
+     [](const NodeSnapshot& n) { return n.justifyMethod == JustifyMethod::perCharacter; }},
+    {"unknown justification",
+     [](const TextFieldHandle& field) { return field.setJustifyMethod(static_cast<JustifyMethod>(-1)); },
+     [](SemanticTree& tree) {
+         return tree.perform({"box"}, Verb::setJustifyMethod, static_cast<JustifyMethod>(-1));
+     }, TextViewState::ready, Status::invalidValue, "setJustifyMethod: Unknown justification method"},
+    {"line spacing", [](const TextFieldHandle& field) { return field.setLineSpacing(1.5); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::setLineSpacing, 1.5); }, TextViewState::ready,
+     Status::ok, nullptr, [](const NodeSnapshot& n) { return n.lineSpacing == 1.5; }},
+    {"line spacing out of range", [](const TextFieldHandle& field) { return field.setLineSpacing(0.5); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::setLineSpacing, 0.5); }, TextViewState::ready,
+     Status::invalidValue, "setLineSpacing: Line spacing is 1.0 to 3.0 times the line height"},
+    {"paragraph spacing", [](const TextFieldHandle& field) { return field.setParagraphSpacing(8); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::setParagraphSpacing, 8); }, TextViewState::ready,
+     Status::ok, nullptr, [](const NodeSnapshot& n) { return n.paragraphSpacing == 8; }},
+    {"paragraph spacing out of range", [](const TextFieldHandle& field) { return field.setParagraphSpacing(49); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::setParagraphSpacing, 49); }, TextViewState::ready,
+     Status::invalidValue, "setParagraphSpacing: Paragraph spacing is 0 to 48 DIP"},
+    {"segmentation", byCharacter, byCharacterVerb, TextViewState::ready, Status::ok, nullptr, segmentsByCharacter},
+    {"segmentation disabled", byCharacter, byCharacterVerb, TextViewState::disabled, Status::ok, nullptr,
+     segmentsByCharacter},
+    {"segmentation removed", byCharacter, byCharacterVerb, TextViewState::removed, Status::notFound},
+    {"unknown segmentation",
+     [](const TextFieldHandle& field) { return field.setWordSegmentation(static_cast<WordSegmentation>(-1)); },
+     [](SemanticTree& tree) {
+         return tree.perform({"box"}, Verb::setWordSegmentation, static_cast<WordSegmentation>(-1));
+     }, TextViewState::ready, Status::invalidValue, "setWordSegmentation: Unknown word segmentation"},
+    {"select word", secondWord, secondWordVerb, TextViewState::ready, Status::ok, nullptr, selectsSecondWord},
+    {"select word disabled", secondWord, secondWordVerb, TextViewState::disabled, Status::disabled},
+    {"select word behind a dialog", secondWord, secondWordVerb, TextViewState::behindDialog, Status::blockedByModal},
+    {"select word removed", secondWord, secondWordVerb, TextViewState::removed, Status::notFound},
+    {"select word past the end", [](const TextFieldHandle& field) { return field.selectWord(99); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::selectWord, 99); }, TextViewState::ready,
+     Status::invalidValue, "TextFieldHandle::selectWord: Offset is past the end of the text"},
+    {"select paragraph", [](const TextFieldHandle& field) { return field.selectParagraph(5); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::selectParagraph, 5); }, TextViewState::ready,
+     Status::ok, nullptr, selectsFirstParagraph},
+    {"double click", [](const TextFieldHandle& field) { return field.doubleClick(5); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::doubleClick, 5); }, TextViewState::ready,
+     Status::ok, nullptr, selectsSecondWord},
+    {"triple click", [](const TextFieldHandle& field) { return field.tripleClick(5); },
+     [](SemanticTree& tree) { return tree.perform({"box"}, Verb::tripleClick, 5); }, TextViewState::ready,
+     Status::ok, nullptr, selectsFirstParagraph},
+    {"word at the end", [](const TextFieldHandle& field) { return answerOf(field.wordAt(99)); },
+     [](SemanticTree& tree) { return answerOf(tree.textUnit("box", TextUnitKind::word, 99)); }, TextViewState::ready,
+     Status::invalidValue, "TextFieldHandle::wordAt: Offset is past the end of the text"},
+    {"paragraph at", [](const TextFieldHandle& field) { return answerOf(field.paragraphAt(5)); },
+     [](SemanticTree& tree) { return answerOf(tree.textUnit("box", TextUnitKind::paragraph, 5)); },
+     TextViewState::disabled, Status::ok},
+    {"next word stop past the end", [](const TextFieldHandle& field) { return answerOf(field.nextWordStop(99)); },
+     [](SemanticTree& tree) { return answerOf(tree.wordStop("box", 99, true)); }, TextViewState::ready,
+     Status::invalidValue, "TextFieldHandle::nextWordStop: Offset is past the end of the text"},
+    {"previous word stop removed",
+     [](const TextFieldHandle& field) { return answerOf(field.previousWordStop(5)); },
+     [](SemanticTree& tree) { return answerOf(tree.wordStop("box", 5, false)); }, TextViewState::removed,
+     Status::notFound},
+};
+
+void textFieldViewChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : textViewRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            TextViewFixture f(row.state != TextViewState::singleLine);
+            if (row.state == TextViewState::disabled) check(bool(f.field.enable(false)), what.c_str());
+            if (row.state == TextViewState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == TextViewState::removed) check(bool(f.field.remove()), what.c_str());
+            auto tree = f.ui->semantics();
+            const auto before = tree.get({"box"});
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            const Result result = typed ? row.typed(f.field) : row.semantic(tree);
+
+            check(result.status == row.status, what.c_str());
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            if (result) {
+                if (row.applied) check(row.applied(test::requireValue(tree.get({"box"}))), (what + " state").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0, (what + " notifications").c_str());
+            const auto after = tree.get({"box"});
+            check(after.status == before.status, what.c_str());
+            if (before) check(*after.get() == *before.get(), (what + " state").c_str());
+        }
+}
+
+void textFieldViewInternalFailureNamesTheOperation() {
+    for (const auto& row : textViewUsageErrors) {
+        TextViewFixture f;
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.field);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -3497,6 +3752,8 @@ int main() {
         {"Text field editing channels accept and refuse alike", textFieldEditingChannelsAcceptAndRefuseAlike},
         {"Text field style channels accept and refuse alike", textFieldStyleChannelsAcceptAndRefuseAlike},
         {"Text field colors answer from the table", textFieldColorsAnswerFromTheTable},
+        {"Text field view usage errors change nothing", textFieldViewUsageErrorsChangeNothing},
+        {"Text field view channels accept and refuse alike", textFieldViewChannelsAcceptAndRefuseAlike},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -3530,6 +3787,7 @@ int main() {
         {"Button internal failure names the operation", buttonInternalFailureNamesTheOperation},
         {"Drawing area internal failure names the operation", drawingInternalFailureNamesTheOperation},
         {"Text field internal failure names the operation", textFieldInternalFailureNamesTheOperation},
+        {"Text field view internal failure names the operation", textFieldViewInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

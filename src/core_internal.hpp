@@ -153,6 +153,8 @@ template <> struct FieldPolicy<TextFieldHandle> {
 };
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
+// A multi-line box is at least one line tall; the upper bound only keeps layout arithmetic sane.
+inline constexpr unsigned maxVisibleLines = 1000;
 // What one component instance keeps for its type, type-erased. The type creates it with the component
 // (ComponentType::createState); it is destroyed at the component's removal safe point or with the UiState.
 class InstanceState {
@@ -608,28 +610,21 @@ public:
     bool scrollLinesTo(std::string_view id, unsigned first);  // clamps; true when the position changed
     // A pointer click or drag: like select, but may place the caret at the end of a wrapped line.
     Result selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream);
-    // Multi-line configuration and view position, shared by the typed handle and the semantic verb.
-    Result setVisibleLines(std::string_view id, unsigned lines);
-    Result setScrollLine(std::string_view id, unsigned first, bool reportUsage = false);
-    Query<unsigned> scrollLine(std::string_view id) const;
-    // Text flow (#80), labels and text fields; shared by the typed handles and the semantic verbs.
+    // Text flow (#80) of a label, from its typed handle and semantic verbs.
     Result setTextAlign(std::string_view id, TextAlign align);
     Result setJustifyMethod(std::string_view id, JustifyMethod method);
     Result setLineSpacing(std::string_view id, double multiple);
     Result setParagraphSpacing(std::string_view id, int dip);
     // Words, paragraphs and multi-click (#83). Queries and selections share select()'s admission rules.
     void setWordBreaker(std::shared_ptr<const WordBreaker> breaker) { wordBreaker_ = std::move(breaker); }  // null: the system ICU
-    Result setWordSegmentation(std::string_view id, WordSegmentation mode);
-    Query<WordSegmentation> wordSegmentation(std::string_view id) const;
-    Query<WordSegmentation> wordSegmentationInUse(std::string_view id) const;
-    Query<TextSpan> wordAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
-    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset, std::string_view usageOperation = {});
-    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward, std::string_view usageOperation = {});
+    // The word and paragraph reads of the semantic tree: no usage diagnostic (components/text_field.cpp).
+    Query<TextSpan> wordAt(std::string_view id, unsigned offset);
+    Query<TextSpan> paragraphAt(std::string_view id, unsigned offset);
+    Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward);
     // The UIA word and paragraph unit boundaries of a field's committed text (empty for anything that is not a text field).
     std::vector<unsigned> wordUnitBoundaries(std::string_view id) const;
     std::vector<unsigned> paragraphBoundaries(std::string_view id) const;
-    Result selectWord(std::string_view id, unsigned offset);
-    Result selectParagraph(std::string_view id, unsigned offset);
+    // The second and third click of a pointer press (components/text_field.cpp).
     Result doubleClick(std::string_view id, unsigned offset);
     Result tripleClick(std::string_view id, unsigned offset);
     // The host reads the system double-click settings and a clock and lets core count the clicks, so tests
@@ -795,8 +790,6 @@ private:
     Result simulateSystemMotion(MotionPreference preference);
     std::function<void(RenderDiagnostic)> usageDiagnostic_;
     std::vector<RenderDiagnostic> drawingUsageDiagnostics_;
-    Result textPositionAccess(std::string_view id, unsigned offset, std::string_view usageOperation);
-    Result invalidTextOffset(std::string_view id, std::string_view usageOperation);
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
     std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
@@ -1208,8 +1201,6 @@ private:
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
     unsigned countClick(const Id& id, int x, int y);
-    Result selectUnit(std::string_view id, unsigned offset, Field::UnitDrag::Unit unit, bool arm,
-                      std::string_view usageOperation = {});
     Result focusable(const Component& control) const;
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
