@@ -351,18 +351,10 @@ Result SliderHandle::enable(bool enabled) const {
         [this, enabled](detail::UiState& ui) -> Result { ui.enable(id_, enabled); return {}; }});
 }
 Result SliderHandle::connectSource(Source<int> source) const {
-    // The initial value is read once, before the semantic capture; the validation after the capture does not read again.
-    bool initialAccepted = false;
-    return detail::UiState::execute(*this, detail::Operation{"SliderHandle::connectSource",
-        [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
-            if (auto r = ui.configurationAccess(id_); !r) return r;
-            if (!source.read || !source.subscribe) return usage(u"A numeric source requires read and subscribe");
-            if (initialAccepted) return {};
-            auto initial = detail::UiState::SliderConnection::validateInitial(ui, *this, source, "SliderHandle::connectSource");
-            initialAccepted = bool(initial);
-            return initial;
-        },
-        [&](detail::UiState& ui) { return ui.fieldAt<SliderHandle>(id_).connect(ui, id_, std::move(source)); }});
+    // The engine reads and validates the initial value before the semantic capture, then runs the shared declaration.
+    return detail::UiState::operateNamed(*this, "SliderHandle::connectSource", [&] {
+        return detail::UiState::SliderConnection::connectSource(*ui_, *this, std::move(source));
+    });
 }
 Result SliderHandle::connectImmediate(std::function<Result(const Change<SliderHandle>&)> write) const {
     return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(id_,

@@ -299,6 +299,11 @@ public:
                              std::source_location site = std::source_location::current()) {
         return operateHandle(handle, std::forward<Body>(body), gone, site.function_name(), false);
     }
+    // The same for a module's operation whose body runs a declaration itself: a contained failure names `operation`.
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
+    static R operateNamed(const Handle& handle, std::string_view operation, Body&& body) {
+        return operateHandle(handle, std::forward<Body>(body), componentGone, operation, false);
+    }
     // A typed handle's declared operation: liveness, then runOperation on its component.
     template <class Handle, class Validate, class Apply>
     static Result execute(const Handle& handle, Operation<Validate, Apply> operation) {
