@@ -1202,6 +1202,20 @@ const TextUsageError textUsageErrors[] = {
      [](const TextFieldHandle& field) { return field.connectRichConfirmed([](const auto&) { return Result{}; }); }, true},
     {"removeComponent", "Dialog references must remain alive", CheckboxWiring::confirmed,
      [](const TextFieldHandle& field) { return field.remove(); }, false, true},
+    {"TextFieldHandle::paste", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.paste(u"New"); }},
+    {"TextFieldHandle::paste", "Enter valid single-line text (up to 4 UTF-16 code units)", CheckboxWiring::immediate,
+     [](const TextFieldHandle& field) { return field.paste(u"Longer"); }},
+    {"TextFieldHandle::undo", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.undo(); }},
+    {"TextFieldHandle::redo", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.redo(); }},
+    {"TextFieldHandle::cut", textUnwired, CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.cut(); }},
+    {"TextFieldHandle::select", "anchor and caret must be valid UTF-16 offsets", CheckboxWiring::source,
+     [](const TextFieldHandle& field) { return field.select(4, 0); }},
+    {"TextFieldHandle::select", "anchor and caret must be valid UTF-16 offsets", CheckboxWiring::immediate,
+     [](const TextFieldHandle& field) { return field.select(0, 4); }},
 };
 
 // A text field "box" holding "Old", at most four code units long; a rich one is multi-line.
@@ -1356,6 +1370,126 @@ void textFieldChannelsAcceptAndRefuseAlike() {
                         check(test::requireValue(f.field.draft()) == u"New", (what + " draft").c_str());
                     continue;
                 }
+                tree.dispatchEvents();
+                check(changes == 0 && events == 0, (what + " notifications").c_str());
+                const auto after = f.field.describe();
+                check(after.status == before.status, what.c_str());
+                if (before) check(sameTextState(*after.get(), *before.get()), (what + " state").c_str());
+            }
+}
+
+// The editing and clipboard operations through each channel, answering alike; only the typed handle reports a usage
+// error. No clipboard is installed and nothing is selected, so copy and cut succeed without moving any text.
+enum class TextEdit { paste, tooLongPaste, undo, redo, select, badSelect, copy, cut };
+struct TextEditRequest {
+    const char* what;
+    TextEdit ask;
+    CheckboxWiring wiring;
+    TextState state;
+    Status expected;
+    int writes = 0;
+    const char* diagnostic = nullptr;  // what the typed handle reports after the operation name
+    bool history = true;  // a wired field first gets the edit that undo takes back, or that redo repeats
+};
+const TextEditRequest textEdits[] = {
+    {"paste", TextEdit::paste, CheckboxWiring::immediate, TextState::ready, Status::ok, 1},
+    {"paste confirmed", TextEdit::paste, CheckboxWiring::confirmed, TextState::ready, Status::ok},
+    {"paste unconnected", TextEdit::paste, CheckboxWiring::source, TextState::ready, Status::invalidValue, 0, unwiredValue},
+    {"paste too long", TextEdit::tooLongPaste, CheckboxWiring::immediate, TextState::ready, Status::invalidValue, 0,
+     "Enter valid "},
+    {"paste read-only", TextEdit::paste, CheckboxWiring::immediate, TextState::readOnly, Status::readOnly},
+    {"paste disabled", TextEdit::paste, CheckboxWiring::immediate, TextState::disabled, Status::disabled},
+    {"paste behind a dialog", TextEdit::paste, CheckboxWiring::immediate, TextState::behindDialog, Status::blockedByModal},
+    {"paste removed", TextEdit::paste, CheckboxWiring::immediate, TextState::removed, Status::notFound},
+    {"undo", TextEdit::undo, CheckboxWiring::immediate, TextState::ready, Status::ok, 1},
+    {"undo nothing", TextEdit::undo, CheckboxWiring::immediate, TextState::ready, Status::emptyHistory, 0, nullptr, false},
+    {"undo unconnected", TextEdit::undo, CheckboxWiring::source, TextState::ready, Status::invalidValue, 0, unwiredValue},
+    {"undo read-only", TextEdit::undo, CheckboxWiring::immediate, TextState::readOnly, Status::readOnly},
+    {"undo disabled", TextEdit::undo, CheckboxWiring::immediate, TextState::disabled, Status::disabled},
+    {"undo behind a dialog", TextEdit::undo, CheckboxWiring::immediate, TextState::behindDialog, Status::blockedByModal},
+    {"undo removed", TextEdit::undo, CheckboxWiring::immediate, TextState::removed, Status::notFound},
+    {"redo", TextEdit::redo, CheckboxWiring::immediate, TextState::ready, Status::ok, 1},
+    {"redo nothing", TextEdit::redo, CheckboxWiring::immediate, TextState::ready, Status::emptyHistory, 0, nullptr, false},
+    {"redo unconnected", TextEdit::redo, CheckboxWiring::source, TextState::ready, Status::invalidValue, 0, unwiredValue},
+    {"redo read-only", TextEdit::redo, CheckboxWiring::immediate, TextState::readOnly, Status::readOnly},
+    {"redo removed", TextEdit::redo, CheckboxWiring::immediate, TextState::removed, Status::notFound},
+    {"select", TextEdit::select, CheckboxWiring::source, TextState::ready, Status::ok},
+    {"select read-only", TextEdit::select, CheckboxWiring::source, TextState::readOnly, Status::ok},
+    {"select past the end", TextEdit::badSelect, CheckboxWiring::source, TextState::ready, Status::invalidValue, 0,
+     "anchor and caret must be valid UTF-16 offsets"},
+    {"select disabled", TextEdit::select, CheckboxWiring::source, TextState::disabled, Status::disabled},
+    {"select behind a dialog", TextEdit::select, CheckboxWiring::source, TextState::behindDialog, Status::blockedByModal},
+    {"select removed", TextEdit::select, CheckboxWiring::source, TextState::removed, Status::notFound},
+    {"copy nothing", TextEdit::copy, CheckboxWiring::none, TextState::ready, Status::ok},
+    {"copy read-only", TextEdit::copy, CheckboxWiring::source, TextState::readOnly, Status::ok},
+    {"copy disabled", TextEdit::copy, CheckboxWiring::source, TextState::disabled, Status::disabled},
+    {"copy behind a dialog", TextEdit::copy, CheckboxWiring::source, TextState::behindDialog, Status::blockedByModal},
+    {"copy removed", TextEdit::copy, CheckboxWiring::source, TextState::removed, Status::notFound},
+    {"cut nothing", TextEdit::cut, CheckboxWiring::immediate, TextState::ready, Status::ok},
+    {"cut unconnected", TextEdit::cut, CheckboxWiring::source, TextState::ready, Status::invalidValue, 0, unwiredValue},
+    {"cut read-only", TextEdit::cut, CheckboxWiring::immediate, TextState::readOnly, Status::readOnly},
+    {"cut disabled", TextEdit::cut, CheckboxWiring::immediate, TextState::disabled, Status::disabled},
+    {"cut behind a dialog", TextEdit::cut, CheckboxWiring::immediate, TextState::behindDialog, Status::blockedByModal},
+    {"cut removed", TextEdit::cut, CheckboxWiring::immediate, TextState::removed, Status::notFound},
+};
+
+Result askTextEdit(TextFixture& f, SemanticTree& tree, TextEdit ask, bool typed) {
+    switch (ask) {
+    case TextEdit::paste: return typed ? f.field.paste(u"+") : tree.perform({"box"}, Verb::paste, std::u16string(u"+"));
+    case TextEdit::tooLongPaste:
+        return typed ? f.field.paste(u"Longer") : tree.perform({"box"}, Verb::paste, std::u16string(u"Longer"));
+    case TextEdit::undo: return typed ? f.field.undo() : tree.perform({"box"}, Verb::undo);
+    case TextEdit::redo: return typed ? f.field.redo() : tree.perform({"box"}, Verb::redo);
+    case TextEdit::select: return typed ? f.field.select(0, 2) : tree.perform({"box"}, Verb::select, Selection{0, 2});
+    case TextEdit::badSelect: return typed ? f.field.select(0, 9) : tree.perform({"box"}, Verb::select, Selection{0, 9});
+    case TextEdit::copy: return typed ? f.field.copy() : tree.perform({"box"}, Verb::copy);
+    case TextEdit::cut: return typed ? f.field.cut() : tree.perform({"box"}, Verb::cut);
+    }
+    return {};
+}
+
+void textFieldEditingChannelsAcceptAndRefuseAlike() {
+    constexpr const char* names[] = {"paste", "paste", "undo", "redo", "select", "select", "copy", "cut"};
+    for (const auto& row : textEdits)
+        for (const bool rich : {false, true})
+            for (const bool typed : {true, false}) {
+                const auto what = std::string(row.what) + (rich ? " rich" : "") + (typed ? " (typed)" : " (semantic)");
+                TextFixture f(row.wiring, rich, what.c_str());
+                const bool wired = row.wiring == CheckboxWiring::immediate || row.wiring == CheckboxWiring::confirmed;
+                if (wired && row.history && (row.ask == TextEdit::undo || row.ask == TextEdit::redo)) {
+                    check(bool(rich ? f.field.setRichValue({u"New", {}}) : f.field.setValue(u"New")), what.c_str());
+                    if (row.ask == TextEdit::redo) check(bool(f.field.undo()), what.c_str());
+                }
+                if (row.state == TextState::readOnly) check(bool(f.field.readOnly(true)), what.c_str());
+                if (row.state == TextState::disabled) check(bool(f.field.enable(false)), what.c_str());
+                if (row.state == TextState::behindDialog) {
+                    const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                    const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                    const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                    const auto dialog = test::requireValue(
+                        f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                    check(bool(dialog.open()), what.c_str());
+                }
+                if (row.state == TextState::removed) check(bool(f.field.remove()), what.c_str());
+                f.writes = 0;
+                const auto before = f.field.describe();
+                const auto diagnostics = f.ui->diagnostics().size();
+                int changes = 0, events = 0;
+                check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+                auto tree = f.ui->semantics();
+                auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+                const auto result = askTextEdit(f, tree, row.ask, typed);
+
+                check(result.status == row.expected, what.c_str());
+                const bool reported = typed && row.diagnostic;
+                check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+                if (reported)
+                    check(f.ui->diagnostics().back().starts_with(std::string("Isoduo usageError TextFieldHandle::") +
+                              names[static_cast<int>(row.ask)] + ": " + row.diagnostic), what.c_str());
+                check(!f.ui->stopReason(), what.c_str());
+                check(f.writes == row.writes, (what + " writes").c_str());
+                if (result) continue;
                 tree.dispatchEvents();
                 check(changes == 0 && events == 0, (what + " notifications").c_str());
                 const auto after = f.field.describe();
@@ -1555,6 +1689,9 @@ void rejectedOperationsSkipSemanticCapture() {
     reject([&] { return unwiredText.useLatest(); }, "Unwired text reload rejects without sampling sources");
     reject([&] { return unwiredText.setValue(u"Draft"); }, "Unwired text edit rejects without sampling sources");
     reject([&] { return unwiredText.paste(u"Draft"); }, "Unwired paste rejects without sampling sources");
+    reject([&] { return unwiredText.undo(); }, "Unwired undo rejects without sampling sources");
+    reject([&] { return unwiredText.redo(); }, "Unwired redo rejects without sampling sources");
+    reject([&] { return unwiredText.cut(); }, "Unwired cut rejects without sampling sources");
     reject([&] { return unwiredRich.setStyle(0, 0, {}); }, "Unwired range styling rejects without sampling sources");
     reject([&] { return unwiredRich.applyStyle({}); }, "Unwired selection styling rejects without sampling sources");
     reject([&] { return unwiredRich.toggleStyle(StyleAttribute::bold); }, "Unwired style toggle rejects without sampling sources");
@@ -2191,6 +2328,7 @@ int main() {
         {"Text field channels accept and refuse alike", textFieldChannelsAcceptAndRefuseAlike},
         {"Text field configuration answers from the table", textFieldConfigurationAnswersFromTheTable},
         {"Text field creation names the operation", textFieldCreationNamesTheOperation},
+        {"Text field editing channels accept and refuse alike", textFieldEditingChannelsAcceptAndRefuseAlike},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},

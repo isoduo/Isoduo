@@ -1,5 +1,6 @@
-// The text field component type module (module.hpp says what a module holds). The editing and clipboard operations, the
-// style and color operations, and the layout, scroll and word operations are still in core.cpp.
+// The text field component type module (module.hpp says what a module holds). The editing and clipboard operations are in
+// their own section at the end. The style and color operations, and the layout, scroll and word operations are still in
+// core.cpp.
 #include "module.hpp"
 #include "../field_connection.hpp"
 #include "../justify.hpp"
@@ -790,4 +791,245 @@ Query<ComponentSnapshot> TextFieldHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(describe(), &ComponentSnapshot::value); }
+}
+
+// ======== Editing and clipboard: select, undo, redo, paste, copy and cut ========
+namespace isoduo {
+namespace detail {
+// Names the part of the text field's module that declares these operations.
+struct TextEditing {};
+template <> struct UiState::TypeModule<TextEditing> {
+    static std::string_view reportedAs(const UsageError& usage) {
+        return TypeModule<TextFieldHandle>::reportedAs(usage);
+    }
+    // Selecting needs no write connection and is allowed on a read-only field.
+    static auto select(const Id& id, unsigned anchor, unsigned caret) {
+        return Operation{"TextFieldHandle::select",
+            [&id, anchor, caret](UiState& ui, const UsageError& usage) -> Result {
+                if (auto access = ui.available(id); !access) return access;
+                const auto* state = ui.textState(id);
+                if (!state) return {Status::invalidValue, u"Component is not a text field"};
+                if (state->session.composing) return {Status::busy, u"Finish or cancel text composition first"};
+                const auto& text = state->session.text;
+                auto boundary = [&](unsigned pos) {
+                    return pos <= text.size() && !(pos > 0 && pos < text.size() &&
+                        text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff);
+                };
+                if (!boundary(anchor) || !boundary(caret)) return usage(u"anchor and caret must be valid UTF-16 offsets");
+                return {};
+            },
+            [&id, anchor, caret](UiState& ui) -> Result {
+                auto& field = ui.fieldAt<TextFieldHandle>(id);
+                field.session.select(anchor, caret);
+                field.drag = {};
+                return {};
+            }};
+    }
+    // One step through the history: forward redoes, backward undoes.
+    static auto travel(const Id& id, bool forward) {
+        return Operation{forward ? "TextFieldHandle::redo" : "TextFieldHandle::undo",
+            [&id, forward](UiState& ui, const UsageError& usage) -> Result {
+                Field* field = nullptr;
+                if (auto access = ui.writable(id, field, reportedAs(usage)); !access) return access;
+                if ((forward ? field->future : field->past).empty())
+                    return {Status::emptyHistory, forward ? u"Nothing to redo" : u"Nothing to undo"};
+                return {};
+            },
+            [&id, forward](UiState& ui) -> Result {
+                auto& field = ui.fieldAt<TextFieldHandle>(id);
+                auto& from = forward ? field.future : field.past;
+                auto& to = forward ? field.past : field.future;
+                auto& session = field.session;
+                field.startDraft(ui);
+                to.push_back({session.text, session.selection, field.spans});
+                auto snapshot = std::move(from.back());
+                from.pop_back();
+                if (session.text != snapshot.text || field.spans != snapshot.spans) ++session.revision;
+                session.text = std::move(snapshot.text);
+                field.spans = std::move(snapshot.spans);
+                field.typing.reset();
+                session.select(snapshot.selection.anchor, snapshot.selection.caret);
+                return field.writeDraft(ui, id);
+            }};
+    }
+    // `insertion` and `next` keep the normalized text and the resulting value from validation to apply. They start empty,
+    // so nothing is allocated before the operation runs.
+    static auto paste(const Id& id, std::u16string_view text, std::optional<std::u16string>& insertion,
+                      std::optional<std::u16string>& next) {
+        return Operation{"TextFieldHandle::paste",
+            [&id, text, &insertion, &next](UiState& ui, const UsageError& usage) -> Result {
+                Field* field = nullptr;
+                if (auto access = ui.writable(id, field, reportedAs(usage)); !access) return access;
+                if (!insertion) insertion = normalizePaste(text, ui.find(id)->multiline ? u'\n' : u' ');
+                const auto& session = field->session;
+                next = session.text;
+                next->replace(session.begin(), session.end() - session.begin(), *insertion);
+                return ui.validateTextValue(id, *next, reportedAs(usage));
+            },
+            [&id, &insertion, &next](UiState& ui) -> Result {
+                auto& field = ui.fieldAt<TextFieldHandle>(id);
+                const auto length = static_cast<unsigned>(insertion->size());
+                return ui.commitReplacement(id, field, field.session.begin(), field.session.end(), length,
+                                            std::move(*next), nullptr);
+            }};
+    }
+    // An empty selection leaves the clipboard and the text alone.
+    static auto copy(const Id& id) {
+        return Operation{"TextFieldHandle::copy",
+            [&id](UiState& ui, const UsageError&) -> Result {
+                if (auto access = ui.available(id); !access) return access;
+                if (!ui.textState(id)) return {Status::invalidValue, u"Component is not a text field"};
+                return {};
+            },
+            [&id](UiState& ui) {
+                return ui.writeSelection(id, ui.fieldAt<TextFieldHandle>(id), ClipboardAction::copy);
+            }};
+    }
+    static auto cut(const Id& id) {
+        return Operation{"TextFieldHandle::cut",
+            [&id](UiState& ui, const UsageError& usage) -> Result {
+                Field* field = nullptr;
+                return ui.writable(id, field, reportedAs(usage));
+            },
+            [&id](UiState& ui) {
+                return ui.writeSelection(id, ui.fieldAt<TextFieldHandle>(id), ClipboardAction::cut);
+            }};
+    }
+};
+using TextEditingModule = UiState::TypeModule<TextEditing>;
+
+std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak) {
+    std::u16string result;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == u'\r' && i + 1 < text.size() && text[i + 1] == u'\n') ++i;
+        result += text[i] == u'\r' || text[i] == u'\n' ? lineBreak : text[i];
+    }
+    return result;
+}
+
+// What the keyboard, the context menu, the pointer and the semantic tree call: the declarations of the typed handle on
+// the semantic channel, so no usage diagnostic. Each copies the id, which may be the focus that a callback moves.
+Result UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
+    const Id target(id);
+    return performDeclared(target, TextEditingModule::select(target, anchor, caret));
+}
+Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
+    OperationScope operation(this);
+    if (auto result = select(id, anchor, caret); !result) return result;
+    auto& session = fieldAt<TextFieldHandle>(id).session;
+    session.caretUpstream = upstream && session.selection.caret == caret;
+    return {};
+}
+Result UiState::travel(std::string_view id, bool forward) {
+    const Id target(id);
+    return performDeclared(target, TextEditingModule::travel(target, forward));
+}
+Result UiState::undo(std::string_view id) { return travel(id, false); }
+Result UiState::redo(std::string_view id) { return travel(id, true); }
+Result UiState::paste(std::string_view id, std::u16string_view text) {
+    const Id target(id);
+    std::optional<std::u16string> insertion, next;
+    return performDeclared(target, TextEditingModule::paste(target, text, insertion, next));
+}
+Result UiState::copy(std::string_view id) {
+    const Id target(id);
+    return performDeclared(target, TextEditingModule::copy(target));
+}
+Result UiState::cut(std::string_view id) {
+    const Id target(id);
+    return performDeclared(target, TextEditingModule::cut(target));
+}
+
+// ---- The clipboard: the application's or the host's synchronous one, or the host's asynchronous one.
+Result UiState::writeSelection(std::string_view id, Field& field, ClipboardAction action) {
+    const auto& session = field.session;
+    if (session.begin() == session.end()) return {};
+    // Line breaks leave as LF; each host's clipboard writes them in its platform's convention.
+    ClipboardData data{std::u16string(session.text, session.begin(), session.end() - session.begin()), {}};
+    if (field.rich) {
+        data.rich = serializeRichPayload({session.text.substr(session.begin(), session.end() - session.begin()),
+                                          sliceSpans(field.spans, session.begin(), session.end())});
+    }
+    if (!clipboard_ && asyncClipboard_) return beginClipboard(id, field, action, std::move(data));
+    const bool written = clipboard_ && (field.rich
+        ? clipboardCallback("Clipboard::writeRich", [&] { return clipboard_->writeRichText(data.text, data.rich); })
+        : clipboardCallback("Clipboard::write", [&] { return clipboard_->writeText(data.text); }));
+    if (stopped()) return {Status::failed, {}};
+    if (!written) return {Status::failed, u"Cannot write to the clipboard"};
+    return action == ClipboardAction::cut ? replaceSelection(id, field, u"") : Result{};
+}
+Result UiState::pasteClipboard(std::string_view id) {
+    OperationScope operation(this);
+    if (!clipboard_) {
+        if (!asyncClipboard_) return {Status::notSupported, u"Clipboard is unavailable"};
+        Field* field = nullptr;
+        if (auto result = writable(id, field); !result) return result;
+        return beginClipboard(id, *field, ClipboardAction::paste);
+    }
+    auto content = clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); });
+    if (stopped()) return {Status::failed, {}};
+    if (!content) return {content.status, std::move(content.message)};
+    auto payload = isRich(id)
+        ? clipboardCallback("Clipboard::readRich", [&] { return clipboard_->readRichText(); })
+        : Query<std::string>{};
+    if (stopped()) return {Status::failed, {}};
+    return applyClipboard(id, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
+}
+// The private payload must describe the same text as its plain representation.
+Result UiState::applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload) {
+    if (!payload.empty() && isRich(id)) {
+        auto rich = parseRichPayload(payload);
+        if (rich && rich->text == normalizePaste(text, u'\n')) {
+            Field* field = nullptr;
+            if (auto result = writable(id, field); !result) return result;
+            return replaceRange(id, *field, field->session.begin(), field->session.end(), rich->text, &rich->spans);
+        }
+    }
+    return paste(id, text);
+}
+Result UiState::beginClipboard(std::string_view id, Field& field, ClipboardAction action, ClipboardData data) {
+    const auto request = ++nextClipboardRequest_;
+    auto lifetime = componentLifetime(id);
+    pendingClipboard_ = {request, action, Id(id), lifetime, field.session.revision, field.session.selectionChanges};
+    auto result = action == ClipboardAction::paste ? asyncClipboard_->read(request, field.rich)
+                                                   : asyncClipboard_->write(request, std::move(data));
+    if (!result) pendingClipboard_.reset();
+    return result;
+}
+Result UiState::completeClipboard(ClipboardDelivery delivery) {
+    OperationScope operation(this);
+    if (!pendingClipboard_ || pendingClipboard_->request != delivery.request)
+        return {Status::notFound, u"Clipboard request has already ended"};
+    auto pending = *std::exchange(pendingClipboard_, std::nullopt);
+    if (!delivery.result || pending.action == ClipboardAction::copy) return delivery.result;
+    if (pending.lifetime.expired()) return {Status::notFound, u"Component no longer exists"};
+    Field* field = nullptr;
+    if (auto result = writable(pending.target, field); !result) return result;
+    if (field->session.revision != pending.revision || field->session.selectionChanges != pending.selectionChanges)
+        return {Status::busy, u"Text or selection has changed"};
+    if (pending.action == ClipboardAction::cut) return replaceSelection(pending.target, *field, u"");
+    return applyClipboard(pending.target, delivery.data.text, delivery.data.rich);
+}
+}
+
+// ---- The typed handle's editing and clipboard operations.
+Result TextFieldHandle::select(unsigned anchor, unsigned caret) const {
+    return detail::UiState::execute(*this, detail::TextEditingModule::select(id_, anchor, caret));
+}
+Result TextFieldHandle::undo() const {
+    return detail::UiState::execute(*this, detail::TextEditingModule::travel(id_, false));
+}
+Result TextFieldHandle::redo() const {
+    return detail::UiState::execute(*this, detail::TextEditingModule::travel(id_, true));
+}
+Result TextFieldHandle::paste(std::u16string_view text) const {
+    std::optional<std::u16string> insertion, next;
+    return detail::UiState::execute(*this, detail::TextEditingModule::paste(id_, text, insertion, next));
+}
+Result TextFieldHandle::copy() const {
+    return detail::UiState::execute(*this, detail::TextEditingModule::copy(id_));
+}
+Result TextFieldHandle::cut() const {
+    return detail::UiState::execute(*this, detail::TextEditingModule::cut(id_));
+}
 }

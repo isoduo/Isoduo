@@ -1788,24 +1788,6 @@ Result ButtonHandle::invoke() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->invoke(id_); });
 }
 Query<bool> ButtonHandle::executing() const { return semanticProperty(describe(), &ComponentSnapshot::executing); }
-Result TextFieldHandle::paste(std::u16string_view text) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->paste(id_, text, "TextFieldHandle::paste"); });
-}
-Result TextFieldHandle::undo() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->undo(id_); });
-}
-Result TextFieldHandle::redo() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->redo(id_); });
-}
-Result TextFieldHandle::select(unsigned anchor, unsigned caret) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->select(id_, anchor, caret, true); });
-}
-Result TextFieldHandle::copy() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->copy(id_); });
-}
-Result TextFieldHandle::cut() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->cut(id_); });
-}
 Result detail::UiState::configurationAccess(std::string_view id, bool readOnly) const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
     if (stopped()) return {Status::failed, u"UI is stopped"};
@@ -2394,29 +2376,6 @@ std::vector<StyleSpan> detail::UiState::visibleStyleSpans(std::string_view id) c
     return detail::compositionSpans(field.spans, session.begin(), session.end(), static_cast<unsigned>(session.preedit.size()),
                                      insertionStyle(field, session.begin(), session.end()));
 }
-Result detail::UiState::travel(std::string_view id, bool forward) {
-    OperationScope operation(this);
-    Field* field = nullptr;
-    if (auto result = writable(id, field); !result) return result;
-    auto& from = forward ? field->future : field->past;
-    auto& to = forward ? field->past : field->future;
-    if (from.empty()) return {Status::emptyHistory, forward ? u"Nothing to redo" : u"Nothing to undo"};
-    auto& session = field->session;
-    field->startDraft(*this);
-    to.push_back({session.text, session.selection, field->spans});
-    auto snapshot = std::move(from.back());
-    from.pop_back();
-    if (session.text != snapshot.text || field->spans != snapshot.spans) ++session.revision;
-    session.text = std::move(snapshot.text);
-    field->spans = std::move(snapshot.spans);
-    field->typing.reset();
-    session.select(snapshot.selection.anchor, snapshot.selection.caret);
-    return field->writeDraft(*this, id);
-}
-Result detail::UiState::undo(std::string_view id) {
-    OperationScope operation(this); return travel(id, false); }
-Result detail::UiState::redo(std::string_view id) {
-    OperationScope operation(this); return travel(id, true); }
 Result detail::UiState::notify() {
     if (stopped()) return {Status::failed, {}};
     OperationScope operation(this);
@@ -2435,39 +2394,13 @@ Result detail::UiState::textInput(std::u16string_view text) {
     if (auto result = writable(focus_, field); !result) return result;
     return replaceSelection(focus_, *field, text);
 }
-namespace {
-std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak) {
-    std::u16string result;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == u'\r' && i + 1 < text.size() && text[i + 1] == u'\n') ++i;
-        result += text[i] == u'\r' || text[i] == u'\n' ? lineBreak : text[i];
-    }
-    return result;
-}
-}
 Query<std::u16string> pasteAsSingleLine(std::u16string_view text) noexcept {
-    try { return {Status::ok, {}, normalizePaste(text, u' ')}; }
+    try { return {Status::ok, {}, detail::normalizePaste(text, u' ')}; }
     catch (...) { return {Status::failed, {}, {}}; }
 }
 Query<std::u16string> pasteAsMultiLine(std::u16string_view text) noexcept {
-    try { return {Status::ok, {}, normalizePaste(text, u'\n')}; }
+    try { return {Status::ok, {}, detail::normalizePaste(text, u'\n')}; }
     catch (...) { return {Status::failed, {}, {}}; }
-}
-Result detail::UiState::paste(std::string_view id, std::u16string_view text, std::string_view usageOperation) {
-    OperationScope operation(this, !usageOperation.empty());
-    Field* field = nullptr;
-    std::optional<std::u16string> insertion;
-    std::u16string next;
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto access = writable(id, field, usageOperation); !access) return access;
-        if (!insertion) insertion = normalizePaste(text, find(id)->multiline ? u'\n' : u' ');
-        const auto& session = field->session;
-        next = session.text;
-        next.replace(session.begin(), session.end() - session.begin(), *insertion);
-        return validateTextValue(id, next, usageOperation);
-    }); !result) return result;
-    const auto length = static_cast<unsigned>(insertion->size());
-    return commitReplacement(id, *field, field->session.begin(), field->session.end(), length, std::move(next), nullptr);
 }
 bool Clipboard::write(std::u16string_view text) noexcept {
     return detail::UiState::publicOperation(nullptr, [&] { return writeText(text); });
@@ -2480,88 +2413,6 @@ Query<std::u16string> Clipboard::read() noexcept {
 }
 Query<std::string> Clipboard::readRich() noexcept {
     return detail::UiState::publicOperation(nullptr, [&] { return readRichText(); });
-}
-Result detail::UiState::copy(std::string_view id) {
-    OperationScope operation(this);
-    if (auto result = available(id); !result) return result;
-    auto* state = textState(id);
-    if (!state) return {Status::invalidValue, u"Component is not a text field"};
-    return writeSelection(id, *state, ClipboardAction::copy);
-}
-Result detail::UiState::writeSelection(std::string_view id, Field& field, ClipboardAction action) {
-    const auto& session = field.session;
-    if (session.begin() == session.end()) return {};
-    // Line breaks leave as LF; each host's clipboard writes them in its platform's convention.
-    ClipboardData data{std::u16string(session.text, session.begin(), session.end() - session.begin()), {}};
-    if (field.rich) {
-        data.rich = serializeRichPayload({session.text.substr(session.begin(), session.end() - session.begin()),
-                                          sliceSpans(field.spans, session.begin(), session.end())});
-    }
-    if (!clipboard_ && asyncClipboard_) return beginClipboard(id, field, action, std::move(data));
-    const bool written = clipboard_ && (field.rich
-        ? clipboardCallback("Clipboard::writeRich", [&] { return clipboard_->writeRichText(data.text, data.rich); })
-        : clipboardCallback("Clipboard::write", [&] { return clipboard_->writeText(data.text); }));
-    if (stopped()) return {Status::failed, {}};
-    if (!written) return {Status::failed, u"Cannot write to the clipboard"};
-    return action == ClipboardAction::cut ? replaceSelection(id, field, u"") : Result{};
-}
-Result detail::UiState::pasteClipboard(std::string_view id) {
-    OperationScope operation(this);
-    if (!clipboard_) {
-        if (!asyncClipboard_) return {Status::notSupported, u"Clipboard is unavailable"};
-        Field* field = nullptr;
-        if (auto result = writable(id, field); !result) return result;
-        return beginClipboard(id, *field, ClipboardAction::paste);
-    }
-    auto content = clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); });
-    if (stopped()) return {Status::failed, {}};
-    if (!content) return {content.status, std::move(content.message)};
-    auto payload = isRich(id)
-        ? clipboardCallback("Clipboard::readRich", [&] { return clipboard_->readRichText(); })
-        : Query<std::string>{};
-    if (stopped()) return {Status::failed, {}};
-    return applyClipboard(id, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
-}
-// The private payload must describe the same text as its plain representation.
-Result detail::UiState::applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload) {
-    if (!payload.empty() && isRich(id)) {
-        auto rich = parseRichPayload(payload);
-        if (rich && rich->text == normalizePaste(text, u'\n')) {
-            Field* field = nullptr;
-            if (auto result = writable(id, field); !result) return result;
-            return replaceRange(id, *field, field->session.begin(), field->session.end(), rich->text, &rich->spans);
-        }
-    }
-    return paste(id, text);
-}
-Result detail::UiState::cut(std::string_view id) {
-    OperationScope operation(this);
-    Field* field = nullptr;
-    if (auto result = writable(id, field); !result) return result;
-    return writeSelection(id, *field, ClipboardAction::cut);
-}
-Result detail::UiState::beginClipboard(std::string_view id, Field& field, ClipboardAction action, ClipboardData data) {
-    const auto request = ++nextClipboardRequest_;
-    auto lifetime = componentLifetime(id);
-    pendingClipboard_ = {request, action, Id(id), lifetime, field.session.revision, field.session.selectionChanges};
-    auto result = action == ClipboardAction::paste ? asyncClipboard_->read(request, field.rich)
-                                                   : asyncClipboard_->write(request, std::move(data));
-    if (!result) pendingClipboard_.reset();
-    return result;
-}
-Result detail::UiState::completeClipboard(ClipboardDelivery delivery) {
-    OperationScope operation(this);
-    if (!pendingClipboard_ || pendingClipboard_->request != delivery.request)
-        return {Status::notFound, u"Clipboard request has already ended"};
-    auto pending = *std::exchange(pendingClipboard_, std::nullopt);
-    if (!delivery.result || pending.action == ClipboardAction::copy) return delivery.result;
-    if (pending.lifetime.expired()) return {Status::notFound, u"Component no longer exists"};
-    Field* field = nullptr;
-    if (auto result = writable(pending.target, field); !result) return result;
-    if (field->session.revision != pending.revision || field->session.selectionChanges != pending.selectionChanges)
-        return {Status::busy, u"Text or selection has changed"};
-    if (pending.action == ClipboardAction::cut) return replaceSelection(pending.target, *field, u"");
-    return applyClipboard(pending.target, delivery.data.text, delivery.data.rich);
 }
 float detail::UiState::textOffset(std::string_view id) const {
     auto* state = textState(id);
@@ -2630,36 +2481,6 @@ bool detail::UiState::scrollLinesTo(std::string_view id, unsigned first) {
     m.scroll.offset = static_cast<int>(first) * m.view.rowHeight;
     if (invalidate_) invalidate_();
     return true;
-}
-Result detail::UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
-    OperationScope operation(this);
-    if (auto result = select(id, anchor, caret); !result) return result;
-    auto& session = fieldAt<TextFieldHandle>(id).session;
-    session.caretUpstream = upstream && session.selection.caret == caret;
-    return {};
-}
-Result detail::UiState::select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage) {
-    OperationScope operation(this, reportUsage);
-    if (auto result = operation.beginValidated(id, [&]() -> Result {
-        if (auto result = available(id); !result) return result;
-        auto* state = textState(id);
-        if (!state) return {Status::invalidValue, u"Component is not a text field"};
-        if (state->session.composing) return {Status::busy, u"Finish or cancel text composition first"};
-        const auto& text = state->session.text;
-        auto boundary = [&](unsigned pos) {
-            return pos <= text.size() && !(pos > 0 && pos < text.size() &&
-                text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff);
-        };
-        if (!boundary(anchor) || !boundary(caret)) {
-            if (reportUsage) return rejectUsage("TextFieldHandle::select", u"anchor and caret must be valid UTF-16 offsets", id);
-            return {Status::invalidValue, {}};
-        }
-        return {};
-    }); !result) return result;
-    auto* state = textState(id);
-    state->session.select(anchor, caret);
-    state->drag = {};
-    return {};
 }
 // ---- Words, paragraphs and multi-click (#83) --------------------------------------------------
 Result detail::UiState::setWordSegmentation(std::string_view id, WordSegmentation mode) {

@@ -1609,6 +1609,7 @@ void textFieldOperationsAfterARendererFailure() {
     const Result refused[] = {
         field.remove(), field.focus(), field.enable(false), field.readOnly(true), field.onBlur([] {}),
         field.setValue(u"New"), field.resetToSource(), field.useLatest(), field.confirm(),
+        field.paste(u"New"), field.undo(), field.redo(), field.select(0, 1), field.copy(), field.cut(),
         field.connectSource({[] { return std::u16string(); }, [](auto) { return [] {}; }}),
         field.connectImmediate([](const auto&) { return Result{}; }),
     };

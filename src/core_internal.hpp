@@ -106,6 +106,8 @@ template <class Validate, class Apply> struct Operation {
     Apply apply;        // runs once, after validation succeeded
 };
 template <class Validate, class Apply> Operation(std::string_view, Validate, Apply) -> Operation<Validate, Apply>;
+// Pasted text with every line break (CRLF, CR or LF) written as `lineBreak`. Defined in components/text_field.cpp.
+std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak);
 // What one field kind gives the data connection engine (UiState::FieldConnection). A source value is accepted and shown
 // as it is unless the policy says otherwise:
 // - `shown(value)` accepts the value but answers what the field shows for it, which may be empty. The value itself stays
@@ -585,10 +587,10 @@ public:
     // C03 text field operations. Keyboard, pointer and these semantic calls share admission rules.
     // Offsets are UTF-16 and never split a surrogate pair. Each successful edit is one undo entry.
     Result textInput(std::u16string_view text);  // committed characters for the focused field
-    Result select(std::string_view id, unsigned anchor, unsigned caret, bool reportUsage = false);
+    Result select(std::string_view id, unsigned anchor, unsigned caret);
     Result undo(std::string_view id);
     Result redo(std::string_view id);
-    Result paste(std::string_view id, std::u16string_view text, std::string_view usageOperation = {});
+    Result paste(std::string_view id, std::u16string_view text);
     Result pasteClipboard(std::string_view id);  // Ctrl+V: styles come along when the clipboard holds a matching payload
     Result copy(std::string_view id);  // writes the selection to the clipboard
     Result cut(std::string_view id);
