@@ -111,29 +111,42 @@ template <class Validate, class Apply> Operation(std::string_view, Validate, App
 // - `shown(value)` accepts the value but answers what the field shows for it, which may be empty. The value itself stays
 //   the source value and the one a draft starts from.
 // - `refusal(value)` refuses the value with a non-empty answer, which is the error the field shows.
+// Each policy also names its source connection and words the refusal of a source without read and subscribe.
 template <class Handle> struct FieldPolicy;
 // False for a kind that only writes immediately and keeps no draft: what it shows always comes from its source. Its
 // policy also words the refusal of a write connection.
 template <class Handle> inline constexpr bool keepsDraft = true;
 template <> inline constexpr bool keepsDraft<ListHandle> = false;
+// What the policies of the option kinds share.
+inline constexpr std::u16string_view optionSourceRefusal = u"An option source requires read and subscribe";
 template <> struct FieldPolicy<ListHandle> {
     static constexpr std::string_view readSite = "ListHandle::source: read";
+    static constexpr std::string_view sourceConnection = "ListHandle::connectSource";
+    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
     static constexpr std::string_view writeConnection = "ListHandle::connectImmediate";
     static constexpr std::u16string_view writeRefusal = u"A connected source and a write callback are required";
 };
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
+    static constexpr std::string_view sourceConnection = "CheckboxHandle::connectSource";
+    static constexpr std::u16string_view sourceRefusal = u"A boolean source requires read and subscribe";
 };
 template <> struct FieldPolicy<RadioGroupHandle> {
     static constexpr std::string_view readSite = "optionSourceChanged: read";
+    static constexpr std::string_view sourceConnection = "RadioGroupHandle::connectSource";
+    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
 };
 template <> struct FieldPolicy<DropdownHandle> {
     static constexpr std::string_view readSite = "dropdownSourceChanged: read";
+    static constexpr std::string_view sourceConnection = "DropdownHandle::connectSource";
+    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
     std::vector<OptionItem> options{};  // the dropdown's items
     std::optional<OptionValue> shown(const std::optional<OptionValue>& value) const;  // empty unless an enabled item
 };
 template <> struct FieldPolicy<SliderHandle> {
     static constexpr std::string_view readSite = "numericSourceChanged: read";
+    static constexpr std::string_view sourceConnection = "SliderHandle::connectSource";
+    static constexpr std::u16string_view sourceRefusal = u"A numeric source requires read and subscribe";
     static constexpr std::string_view initialReadSite = "connectSource: slider read";  // FieldConnection::validateInitial
     SliderRange range{};
     std::u16string_view refusal(int value) const;  // outside the range or off its steps
@@ -141,6 +154,10 @@ template <> struct FieldPolicy<SliderHandle> {
 template <> struct FieldPolicy<TextFieldHandle> {
     static constexpr std::string_view readSite = "sourceChanged: text read";
     static constexpr std::string_view richReadSite = "sourceChanged: rich read";  // a field created with Component::rich
+    static constexpr std::string_view sourceConnection = "TextFieldHandle::connectSource";
+    static constexpr std::u16string_view sourceRefusal = u"A text source requires read and subscribe";
+    static constexpr std::string_view richSourceConnection = "TextFieldHandle::connectRichSource";
+    static constexpr std::u16string_view richSourceRefusal = u"A rich text source requires read and subscribe";
 };
 // Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextControl(const Component& control);
@@ -425,11 +442,7 @@ public:
     // Pointer x the thumb is drawn at while the pointer holds it (a drag, or any press with motion off).
     std::optional<int> sliderHeldX(std::string_view id) const;
     Result resetToSource(const Id& id, std::string_view usageOperation = {});
-    Result useLatest(const Id& id, std::string_view usageOperation = {});
-    Result connectWrite(const Id& id, std::function<Result(const Change<TextFieldHandle>&)> write, bool immediate);
-    Result connectRichWrite(const Id& id, std::function<Result(const Change<TextFieldHandle, RichText>&)> write, bool immediate);
     bool isRich(std::string_view id) const;
-    Result confirm(const Id& id, std::string_view usageOperation = {});
     ComponentHandle layoutHandle(std::string_view id);
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
     bool retiredComponent(const ComponentHandle& handle) const;
@@ -801,7 +814,6 @@ private:
     // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
     // The engine reads both as RichText: a plain source's text has no styles.
     using TextFieldSource = std::variant<Source<std::u16string>, Source<RichText>>;
-    Result connectSource(const Id& id, TextFieldSource source);
     std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
     PresentationSettings presentation_;
     std::function<void()> presentationChanged_;
@@ -813,27 +825,6 @@ private:
     std::map<Id, std::uint64_t, std::less<>> semanticInstances_;
     std::uint64_t nextSemanticInstance_ = 0;
     struct Snapshot { std::u16string text; Selection selection; std::vector<StyleSpan> spans; };
-    // The write half of every field that keeps a draft (#94): text field, checkbox, radio group,
-    // dropdown and slider. One copy of the state and of the rules on it; the public connect_*, confirm, useLatest and
-    // draft keep their names and parameters. Change is the field's public change record (Change<TextFieldHandle>, Change<CheckboxHandle>, ...).
-    template <class ChangeType, class Write = std::function<Result(const ChangeType&)>> struct FieldWriting {
-        using Change = ChangeType;
-        bool connected = false;            // the source has delivered a valid value
-        bool submitting = false;           // a write of this field is running
-        bool confirmationMember = false;  // a confirmation group's button writes it
-        Write immediate, confirmed;
-        std::function<void()> disconnect;
-        // How the value gets written: an immediate or a confirmed write, or a confirmation group.
-        bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
-        // What every change of the value needs (the "can be written" rule): a source and a write timing.
-        bool writable() const { return connected && hasWriteTiming(); }
-        // Whether a write of this timing may be connected: a source, no group, and not the other timing.
-        bool acceptsWrite(bool immediateTiming) const {
-            return connected && !confirmationMember && !(immediateTiming ? bool(confirmed) : bool(immediate));
-        }
-        // Whether the field may join a confirmation group: a source and no write timing yet.
-        bool joinable() const { return connected && !hasWriteTiming(); }
-    };
     using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
     using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
     struct TextWrite {
@@ -846,12 +837,28 @@ private:
     template <class Value, class Handle> struct FieldDraft { Value value{}; };
     template <class Value> struct FieldDraft<Value, TextFieldHandle> {};
     // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription, the draft triple and
-    // the write-back, including the flag that marks a write in progress (FieldWriting::submitting). A kind without a
-    // draft (keepsDraft) leaves value and origin unused and has no edit, confirm or useLatest.
+    // the write-back, including the flag that marks a write in progress (submitting). A kind without a draft
+    // (keepsDraft) leaves value and origin unused and has no edit, confirm or useLatest. A field's public connect*,
+    // confirm and useLatest only call the engine.
     template <class Value, class Handle, class Write = std::function<Result(const Change<Handle>&)>>
-    struct FieldConnection : FieldWriting<Change<Handle>, Write>, FieldDraft<Value, Handle> {
+    struct FieldConnection : FieldDraft<Value, Handle> {
         // What the source reads: the field's value, except that a text field reads its text together with its styles.
         using Read = std::conditional_t<std::is_same_v<Handle, TextFieldHandle>, RichText, Value>;
+        bool connected = false;            // the source has delivered a valid value
+        bool submitting = false;           // a write of this field is running
+        bool confirmationMember = false;   // a confirmation group's button writes it
+        Write immediate{}, confirmed{};
+        std::function<void()> disconnect;
+        // How the value gets written: an immediate or a confirmed write, or a confirmation group.
+        bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
+        // What every change of the value needs (the "can be written" rule): a source and a write timing.
+        bool writable() const { return connected && hasWriteTiming(); }
+        // Whether a write of this timing may be connected: a source, no group, and not the other timing.
+        bool acceptsWrite(bool immediateTiming) const {
+            return connected && !confirmationMember && !(immediateTiming ? bool(confirmed) : bool(immediate));
+        }
+        // Whether the field may join a confirmation group: a source and no write timing yet.
+        bool joinable() const { return connected && !hasWriteTiming(); }
         Source<Read> source;
         Value sourceValue{}, origin{};  // the latest source value, the value the draft started from
         FieldPolicy<Handle> policy{};   // with what it needs of this component to judge a source value
@@ -866,10 +873,15 @@ private:
         // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing; a refused
         // value changes only the field's error, which the next accepted value restores.
         void sourceChanged(UiState& ui, const Id& id);
-        // Connects the immediate or the confirmed write.
-        Result connectWrite(UiState& ui, const Id& id, Write write, bool immediate) {
-            return ui.connectFieldWrite(id, *this, std::move(write), immediate);
-        }
+        // The handle's connectSource(): admits the source, validates the initial value where the policy refuses
+        // values, and connects. A plain text field's is read as RichText without styles.
+        static Result connectSource(UiState& ui, const Handle& handle, Source<Value> next);
+        // The handle's connectImmediate() and connectConfirmed().
+        static Result connectWrite(UiState& ui, const Handle& handle,
+                                   std::function<Result(const Change<Handle>&)> write, bool immediate);
+        // The same three of a field created with Component::rich (text fields only).
+        static Result connectRichSource(UiState& ui, const Handle& handle, Source<RichText> next);
+        static Result connectRichWrite(UiState& ui, const Handle& handle, RichTextWrite write, bool immediate);
         // The only write connection of a kind without a draft. A later one replaces it. Static, like confirm(): the
         // semantic capture may remove the field.
         static Result connectImmediateOnly(UiState& ui, const Id& id, Write write);
@@ -887,17 +899,12 @@ private:
         ConfirmFieldChange draftChange(const Handle& handle) const;
         void acceptDraft(const ConfirmFieldChange& written);
         // The handle's confirm() and useLatest(). Static: the field is looked up only after the semantic capture, which
-        // runs application code that may remove it. A text field has its own two: it also looks after composition, history
-        // and styles.
-        static Result confirm(UiState& ui, const Handle& handle, std::string_view operationName) {
-            if constexpr (std::is_same_v<Handle, TextFieldHandle>) return ui.confirm(handle.id_, operationName);
-            else return ui.confirmField(handle, operationName);
-        }
-        static Result useLatest(UiState& ui, const Handle& handle, std::string_view operationName) {
-            if constexpr (std::is_same_v<Handle, TextFieldHandle>) return ui.useLatest(handle.id_, operationName);
-            else return ui.useLatestField(handle, operationName);
-        }
+        // runs application code that may remove it.
+        static Result confirm(UiState& ui, const Handle& handle, std::string_view operationName);
+        static Result useLatest(UiState& ui, const Handle& handle, std::string_view operationName);
     private:
+        // Both source connections of a text field: a plain source's text is read as RichText without styles.
+        static Result connectText(UiState& ui, const Id& id, TextFieldSource next);
         // The value the field shows for a source value: the value itself unless the policy has `shown`.
         Value shownFor(const Value& latest) const {
             if constexpr (requires { policy.shown(latest); }) return policy.shown(latest);
@@ -1086,15 +1093,10 @@ private:
             (visit.template operator()<Handle>(), ...);
         }(static_cast<ConfirmField*>(nullptr));
     }
-    // The write paths behind FieldConnection's write-back (a text field adds history and composition).
-    template <class Connection, class Write> Result connectFieldWrite(const Id& id, Connection& field,
-        Write write, bool immediate);
-    template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);
-    template <class Handle> Result useLatestField(const Handle& handle, std::string_view operationName);
-    template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
-    // The declarations behind those write paths and removal. Defined in field_connection.hpp and components/module.hpp.
-    // `field` returns
-    // the connection and is called only for a component that is still alive; `id` outlives the operation.
+    // The declarations behind the engine's operations and removal. Defined in field_connection.hpp and
+    // components/module.hpp. `field` returns the connection and is called only for a component that is still alive;
+    // `id`, `handle` and `source` outlive the operation.
+    template <class Handle, class Value> static auto sourceOperation(const Handle& handle, Source<Value>& source);
     template <class FieldAccess, class Write> static auto fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate);
     template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
     template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);

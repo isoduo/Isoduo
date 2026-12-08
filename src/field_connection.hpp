@@ -5,7 +5,21 @@
 #include "rich_text.hpp"
 
 namespace isoduo {
-// The write paths every field that keeps a draft shares (#94); the text field uses connectFieldWrite too.
+// The source connection of every field kind but a text field, whose plain and rich sources share connectText.
+template <class Handle, class Value>
+auto detail::UiState::sourceOperation(const Handle& handle, Source<Value>& source) {
+    return Operation{FieldPolicy<Handle>::sourceConnection,
+        [&handle, &source](UiState& ui, const UsageError& usage) -> Result {
+            if (auto access = ui.configurationAccess(handle.id_); !access) return access;
+            if (!source.read || !source.subscribe)
+                return usage(std::u16string(FieldPolicy<Handle>::sourceRefusal));
+            return {};
+        },
+        [&handle, &source](UiState& ui) {
+            return ui.fieldAt<Handle>(handle.id_).connect(ui, handle.id_, std::move(source));
+        }};
+}
+// The write paths every field that keeps a draft shares (#94).
 template <class FieldAccess, class Write>
 auto detail::UiState::fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate) {
     const bool provided = static_cast<bool>(write);
@@ -20,12 +34,6 @@ auto detail::UiState::fieldWriteOperation(const Id& id, FieldAccess field, Write
             (immediate ? field(ui).immediate : field(ui).confirmed) = std::move(write);
             return {};
         }};
-}
-template <class Connection, class Write>
-Result detail::UiState::connectFieldWrite(const Id& id, Connection& field,
-        Write write, bool immediate) {
-    return runOperation(id, CallChannel::typed,
-        fieldWriteOperation(id, [&field](UiState&) -> Connection& { return field; }, std::move(write), immediate));
 }
 template <class Installed, class Subscribe>
 Result detail::UiState::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
@@ -174,6 +182,84 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::connect(UiState& 
     return {Status::failed, keepsDraft<Handle> ? u"Source read failed" : u""};
 }
 template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::connectSource(
+        UiState& ui, const Handle& handle, Source<Value> next) {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        if (ui.isRich(handle.id_)) return {Status::notSupported, u"A rich field connects with connect_rich_source"};
+        return connectText(ui, handle.id_, std::move(next));
+    } else {
+        // The initial value is read before the semantic capture, and only for a source that is otherwise admitted.
+        if constexpr (requires(FieldPolicy<Handle> judge, const Value& value) { judge.refusal(value); }) {
+            if (auto access = ui.configurationAccess(handle.id_); !access) return access;
+            if (next.read && next.subscribe)
+                if (auto result = validateInitial(ui, handle, next, FieldPolicy<Handle>::sourceConnection); !result)
+                    return result;
+        }
+        return ui.runOperation(handle.id_, CallChannel::typed, sourceOperation(handle, next));
+    }
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::connectRichSource(
+        UiState& ui, const Handle& handle, Source<RichText> next) {
+    static_assert(std::is_same_v<Handle, TextFieldHandle>);
+    if (auto result = ui.configurationAccess(handle.id_); !result) return result;
+    if (!ui.isRich(handle.id_)) return {Status::notSupported, u"Not a rich text field"};
+    return connectText(ui, handle.id_, std::move(next));
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::connectText(
+        UiState& ui, const Id& id, TextFieldSource next) {
+    const bool rich = std::holds_alternative<Source<RichText>>(next);
+    return ui.runOperation(id, CallChannel::typed, Operation{
+        rich ? FieldPolicy<Handle>::richSourceConnection : FieldPolicy<Handle>::sourceConnection,
+        [&id, &next, rich](UiState& state, const UsageError& usage) -> Result {
+            if (auto access = state.configurationAccess(id); !access) return access;
+            if (!state.fieldOf<Handle>(id)) return {Status::notFound, std::u16string(componentGone)};
+            if (std::visit([](const auto& s) { return s.read && s.subscribe; }, next)) return {};
+            return usage(std::u16string(rich ? FieldPolicy<Handle>::richSourceRefusal : FieldPolicy<Handle>::sourceRefusal));
+        },
+        [&id, &next](UiState& state) -> Result {
+            auto& field = state.fieldAt<Handle>(id);
+            if (auto* plain = std::get_if<Source<std::u16string>>(&next))
+                return field.connect(state, id, {[read = std::move(plain->read)] { return RichText{read(), {}}; },
+                                                 std::move(plain->subscribe)});
+            return field.connect(state, id, std::move(std::get<Source<RichText>>(next)));
+        }});
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::connectWrite(UiState& ui, const Handle& handle,
+        std::function<Result(const Change<Handle>&)> write, bool immediate) {
+    const auto& id = handle.id_;
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>)
+        if (ui.isRich(id))
+            return {Status::notSupported, immediate ? u"A rich field connects with connect_rich_immediate"
+                                                    : u"A rich field connects with connect_rich_confirmed"};
+    return ui.runOperation(id, CallChannel::typed, fieldWriteOperation(id,
+        [&id](UiState& state) -> auto& { return state.fieldAt<Handle>(id); }, Write{std::move(write)}, immediate));
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::connectRichWrite(
+        UiState& ui, const Handle& handle, RichTextWrite write, bool immediate) {
+    static_assert(std::is_same_v<Handle, TextFieldHandle>);
+    const auto& id = handle.id_;
+    if (auto result = ui.configurationAccess(id); !result) return result;
+    if (!ui.isRich(id)) return {Status::notSupported, u"Not a rich text field"};
+    if (!write) return ui.rejectUsage(immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed",
+                                      u"A write callback is required", id);
+    return ui.runOperation(id, CallChannel::typed, fieldWriteOperation(id,
+        [&id](UiState& state) -> auto& { return state.fieldAt<Handle>(id); }, Write{std::move(write)}, immediate));
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::confirm(
+        UiState& ui, const Handle& handle, std::string_view operationName) {
+    return ui.runOperation(handle.id_, CallChannel::typed, confirmOperation(handle, operationName));
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::useLatest(
+        UiState& ui, const Handle& handle, std::string_view operationName) {
+    return ui.runOperation(handle.id_, CallChannel::typed, useLatestOperation(handle, operationName));
+}
+template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::connectImmediateOnly(
         UiState& ui, const Id& id, Write write) {
     OperationScope operation(&ui, true);
@@ -200,72 +286,90 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::edit(UiState& ui,
     // A new draft starts from the source value; an unaccepted one keeps the origin it already has.
     if (this->value == sourceValue && !this->submitting) origin = sourceValue;
     this->value = std::move(next);
-    return ui.writeImmediately(handle.id_, *this, Change<Handle>{handle, this->value, origin});
+    // An immediate write runs now (unless one is already running); otherwise the change is only announced.
+    const Change<Handle> change{handle, this->value, origin};
+    if (ui.invalidate_) ui.invalidate_();
+    if (!immediate || submitting) return ui.notify();
+    const auto result = ui.callApplication(Stop{"writeImmediately"}, std::array{&submitting},
+                                           [&] { return immediate(change); });
+    if (!result) return {Status::failed, u"Modification failed"};
+    if (ui.stopped()) return {Status::failed, {}};
+    if (*result) { origin = change.value; ui.setError(handle.id_, u""); }
+    else ui.setError(handle.id_, result->message);
+    auto notification = ui.notify(); return notification ? *result : notification;
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
+// A text field also waits for its composition, and its write carries its styles (submitField).
 template <class Handle> auto detail::UiState::confirmOperation(const Handle& handle, std::string_view name) {
     return Operation{name,
         [&handle](UiState& ui, const UsageError& usage) -> Result {
             if (auto access = ui.available(handle.id_); !access) return access;
             const auto& field = ui.fieldAt<Handle>(handle.id_);
             if (!field.confirmed) return usage(u"No confirmed write is connected");
-            if (field.submitting || ui.dispatching_ || ui.invoking_) return {Status::busy, u"Operation is already executing"};
+            bool composing = false;
+            if constexpr (std::is_same_v<Handle, TextFieldHandle>) composing = field.session.composing;
+            if (field.submitting || composing || ui.dispatching_ || ui.invoking_)
+                return {Status::busy, u"Operation is already executing"};
             return {};
         },
         [&handle](UiState& ui) -> Result {
             auto& f = ui.fieldAt<Handle>(handle.id_);
-            typename std::decay_t<decltype(f)>::Change change{handle, f.value, f.origin};
-            const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&f.submitting, &ui.invoking_},
-                                                   [&] { return f.confirmed(change); });
-            if (!result) return {Status::failed, u"Modification failed"};
-            if (ui.stopped()) return {Status::failed, {}};
-            if (*result) { f.origin = change.value; ui.setError(handle.id_, u""); }
-            else { ui.setError(handle.id_, result->message); ui.focus(handle.id_); }
-            auto notification = ui.notify(); return notification ? *result : notification;
+            if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+                return ui.submitField(handle.id_, f, f.confirmed, true);
+            } else {
+                Change<Handle> change{handle, f.value, f.origin};
+                const auto result = ui.callApplication(Stop{"confirmField: write"},
+                                                       std::array{&f.submitting, &ui.invoking_},
+                                                       [&] { return f.confirmed(change); });
+                if (!result) return {Status::failed, u"Modification failed"};
+                if (ui.stopped()) return {Status::failed, {}};
+                if (*result) { f.origin = change.value; ui.setError(handle.id_, u""); }
+                else { ui.setError(handle.id_, result->message); ui.focus(handle.id_); }
+                auto notification = ui.notify(); return notification ? *result : notification;
+            }
         }};
 }
-template <class Handle> Result detail::UiState::confirmField(const Handle& handle, std::string_view operationName) {
-    return runOperation(handle.id_, CallChannel::typed, confirmOperation(handle, operationName));
-}
 
+// A text field takes the latest value as an edit that is not written back, so history and styles follow; it may do so
+// while only its configuration is accessible.
 template <class Handle> auto detail::UiState::useLatestOperation(const Handle& handle, std::string_view name) {
     return Operation{name,
         [&handle](UiState& ui, const UsageError& usage) -> Result {
-            if (auto access = ui.available(handle.id_); !access) return access;
-            if (!ui.fieldAt<Handle>(handle.id_).connected) return usage(u"Source is not connected");
+            constexpr bool text = std::is_same_v<Handle, TextFieldHandle>;
+            if (auto access = text ? ui.configurationAccess(handle.id_) : ui.available(handle.id_); !access) return access;
+            if (!ui.fieldAt<Handle>(handle.id_).connected)
+                return usage(text ? u"Text source is not connected" : u"Source is not connected");
             return {};
         },
         [&handle](UiState& ui) -> Result {
             const auto& id = handle.id_;
             auto& field = ui.fieldAt<Handle>(id);
-            if constexpr (std::is_same_v<Handle, DropdownHandle>) {
-                field.value = field.policy.shown(field.sourceValue);
-                field.origin = field.sourceValue;
-                if (ui.invalidate_) ui.invalidate_();
+            if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+                auto latest = field.sourceValue;
+                auto latestSpans = field.sourceSpans;
+                const bool wasSubmitting = field.submitting;
+                field.submitting = true;
+                auto result = field.rich ? ui.setRichValue(id, RichText{latest, latestSpans}) : ui.setValue(id, latest);
+                field.submitting = wasSubmitting;
+                if (result) {
+                    field.origin = std::move(latest);
+                    field.originSpans = std::move(latestSpans);
+                    ui.setError(id, u"");
+                }
+                return result;
             } else {
-                if constexpr (std::is_same_v<Handle, SliderHandle>)
-                    if (field.value != field.sourceValue) ui.sliderLand(id);
-                field.value = field.origin = field.sourceValue;
+                if constexpr (std::is_same_v<Handle, DropdownHandle>) {
+                    field.value = field.policy.shown(field.sourceValue);
+                    field.origin = field.sourceValue;
+                    if (ui.invalidate_) ui.invalidate_();
+                } else {
+                    if constexpr (std::is_same_v<Handle, SliderHandle>)
+                        if (field.value != field.sourceValue) ui.sliderLand(id);
+                    field.value = field.origin = field.sourceValue;
+                }
+                ui.setError(id, u"");
+                return ui.notify();
             }
-            ui.setError(id, u"");
-            return ui.notify();
         }};
-}
-template <class Handle>
-Result detail::UiState::useLatestField(const Handle& handle, std::string_view operationName) {
-    return runOperation(handle.id_, CallChannel::typed, useLatestOperation(handle, operationName));
-}
-
-// An edit of the value: an immediate write runs now (unless one is already running); otherwise the change is only announced.
-template <class FieldType> Result detail::UiState::writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change) {
-    if (invalidate_) invalidate_();
-    if (!field.immediate || field.submitting) return notify();
-    const auto result = callApplication(Stop{"writeImmediately"}, std::array{&field.submitting},
-                                        [&] { return field.immediate(change); });
-    if (!result) return {Status::failed, u"Modification failed"};
-    if (stopped()) return {Status::failed, {}};
-    if (*result) { field.origin = change.value; setError(id, u""); }
-    else setError(id, result->message);
-    auto notification = notify(); return notification ? *result : notification;
 }
 }

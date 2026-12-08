@@ -158,13 +158,7 @@ Result CheckboxHandle::enable(bool enabled) const {
         [this, enabled](detail::UiState& ui) -> Result { ui.enable(id_, enabled); return {}; }});
 }
 Result CheckboxHandle::connectSource(Source<bool> source) const {
-    return detail::UiState::execute(*this, detail::Operation{"CheckboxHandle::connectSource",
-        [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
-            if (auto r = ui.configurationAccess(id_); !r) return r;
-            if (!source.read || !source.subscribe) return usage(u"A boolean source requires read and subscribe");
-            return {};
-        },
-        [&](detail::UiState& ui) { return ui.fieldAt<CheckboxHandle>(id_).connect(ui, id_, std::move(source)); }});
+    return detail::UiState::execute(*this, detail::UiState::sourceOperation(*this, source));
 }
 Result CheckboxHandle::connectImmediate(std::function<Result(const Change<CheckboxHandle>&)> write) const {
     return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(id_,
