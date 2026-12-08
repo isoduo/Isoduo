@@ -186,7 +186,7 @@ void everyBuiltInTypeRetiresItsSourceOnce() {
         const bool moved = kind.kind == ComponentKind::checkbox || kind.kind == ComponentKind::progress ||
                            kind.kind == ComponentKind::radioGroup || kind.kind == ComponentKind::dropdown ||
                            kind.kind == ComponentKind::list || kind.kind == ComponentKind::slider ||
-                           kind.kind == ComponentKind::label;
+                           kind.kind == ComponentKind::label || kind.kind == ComponentKind::textField;
         const std::string_view site = moved ? "releaseInstanceState: unsubscribe" : "Internals::retire: unsubscribe";
         bool changed = false;
         int reads = 0, cancellations = 0;

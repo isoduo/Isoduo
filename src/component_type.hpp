@@ -24,7 +24,8 @@
 // A type that is created as data (UiState constructor, TestProbe::seedTestControls) needs none of this but its ComponentKind
 // value (a test type takes one no built-in has), named in each detail::Component it is given: the class and its
 // registration are enough. createState() makes the state the component's instance record keeps (the type object is
-// shared by every UI and holds none itself); adopt() fills the map entry of a type that has not moved yet.
+// shared by every UI and holds none itself); adopt() fills the map entry of a type that has not moved yet,
+// or refuses data its type cannot hold.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -200,7 +201,8 @@ public:
     // typed handle's confirm(). A type whose operations run on the executor performs the verb itself, on the semantic channel.
     virtual bool confirmPending(const UiState&, const Component&) const { return false; }
     // ---- What the layout, the host and the context menu ask a type.
-    // A control supplied as data (the UiState constructor, the test seam) gets the map entry that goes with it.
+    // A control supplied as data (the UiState constructor, the test seam) gets the map entry that goes with it, or is
+    // refused (it throws).
     virtual void adopt(UiState&, const Component&) const {}
     // The state a new component of this type keeps in its instance record (null: none). Called once per component at
     // creation; UiState::instanceState<State>(id) reads it back. At the removal safe point UiState ends its subscriptions
