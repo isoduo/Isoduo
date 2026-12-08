@@ -212,6 +212,40 @@ void disabledMenuRowsAndSeparatorsKeepTheMenuOpen() {
     check(menu.open(), "So does a click on a separator");
 }
 
+void menuClicksLeaveFocusWhereItBelongs() {
+    MenuField menu;
+    auto& world = menu.world;
+    auto button = test::requireValue(world.ui.addButton({.id = "button", .label = u"Go"}));
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    world.page = [&] { return layout::column({layout::component(menu.field), layout::component(button)}, 0, 0); };
+    world.session.arrange();
+
+    world.rightClick(menu.xOf(5), menu.y);
+    const auto* panel = world.session.frame().menuPanel();
+    check(panel != nullptr, "The menu is placed");
+    if (!panel) return;
+    for (const auto& row : panel->menuRows)
+        if (row.id == menuSelectAll) {
+            const auto [x, y] = center(row.bounds);
+            world.click(x, y);
+            break;
+        }
+    check(!menu.open() && world.selection("name").anchor == 0 && world.selection("name").caret == 10 &&
+          world.claim.state().focused() == "name", "A click on a row runs it and focus stays on the field");
+
+    world.rightClick(menu.xOf(5), menu.y);
+    const auto under = placed(world, button).bounds;
+    const int x = under.x + under.w - 3, y = center(under).second; // on the button, clear of the menu
+    panel = world.session.frame().menuPanel();
+    check(panel && !panel->bounds.contains(x, y), "The point is outside the menu");
+    world.click(x, y);
+    check(!menu.open() && world.claim.state().focused() == "name" && runs == 0,
+          "The click that closes the menu neither focuses nor runs the button under it");
+    world.click(x, y);
+    check(world.claim.state().focused() == "button" && runs == 1, "The next click does both");
+}
+
 // A three line view of six lines.
 struct Lines {
     World world;
@@ -319,6 +353,7 @@ int main() {
         {"right_release_opens_the_menu_at_the_pointer", rightReleaseOpensTheMenuAtThePointer},
         {"right_click_keeps_a_selection_it_lands_in", rightClickKeepsASelectionItLandsIn},
         {"disabled_menu_rows_and_separators_keep_the_menu_open", disabledMenuRowsAndSeparatorsKeepTheMenuOpen},
+        {"menu_clicks_leave_focus_where_it_belongs", menuClicksLeaveFocusWhereItBelongs},
         {"click_and_drag_work_across_lines", clickAndDragWorkAcrossLines},
         {"held_second_press_drags_by_words", heldSecondPressDragsByWords},
         {"canceled_text_drag_stops_repeating_and_selecting", canceledTextDragStopsRepeatingAndSelecting},
