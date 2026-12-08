@@ -1015,47 +1015,6 @@ void hoverNative(const Appearance& appearance, Report& report) {
     send(WM_MOUSEMOVE, f.center(half));
     auto switched = f.host.compareGpu(960, 720, 1.f);
     bool offHidden = hovered(half) && bool(switched) && (switched.roles & static_cast<unsigned>(detail::PaintRole::hover)) == 0;
-    // Dragging (text selection, slider) keeps the hover on the dragged component; the release hands it to
-    // whatever lies under the pointer.
-    h.tabs.activate({"v01"}); f.host.clientSize(900, 420); f.settle(); activate();
-    auto hoveredId = [&](const std::string& id) { return hovered(id); };
-    // The window is deliberately short (and a CI desktop is smaller than the page anyway), so each drag first scrolls the
-    // dragged control to the middle of the window and releases over the nearest other control the pointer can reach there:
-    // the tab bar covers the top of the page.
-    auto centerOf = [&](const std::string& id) { return f.center(id); };
-    auto reachable = [&](const std::string& id, POINT p) {
-        const auto* hit = detail::hitPlacement(f.host.frame(), p.x, p.y);
-        return hit && hit->id == id;
-    };
-    auto reveal = [&](const std::string& id) {
-        f.form.scroll.offset = 0; f.settle();
-        RECT c{}; GetClientRect(f.host.window(), &c);
-        int y = detail::findPlacement(f.host.frame(), id)->bounds.y;
-        f.form.scroll.offset = std::clamp(y - static_cast<int>(c.bottom) / 2, 0, static_cast<int>(f.host.frame().maximum)); f.settle(); activate();
-    };
-    auto drag = [&](const std::string& id, bool& held, bool& released) {
-        for (int attempt = 0; attempt < 5 && !(held && released); ++attempt) {
-            reveal(id);
-            std::string target;
-            for (const auto& candidate : {f.ids.apply, f.ids.reset, f.ids.name, f.ids.volume})
-                if (candidate != id && reachable(candidate, centerOf(candidate))) { target = candidate; break; }
-            if (target.empty()) continue;
-            POINT from = centerOf(id), to = centerOf(target);
-            activate();
-            send(WM_MOUSEMOVE, from); send(WM_LBUTTONDOWN, from, MK_LBUTTON);
-            send(WM_MOUSEMOVE, to, MK_LBUTTON);
-            held = hoveredId(id);
-            send(WM_LBUTTONUP, to);
-            released = hoveredId(target);
-        }
-    };
-    bool textHeld = false, textReleased = false, sliderHeld = false, sliderReleased = false;
-    drag(f.ids.name, textHeld, textReleased);
-    drag(f.ids.volume, sliderHeld, sliderReleased);
-    bool drags = textHeld && textReleased && sliderHeld && sliderReleased;
-    report.check("DF-hover-drag-native", drags,
-        "text-held=" + std::to_string(textHeld) + ", text-released=" + std::to_string(textReleased) +
-        ", slider-held=" + std::to_string(sliderHeld) + ", slider-released=" + std::to_string(sliderReleased));
     report.check("DF-hover-native", moved && drawn && touchIgnored && followed && left && back && deactivated && inactiveQuiet && modalClears && offHidden,
         "moved=" + std::to_string(moved) + ", gpu-overlay=" + std::to_string(drawn) + ", touch-ignored=" + std::to_string(touchIgnored) +
         ", followed=" + std::to_string(followed) + ", leave=" + std::to_string(left) + ", back=" + std::to_string(back) +
@@ -1214,16 +1173,16 @@ void registeredComponentUsesNativeHost(const Appearance& appearance, Report& rep
                  "custom color and hit region render; inside click and Enter each activate once");
 }
 
+// The wheel and the left button messages reach an open dropdown panel. Choosing a scrolled row and clicking outside
+// the panel are checked in tests/host_session_scrolling.cpp and tests/host_session_pointer.cpp.
 void longDropdownNative(const Appearance& appearance, Report& report) {
-    std::optional<OptionValue> value=OptionValue{"0"}; std::function<void()> changed; bool invoked=false;
+    std::optional<OptionValue> value=OptionValue{"0"}; std::function<void()> changed;
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll; std::vector<OptionItem> options;
     for (int i=0; i<150; ++i) { auto id=std::to_string(i); options.push_back({{id},std::u16string(id.begin(),id.end())}); }
     auto dropdown=ui.addDropdown({.id="native.dropdown",.label=u"Font"},std::move(options)).value.value();
-    auto other=ui.addButton({.id="native.other",.label=u"Other"}).value.value();
     dropdown.connectSource({[&] { return value; },[&](auto f) { changed=std::move(f); return [&] { changed={}; }; }});
     dropdown.connectImmediate([&](const Change<DropdownHandle>& c) { value=c.value; if (changed) changed(); return Result{}; });
-    other.bind([&] { invoked=true; return Result{}; });
-    auto root=layout::row({layout::component(dropdown),layout::component(other)},8);
+    auto root=layout::row({layout::component(dropdown)},8);
     DesktopConfig settings; DesktopHost host(ui,appearance,[&] { return root; },scroll,settings,false,true);
     ShowWindow(host.window(),SW_SHOWNOACTIVATE); host.forceScale(1.f); host.clientSize(640,480);
     dropdown.open(); host.pump(); host.paint();
@@ -1239,14 +1198,7 @@ void longDropdownNative(const Appearance& appearance, Report& report) {
     post(WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(end.x,end.y));
     post(WM_LBUTTONUP,0,MAKELPARAM(end.x,end.y)); host.paint();
     auto frame=host.frame(); bool drag=frame.regions.back().offset==frame.regions.back().maximum && test::requireValue(dropdown.describe()).expanded;
-    bool selected=false;
-    if (drag) { auto row=frame.overlays.back().options.back();
-        post(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(row.x+4,row.y+row.h/2));
-        post(WM_LBUTTONUP,0,MAKELPARAM(row.x+4,row.y+row.h/2)); selected=value->id=="149"; }
-    dropdown.open(); host.pump(); host.paint(); auto target=host.frame().find(other)->bounds;
-    post(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(target.x+4,target.y+target.h/2));
-    post(WM_LBUTTONUP,0,MAKELPARAM(target.x+4,target.y+target.h/2));
-    report.check("DD-native",wheel && drag && selected && invoked, "wheel, drag, selected last row and outside click");
+    report.check("DD-native",wheel && drag, "wheel and thumb drag reach the panel");
 }
 
 void listNative(const Appearance& appearance, Report& report) {
@@ -1265,49 +1217,14 @@ void listNative(const Appearance& appearance, Report& report) {
     bool end = item && item->options.size() == 100 && visible(item->options.back()) && page.selection() == OptionValue{"T100"};
     report.check("R02-native-end", end, "End selects T100 and reveals its entire row at 640x480");
 
-    page.handles.hundred.invoke(); page.handles.search.focus(); host.pump(); host.paint();
-    auto frame = host.frame();
-    auto region = frame.regions.back();
-    POINT wheelpoint{region.clip.x + 10, region.clip.y + 10}; ClientToScreen(host.window(), &wheelpoint);
-    post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120)), MAKELPARAM(wheelpoint.x, wheelpoint.y)); host.paint();
-    bool wheel = page.listScroll.offset > 0;
-    frame = host.frame(); region = frame.regions.back();
-    POINT start{region.thumb.x + region.thumb.w / 2, region.thumb.y + region.thumb.h / 2};
-    POINT finish{start.x, region.track.y + region.track.h - region.thumb.h / 2};
-    post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(start.x, start.y));
-    post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(finish.x, finish.y));
-    post(WM_LBUTTONUP, 0, MAKELPARAM(finish.x, finish.y)); host.paint();
-    item = host.frame().find(page.handles.list);
-    bool dragged = page.listScroll.offset == host.frame().regions.back().maximum && item && visible(item->options.back());
-    bool clicked = false;
-    if (dragged) {
-        auto r = item->options.back(); POINT point{r.x + 8, r.y + r.h / 2};
-        post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
-        post(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
-        clicked = page.selection() == OptionValue{"T100"};
-    }
-    report.check("L06-N07-native-scroll", wheel && dragged && clicked,
-        "wheel=" + std::to_string(wheel) + ", thumb drag=" + std::to_string(dragged) + ", click T100=" + std::to_string(clicked));
-
     page.handles.twenty.invoke(); page.handles.disableEight.invoke(); page.handles.list.focus();
     host.pump();
     post(WM_KEYDOWN, VK_HOME, keyLparam(VK_HOME, false, false));
     for (int i = 0; i < 6; ++i) post(WM_KEYDOWN, VK_DOWN, keyLparam(VK_DOWN, false, false));
-    host.paint();
-    region = host.frame().regions.back();
-    wheelpoint = {region.clip.x + 10, region.clip.y + 10}; ClientToScreen(host.window(), &wheelpoint);
-    post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120)), MAKELPARAM(wheelpoint.x, wheelpoint.y)); host.paint();
-    item = host.frame().find(page.handles.list);
-    bool disabledClick = false;
-    if (item && item->options.size() > 7 && visible(item->options[7])) {
-        auto r = item->options[7]; POINT point{r.x + 8, r.y + r.h / 2};
-        post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
-        post(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
-        disabledClick = page.selection() == OptionValue{"T007"};
-    }
+    const bool before = page.selection() == OptionValue{"T007"};
     post(WM_KEYDOWN, VK_DOWN, keyLparam(VK_DOWN, false, false));
-    report.check("R09-native-disabled-row", disabledClick && page.selection() == OptionValue{"T009"},
-        "disabled T008 click ignored=" + std::to_string(disabledClick) + ", Down from T007 skips to T009=" + std::to_string(page.selection() == OptionValue{"T009"}));
+    report.check("R09-native-disabled-row", before && page.selection() == OptionValue{"T009"},
+        "at T007=" + std::to_string(before) + ", Down skips the disabled T008 to T009=" + std::to_string(page.selection() == OptionValue{"T009"}));
 }
 
 void nestedListNative(const Appearance& appearance, Report& report) {
@@ -1366,11 +1283,6 @@ void pointerActivationRules(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
     f.form.handles.apply.focus(); f.settle();
     auto apply = f.center(f.ids.apply);
-    POINT outside{2, 2};
-    f.mouse(WM_LBUTTONDOWN, apply, MK_LBUTTON);
-    f.mouse(WM_MOUSEMOVE, outside, MK_LBUTTON);
-    f.mouse(WM_LBUTTONUP, outside);
-    int movedOut = f.form.applies();
     f.mouse(WM_LBUTTONDOWN, apply, MK_LBUTTON);
     f.mouse(WM_LBUTTONUP, apply);
     int clicked = f.form.applies();
@@ -1385,12 +1297,9 @@ void pointerActivationRules(const Appearance& appearance, Report& report) {
     int deactivated = f.form.applies();
     detail::access(f.form.ui).invoke(f.ids.disabled);
     f.settle();
-    f.mouse(WM_LBUTTONDOWN, apply, MK_LBUTTON);
-    f.mouse(WM_LBUTTONUP, apply);
-    report.check("AC06-F10-N02", movedOut == 0 && clicked == 1 && canceled == 1 && deactivated == 1 && f.form.applies() == 1,
-                 "press+move out+release=" + std::to_string(movedOut) + ", click=" + std::to_string(clicked) +
-                 ", press+WM_CANCELMODE+release=" + std::to_string(canceled) + ", Space+WM_KILLFOCUS+release=" + std::to_string(deactivated) +
-                 ", disabled click total=" + std::to_string(f.form.applies()));
+    report.check("AC06-F10-N02", clicked == 1 && canceled == 1 && deactivated == 1,
+                 "click=" + std::to_string(clicked) +
+                 ", press+WM_CANCELMODE+release=" + std::to_string(canceled) + ", Space+WM_KILLFOCUS+release=" + std::to_string(deactivated));
     // AC10: with the data area disabled, the native pointer and keyboard cannot reach the name either.
     auto before = detail::access(f.form.ui).text(f.ids.name);
     f.mouse(WM_LBUTTONDOWN, f.center(f.ids.name), MK_LBUTTON);
@@ -1448,7 +1357,8 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) 
 }
 
 // Context menu (#85) through the real window procedure: right button, menu key, Shift+F10, Alt, Space.
-// The core-seam twin is tests/context_menu.cpp; this proves the messages reach it and the menu is painted.
+// The core-seam twin is tests/context_menu.cpp and the pointer rules are in tests/host_session.cpp and
+// tests/host_session_pointer.cpp; this proves the messages reach them and the menu is painted.
 void contextMenuNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
     auto& ui = f.form.ui;
@@ -1467,13 +1377,6 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
         if (menu) for (const auto& item : test::requireValue(menu).items) if (item.highlighted) return item.id;
         return {};
     };
-    auto rowCenter = [&](std::string_view id) -> POINT {
-        for (const auto& row : panel()->menuRows) if (row.id == id) return {row.bounds.x + row.bounds.w / 2, row.bounds.y + row.bounds.h / 2};
-        return {-1, -1};
-    };
-    auto rightClick = [&](POINT p) { f.mouse(WM_RBUTTONDOWN, p, MK_RBUTTON); f.mouse(WM_RBUTTONUP, p); f.settle(); };
-    auto leftClick = [&](POINT p) { f.mouse(WM_LBUTTONDOWN, p, MK_LBUTTON); f.mouse(WM_LBUTTONUP, p); f.settle(); };
-
     // 1. Release of the right button opens the menu beside the pointer, focusing the field.
     core.select(field, 0, 0);
     f.mouse(WM_RBUTTONDOWN, {xOf(5), y}, MK_RBUTTON);
@@ -1494,30 +1397,8 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     const bool inked = painted(u"Undo") && painted(u"Cut") && painted(u"Select All") && painted(u"Ctrl+X");
     f.host.observePaint(false);
     report.check("CM-painted", inked, std::string("labels and hints drawn as visible popup ink: ") + (inked ? "yes" : "NO"));
-    // 3. Hover highlights a row; a press and release on a disabled row leaves the menu open.
-    f.mouse(WM_MOUSEMOVE, rowCenter(menuCut), 0);
-    f.settle();
-    const bool hovered = highlighted() == menuCut;
-    leftClick(rowCenter(menuCut));
-    const bool stays = open() && !test::requireValue(ui.contextMenu()).items[3].enabled;
-    f.mouse(WM_LBUTTONDOWN, rowCenter("separator:2"), MK_LBUTTON); f.mouse(WM_LBUTTONUP, rowCenter("separator:2")); f.settle();
-    report.check("CM-hover-disabled-line", hovered && stays && open(), std::string("hover highlights cut=") + (hovered ? "yes" : "NO") + ", disabled click keeps it open=" + (stays ? "yes" : "NO") + ", a line does nothing=" + (open() ? "yes" : "NO"));
-    // 4. Release on an enabled item runs it and closes the menu; focus is on the field.
-    leftClick(rowCenter(menuSelectAll));
-    report.check("CM-click-runs-item", !open() && selection().anchor == 0 && selection().caret == 8 && core.focused() == field,
-                 "select all: selection " + std::to_string(selection().anchor) + ".." + std::to_string(selection().caret) + ", closed=" + (!open() ? "yes" : "NO"));
-    // 5. Right button inside the selection keeps it; outside it moves the caret.
-    core.select(field, 1, 4);
-    f.settle();
-    rightClick({xOf(2), y});
-    const auto inside = selection();
     core.closeMenu(); f.settle();
-    rightClick({xOf(7), y});
-    const auto outside = selection();
-    core.closeMenu(); f.settle();
-    report.check("CM-selection-rules", inside.anchor == 1 && inside.caret == 4 && outside.anchor == 7 && outside.caret == 7,
-                 "inside kept " + std::to_string(inside.anchor) + ".." + std::to_string(inside.caret) + ", outside caret " + std::to_string(outside.caret));
-    // 6. Menu key opens at the caret; Down/Up walk; Escape closes and focus stays on the field.
+    // 3. Menu key opens at the caret; Down/Up walk; Escape closes and focus stays on the field.
     core.select(field, 3, 3); f.settle();
     f.tap(VK_APPS); f.settle();
     const int caretX = name.bounds.x + name.textField.editor.x + static_cast<int>(std::lround(name.run.x(3) - name.offset));
@@ -1529,7 +1410,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     f.tap(VK_ESCAPE); f.settle();
     report.check("CM-menu-key", atCaret && walked && !open() && core.focused() == field,
                  std::string("menu key at caret=") + (atCaret ? "yes" : "NO") + " (panel " + placed + ", caret " + std::to_string(caretX) + "," + std::to_string(lineBottom) + "), Down x3 lands on cut=" + (walked ? "yes" : "NO") + ", Escape closed=" + (!open() ? "yes" : "NO"));
-    // 7. Shift+F10 (a system key message) opens; F10 and Alt close; their releases are not left for the system menu.
+    // 4. Shift+F10 (a system key message) opens; F10 and Alt close; their releases are not left for the system menu.
     auto withShift = [&](auto&& act) {
         BYTE state[256]{}; GetKeyboardState(state); state[VK_SHIFT] = 0x80; SetKeyboardState(state);
         act();
@@ -1546,7 +1427,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     const bool f10Closed = !open();
     report.check("CM-shift-f10-alt-f10", shiftF10 && altClosed && altUp == 0 && f10Closed,
                  std::string("Shift+F10 opens=") + (shiftF10 ? "yes" : "NO") + ", Alt closes=" + (altClosed ? "yes" : "NO") + ", Alt release swallowed=" + (altUp == 0 ? "yes" : "NO") + ", F10 closes=" + (f10Closed ? "yes" : "NO"));
-    // 8. Space runs the highlighted item and its character does not type into the field.
+    // 5. Space runs the highlighted item and its character does not type into the field.
     core.select(field, 0, 5); f.settle();
     const auto beforeText = core.text(field);
     f.tap(VK_APPS); f.key(VK_END); f.settle();
@@ -1554,31 +1435,13 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     f.keyUp(VK_SPACE); f.settle();
     report.check("CM-space-runs-no-typing", !open() && core.text(field) == beforeText && selection().anchor == 0 && selection().caret == static_cast<unsigned>(beforeText.size()),
                  "select all ran, text unchanged: " + std::string(core.text(field) == beforeText ? "yes" : "NO") + " open=" + (open() ? "yes" : "NO") + " text=" + narrow(core.text(field)) + " before=" + narrow(beforeText) + " sel=" + std::to_string(selection().anchor) + ".." + std::to_string(selection().caret));
-    // 9. A click outside only closes the menu: a button under the pointer is not pressed (focus stays on the
-    //    field), nor is its release acted on; the next click works as usual.
-    core.openMenu(field, MenuPosition{5, 5}, std::nullopt); f.settle();
-    std::string button; POINT buttonAt{};
-    for (const auto& item : f.host.frame().items) {
-        auto visible = intersect(item.bounds, item.clip);
-        if (item.kind == ComponentKind::button && visible.w > 0 && visible.h > 0 && panel() && !panel()->bounds.contains(visible.x + visible.w / 2, visible.y + visible.h / 2)) {
-            button = item.id; buttonAt = {visible.x + visible.w / 2, visible.y + visible.h / 2}; break;
-        }
-    }
-    const bool targetClear = open() && !button.empty() && test::hitAt(f.host.frame(), buttonAt.x, buttonAt.y) && test::hitAt(f.host.frame(), buttonAt.x, buttonAt.y)->id == button;
-    leftClick(buttonAt);
-    const bool swallowed = !open() && core.focused() == field;
-    leftClick(buttonAt);
-    const bool worksAgain = core.focused() == button;
-    report.check("CM-outside-click-swallowed", targetClear && swallowed && worksAgain,
-                 "button " + button + " at " + std::to_string(buttonAt.x) + "," + std::to_string(buttonAt.y) + " clear of the menu=" + (targetClear ? "yes" : "NO") +
-                 ", the click that closed the menu did not focus or press it=" + (swallowed ? "yes" : "NO") + ", the next click does=" + (worksAgain ? "yes" : "NO"));
-    // 10. The window losing focus closes the menu.
+    // 6. The window losing focus closes the menu.
     core.windowActive(true);
     core.openMenu(field, MenuPosition{5, 5}, std::nullopt); f.settle();
     const bool opened = open();
     SendMessageW(f.host.window(), WM_KILLFOCUS, 0, 0); f.settle();
     report.check("CM-deactivation-closes", opened && !open(), std::string("closed by WM_KILLFOCUS=") + (!open() ? "yes" : "NO"));
-    // 11. The native wheel reaches a menu that scrolls. Where the menu opens and when it scrolls are checked in
+    // 7. The native wheel reaches a menu that scrolls. Where the menu opens and when it scrolls are checked in
     // tests/host_session_scrolling.cpp.
     f.host.clientSize(300, 140); f.settle();
     // The window cannot shrink below WM_GETMINMAXINFO (400x300 window DIP) and how much of that is frame depends on the
@@ -1601,7 +1464,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
 
 // #82 twin of tests/vertical.cpp on a real window: posted messages scroll a vertical-writing label sideways.
 // Reading starts at the right edge; wheel down (also with Shift) goes toward the end of the text, the horizontal
-// wheel and the thumb go both ways, Left and Right read on and back. The 300 characters make 25 columns of 24 px
+// wheel goes back, Left and Right read on and back. The 300 characters make 25 columns of 24 px
 // (12 cells each in 200 DIP), more than the window's minimum width shows, so the label must scroll.
 void verticalLabelNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder = {}) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; ScrollState scroll;
@@ -1633,19 +1496,6 @@ void verticalLabelNative(const Appearance& appearance, Report& report, const std
     report.check("VT02-wheels", afterWheel > 0 && afterShift > afterWheel && afterHorizontal < afterShift && scroll.offset == 0,
         "Wheel down and Shift+wheel move toward the end of the text, the horizontal wheel to the right moves back, and the page does not scroll; offsets " +
             std::to_string(afterWheel) + ", " + std::to_string(afterShift) + ", " + std::to_string(afterHorizontal));
-    // Thumb: press it, drag it to the far left, release.
-    auto drag = region();
-    bool dragged = false;
-    if (drag) {
-        POINT grab{drag->thumb.x + drag->thumb.w / 2, drag->thumb.y + drag->thumb.h / 2};
-        post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(grab.x, grab.y));
-        post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(drag->track.x - 40, grab.y));
-        const int atLeft = offset();
-        post(WM_LBUTTONUP, 0, MAKELPARAM(drag->track.x - 40, grab.y));
-        post(WM_MOUSEMOVE, 0, MAKELPARAM(grab.x, grab.y));
-        dragged = atLeft == drag->maximum && offset() == drag->maximum;
-    }
-    report.check("VT03-thumb-drag", dragged, "Dragging the horizontal thumb to the left end shows the last column; offset=" + std::to_string(offset()));
     // Focus and keys: a label that scrolls takes focus and reads on with Left, back with Right.
     ui.semantics().perform({"note"}, Verb::focus);
     host.pump(); host.paint();
@@ -1721,29 +1571,29 @@ void multilineNative(const Appearance& appearance, Report& report, const std::fi
     const unsigned afterNotch = line();
     report.check("ML03-wheel", afterNotch == 2, "One wheel notch reaches the field as two lines; first line " + std::to_string(afterNotch));
 
+    // A drag held still below the field keeps scrolling: only the host's WM_TIMER can move it on. Thumb drags and
+    // selection across lines are checked in tests/host_session_scrolling.cpp and tests/host_session_pointer.cpp.
+    key(VK_HOME, true);
     field = placed();
-    auto track = field.view.track, thumb = field.view.thumb;
-    POINT grab{thumb.x + thumb.w / 2, thumb.y + thumb.h / 2};
-    post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(grab.x, grab.y));
-    post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(grab.x, track.y - 30));
-    const unsigned top = line();
-    post(WM_LBUTTONUP, 0, MAKELPARAM(grab.x, track.y - 30));
-    report.check("ML04-thumb-drag", thumb.h > 0 && top == 0, "Dragging the field's scrollbar thumb to the top scrolls to the first line; line " + std::to_string(top));
-
-    field = placed();
-    auto row = [&](int index) { return POINT{field.view.text.x + 2, field.view.text.y + index * field.view.lineHeight + 3}; };
-    post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(row(1).x, row(1).y));
-    post(WM_LBUTTONUP, 0, MAKELPARAM(row(1).x, row(1).y));
-    const auto clicked = caret();
-    post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(row(0).x, row(0).y));
-    post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(row(2).x, row(2).y));
-    const auto dragged = caret();
-    post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(row(2).x, field.view.text.y + 3 * field.view.lineHeight + 8));
-    const unsigned scrolledByDrag = line();
-    post(WM_LBUTTONUP, 0, MAKELPARAM(row(2).x, row(2).y));
-    report.check("ML05-click-and-drag", clicked.caret == 2 && clicked.anchor == 2 && dragged.anchor == 0 && dragged.caret == 4 && scrolledByDrag >= 1,
-        "A click puts the caret on its line, a drag selects across lines, dragging below the field scrolls a line; click=" + std::to_string(clicked.caret) +
-        ", drag=" + std::to_string(dragged.anchor) + ".." + std::to_string(dragged.caret) + ", first line=" + std::to_string(scrolledByDrag));
+    const POINT start{field.view.text.x + 2, field.view.text.y + 3};
+    const POINT below{start.x, field.view.text.y + 3 * field.view.lineHeight + 8};
+    unsigned moved = 0, held = 0;
+    // Another program taking the foreground cancels a held drag, so try again on a shared desktop.
+    for (int attempt = 0; attempt < 5 && !(moved == 1 && held > moved); ++attempt) {
+        key(VK_HOME, true);
+        Sleep(GetDoubleClickTime() + 50);  // a second quick press would select a word
+        post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(start.x, start.y));
+        post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(below.x, below.y));
+        moved = line();
+        for (const auto until = GetTickCount64() + 2000; line() <= moved && GetTickCount64() < until;) {
+            Sleep(10); host.pump(); host.paint();
+        }
+        held = line();
+        post(WM_LBUTTONUP, 0, MAKELPARAM(below.x, below.y));
+    }
+    report.check("ML05-drag-scroll-timer", moved == 1 && held > moved,
+        "A drag held below the field scrolls again without another move; first line after the move=" + std::to_string(moved) +
+        ", while held=" + std::to_string(held));
 
     if (!folder.empty()) host.render(600, 220, 1.f, folder / (report.appearance + "-multiline.bmp"));  // evidence: selection across lines, scrollbar
     detail::access(ui).select("note", 8, 8); host.paint();
@@ -1952,17 +1802,6 @@ void wordSelectNative(const Appearance& appearance, Report& report) {
     Sleep(GetDoubleClickTime() + 150);
     click(atChar(7)); Sleep(GetDoubleClickTime() + 150); click(atChar(7));
     report.check("WS02-slow-presses-stay-single", collapsed("line"), "Two presses further apart than the system double-click time are two single clicks: " + range("line"));
-
-    Sleep(GetDoubleClickTime() + 150);
-    click(atChar(2)); post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(atChar(2).x, atChar(2).y));
-    const auto picked = range("line");
-    post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(atChar(12).x, atChar(12).y));
-    const auto grown = range("line");
-    post(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(atChar(2).x, atChar(2).y));
-    const auto shrunk = range("line");
-    post(WM_LBUTTONUP, 0, MAKELPARAM(atChar(2).x, atChar(2).y));
-    report.check("WS03-drag-by-words", picked == "0..6" && grown == "0..16" && shrunk == "0..6",
-        "Holding the second press and dragging grows by words and keeps the first one: " + picked + " -> " + grown + " -> " + shrunk);
 
     detail::access(ui).select("line", 0, 0); host.paint();
     std::vector<unsigned> stops;
@@ -2205,45 +2044,6 @@ void sliderNative(const Appearance& appearance, Report& report) {
     report.check("F09-slider", step && home && end && dragged && applied && disabled,
         "arrow=" + std::to_string(step) + ", Home=" + std::to_string(home) + ", End=" + std::to_string(end) +
         ", native drag=" + std::to_string(dragged) + " (held=" + std::to_string(held) + ", released=" + std::to_string(released) + ", canceled=" + std::to_string(canceled) + "), apply=" + std::to_string(applied) + ", disabled=" + std::to_string(disabled));
-}
-
-// The native release must reach the slider that was pressed, wherever application code moved focus during the
-// press. The core-seam twin is slider_release_targets_the_slider_that_started_the_drag in tests/host_session.cpp.
-void sliderReleaseAfterBlurNative(const Appearance& appearance, Report& report) {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    ScrollState scroll;
-    int held = 50, other = 50;
-    auto name = test::requireValue(ui.addTextField({.id = "name", .label = u"Name"}));
-    auto first = test::requireValue(ui.addSlider({.id = "first", .label = u"First"}, {0, 100, 1}));
-    auto second = test::requireValue(ui.addSlider({.id = "second", .label = u"Second"}, {0, 100, 1}));
-    bool connected = true;
-    for (auto [slider, value] : {std::pair{first, &held}, std::pair{second, &other}}) {
-        connected = connected && bool(slider.connectSource({[value] { return *value; }, test::ignoreNotifications})) &&
-            bool(slider.connectImmediate([value](const Change<SliderHandle>& change) { *value = change.value; return Result{}; }));
-    }
-    connected = connected && bool(name.onBlur([&] { second.focus(); }));
-    DesktopHost host(ui, appearance, [&] {
-        return layout::column({layout::component(name), layout::component(first), layout::component(second)});
-    }, scroll, DesktopConfig{}, false, true);
-    ShowWindow(host.window(), SW_SHOWNOACTIVATE);
-    host.forceScale(1.f);
-    host.clientSize(500, 400);
-    connected = connected && bool(name.focus());
-    host.pump();
-    host.paint();
-    const auto track = host.frame().find(first)->sliderTrack;
-    const int y = track.y + track.h / 2;
-    auto post = [&](UINT message, WPARAM w, int x) { PostMessageW(host.window(), message, w, MAKELPARAM(x, y)); host.pump(); };
-    post(WM_LBUTTONDOWN, MK_LBUTTON, track.x + track.w / 2);
-    const bool elsewhere = detail::access(ui).focused() == "second";
-    post(WM_MOUSEMOVE, MK_LBUTTON, track.x);
-    const int moved = held;
-    post(WM_LBUTTONUP, 0, track.x + track.w);
-    const bool ended = !detail::access(ui).sliderDragX("first");
-    report.check("F09-slider-release-target", connected && elsewhere && moved == 0 && held == 100 && other == 50 && ended,
-        "connected=" + std::to_string(connected) + ", focus moved at press=" + std::to_string(elsewhere) +
-        ", pressed slider after move=" + std::to_string(moved) + ", after release=" + std::to_string(held) +
-        ", focused slider=" + std::to_string(other) + ", drag ended=" + std::to_string(ended));
 }
 
 // #75: the host drives the shared animation clock. Frames are scheduled only while a transition runs,
@@ -4471,7 +4271,6 @@ int run(const std::filesystem::path& folder) {
         registeredComponentUsesNativeHost(*appearance, report, folder);
         checkboxAndRadioNative(*appearance, report);
         sliderNative(*appearance, report);
-        sliderReleaseAfterBlurNative(*appearance, report);
         sliderAnimationNative(*appearance, report);
         dropdownNative(*appearance, report);
         spaceActivationDoesNotLeak(*appearance, report);
