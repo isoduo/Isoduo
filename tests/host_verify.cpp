@@ -1020,21 +1020,25 @@ void hoverNative(const Appearance& appearance, Report& report) {
     h.tabs.activate({"v01"}); f.host.clientSize(900, 420); f.settle(); activate();
     auto hoveredId = [&](const std::string& id) { return hovered(id); };
     // The window is deliberately short (and a CI desktop is smaller than the page anyway), so each drag first scrolls the
-    // dragged control to the top third of the window and releases over the nearest other control that is on screen with it.
+    // dragged control to the middle of the window and releases over the nearest other control the pointer can reach there:
+    // the tab bar covers the top of the page.
     auto centerOf = [&](const std::string& id) { return f.center(id); };
-    auto onScreen = [&](POINT p) { RECT c{}; GetClientRect(f.host.window(), &c); return p.x >= 0 && p.y >= 0 && p.x < c.right && p.y < c.bottom; };
+    auto reachable = [&](const std::string& id, POINT p) {
+        const auto* hit = detail::hitPlacement(f.host.frame(), p.x, p.y);
+        return hit && hit->id == id;
+    };
     auto reveal = [&](const std::string& id) {
         f.form.scroll.offset = 0; f.settle();
         RECT c{}; GetClientRect(f.host.window(), &c);
         int y = detail::findPlacement(f.host.frame(), id)->bounds.y;
-        f.form.scroll.offset = std::clamp(y - static_cast<int>(c.bottom) / 3, 0, static_cast<int>(f.host.frame().maximum)); f.settle(); activate();
+        f.form.scroll.offset = std::clamp(y - static_cast<int>(c.bottom) / 2, 0, static_cast<int>(f.host.frame().maximum)); f.settle(); activate();
     };
     auto drag = [&](const std::string& id, bool& held, bool& released) {
         for (int attempt = 0; attempt < 5 && !(held && released); ++attempt) {
             reveal(id);
             std::string target;
             for (const auto& candidate : {f.ids.apply, f.ids.reset, f.ids.name, f.ids.volume})
-                if (candidate != id && onScreen(centerOf(candidate))) { target = candidate; break; }
+                if (candidate != id && reachable(candidate, centerOf(candidate))) { target = candidate; break; }
             if (target.empty()) continue;
             POINT from = centerOf(id), to = centerOf(target);
             activate();
