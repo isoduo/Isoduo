@@ -173,22 +173,50 @@ void allEightKindsCanBeRemoved() {
         }
     }
 }
-// The retire rules every built-in type with remove() keeps (spec isoduo/Isoduo-issues#242), whether its state is in the
-// instance record or still in a map of its own. Tabs and navigation lists cannot be removed.
-void everyBuiltInTypeRetiresItsSourceOnce() {
+// Every built-in type, in ComponentKind order.
+std::vector<RemovableKind> builtInKinds() {
     std::vector<RemovableKind> kinds(std::begin(removableKinds), std::end(removableKinds));
+    static const std::vector<TabPage> pages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
     kinds.push_back({ComponentKind::drawingArea, [](Ui& ui, ComponentConfig c) -> ComponentHandle {
         return test::requireValue(ui.addDrawingArea({.id = std::move(c.id), .label = std::move(c.label)}));
     }});
+    kinds.push_back({ComponentKind::tabs, [](Ui& ui, ComponentConfig c) -> ComponentHandle {
+        return test::requireValue(ui.addTabs({.id = std::move(c.id)}, pages));
+    }});
+    kinds.push_back({ComponentKind::navigationList, [](Ui& ui, ComponentConfig c) -> ComponentHandle {
+        return test::requireValue(ui.addNavigationList({.id = std::move(c.id)}, pages, {"one"}));
+    }});
+    std::sort(kinds.begin(), kinds.end(), [](const auto& a, const auto& b) { return a.kind < b.kind; });
+    return kinds;
+}
+// Hands the component what its type holds for the application: a source subscription, else a callback. Whatever it
+// holds keeps `token` alive. True when it was a source.
+bool attach(const ComponentHandle& handle, std::shared_ptr<int> token, int& reads, const Subscribe& subscribe) {
+    bool changed = false;
+    const auto connected = std::visit([&](const auto& h) -> Result {
+        if constexpr (requires { h.bind(std::function<Result()>{}); })
+            return h.bind([token] { return Result{}; });
+        else if constexpr (requires { h.onDraw(std::function<Result(const DrawingEnvironment&)>{}); })
+            return h.onDraw([token](const DrawingEnvironment&) { return Result{}; });
+        else if constexpr (requires { h.onPageChange(std::function<void(OptionValue, OptionValue)>{}); })
+            return h.onPageChange([token](OptionValue, OptionValue) {});
+        else return {Status::notSupported, {}};
+    }, handle);
+    if (connected) return false;
+    check(bool(connect(handle, changed, reads, [token, subscribe](std::function<void()> callback) {
+        return std::function<void()>([token, cancel = subscribe(std::move(callback))] { cancel(); });
+    })), "A type without a callback connects a source");
+    return true;
+}
+// The release rules every built-in type keeps (spec isoduo/Isoduo-issues#242): what the application hands a component is
+// released once, at its removal or with the Ui. Tabs and navigation lists have no remove(), so only the Ui ends them.
+void everyBuiltInTypeReleasesWhatItHoldsOnce() {
+    const auto kinds = builtInKinds();
+    check(kinds.size() == 12, "The table lists the twelve built-in types");
+    for (std::size_t i = 0; i < kinds.size(); ++i)
+        check(static_cast<std::size_t>(kinds[i].kind) == i, "The table lists every ComponentKind once");
     for (const auto& kind : kinds) {
         std::cout << "ComponentKind " << static_cast<int>(kind.kind) << '\n';
-        // A type moved into its own module (src/components/) retires through the one generic release.
-        const bool moved = kind.kind == ComponentKind::checkbox || kind.kind == ComponentKind::progress ||
-                           kind.kind == ComponentKind::radioGroup || kind.kind == ComponentKind::dropdown ||
-                           kind.kind == ComponentKind::list || kind.kind == ComponentKind::slider ||
-                           kind.kind == ComponentKind::label || kind.kind == ComponentKind::textField;
-        const std::string_view site = moved ? "releaseInstanceState: unsubscribe" : "Internals::retire: unsubscribe";
-        bool changed = false;
         int reads = 0, cancellations = 0;
         bool throwing = false;
         std::function<void()> notification;
@@ -199,33 +227,44 @@ void everyBuiltInTypeRetiresItsSourceOnce() {
                 if (throwing) throw std::runtime_error("unsubscribe failed");
             });
         };
-        // Removed: cancelled once, and neither a late notification nor the Ui's end reaches it again.
-        auto uiOwner = test::createUi();
-        auto handle = make(*uiOwner, kind);
-        const bool hasSource = bool(connect(handle, changed, reads, subscribe));
+        std::unique_ptr<Ui> uiOwner;
+        ComponentHandle handle;
+        std::weak_ptr<int> held;
+        bool hasSource = false;
+        const auto start = [&] {
+            cancellations = 0;
+            uiOwner = test::createUi();
+            handle = make(*uiOwner, kind);
+            auto token = std::make_shared<int>(0);
+            held = token;
+            hasSource = attach(handle, std::move(token), reads, subscribe);
+            check(!held.expired(), "A live component keeps what it was handed");
+        };
+        // Kept: the end of the Ui releases it.
+        start();
         const int expected = hasSource ? 1 : 0;
-        check(bool(remove(handle)) && cancellations == expected && describe(handle).status != Status::ok,
-              "Removal cancels the source once");
+        uiOwner.reset();
+        check(held.expired() && cancellations == expected && describe(handle).status == Status::notFound,
+              "The end of the Ui releases everything once");
+        start();
+        if (kind.kind == ComponentKind::tabs || kind.kind == ComponentKind::navigationList) {
+            check(remove(handle).status == Status::notSupported, "A paged component cannot be removed");
+            continue;
+        }
+        // Removed: released at once, and neither a late notification nor the Ui's end reaches it again.
+        check(bool(remove(handle)) && held.expired() && cancellations == expected &&
+              describe(handle).status == Status::notFound, "Removal releases everything once");
         const int readsBefore = reads;
         if (notification) notification();
         check(reads == readsBefore, "A removed component is no longer read");
         uiOwner.reset();
         check(cancellations == expected, "The end of the Ui does not cancel a removed source again");
-        // Kept: the end of the Ui cancels it.
-        cancellations = 0;
-        uiOwner = test::createUi();
-        handle = make(*uiOwner, kind);
-        connect(handle, changed, reads, subscribe);
-        uiOwner.reset();
-        check(cancellations == expected && describe(handle).status == Status::notFound,
-              "The end of the Ui cancels every source once");
         if (!hasSource) continue;
         // A cancellation that throws stops the Ui.
-        uiOwner = test::createUi();
-        handle = make(*uiOwner, kind);
-        connect(handle, changed, reads, subscribe);
+        start();
         throwing = true;
         remove(handle);
+        const std::string_view site = "releaseInstanceState: unsubscribe";
         const auto& stop = uiOwner->stopReason();
         check(stop && stop->kind == StopReasonKind::applicationException && stop->message == "unsubscribe failed",
               "A failing cancellation stops the Ui");
@@ -662,7 +701,7 @@ void failedUnsubscribeAtRemovalStopsTheUi() {
 int main() {
     const test::Case cases[] = {
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
-        {"every built-in type retires its source once", everyBuiltInTypeRetiresItsSourceOnce},
+        {"every built-in type releases what it holds once", everyBuiltInTypeReleasesWhatItHoldsOnce},
         {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
         {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},

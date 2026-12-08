@@ -2968,6 +2968,40 @@ void textFieldViewInternalFailureNamesTheOperation() {
     }
 }
 
+// The context menu's validated operations name themselves in the stop of an internal failure, the same on every
+// compiler. Each request is refused, so building the diagnostic or the id set is what allocates.
+void contextMenuInternalFailureNamesTheOperation() {
+    struct Row {
+        const char* operation;
+        Result (*request)(const ContextMenuHandle&, std::vector<MenuItem>&&, MenuItem&&);
+    };
+    const Row rows[] = {
+        {"ContextMenuHandle::setItems",
+         [](const ContextMenuHandle& menu, std::vector<MenuItem>&& items, MenuItem&&) { return menu.setItems(std::move(items)); }},
+        {"ContextMenuHandle::addItem",
+         [](const ContextMenuHandle& menu, std::vector<MenuItem>&&, MenuItem&& item) { return menu.addItem(std::move(item)); }},
+        {"ContextMenuHandle::updateItem",
+         [](const ContextMenuHandle& menu, std::vector<MenuItem>&&, MenuItem&&) { return menu.updateItem(MenuItem::divider()); }},
+    };
+    for (const auto& row : rows) {
+        auto ui = test::createUi();
+        const auto target = test::requireValue(ui->addButton({.id = "target"}));
+        const MenuItem command{.id = "app.command", .label = u"Command"};
+        const auto menu = test::requireValue(ui->addContextMenu(target, {command}));
+        std::vector<MenuItem> duplicates{command, command};
+        MenuItem duplicate = command;
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(menu, std::move(duplicates), std::move(duplicate));
+        }();
+        const auto& stop = ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -3755,6 +3789,7 @@ int main() {
         {"Text field view usage errors change nothing", textFieldViewUsageErrorsChangeNothing},
         {"Text field view channels accept and refuse alike", textFieldViewChannelsAcceptAndRefuseAlike},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
+        {"Context menu internal failure names the operation", contextMenuInternalFailureNamesTheOperation},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
         {"Source stop ends synchronous replacement", [] { synchronousSourceStopEndsFieldAction(true); }},

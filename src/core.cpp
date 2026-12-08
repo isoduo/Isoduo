@@ -253,7 +253,6 @@ void detail::UiState::commitRemovals() {
         if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
         actions_.erase(id); errors_.erase(id); tooltips_.erase(id); diagnosedNames_.erase(id);
         textScrolls_.erase(id);  // may point into the instance state released below
-        componentType(find(id)->kind).retire(*this, id);
         releaseInstanceState(id);
         visibility_.erase(id);
         semanticBounds_.erase(id); semanticOptions_.erase(id); semanticPositions_.erase(id);
@@ -925,9 +924,6 @@ Result detail::UiState::writingSupport(const Component& control) {
     if (!detail::componentType(control.kind).supportsVerticalWriting() && control.writingMode == WritingMode::vertical)
         return {Status::invalidValue, u"writingMode can be vertical only for labels"};
     return {};
-}
-Result detail::UiState::removeComponent(const Id& id) {
-    return runOperation(id, CallChannel::typed, removeOperation(id));
 }
 
 Result detail::UiState::configurationAccess(std::string_view id, bool readOnly) const {

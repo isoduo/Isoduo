@@ -297,13 +297,8 @@ public:
                      std::source_location site = std::source_location::current()) {
         return operateHandle(handle, std::forward<Body>(body), gone, site.function_name(), true);
     }
-    // The body owns the operation scope and starts capture after validation.
-    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
-    static R operateUnscoped(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
-                             std::source_location site = std::source_location::current()) {
-        return operateHandle(handle, std::forward<Body>(body), gone, site.function_name(), false);
-    }
-    // The same for a module's operation whose body runs a declaration itself: a contained failure names `operation`.
+    // The same for a module's operation whose body runs a declaration itself (it owns the operation scope and starts
+    // capture after validation): a contained failure names `operation`.
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operateNamed(const Handle& handle, std::string_view operation, Body&& body) {
         return operateHandle(handle, std::forward<Body>(body), componentGone, operation, false);
@@ -440,7 +435,7 @@ public:
     ComponentHandle layoutHandle(std::string_view id);
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
     bool retiredComponent(const ComponentHandle& handle) const;
-    // What registered component types (src/component_type.cpp) use to act on the state around them.
+    // What registered component types (src/components/) use to act on the state around them.
     // The typed handle of a component of the given handle type; a type's own handle() returns it.
     template <class Handle> ComponentHandle typedHandle(const Component& control) {
         OperationScope operation(this);
@@ -466,9 +461,6 @@ public:
     bool rendererFailed() const { return rendererFailed_; }
     bool hasAction(std::string_view id) const { return actions_.contains(id); }
     bool textComposing(std::string_view id) const { const auto* field = textState(id); return field && field->session.composing; }
-    // The per-type state and the engines a component type reaches into (the maps and helpers declared private below).
-    // Only declared here: the definition lives in component_type.cpp, so no other file can use it.
-    struct Internals;
     Result connectConfirmation(ButtonHandle button, std::vector<ConfirmField> fields,
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit);
     UiState(const UiState&)=delete;
@@ -1040,13 +1032,9 @@ private:
     using SliderConnection = FieldConnection<int, SliderHandle>;
     // heading: the value the thumb's running slide goes to (#75).
     struct SliderField : SliderConnection { std::optional<int> heading; };
-    // The field state behind a field's handle, by handle kind (the one place that pairs a kind with where it is kept:
-    // the instance record for a type with its own module, else its map). Null when the component has none.
+    // The field state behind a field's handle, by handle kind (the one place that pairs a kind with what its instance
+    // record keeps). Null when the component has none.
     template <class Handle> auto* fieldOf(std::string_view id) {
-        const auto entry = [&](auto& fields) {
-            const auto it = fields.find(id);
-            return it == fields.end() ? nullptr : &it->second;
-        };
         if constexpr (std::is_same_v<Handle, CheckboxHandle>) {
             auto* state = instanceState<FieldInstance<CheckboxConnection>>(id);
             return state ? &state->connection : nullptr;
@@ -1138,7 +1126,6 @@ private:
     // its place among the controls. Returns the component's id.
     Id addInstance(Component control);
     void releaseInstanceState(const Id& id);
-    Result removeComponent(const Id& id);
     std::map<Id, std::vector<Id>, std::less<>> confirmationMembers_;
     std::vector<Id> pendingRemovals_;
     Id retiring_;

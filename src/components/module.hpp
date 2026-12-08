@@ -3,7 +3,7 @@
 //   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
 //      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
 //      derived from it when the type keeps more (dropdown.cpp).
-//      The module needs no map in UiState and no retire(); adopt() only if it refuses a control supplied as data.
+//      The module needs no map in UiState and no removal code; adopt() only if it refuses a control supplied as data.
 //   2. detail::UiState::TypeModule<XxxHandle>: the type's operations and creation. Each operation is declared once
 //      (detail::Operation) and both channels run that declaration.
 //   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation
@@ -11,7 +11,7 @@
 //   4. The ComponentType class, handed to the registry by a function declared below.
 // UiState keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the reference.
 // What two types do alike is a header beside their modules (pages.hpp: tabs and the navigation list).
-// This header holds what modules share with each other and with the types still in component_type.cpp.
+// This header holds what modules share with each other; what it only declares is defined in component_type.cpp.
 #include "../component_type.hpp"
 #include "../core_internal.hpp"
 #include <algorithm>
@@ -102,7 +102,7 @@ template<class Draw> void drawSegments(const std::vector<TextSegment>& segments,
     for (const auto& piece : segments)
         if (piece.begin >= from && piece.end <= to) draw(lineText.substr(piece.begin, piece.end - piece.begin), piece.x);
 }
-// Legacy toggle/navigation use the button presentation, but have no button activation behavior.
+// The button presentation, which the button and the checkbox share; it has no activation behavior of its own.
 class Command : public ComponentType {
 public:
     bool supportsState(ComponentState state) const override;

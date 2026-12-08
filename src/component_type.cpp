@@ -18,15 +18,6 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot) {
         item = std::find_if(snapshot.items.begin(), snapshot.items.end(), [](const auto& option) { return option.enabled; });
     return item == snapshot.items.end() ? std::nullopt : std::optional{item->value};
 }
-// The per-type state and the engines a component type reaches into. UiState only declares this class, so nothing outside
-// this file can use it: the maps, and the helpers of the engines the types share with the rest of the state.
-struct UiState::Internals {
-    template <class Map> static void retire(UiState& ui, Map& fields, const Id& id) {
-        auto entry = fields.extract(id);
-        if (!entry.empty() && entry.mapped().disconnect)
-            ui.callApplication(Stop{"Internals::retire: unsubscribe"}, std::array<bool*, 0>{}, entry.mapped().disconnect);
-    }
-};
 Palette ComponentPaint::palette() const { return ui.effectivePalette(appearance); }
 ComponentPresentation ComponentPaint::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
 ComponentPresentation ComponentLayout::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
@@ -167,7 +158,6 @@ void Command::paint(ComponentPaint& c) const {
 }
 int Command::naturalWidth(const ComponentLayout& c) const { return commandWidth(c); }
 namespace {
-Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
         {ComponentKind::drawingArea, &drawingAreaType()}, {ComponentKind::label, &labelType()}, {ComponentKind::textField, &textFieldType()}, {ComponentKind::button, &buttonType()},

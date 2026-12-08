@@ -28,7 +28,7 @@ the words public names use are these.
 - Existing patterns. Types are PascalCase; functions, fields, enumerators and constants are camelCase
   (`addRadioGroup`, `readOnly`, `Status::notFound`, `defaultMaxTextLength`, `menuUndo`). Single-word names stay as they
   are (`focus`). Acronyms are ordinary words (`componentId`, `apiMisuse`, `uiEnvironment`). Private members keep their
-  trailing underscore (`componentLifetimes_`). One component type is one word everywhere: its `ComponentKind`
+  trailing underscore (`instances_`). One component type is one word everywhere: its `ComponentKind`
   enumerator, the suffix of its `Ui::addX` function and the prefix of its handle
   (`ComponentKind::radioGroup`, `Ui::addRadioGroup`, `RadioGroupHandle`). A typed reference to one thing is
   `XxxHandle`; what an operation hands back, when it is more than a `Result`, is `XxxResult` (`ConfirmationResult`,

@@ -15,17 +15,18 @@
 // Ui::addX and its type class: see components/module.hpp (components/checkbox.cpp is the reference). Besides that file it
 // needs only (names follow CODING_STANDARDS.md, "public names": one word for the enumerator, the addX suffix and the
 // handle prefix):
-//   - its ComponentKind enumerator, and its typed XxxHandle class and the ComponentHandle variant, in include/isoduo/core.hpp;
-//   - its line in types();
-//   - for a writable field, its line in UiState::fieldOf (core_internal.hpp), through which the shared engine finds it;
-//   - a Role in include/isoduo/semantics.hpp and its UIA mapping, only if no existing Role fits.
-// The types still in component_type.cpp keep their state in a map in UiState, with an accessor in UiState::Internals, a
-// retire() override and a line in the UiState destructor, until each moves to its module.
+//   - in include/isoduo/core.hpp: its ComponentKind enumerator, its typed XxxHandle class, the ComponentHandle variant
+//     and Ui::addX;
+//   - its registration: the factory declared in components/module.hpp, its line in types(), the handle's friend line in
+//     UiState (core_internal.hpp) and its source file in CMakeLists.txt;
+//   - for a writable field, also its connection and line in UiState::fieldOf (core_internal.hpp), through which the shared
+//     engine finds it, and, if it can join a confirmation group, ConfirmField in include/isoduo/core.hpp;
+//   - a Role in include/isoduo/semantics.hpp and its UIA and AT-SPI mappings, only if no existing Role fits.
+// Instance state needs nothing more: UiState holds it, ends its subscriptions and destroys it.
 // A type that is created as data (UiState constructor, TestProbe::seedTestControls) needs none of this but its ComponentKind
 // value (a test type takes one no built-in has), named in each detail::Component it is given: the class and its
 // registration are enough. createState() makes the state the component's instance record keeps (the type object is
-// shared by every UI and holds none itself); adopt() fills the map entry of a type that has not moved yet,
-// or refuses data its type cannot hold.
+// shared by every UI and holds none itself); adopt() refuses data its type cannot hold.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -201,15 +202,12 @@ public:
     // typed handle's confirm(). A type whose operations run on the executor performs the verb itself, on the semantic channel.
     virtual bool confirmPending(const UiState&, const Component&) const { return false; }
     // ---- What the layout, the host and the context menu ask a type.
-    // A control supplied as data (the UiState constructor, the test seam) gets the map entry that goes with it, or is
-    // refused (it throws).
+    // Refuses (it throws) a control supplied as data (the UiState constructor, the test seam) that the type cannot hold.
     virtual void adopt(UiState&, const Component&) const {}
     // The state a new component of this type keeps in its instance record (null: none). Called once per component at
     // creation; UiState::instanceState<State>(id) reads it back. At the removal safe point UiState ends its subscriptions
     // (InstanceState::unsubscribe) and destroys it, and does the same for every component left when it is destroyed.
     virtual std::unique_ptr<InstanceState> createState(const Component&) const { return nullptr; }
-    // At the removal safe point, release this type's per-instance state and source subscription.
-    virtual void retire(UiState&, const Id&) const {}
     // The type opens a popup that holds its items (a dropdown): the popup owns the wheel and a press outside it closes it, its
     // items show no bounds while it is closed and start no tooltip.
     virtual bool opensPopup() const { return false; }
