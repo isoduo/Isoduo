@@ -112,14 +112,11 @@ template <class Validate, class Apply> Operation(std::string_view, Validate, App
 //   the source value and the one a draft starts from.
 // - `refusal(value)` refuses the value with a non-empty answer, which is the error the field shows.
 template <class Handle> struct FieldPolicy;
-// False for a kind that only writes immediately and keeps no draft: what it shows always comes from its source. Its
-// policy also words the refusal of a write connection.
+// False for a kind that only writes immediately and keeps no draft: what it shows always comes from its source.
 template <class Handle> inline constexpr bool keepsDraft = true;
 template <> inline constexpr bool keepsDraft<ListHandle> = false;
 template <> struct FieldPolicy<ListHandle> {
     static constexpr std::string_view readSite = "ListHandle::source: read";
-    static constexpr std::string_view writeConnection = "ListHandle::connectImmediate";
-    static constexpr std::u16string_view writeRefusal = u"A connected source and a write callback are required";
 };
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
@@ -160,6 +157,8 @@ public:
 Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
 // Whether a text field of this configuration can hold this text.
 bool validTextValue(const ComponentConfig& control, std::u16string_view text);
+// Whether every item of a component has a nonempty id of its own.
+bool validItemIds(const std::vector<OptionItem>& items);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -348,8 +347,6 @@ public:
     Query<OptionValue> activePage(const Id& id) const;
     Query<ComponentSnapshot> handleDescribe(std::string_view id) const;
     Result focusError(const Id& id);
-    ListHandle addList(Component control, std::vector<OptionItem> items);
-    static Result selectListItem(const ListHandle& handle, OptionValue value, std::string_view usageOperation = {});
     TooltipHandle addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs);
     void tooltipTime(std::uint64_t now);
     void tooltipClock(std::function<std::uint64_t()> clock) { tooltipClock_ = std::move(clock); }
@@ -870,9 +867,6 @@ private:
         Result connectWrite(UiState& ui, const Id& id, Write write, bool immediate) {
             return ui.connectFieldWrite(id, *this, std::move(write), immediate);
         }
-        // The only write connection of a kind without a draft. A later one replaces it. Static, like confirm(): the
-        // semantic capture may remove the field.
-        static Result connectImmediateOnly(UiState& ui, const Id& id, Write write);
         // The immediate write of a kind without a draft, answering with the write's own result. The caller has admitted
         // it and says where a throwing write stops the UI.
         Result writeThrough(UiState& ui, std::string_view where, const Change<Handle>& change);
@@ -991,7 +985,6 @@ private:
         std::vector<OptionItem> items;
         std::optional<OptionValue> cursor;
     };
-    std::map<Id, ListField, std::less<>> lists_;
     struct TooltipState {
         std::u16string text;
         unsigned delayMs = 500;
@@ -1070,7 +1063,10 @@ private:
         else if constexpr (std::is_same_v<Handle, TextFieldHandle>) return entry(edits_);
         else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) return entry(radios_);
         else if constexpr (std::is_same_v<Handle, DropdownHandle>) return entry(dropdowns_);
-        else if constexpr (std::is_same_v<Handle, ListHandle>) return entry(lists_);
+        else if constexpr (std::is_same_v<Handle, ListHandle>) {
+            auto* state = instanceState<FieldInstance<ListField>>(id);
+            return state ? &state->connection : nullptr;
+        }
         else { static_assert(std::is_same_v<Handle, SliderHandle>); return entry(numerics_); }
     }
     // The same for a component known to have it; a missing one is an internal framework error.

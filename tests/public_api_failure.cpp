@@ -307,6 +307,243 @@ void checkboxInternalFailureNamesTheOperation() {
     }
 }
 
+// The list operations, in the same two tables as the checkbox's: every typed usage error, and the requests the semantic
+// tree also offers.
+struct ListUsageError {
+    const char* operation;
+    const char* message;
+    CheckboxWiring wiring;
+    Result (*request)(const ListHandle&);
+    bool dialogMember = false;
+    bool buildsArgument = false;  // the request itself builds an OptionValue or an item list
+    bool allocatesArgument = false;  // and that allocates with any standard library
+};
+constexpr const char* listWriteMessage = "A connected source and a write callback are required";
+const ListUsageError listUsageErrors[] = {
+    {"ListHandle::select", "Invalid list item", CheckboxWiring::immediate,
+     [](const ListHandle& list) { return list.select({"missing"}); }, false, true},
+    {"ListHandle::select", "Connect an immediate write", CheckboxWiring::source,
+     [](const ListHandle& list) { return list.select({"b"}); }, false, true},
+    {"ListHandle::focus", "Unknown item", CheckboxWiring::immediate,
+     [](const ListHandle& list) { return list.focus({"missing"}); }, false, true},
+    {"ListHandle::setItems", "Items require distinct nonempty IDs", CheckboxWiring::immediate,
+     [](const ListHandle& list) { return list.setItems({{{"a"}, u"Alpha"}, {{"a"}, u"Again"}}); }, false, true, true},
+    {"ListHandle::setItems", "Cannot clear selection without a write connection", CheckboxWiring::source,
+     [](const ListHandle& list) { return list.setItems({}); }, false, true},
+    {"ListHandle::connectSource", "An option source requires read and subscribe", CheckboxWiring::immediate,
+     [](const ListHandle& list) { return list.connectSource({{}, test::ignoreNotifications}); }},
+    {"ListHandle::connectSource", "An option source requires read and subscribe", CheckboxWiring::immediate,
+     [](const ListHandle& list) { return list.connectSource({[] { return std::optional<OptionValue>{}; }, {}}); }},
+    {"ListHandle::connectImmediate", listWriteMessage, CheckboxWiring::source,
+     [](const ListHandle& list) { return list.connectImmediate({}); }},
+    {"ListHandle::connectImmediate", listWriteMessage, CheckboxWiring::none,
+     [](const ListHandle& list) { return list.connectImmediate([](const auto&) { return Result{}; }); }},
+    {"removeComponent", "Dialog references must remain alive", CheckboxWiring::immediate,
+     [](const ListHandle& list) { return list.remove(); }, true},
+};
+
+// Items "a", "b" and a disabled "c"; a connected source reads "a".
+struct ListFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    ListHandle list;
+    int writes = 0;
+    ListFixture(CheckboxWiring wiring, const char* what, bool dialogMember = false, bool readOnly = false)
+        : list(test::requireValue(ui->addList({.id = "list", .readOnly = readOnly},
+                                              {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma", false}}))) {
+        if (wiring != CheckboxWiring::none)
+            check(bool(list.connectSource({[] { return std::optional{OptionValue{"a"}}; }, test::ignoreNotifications})),
+                  what);
+        if (wiring == CheckboxWiring::immediate)
+            check(bool(list.connectImmediate([this](const auto&) { ++writes; return Result{}; })), what);
+        if (!dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {list, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+
+bool sameListState(const ComponentSnapshot& a, const ComponentSnapshot& b) {
+    if (a.enabled != b.enabled || a.error != b.error || a.candidate != b.candidate || a.items.size() != b.items.size())
+        return false;
+    for (std::size_t i = 0; i < a.items.size(); ++i)
+        if (a.items[i].selected != b.items[i].selected || a.items[i].enabled != b.items[i].enabled) return false;
+    return true;
+}
+
+void listUsageErrorsChangeNothing() {
+    for (const auto& row : listUsageErrors) {
+        ListFixture f(row.wiring, row.operation, row.dialogMember);
+        const auto before = test::requireValue(f.list.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.list).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.writes == 0, row.operation);
+        check(sameListState(test::requireValue(f.list.describe()), before), row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+enum class ListState { ready, disabled, readOnly, behindDialog, removed };
+struct ListRequest {
+    const char* what;
+    Verb verb;
+    const char* item;  // null: the whole list
+    CheckboxWiring wiring;
+    ListState state;
+    Status typed, semantic;
+    int writes = 0;
+    const char* diagnostic = nullptr;  // what the typed handle reports
+};
+constexpr const char* listUnwired = "ListHandle::select: Connect an immediate write";
+const ListRequest listRequests[] = {
+    {"select unconnected", Verb::select, "b", CheckboxWiring::none, ListState::ready, Status::invalidValue,
+     Status::invalidValue, 0, listUnwired},
+    {"select without a write", Verb::select, "b", CheckboxWiring::source, ListState::ready, Status::invalidValue,
+     Status::invalidValue, 0, listUnwired},
+    // A node ref that names no item is gone before the list is asked.
+    {"select unknown item", Verb::select, "missing", CheckboxWiring::immediate, ListState::ready,
+     Status::invalidValue, Status::notFound, 0, "ListHandle::select: Invalid list item"},
+    {"select", Verb::select, "b", CheckboxWiring::immediate, ListState::ready, Status::ok, Status::ok, 1},
+    {"select the selected item", Verb::select, "a", CheckboxWiring::immediate, ListState::ready, Status::ok, Status::ok},
+    {"select a disabled item", Verb::select, "c", CheckboxWiring::immediate, ListState::ready, Status::disabled,
+     Status::disabled},
+    {"select disabled", Verb::select, "b", CheckboxWiring::immediate, ListState::disabled, Status::disabled,
+     Status::disabled},
+    {"select read only", Verb::select, "b", CheckboxWiring::immediate, ListState::readOnly, Status::readOnly,
+     Status::readOnly},
+    {"select behind a dialog", Verb::select, "b", CheckboxWiring::immediate, ListState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"select removed", Verb::select, "b", CheckboxWiring::immediate, ListState::removed, Status::notFound,
+     Status::notFound},
+    {"focus an item", Verb::focus, "b", CheckboxWiring::none, ListState::ready, Status::ok, Status::ok},
+    {"focus unknown item", Verb::focus, "missing", CheckboxWiring::none, ListState::ready, Status::invalidValue,
+     Status::notFound, 0, "ListHandle::focus: Unknown item"},
+    {"focus a disabled item", Verb::focus, "c", CheckboxWiring::none, ListState::ready, Status::disabled,
+     Status::disabled},
+    {"focus an item of a disabled list", Verb::focus, "b", CheckboxWiring::none, ListState::disabled, Status::disabled,
+     Status::disabled},
+    {"focus an item behind a dialog", Verb::focus, "b", CheckboxWiring::none, ListState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"focus a removed item", Verb::focus, "b", CheckboxWiring::none, ListState::removed, Status::notFound,
+     Status::notFound},
+    {"focus", Verb::focus, nullptr, CheckboxWiring::none, ListState::ready, Status::ok, Status::ok},
+    {"focus disabled", Verb::focus, nullptr, CheckboxWiring::none, ListState::disabled, Status::disabled,
+     Status::disabled},
+    {"focus behind a dialog", Verb::focus, nullptr, CheckboxWiring::none, ListState::behindDialog,
+     Status::blockedByModal, Status::blockedByModal},
+    {"focus removed", Verb::focus, nullptr, CheckboxWiring::none, ListState::removed, Status::notFound,
+     Status::notFound},
+};
+
+void listChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : listRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            ListFixture f(row.wiring, what.c_str(), false, row.state == ListState::readOnly);
+            if (row.state == ListState::disabled) check(bool(f.list.enable(false)), what.c_str());
+            if (row.state == ListState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == ListState::removed) check(bool(f.list.remove()), what.c_str());
+            const auto before = f.list.describe();
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto tree = f.ui->semantics();
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            Result result;
+            if (!typed)
+                result = tree.perform(row.item ? NodeRef{"list", OptionValue{row.item}} : NodeRef{"list"}, row.verb);
+            else if (row.verb == Verb::select) result = f.list.select({row.item});
+            else if (row.item) result = f.list.focus({row.item});
+            else result = f.list.focus();
+
+            if (result.status != (typed ? row.typed : row.semantic))
+                throw std::runtime_error(what + ": status " + std::to_string(static_cast<int>(result.status)));
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            if (result) {
+                check(f.writes == row.writes, (what + " writes").c_str());
+                // A typed selection moves the entry cursor to the item; a semantic one leaves it where it was.
+                if (row.verb == Verb::select) {
+                    const auto cursor = test::requireValue(f.list.describe()).candidate;
+                    check(typed ? cursor == OptionValue{row.item} : cursor == before.get()->candidate,
+                          (what + " cursor").c_str());
+                }
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0 && f.writes == 0, (what + " notifications").c_str());
+            const auto after = f.list.describe();
+            check(after.status == before.status, what.c_str());
+            if (before) check(sameListState(*after.get(), *before.get()), (what + " state").c_str());
+        }
+    // focus(item) on a dead handle has always answered without text, unlike the other operations.
+    ListFixture f(CheckboxWiring::none, "dead handle");
+    check(bool(f.list.remove()), "Remove the list");
+    check(f.list.focus({"a"}).message.empty() && f.list.focus().message == u"Component no longer exists",
+          "A removed list keeps its notFound texts");
+}
+
+void listCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    const std::vector<OptionItem> items{{{"a"}, u"Alpha"}};
+    check(bool(ui->addList({.id = "list"}, items)), "Create the list that takes the id");
+    const auto refused = [&](ComponentConfig config, std::vector<OptionItem> options, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addList(std::move(config), std::move(options));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addList: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, items, "id must not be empty");
+    refused({.id = "list"}, items, "id 'list' is already in use; existing component type: list");
+    refused({.id = "spaced", .lineSpacing = 2.0}, items, "config has invalid text alignment, justification, or spacing");
+    refused({.id = "twice"}, {items.front(), items.front()}, "items must have distinct nonempty IDs");
+    refused({.id = "blank"}, {{{""}, u"Blank"}}, "items must have distinct nonempty IDs");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void listInternalFailureNamesTheOperation() {
+    for (const auto& row : listUsageErrors) {
+        // The rejected allocation must be the operation's own, not the request's.
+        if (row.allocatesArgument) continue;
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+        // A checked standard library allocates for the request's own argument, before the operation starts.
+        if (row.buildsArgument) continue;
+#endif
+        ListFixture f(row.wiring, row.operation, row.dialogMember);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.list);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1049,6 +1286,9 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"List usage errors change nothing", listUsageErrorsChangeNothing},
+        {"List channels accept and refuse alike", listChannelsAcceptAndRefuseAlike},
+        {"List creation names the operation", listCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1071,6 +1311,7 @@ int main() {
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
+        {"List internal failure names the operation", listInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();
