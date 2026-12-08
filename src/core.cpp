@@ -199,8 +199,8 @@ Result detail::UsageError::operator()(std::u16string message) const {
 }
 
 // The write paths every field that keeps a draft shares (#94); the text field uses connectFieldWrite too.
-template <class Field, class Write>
-auto detail::UiState::fieldWriteOperation(const Id& id, Field field, Write write, bool immediate) {
+template <class FieldAccess, class Write>
+auto detail::UiState::fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate) {
     const bool provided = static_cast<bool>(write);
     return Operation{immediate ? "connectImmediate" : "connectConfirmed",
         [&id, field, provided, immediate](UiState& ui, const UsageError& usage) -> Result {

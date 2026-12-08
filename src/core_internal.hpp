@@ -1066,7 +1066,7 @@ private:
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
     // The declarations behind those write paths and removal. Defined in core.cpp, before their uses. `field` returns
     // the connection and is called only for a component that is still alive; `id` outlives the operation.
-    template <class Field, class Write> static auto fieldWriteOperation(const Id& id, Field field, Write write, bool immediate);
+    template <class FieldAccess, class Write> static auto fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate);
     template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
     template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
     static auto removeOperation(const Id& id);
