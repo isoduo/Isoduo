@@ -55,6 +55,9 @@ public:
         // Puts the native input method on a target, or takes it off when empty. externalChange: the field
         // changed by something other than the input method.
         virtual void updateIme(const std::optional<ImeState>&, bool /*externalChange*/) {}
+        // The renderer failed: stop the window's own timers, and drop the frame that was being drawn.
+        virtual void stopTimers() {}
+        virtual void discardFrame() {}
     };
 
     HostSession(Window& window, HostClaim& claim, Ui& ui, const Appearance& appearance, TextMeasure& measure,
@@ -124,6 +127,9 @@ public:
     bool beginAnimationFrame();
     // Lands every running transition and forgets the pending frame time.
     void stopAnimations();
+
+    // The renderer failed and the window keeps its last frame: drops what was in flight.
+    void rendererFailed();
 
     // Input method. The session holds the target; the window only drives the native input method.
 

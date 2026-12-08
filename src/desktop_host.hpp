@@ -153,11 +153,12 @@ private:
     RendererRecovery recovery_{*this, claim_, diagnostics_, hooks_};
     std::unique_ptr<Renderer> createRenderer() override;
     std::vector<const AtlasPage*> rendererAtlasPages() const override;
-    void cancelRendererIme() override;
-    void stopRendererAnimations() override;
-    void stopRendererTimers() override;
-    void cancelRendererPointerDrag() override;
-    void discardRendererFrame() override;
+    void cleanUpAfterRendererFailure() override;
+    void cancelRendererIme();
+    void stopRendererAnimations();
+    void stopRendererTimers();
+    void cancelRendererPointerDrag();
+    void discardRendererFrame();
     void closeAfterRendererFailure() override;
     void resumeAfterRendererRebuild() override;
     DebugContext debugContext_ = DebugContext::buildDefault;

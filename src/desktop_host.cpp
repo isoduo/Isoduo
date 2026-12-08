@@ -239,6 +239,13 @@ void DesktopHost::resumeAfterRendererRebuild() {
     scheduleTooltip();
     InvalidateRect(window_, nullptr, FALSE);
 }
+void DesktopHost::cleanUpAfterRendererFailure() {
+    cancelRendererIme();
+    stopRendererAnimations();
+    stopRendererTimers();
+    cancelRendererPointerDrag();
+    discardRendererFrame();
+}
 void DesktopHost::cancelRendererIme() {
     auto& state = claim_.state();
     const auto* session = state.edit(state.focused());

@@ -12,11 +12,9 @@ public:
         virtual ~Host() = default;
         virtual std::unique_ptr<Renderer> createRenderer() = 0;
         virtual std::vector<const AtlasPage*> rendererAtlasPages() const = 0;
-        virtual void cancelRendererIme() = 0;
-        virtual void stopRendererAnimations() = 0;
-        virtual void stopRendererTimers() = 0;
-        virtual void cancelRendererPointerDrag() = 0;
-        virtual void discardRendererFrame() = 0;
+        // The renderer just failed: end input method composition, pointer drags, animations and timers, and
+        // drop the frame being drawn. HostSession::rendererFailed() does this for a host that works through it.
+        virtual void cleanUpAfterRendererFailure() = 0;
         virtual void closeAfterRendererFailure() = 0;
         virtual void resumeAfterRendererRebuild() = 0;
     };
