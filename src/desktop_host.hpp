@@ -120,6 +120,7 @@ private:
     HWND window_ = nullptr;
     HIMC inputContext_ = nullptr;
     bool imeAssociated_ = true;
+    std::optional<std::uint64_t> imeTarget_;  // the HostSession target the input method works for
     DiagnosticQueue diagnostics_;
     Text text_;
     std::u16string requestedFont_;
@@ -127,7 +128,7 @@ private:
     ShapedMeasure measure_{text_};
     std::shared_ptr<VulkanSession> vulkanSession_;
     std::unique_ptr<WindowsClipboard> clipboard_;
-    HostSession hostSession_;  // the current frame and page layout
+    HostSession hostSession_;  // the current frame, page layout and input method target
     float forcedScale_ = 0;
     float atlasScale_ = 0;
     int atlasTextSize_ = 0;
@@ -193,7 +194,9 @@ private:
     LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
     template<class Target> void draw(Target& canvas, const Frame& frame, float scale, bool windowFocused);
     void finishComposition();         // ask the IME to commit before focus moves
-    void syncIme();
+    void syncIme();                   // let HostSession follow the focused field
+    void updateIme(const std::optional<ImeState>& state, bool externalChange) override;
+    void associateIme(bool associated);
     void dragText(int x, int y);       // pointer drag over the focused text field
     void followComposition();          // re-anchor the input method after a scroll
     void relayout();                    // arrange again now, outside a paint

@@ -926,6 +926,25 @@ void losingTheTargetCancelsTheComposition() {
     check(!typing.world.session.composing(), "Its composition is canceled");
 }
 
+// Core-seam twin of IMT01 and IMT02 in tests/host_verify.cpp.
+void menuOrMissingPlacementLeavesNoTarget() {
+    Typing typing(u"ab");
+    check(bool(typing.world.claim.state().keyDown({Key::menu})) && typing.world.claim.state().menuOpen(),
+          "Open the field's menu");
+    typing.sync();
+    check(!typing.world.window.ime, "A field under an open menu is not a target");
+    check(bool(typing.world.claim.state().keyDown({Key::escape})), "Close the menu");
+    typing.sync();
+    check(typing.world.window.ime.has_value(), "Closing the menu brings the target back");
+
+    typing.preedit(u"ni");
+    typing.world.more.pop_back(); // the page no longer lays the field out
+    typing.world.session.invalidateLayout();
+    typing.sync();
+    check(!typing.world.window.ime, "A field outside the frame is not a target");
+    check(!typing.world.session.composing() && typing.edit().text == u"ab", "Its composition is canceled");
+}
+
 void inactiveWindowHasNoTarget() {
     Typing typing(u"ab");
     const auto target = typing.target();
@@ -994,6 +1013,7 @@ int main() {
         {"canceling_discards_the_composition", cancelingDiscardsTheComposition},
         {"press_finishes_the_composition", pressFinishesTheComposition},
         {"losing_the_target_cancels_the_composition", losingTheTargetCancelsTheComposition},
+        {"menu_or_missing_placement_leaves_no_target", menuOrMissingPlacementLeavesNoTarget},
         {"inactive_window_has_no_target", inactiveWindowHasNoTarget},
         {"composition_dropped_by_the_ui_starts_a_new_target", compositionDroppedByTheUiStartsANewTarget},
         {"covered_window_is_looked_at_again", coveredWindowIsLookedAtAgain},

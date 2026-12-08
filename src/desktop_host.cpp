@@ -235,17 +235,7 @@ void DesktopHost::resumeAfterRendererRebuild() {
     scheduleTimer();
     InvalidateRect(window_, nullptr, FALSE);
 }
-void DesktopHost::cancelRendererIme() {
-    auto& state = claim_.state();
-    const auto* session = state.edit(state.focused());
-    if (session && session->composing) {
-        if (auto imc = ImmGetContext(window_)) {
-            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-            ImmReleaseContext(window_, imc);
-        }
-        state.compositionCancel();
-    }
-}
+void DesktopHost::cancelRendererIme() { hostSession_.cancelComposition(); }
 void DesktopHost::stopRendererAnimations() { hostSession_.stopAnimations(); }
 void DesktopHost::stopRendererTimers() {
     pendingPaintTime_.reset();
@@ -415,13 +405,7 @@ void DesktopHost::release() {
     // A host may be destroyed while its Ui remains alive. Discard an unfinished
     // preedit on both sides before detaching the window; closing must not leave
     // an orphaned composition in the retained text session.
-    const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
-    if (window_ && session && session->composing && !recovery_.failed()) {
-        if (auto imc = ImmGetContext(window_)) {
-            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-            ImmReleaseContext(window_, imc);
-        }
-    }
+    if (window_ && !recovery_.failed()) hostSession_.cancelComposition();
     if (window_) { cancelTimer(); KillTimer(window_, dragScrollTimer); }
     if (!window_) { claim_.release(); return; }
     ImmAssociateContext(window_, inputContext_);
@@ -722,35 +706,51 @@ void DesktopHost::finishComposition() {
         ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
         session = detail::access(ui_).edit(detail::access(ui_).focused());
         if (session && session->composing) {
-            // The IME did not deliver a result synchronously: discard on both sides.
-            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-            detail::access(ui_).compositionCancel();
+            // The IME did not deliver a result synchronously: discard on both sides. The next paint
+            // gives the field a new target.
+            hostSession_.cancelComposition();
+            InvalidateRect(window_, nullptr, FALSE);
             logIme(L"host:complete-ignored-canceled");
         }
         ImmReleaseContext(window_, imc);
     }
 }
 void DesktopHost::syncIme() {
-    const auto& id = detail::access(ui_).focused();
+    auto& state = claim_.state();
+    const auto& id = state.focused();
     syncedFocus_ = id;
-    auto semantics = id.empty() ? std::nullopt : detail::access(ui_).describe(id);
-    bool writable = semantics && detail::access(ui_).edit(id) && semantics->enabled && !semantics->readOnly;
-    const auto* focusedSession = detail::access(ui_).edit(id);
     if (inputContext_ && ImmGetCompositionStringW(inputContext_, GCS_COMPSTR, nullptr, 0) > 0 &&
-        !(focusedSession && focusedSession->composing)) {
+        !hostSession_.composing()) {
         // Core dropped or never took this composition (focus moved, owner reset): keep the IME in step.
         ImmNotifyIME(inputContext_, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
         logIme(L"host:ime-cancel-stale");
     }
-    if (writable != imeAssociated_) {
-        ImmAssociateContext(window_, writable ? inputContext_ : nullptr);
-        imeAssociated_ = writable;
+    // Only a field in the frame can be the target, and input can focus one before the next paint.
+    if (!recovery_.failed() && state.edit(id) && !detail::findPlacement(hostSession_.frame(), id)) relayout();
+    if (stopReason()) return;
+    hostSession_.syncIme(!recovery_.failed());
+    if (!imeTarget_) associateIme(false);
+}
+void DesktopHost::associateIme(bool associated) {
+    if (associated == imeAssociated_) return;
+    ImmAssociateContext(window_, associated ? inputContext_ : nullptr);
+    imeAssociated_ = associated;
+}
+// The native input method is told no surrounding text, so an external change asks nothing more of it.
+void DesktopHost::updateIme(const std::optional<ImeState>& state, bool) {
+    if (!state) {
+        imeTarget_.reset();
+        // Whatever it still holds belongs to the target it is leaving.
+        if (auto imc = ImmGetContext(window_)) {
+            ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(window_, imc);
+        }
+        return;
     }
-    const auto* field = writable ? detail::findPlacement(hostSession_.frame(), id) : nullptr;
-    if (!field || GetFocus() != window_) return;
-    const auto* session = detail::access(ui_).edit(id);
-    const auto anchor = field->caretRect(session->visibleCaret());  // a wrapped line's own row in a multi-line field
-    int x = anchor.x, y = anchor.y, h = anchor.h;
+    imeTarget_ = state->target;
+    associateIme(true);
+    if (GetFocus() != window_) return;
+    const int x = state->caret.x, y = state->caret.y, h = state->caret.h;
     if (auto imc = ImmGetContext(window_)) {
         CANDIDATEFORM candidate{};
         candidate.dwStyle = CFS_EXCLUDE;
@@ -778,8 +778,7 @@ void DesktopHost::openPointerMenu(int x, int y) {
 // scrolls a line, and a timer repeats that while the pointer rests there.
 // Scrolling moves a composing caret's line; the input method's window must move with it.
 void DesktopHost::followComposition() {
-    const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
-    if (!session || !session->composing) return;
+    if (!hostSession_.composing()) return;
     relayout();
     syncIme();
 }
@@ -1182,23 +1181,25 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_IME_COMPOSITION: {
         auto imc = ImmGetContext(window_);
         if (!imc) return 0;
-        if (l & GCS_RESULTSTR) {
-            auto result = composition(imc, GCS_RESULTSTR);
-            detail::access(ui_).compositionCommit(result);
-            logIme(L"wm:ime-result", result);
-        }
+        detail::ImeEdit edit{.target = imeTarget_.value_or(0)};  // targets count from 1
+        edit.replacePreedit = (l & (GCS_RESULTSTR | GCS_COMPSTR)) != 0;
+        if (l & GCS_RESULTSTR) edit.commit = composition(imc, GCS_RESULTSTR);
         if (l & GCS_COMPSTR) {
-            auto preedit = composition(imc, GCS_COMPSTR);
+            edit.preedit = composition(imc, GCS_COMPSTR);
             auto caret = ImmGetCompositionStringW(imc, GCS_CURSORPOS, nullptr, 0);
-            detail::access(ui_).compositionUpdate(preedit, static_cast<unsigned>(std::max(0L, caret)));
-            logIme(L"wm:ime-compose", preedit);
+            edit.cursor = static_cast<unsigned>(std::max(0L, caret));
         }
         ImmReleaseContext(window_, imc);
+        const auto result = edit.commit, preedit = edit.preedit;
+        hostSession_.editIme(std::move(edit));
+        if (l & GCS_RESULTSTR) logIme(L"wm:ime-result", result);
+        if (l & GCS_COMPSTR) logIme(L"wm:ime-compose", preedit);
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
     }
     case WM_IME_ENDCOMPOSITION:
-        detail::access(ui_).compositionCancel();  // no-op after a result; discards a canceled preedit
+        // Changes nothing after a result; discards a canceled preedit.
+        hostSession_.editIme({.target = imeTarget_.value_or(0), .replacePreedit = true});
         logIme(L"wm:ime-end");
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
