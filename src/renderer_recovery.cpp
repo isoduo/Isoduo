@@ -46,11 +46,7 @@ void RendererRecovery::fail(const FrameError& error) {
     if (failure_) return;
     failure_ = error.failure;
     claim_.state().rendererFailed(true);
-    host_.cancelRendererIme();
-    host_.stopRendererAnimations();
-    host_.stopRendererTimers();
-    host_.cancelRendererPointerDrag();
-    host_.discardRendererFrame();
+    host_.cleanUpAfterRendererFailure();
     for (auto code : error.codes) diagnostics_.push(frameDiagnostic(code));
     notificationPending_ = true;
 }

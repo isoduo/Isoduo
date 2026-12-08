@@ -183,7 +183,8 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     test::checkStop(ui, result, stops.front(), diagnosticsBefore, kind, message, where);
     return 0;
 }
-// Failure reporting spec, cases 2-3 and 2-4.
+// Failure reporting spec, cases 2-3 and 2-4: what the running host paints and reports. Hit testing on the blank,
+// retained and corrected layouts is checked in tests/host_session_scrolling.cpp.
 int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
@@ -193,15 +194,8 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
     const OptionItem firstItem{.value = {"first"}, .label = u"First"};
     const OptionItem survivingItem{.value = {"second"}, .label = u"Second"};
     const auto list = ui.addList({.id = "items", .label = u"Items"}, {firstItem, survivingItem}).value.value();
-    std::optional<OptionValue> selected;
-    check(bool(list.connectSource({[&] { return selected; }, [](auto) { return [] {}; }})), "Connect the list selection");
-    check(bool(list.connectImmediate([&](const auto& change) { selected = change.value; return Result{}; })),
-          "Record clicks on list items");
     const auto originalPage = layout::column({layout::component(removed), layout::component(original), layout::component(list)});
     if (initiallyInvalid) check(bool(removed.remove()), "Remove a component before the first layout");
-    int originalClicks = 0, replacementClicks = 0;
-    check(bool(original.bind([&] { ++originalClicks; return Result{}; })), "Bind the original button");
-    check(bool(replacement.bind([&] { ++replacementClicks; return Result{}; })), "Bind the replacement button");
 
     enum class Page { original, invalid, replacement };
     auto page = initiallyInvalid ? Page::invalid : Page::original;
@@ -228,7 +222,7 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
               << "\nRenderer " << utf8FromUtf16(caps.renderer)
               << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
 
-    Rect originalBounds{}, firstItemBounds{};
+    Rect originalBounds{};
     bool checkedInvalid = false, invalidPresentation = false, checkedRecovery = false, workQueued = false;
     LinuxDesktopTest::observePaint(host, [&](const Frame& frame, const DrawList& drawing) {
         if (workQueued) return;
@@ -241,9 +235,6 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
                   painted == std::vector<std::string_view>{"removed", "original", "items"},
                   "Present the original page");
             originalBounds = placed->bounds;
-            const auto* placedList = frame.find(list);
-            check(placedList && placedList->options.size() == 2, "Place both original list items");
-            firstItemBounds = placedList->options.front();
         } else if (page == Page::invalid) {
             invalidPresentation = initiallyInvalid ? frame.items.empty() && frame.overlays.empty() && painted.empty()
                                                   : placed && placed->bounds == originalBounds &&
@@ -255,18 +246,12 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
             checkedRecovery = true;
         }
 
-        const auto clickBounds = page == Page::invalid && !initiallyInvalid ? originalBounds :
-                                 placed ? placed->bounds : Rect{0, 0, 40, 40};
         workQueued = true;
-        check(bool(host.post([&, clickBounds] {
+        check(bool(host.post([&] {
             workQueued = false;
-            if (page != Page::original) {
-                LinuxDesktopTest::click(host, clickBounds.x + clickBounds.w / 2, clickBounds.y + clickBounds.h / 2);
-                if (page == Page::replacement || initiallyInvalid) {
-                    host.close();
-                    return;
-                }
-                LinuxDesktopTest::click(host, firstItemBounds.x + firstItemBounds.w / 2, firstItemBounds.y + firstItemBounds.h / 2);
+            if (page == Page::replacement || (page == Page::invalid && initiallyInvalid)) {
+                host.close();
+                return;
             }
             if (page == Page::original) {
                 page = Page::invalid;
@@ -278,15 +263,12 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
                 settings.focusIndicator = FocusIndicatorMode::always;
                 check(bool(ui.setPresentation(settings)), "Invalidate layout for the corrected page");
             }
-        })), "Post click or page change after presentation");
+        })), "Post page change or close after presentation");
     });
     const auto result = host.run();
     check(checkedInvalid && (initiallyInvalid || checkedRecovery), "Present every expected page state");
     check(invalidPresentation, initiallyInvalid ? "Present a blank page after the first layout fails" :
                                                   "Present the last successful layout for the surviving button");
-    check(originalClicks == (initiallyInvalid ? 0 : 1) && replacementClicks == (initiallyInvalid ? 0 : 1),
-          "Hit testing follows the blank, retained and corrected layouts");
-    check(initiallyInvalid ? !selected : selected == survivingItem.value, "The surviving list item remains clickable");
     check(layoutDiagnostics > 0, "Deliver an arrange usage diagnostic");
     check(result.status == Status::ok && !ui.stopReason() && !result.stop && !result.failure,
           "Layout usage errors leave the UI and renderer running");

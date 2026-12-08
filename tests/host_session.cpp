@@ -967,6 +967,69 @@ void compositionDroppedByTheUiStartsANewTarget() {
     check(typing.target() != target, "The input method starts over");
 }
 
+// RendererRecovery makes the UI read-only first, then has the host clean up.
+void failRenderer(detail::HostClaim& claim, detail::HostSession& session) {
+    claim.state().rendererFailed(true);
+    session.rendererFailed();
+}
+
+void rendererFailureCancelsTheComposition() {
+    Typing typing(u"ab");
+    typing.preedit(u"ni");
+    failRenderer(typing.world.claim, typing.world.session);
+    check(!typing.world.session.composing() && typing.edit().text == u"ab", "The preedit is discarded");
+    check(!typing.world.window.ime, "The input method is taken off the target");
+}
+
+void rendererFailureLeavesAnIdleInputMethodAlone() {
+    Typing typing(u"ab");
+    const auto target = typing.target();
+    const int updates = typing.world.window.imeUpdates;
+    failRenderer(typing.world.claim, typing.world.session);
+    check(typing.world.window.imeUpdates == updates && typing.target() == target,
+          "Without a composition the input method is not touched");
+}
+
+void rendererFailureAbandonsTheDrag() {
+    World world;
+    const auto value = std::make_shared<int>(50);
+    const auto slider = world.addSlider("level", value);
+    world.session.arrange();
+    const auto track = world.session.frame().find(slider)->sliderTrack;
+    const int y = track.y + track.h / 2;
+    send(world, detail::PointerAction::press, track.x + track.w / 2, y);
+    const int pressed = *value;
+    failRenderer(world.claim, world.session);
+    check(!world.window.captured, "The pointer is freed");
+    world.claim.state().rendererFailed(false); // rebuilt
+    send(world, detail::PointerAction::move, track.x - 40, y);
+    check(*value == pressed, "The drag does not survive the failure");
+}
+
+void rendererFailureLandsAnimations() {
+    Timed timed;
+    timed.step();
+    check(timed.session.beginAnimationFrame(), "The transition runs");
+    failRenderer(timed.claim, timed.session);
+    check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
+    check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");
+}
+
+void rendererFailureStopsTimersAndDropsTheFrame() {
+    World world;
+    const auto field = world.addField({.id = "lines", .label = u"Lines", .value = u"a\nb\nc\nd\ne\nf\ng\nh",
+                                       .multiline = true, .visibleLines = 3});
+    world.session.arrange();
+    const auto view = world.session.frame().find(field)->view;
+    send(world, detail::PointerAction::press, view.text.x, view.text.y + view.rowHeight / 2, 1000);
+    send(world, detail::PointerAction::move, view.text.x, view.text.y + view.text.h + 4, 1000);
+    check(world.session.dragDeadline().has_value(), "The held drag repeats");
+    failRenderer(world.claim, world.session);
+    check(!world.session.dragDeadline(), "The repeat is canceled");
+    check(world.window.timerStops == 1, "The window stops its own timers");
+    check(world.window.discardedFrames == 1, "The window drops the failed frame");
+}
+
 int main() {
     const test::Case cases[] = {
         {"arrange_updates_the_frame", arrangeUpdatesTheFrame},
@@ -1019,6 +1082,11 @@ int main() {
         {"covered_window_is_looked_at_again", coveredWindowIsLookedAtAgain},
         {"fired_timer_counts_as_reached", firedTimerCountsAsReached},
         {"transition_frames_are_told_apart_from_requests", transitionFramesAreToldApartFromRequests},
+        {"renderer_failure_cancels_the_composition", rendererFailureCancelsTheComposition},
+        {"renderer_failure_leaves_an_idle_input_method_alone", rendererFailureLeavesAnIdleInputMethodAlone},
+        {"renderer_failure_abandons_the_drag", rendererFailureAbandonsTheDrag},
+        {"renderer_failure_lands_animations", rendererFailureLandsAnimations},
+        {"renderer_failure_stops_timers_and_drops_the_frame", rendererFailureStopsTimersAndDropsTheFrame},
     };
     return test::run("host_session", cases);
 }

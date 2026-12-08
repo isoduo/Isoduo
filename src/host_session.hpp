@@ -57,6 +57,9 @@ public:
         virtual void updateIme(const std::optional<ImeState>&, bool /*externalChange*/) {}
         // True while other windows cover this one and the window system will not say when it shows again.
         virtual bool covered() const { return false; }
+        // The renderer failed: stop the window's own timers, and drop the frame that was being drawn.
+        virtual void stopTimers() {}
+        virtual void discardFrame() {}
     };
 
     HostSession(Window& window, HostClaim& claim, Ui& ui, const Appearance& appearance, TextMeasure& measure,
@@ -138,6 +141,9 @@ public:
     bool beginAnimationFrame();
     // Lands every running transition and forgets the pending frame time.
     void stopAnimations();
+
+    // The renderer failed and the window keeps its last frame: drops what was in flight.
+    void rendererFailed();
 
     // Input method. The session holds the target; the window only drives the native input method.
 
