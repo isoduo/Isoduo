@@ -161,7 +161,6 @@ private:
     void closeAfterRendererFailure() override;
     void resumeAfterRendererRebuild() override;
     DebugContext debugContext_ = DebugContext::buildDefault;
-    std::string reveal_;                        // focus target to scroll into view on the next arrange
     enum class Drag { none, text, thumb, slider } drag_ = Drag::none;
     std::optional<ThumbGrab> thumbGrab_;
     static constexpr UINT postedWorkMessage_ = WM_APP + 47;  // Desktop::post wakes the window thread

@@ -96,8 +96,10 @@ if(ISODUO_BUILD_TESTS)
       COMMAND isoduo_linux_desktop_native auto layout-retained --render-backend ${backend})
     add_test(NAME desktop_layout_initially_invalid_${backend}
       COMMAND isoduo_linux_desktop_native auto layout-initially-invalid --render-backend ${backend})
+    add_test(NAME desktop_focus_reveal_${backend}
+      COMMAND isoduo_linux_desktop_native auto focus-reveal --render-backend ${backend})
     set_tests_properties(desktop_layout_retained_${backend} desktop_layout_initially_invalid_${backend}
-      PROPERTIES LABELS ${backend} TIMEOUT 45)
+      desktop_focus_reveal_${backend} PROPERTIES LABELS ${backend} TIMEOUT 45)
     foreach(callback IN ITEMS page post close renderer first-cause)
       set(case desktop_application_exception_${callback}_${backend})
       add_test(NAME ${case} COMMAND isoduo_linux_desktop_native auto ${callback}-exception --render-backend ${backend})
@@ -109,7 +111,7 @@ if(ISODUO_BUILD_TESTS)
     if(NOT ISODUO_REQUIRE_VULKAN_TESTS)
       set_tests_properties(renderer_fault_sweep_${backend} drawing_frames_${backend} desktop_ui_stop_${backend}
         desktop_event_dispatch_error_${backend} desktop_layout_retained_${backend} desktop_layout_initially_invalid_${backend}
-        PROPERTIES SKIP_RETURN_CODE 77)
+        desktop_focus_reveal_${backend} PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   endforeach()
   add_executable(isoduo_linux_desktop_input tests/linux_desktop_input.cpp)

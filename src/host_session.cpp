@@ -76,9 +76,13 @@ void HostSession::revealRowCursor(Key key) {
         reveal(focused->id);
 }
 
-void HostSession::afterInput(std::string_view focusBefore) {
-    if (ui_.stopReason()) return;
-    if (const auto& focused = claim_.state().focused(); focused != focusBefore) reveal(focused);
+bool HostSession::afterInput(std::string_view focusBefore) {
+    if (ui_.stopReason()) return false;
+    const auto& focused = claim_.state().focused();
+    if (focused == focusBefore) return false;
+    followedFocus_ = focused;
+    reveal(focused);
+    return true;
 }
 
 void HostSession::arrangeIfNeeded() {
@@ -231,26 +235,34 @@ void HostSession::editIme(ImeEdit edit) {
 }
 
 void HostSession::pointer(const PointerInput& input) {
-    auto& state = claim_.state();
     if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
+    const Id focusBefore = claim_.state().focused();
+    const bool onRow = routePointer(input);
+    afterInput(focusBefore);
+    // Revealing the list's entry cursor would move the row before the release and redirect the click.
+    if (onRow) dropReveal();
+}
+
+bool HostSession::routePointer(const PointerInput& input) {
+    auto& state = claim_.state();
     arrangeIfNeeded();
-    if (ui_.stopReason()) return;
+    if (ui_.stopReason()) return false;
     if (input.action == PointerAction::rightPress) {
         state.pointerPressed();
         // A press outside the open menu only closes it; its release is swallowed with it.
         rightPressed_ = !(state.menuOpen() &&
                           routeMenuPointer(state, frame_, PointerAction::rightPress, input.x, input.y));
-        return;
+        return false;
     }
-    if (input.action == PointerAction::rightRelease && !std::exchange(rightPressed_, false)) return;
+    if (input.action == PointerAction::rightRelease && !std::exchange(rightPressed_, false)) return false;
     if (input.action == PointerAction::press) {
         leftPressed_ = true;
         state.pointerPressed();
     }
-    if (input.action == PointerAction::release && !std::exchange(leftPressed_, false)) return;
+    if (input.action == PointerAction::release && !std::exchange(leftPressed_, false)) return false;
     if (state.menuOpen()) {
         if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
-        return;
+        return false;
     }
     const auto* hit = hitPlacement(frame_, input.x, input.y);
     const auto option = hit ? frame_.optionAt(*hit, input.x, input.y) : std::nullopt;
@@ -259,22 +271,25 @@ void HostSession::pointer(const PointerInput& input) {
     if (input.action == PointerAction::move || input.action == PointerAction::press)
         state.pointerOver(frame_, input.x, input.y);
     if (input.action == PointerAction::rightRelease) {
-        if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y))
+        if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
+            const bool onRow = componentType(target->kind).hasRowCursor(); // read before the frame can change
             openPointerMenu(state, frame_, *target, input.x, input.y);
+            return onRow;
+        }
     } else if (input.action == PointerAction::move) {
         if (textDrag_) dragText(input.x, input.y, input.now);
         else if (!sliderDrag_.empty()) state.sliderPointer(sliderDrag_, input.x);
         else if (thumbDrag_ && dragThumb(ui_, frame_, *thumbDrag_, input.x, input.y)) invalidate();
     } else if (input.action == PointerAction::press) {
         if (!hit || !hit->dropdownPanel) state.closePopup();
-        if (beginThumbDrag(hit, input.x, input.y) || !hit) return;
+        if (beginThumbDrag(hit, input.x, input.y) || !hit) return false;
         const auto& type = componentType(hit->kind);
-        if (!type.acceptsPointer() || !state.pointerDown(id, option)) return;
+        if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;
         capture();
-        if (type.hasRowCursor()) dropReveal(); // the pressed row is already visible
+        const bool onRow = type.hasRowCursor();
         // The press may have arranged the frame again, which replaces what hit points into.
         const auto* placed = findPlacement(frame_, id);
-        if (!placed) return;
+        if (!placed) return onRow;
         if (selectsText) {
             auto handle = state.layoutHandle(id);
             const auto* field = std::get_if<TextFieldHandle>(&handle);
@@ -287,6 +302,7 @@ void HostSession::pointer(const PointerInput& input) {
         } else if (type.beginValueDrag(state, *placed, input.x, geometry_.scale)) {
             sliderDrag_ = id;
         }
+        return onRow;
     } else if (input.action == PointerAction::release) {
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
         if (!sliderDrag_.empty()) {
@@ -300,6 +316,7 @@ void HostSession::pointer(const PointerInput& input) {
         state.hoverRelease();
         state.pointerOver(frame_, input.x, input.y);
     }
+    return false;
 }
 
 void HostSession::startClocks() {

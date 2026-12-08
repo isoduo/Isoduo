@@ -167,7 +167,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         // Cursor keys need the current wrapping; a key can arrive before the paint that would settle it.
         claim_.state().onRelayout([this] { relayout(); });
         claim_.state().onSemanticPending([this] { if (window_) PostMessageW(window_, WM_APP + 45, 0, 0); });
-        claim_.state().onReveal([this](const Id& id) { reveal_ = id; if (window_) InvalidateRect(window_, nullptr, FALSE); });
+        claim_.state().onReveal([this](const Id& id) { hostSession_.reveal(id); if (window_) InvalidateRect(window_, nullptr, FALSE); });
         atlasTextSize_ = ui_.presentation().textSize;
         atlasFontFamily_ = ui_.presentation().fontFamily;
         claim_.state().onPresentation([this] {
@@ -181,9 +181,8 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
             if (!window_) return;
             const auto client = geometry();
             if (client.width <= 0 || client.height <= 0) return;
-            reveal_ = detail::access(ui_).focused();
+            hostSession_.reveal(detail::access(ui_).focused());
             updateLayout();
-            reveal_.clear();
             syncIme();
         });
         claim_.state().beforeFocus([this] { finishComposition(); });
@@ -526,8 +525,8 @@ void DesktopHost::updateHover(int x, int y, bool touch) {
     detail::access(ui_).pointerOver(hostSession_.frame(), x, y, touch);
 }
 void DesktopHost::followFocus() {
-    if (detail::access(ui_).focused() == syncedFocus_) return;
-    reveal_ = detail::access(ui_).focused();
+    const bool revealing = hostSession_.followFocus();
+    if (!revealing && detail::access(ui_).focused() == syncedFocus_) return;
     syncIme();
     InvalidateRect(window_, nullptr, FALSE);
 }
@@ -559,11 +558,11 @@ void DesktopHost::updateLayout() {
     const auto client = geometry();
     if (client.width <= 0 || client.height <= 0) return;
     prepareAtlas(client.scale);
-    hostSession_.arrange(reveal_);
+    hostSession_.arrange();
 }
 Frame DesktopHost::arrangeAt(int width, int height, float scale) {
     prepareAtlas(scale);
-    return hostSession_.arrangePage({width, height, scale}, reveal_);
+    return hostSession_.arrangePage({width, height, scale}, hostSession_.revealTarget());
 }
 void DesktopHost::paint() {
     if (recovery_.failed() || painting_ || (renderBackend_==RenderBackendKind::vulkan && IsIconic(window_))) return;
@@ -587,7 +586,6 @@ void DesktopHost::paint() {
     // Draw at the size the current frame was arranged for.
     const auto [width, height, s] = hostSession_.geometry();
     auto afterLayout=std::chrono::steady_clock::now();
-    reveal_.clear();
     RendererTestHooks::injectInternalError(hooks_, RendererTestHooks::InternalErrorSite::displayList);
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     paintObservations_.clear();
@@ -652,7 +650,7 @@ Frame DesktopHost::layout(int width, int height, float s, ScrollState& scroll, s
 Frame DesktopHost::render(int width, int height, float s, const std::filesystem::path& bmp, Image* copy) {
     auto frame = arrangeAt(width, height, s);
     if (stopReason()) return frame;
-    reveal_.clear();
+    hostSession_.dropReveal();
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     draw(recording, frame, s, true);
     auto image = renderBackend_ == RenderBackendKind::vulkan ? recovery_.renderer()->readBack(recording.list, width, height) :
@@ -765,7 +763,7 @@ void DesktopHost::openPointerMenu(int x, int y) {
     finishComposition();
     detail::openPointerMenu(detail::access(ui_), hostSession_.frame(), *target, x, y);
     afterInput(before);
-    if (detail::componentType(target->kind).hasRowCursor()) reveal_.clear();  // the pressed row is already visible
+    if (detail::componentType(target->kind).hasRowCursor()) hostSession_.dropReveal();  // the pressed row is already visible
 }
 // Extend the selection of the field being dragged; outside a multi-line field's top or bottom edge it
 // scrolls a line, and a timer repeats that while the pointer rests there.
@@ -794,7 +792,7 @@ void DesktopHost::dragText(int x, int y) {
 }
 void DesktopHost::afterInput(const Id& focusBefore) {
     if (stopReason()) return;
-    if (detail::access(ui_).focused() != focusBefore) reveal_ = detail::access(ui_).focused();
+    hostSession_.afterInput(focusBefore);
     // The input method anchors at the caret's wrapped line, so settle the lines this input changed first.
     if (const auto* focused = detail::access(ui_).find(detail::access(ui_).focused()); focused && focused->multiline) relayout();
     syncIme();
@@ -1075,7 +1073,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         afterInput(before);
         // A pointer already targets a visible row. Revealing the list's entry cursor here
         // would move the row before button-up and cancel or redirect the click.
-        if (onList) reveal_.clear();
+        if (onList) hostSession_.dropReveal();
         return 0;
     }
     case WM_MOUSELEAVE:
@@ -1164,9 +1162,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         // Space runs a menu item; the character it also produces must not then type into the field.
         if (key.key == Key::space && detail::access(ui_).menuOpen()) dropSpaceChar_ = true;
         detail::access(ui_).keyDown(key);
-        if (const auto* focused = detail::access(ui_).find(detail::access(ui_).focused());
-            focused && detail::revealsRowCursor(focused->kind, key.key))
-            reveal_ = focused->id;
+        hostSession_.revealRowCursor(key.key);
         afterInput(before);
         return 0;
     }

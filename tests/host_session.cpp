@@ -471,6 +471,65 @@ void inputThatKeepsFocusKeepsTheScroll() {
     check(world.scroll.offset == scrolled, "Input that keeps focus leaves the scroll");
 }
 
+// Puts the bottom edge of the window across the button, so only its top is on screen.
+Rect cutAcross(World& world, const ButtonHandle& button) {
+    world.session.arrange();
+    world.window.client.height = placementOf(world, button).y + 4;
+    world.session.arrange();
+    return placementOf(world, button);
+}
+
+void pressScrollsThePressedComponentIntoView() {
+    World world;
+    fillPage(world);
+    const auto button = world.buttons[5];
+    const auto bounds = cutAcross(world, button);
+    check(!visible(world, button), "The button starts cut off by the window's edge");
+    send(world, detail::PointerAction::press, bounds.x + 2, bounds.y + 2);
+    check(world.session.revealTarget() == "row5", "The press asks to see what it focused");
+    world.session.arrange();
+    check(visible(world, button), "The pressed button is scrolled into view");
+}
+
+void focusMovedByAClickHandlerIsScrolledIntoView() {
+    World world;
+    fillPage(world);
+    auto first = world.buttons.front(), last = world.buttons.back();
+    check(bool(first.bind([&]() -> Result { return last.focus(); })), "Connect the button");
+    world.session.arrange();
+    const auto bounds = placementOf(world, first);
+    click(world, bounds.x + 2, bounds.y + 2);
+    world.session.arrange();
+    check(visible(world, last), "The button the click moved focus to is scrolled into view");
+}
+
+void focusMovedByCodeIsScrolledIntoViewOnce() {
+    World world;
+    fillPage(world);
+    auto last = world.buttons.back();
+    world.session.arrange();
+    check(bool(last.focus()), "The application moves focus off screen");
+    check(world.session.followFocus(), "The session notices the new focus");
+    world.session.arrange();
+    check(visible(world, last), "The focused button is scrolled into view");
+    world.scroll.offset = 0;
+    check(!world.session.followFocus(), "Focus that stayed is not followed again");
+    world.session.arrange();
+    check(world.scroll.offset == 0, "The page stays where the user scrolled it");
+}
+
+void focusRevealedByInputIsNotFollowedAgain() {
+    World world;
+    fillPage(world);
+    const auto button = world.buttons[5];
+    const auto bounds = cutAcross(world, button);
+    send(world, detail::PointerAction::press, bounds.x + 2, bounds.y + 2);
+    send(world, detail::PointerAction::release, bounds.x + 2, bounds.y + 2);
+    world.session.arrange();
+    world.scroll.offset = 0;
+    check(!world.session.followFocus(), "The press already revealed its button");
+}
+
 ListHandle addList(World& world, int rows) {
     std::vector<OptionItem> items;
     for (int i = 0; i < rows; ++i) items.push_back({{"item" + std::to_string(i)}, u"Item"});
@@ -504,13 +563,17 @@ void pressOnAListRowDropsThePendingReveal() {
     const auto name = world.addField({.id = "name", .label = u"Name"});
     auto button = world.add("button");
     const auto list = addList(world, 2);
+    MenuItem item;
+    item.id = "item";
+    item.label = u"Item";
+    check(bool(world.ui.addContextMenu(list, {item})), "Attach a menu to the list");
     // Leaving the field asks for a reveal while the press is still being handled.
     check(bool(name.onBlur([&] { world.session.reveal("name"); })), "Connect the blur");
     world.session.arrange();
     check(bool(name.focus()), "The field has focus");
     const auto bounds = placementOf(world, button);
     send(world, detail::PointerAction::press, bounds.x + 2, bounds.y + 2);
-    check(world.session.revealTarget() == "name", "A button press keeps the pending reveal");
+    check(world.session.revealTarget() == "button", "A press that moves focus reveals what it focused");
     send(world, detail::PointerAction::release, bounds.x + 2, bounds.y + 2);
 
     check(bool(name.focus()), "The field has focus again");
@@ -518,6 +581,16 @@ void pressOnAListRowDropsThePendingReveal() {
     const auto row = world.session.frame().find(list)->options.front();
     send(world, detail::PointerAction::press, row.x + 2, row.y + 2);
     check(world.session.revealTarget().empty(), "The pressed row is already visible");
+    check(!world.session.followFocus(), "Nor does the list count as newly focused");
+    send(world, detail::PointerAction::release, row.x + 2, row.y + 2);
+
+    check(bool(name.focus()), "The field has focus once more");
+    world.session.arrange();
+    const auto second = world.session.frame().find(list)->options.back();
+    send(world, detail::PointerAction::rightPress, second.x + 2, second.y + 2);
+    send(world, detail::PointerAction::rightRelease, second.x + 2, second.y + 2);
+    check(menuIsOpen(world), "The row's menu opens");
+    check(world.session.revealTarget().empty(), "A right click's row is already visible too");
 }
 
 void pointerActsOnACurrentFrame() {
@@ -857,6 +930,10 @@ int main() {
         {"focus_moved_by_input_is_scrolled_into_view", focusMovedByInputIsScrolledIntoView},
         {"input_that_keeps_focus_keeps_the_scroll", inputThatKeepsFocusKeepsTheScroll},
         {"row_cursor_key_scrolls_its_row_into_view", rowCursorKeyScrollsItsRowIntoView},
+        {"press_scrolls_the_pressed_component_into_view", pressScrollsThePressedComponentIntoView},
+        {"focus_moved_by_a_click_handler_is_scrolled_into_view", focusMovedByAClickHandlerIsScrolledIntoView},
+        {"focus_moved_by_code_is_scrolled_into_view_once", focusMovedByCodeIsScrolledIntoViewOnce},
+        {"focus_revealed_by_input_is_not_followed_again", focusRevealedByInputIsNotFollowedAgain},
         {"pointer_acts_on_a_current_frame", pointerActsOnACurrentFrame},
         {"tooltip_appears_at_the_reported_time", tooltipAppearsAtTheReportedTime},
         {"hidden_window_keeps_tooltip_times_only", hiddenWindowKeepsTooltipTimesOnly},

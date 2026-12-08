@@ -688,6 +688,7 @@ RunResult Desktop::run() {
         while (!host.closing && !host.ui.stopReason()) {
             host.checkPostFailure();
             if (host.ui.stopReason()) break;
+            host.hostSession.followFocus(); // posted work, accessibility calls and timers
             if (host.frameReady()) {
                 host.paint();
                 if (host.ui.stopReason()) break;
@@ -700,6 +701,7 @@ RunResult Desktop::run() {
             if (host.ui.stopReason()) break;
             if (host.accessibility) host.accessibility->flushLayout();
             if (host.closing) break;
+            host.hostSession.followFocus(); // frame callbacks and semantic subscribers
             host.syncIme();
             // Dispatching the shared GLib context can consume a wake from work
             // queued after the last batch. Check the queues before blocking.

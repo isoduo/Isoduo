@@ -88,12 +88,17 @@ public:
     const Id& revealTarget() const { return reveal_; }
     // A key press has reached the UI: a key that moves a row cursor reveals the focused component's row.
     void revealRowCursor(Key key);
-    // Input has run: a component that gained focus through it is revealed.
-    void afterInput(std::string_view focusBefore);
+    // Input has run: a component that gained focus through it is revealed. True when it asked for that.
+    // pointer() applies this itself.
+    bool afterInput(std::string_view focusBefore);
+    // Application or accessibility calls move focus outside any input: reveals a component that gained
+    // focus since the last one the session revealed. True when it asked for that.
+    bool followFocus() { return afterInput(Id(followedFocus_)); }
 
     // The UI changed: the frame needs layout and the window another draw.
     void invalidate();
-    // A press, move or release of the left or right button.
+    // A press, move or release of the left or right button. A press or right click on a list row leaves
+    // the scroll alone.
     void pointer(const PointerInput& input);
     void wheel(const WheelInput& input);
     // The pointer left the window. A held drag keeps its hover.
@@ -146,6 +151,8 @@ private:
     bool wantsFrame() const;
     // Input and IME may already have arranged the state that is about to be used.
     void arrangeIfNeeded();
+    // Acts on one pointer event. True when it pressed a row of a list, which is already visible.
+    bool routePointer(const PointerInput& input);
     void dragText(int x, int y, std::uint64_t now);
     void clearDrag();
     void capture();
@@ -160,6 +167,7 @@ private:
     ScrollState& scroll_;
     Frame frame_;
     Id reveal_;
+    Id followedFocus_; // the focus last revealed because it moved
     ClientGeometry geometry_;
     bool layoutDirty_ = true;
     bool arranging_ = false;

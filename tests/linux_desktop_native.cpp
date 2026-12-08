@@ -1,6 +1,7 @@
 #include "drawing_frame_checks.hpp"
 #include "isoduo/desktop.hpp"
 #include "desktop_linux_test.hpp"
+#include "client_geometry.hpp"
 #include "desktop_paint.hpp"
 #include "renderer.hpp"
 #include "check.hpp"
@@ -344,6 +345,48 @@ void retainedItemPainting() {
               "Paint the current item in its retained row bounds");
 }
 
+// Focus moved by application code, with no input event, is scrolled into view by the running host.
+int focusReveal(DesktopConfig config) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    std::vector<ButtonHandle> buttons;
+    for (int i = 0; i < 40; ++i)
+        buttons.push_back(ui.addButton({.id = "row" + std::to_string(i), .label = u"Go"}).value.value());
+    auto created = LinuxDesktopTest::create(ui, webAppearance(), [&] {
+        std::vector<layout::Node> nodes;
+        for (const auto& button : buttons) nodes.push_back(layout::component(button));
+        return layout::scroll(layout::column(std::move(nodes), 0, 0));
+    }, scroll, config, nullptr);
+    if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(created);
+    auto& host = *created.desktop;
+    auto last = buttons.back();
+    bool asked = false, shown = false;
+    LinuxDesktopTest::observeFrames(host, [&](const Frame& frame, const ClientGeometry& geometry) {
+        if (!std::exchange(asked, true)) {
+            check(bool(host.post([&] { check(bool(last.focus()), "Application code moves focus off screen"); })),
+                  "Post the focus change");
+            return;
+        }
+        const auto* placed = frame.find(last);
+        if (placed && placed->bounds.y >= 0 && placed->bounds.y + placed->bounds.h <= geometry.height) {
+            shown = true;
+            host.close();
+        }
+    });
+    std::jthread fallback([&](std::stop_token stop) {
+        std::condition_variable_any wake;
+        std::mutex mutex;
+        std::unique_lock lock(mutex);
+        wake.wait_for(lock, stop, std::chrono::seconds(10), [] { return false; });
+        if (!stop.stop_requested()) host.post([&] { host.close(); });
+    });
+    check(host.run().status == Status::ok && shown, "The newly focused button is presented inside the window");
+    return 0;
+}
+
 void applicationFrames(DesktopConfig config) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
@@ -633,7 +676,7 @@ int main(int argc, char** argv) {
                      "<faults|close|program|wrapper|low-version|locale|configured-locale|retained-item-painting"
                      "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
                      "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error"
-                     "|layout-retained|layout-initially-invalid} --render-backend {opengl|vulkan}>\n";
+                     "|layout-retained|layout-initially-invalid|focus-reveal} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -660,6 +703,7 @@ int main(int argc, char** argv) {
             if (mode == "event-dispatch-error") return uiStop(config, StopScenario::eventDispatch);
             if (mode == "layout-retained") return layoutUsageError(config, false);
             if (mode == "layout-initially-invalid") return layoutUsageError(config, true);
+            if (mode == "focus-reveal") return focusReveal(config);
             if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
                 return uiStop(config, StopScenario::openGLDebug);
             check(mode == "frames", "Unknown renderer verification mode");
