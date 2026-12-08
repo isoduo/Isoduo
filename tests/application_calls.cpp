@@ -21,7 +21,7 @@ struct ApplicationCallProbe {
     static bool anyDialogTransitioning(Ui& ui, const char* id) {
         return access(ui).dialogs_.at(id).transitioning || access(ui).dialogTransitioning_;
     }
-    static bool switching(Ui& ui, const char* id) { return access(ui).tabs_.at(id).switching; }
+    static bool switching(Ui& ui, const char* id) { return access(ui).pagesAt(id).switching; }
     static std::size_t listSize(Ui& ui, const char* id) { return access(ui).lists_.at(id).items.size(); }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
     static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }

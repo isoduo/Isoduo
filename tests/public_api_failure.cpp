@@ -307,6 +307,187 @@ void checkboxInternalFailureNamesTheOperation() {
     }
 }
 
+// The same for tabs. Page "one" is active; "two" is enabled and holds nothing; "off" is disabled.
+const std::vector<TabPage> tabPages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"off"}, u"Off", false, {}}};
+struct TabsFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    TabsHandle tabs = test::requireValue(ui->addTabs({.id = "tabs"}, tabPages));
+    ButtonHandle member = test::requireValue(ui->addButton({.id = "member"}));
+    int changes = 0;
+    TabsFixture() { check(bool(tabs.onPageChange([this](OptionValue, OptionValue) { ++changes; })), "Observe page changes"); }
+};
+struct TabsUsageError {
+    const char* operation;
+    const char* message;
+    Result (*request)(TabsFixture&);
+};
+const TabsUsageError tabsUsageErrors[] = {
+    {"TabsHandle::activate", "Unknown page", [](TabsFixture& f) { return f.tabs.activate({"missing"}); }},
+    {"TabsHandle::focus", "Unknown page", [](TabsFixture& f) { return f.tabs.focus({"missing"}); }},
+    {"enablePage", "Unknown page", [](TabsFixture& f) { return f.tabs.enablePage({"missing"}, false); }},
+    {"enablePage", "Active page cannot be disabled", [](TabsFixture& f) { return f.tabs.enablePage({"one"}, false); }},
+    {"addMember", "Unknown page", [](TabsFixture& f) { return f.tabs.addMember({"missing"}, f.member); }},
+    {"addMember", "The member must be live in this UI and belong to no page or dialog",
+     [](TabsFixture& f) { return f.tabs.addMember({"two"}, ComponentHandle{}); }},
+};
+
+void tabsUsageErrorsChangeNothing() {
+    for (const auto& row : tabsUsageErrors) {
+        TabsFixture f;
+        const auto before = test::requireValue(f.tabs.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.operation);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f).status == Status::invalidValue, row.operation);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.operation);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.changes == 0, row.operation);
+        check(test::requireValue(f.tabs.describe()) == before, row.operation);
+        check(!f.ui->stopReason(), row.operation);
+    }
+}
+
+// The tabs operations the semantic tree also offers, asked for through each channel.
+enum class TabsState { ready, behindDialog, changing };
+struct TabsRequest {
+    const char* what;
+    Verb verb;
+    const char* page;  // null: the control itself
+    TabsState state;
+    Status typed, semantic;
+    const char* diagnostic = nullptr;  // what the typed handle reports
+};
+const TabsRequest tabsRequests[] = {
+    {"activate", Verb::select, "two", TabsState::ready, Status::ok, Status::ok},
+    {"activate the active page", Verb::select, "one", TabsState::ready, Status::ok, Status::ok},
+    {"activate a disabled page", Verb::select, "off", TabsState::ready, Status::disabled, Status::disabled},
+    // The semantic tree has no node for a page that does not exist.
+    {"activate an unknown page", Verb::select, "missing", TabsState::ready, Status::invalidValue, Status::notFound,
+     "TabsHandle::activate: Unknown page"},
+    {"activate behind a dialog", Verb::select, "two", TabsState::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"activate during a page change", Verb::select, "one", TabsState::changing, Status::busy, Status::busy},
+    {"focus a page", Verb::focus, "two", TabsState::ready, Status::ok, Status::ok},
+    {"focus a disabled page", Verb::focus, "off", TabsState::ready, Status::disabled, Status::disabled},
+    {"focus an unknown page", Verb::focus, "missing", TabsState::ready, Status::invalidValue, Status::notFound,
+     "TabsHandle::focus: Unknown page"},
+    {"focus a page behind a dialog", Verb::focus, "two", TabsState::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+    {"focus", Verb::focus, nullptr, TabsState::ready, Status::ok, Status::ok},
+    {"focus behind a dialog", Verb::focus, nullptr, TabsState::behindDialog, Status::blockedByModal,
+     Status::blockedByModal},
+};
+
+void tabsChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : tabsRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            TabsFixture f;
+            auto tree = f.ui->semantics();
+            const auto request = [&]() -> Result {
+                if (!typed)
+                    return tree.perform(row.page ? NodeRef{"tabs", OptionValue{row.page}} : NodeRef{"tabs"}, row.verb);
+                if (!row.page) return f.tabs.focus();
+                if (row.verb == Verb::select) return f.tabs.activate({row.page});
+                return f.tabs.focus({row.page});
+            };
+            if (row.state == TabsState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            Result during;
+            std::size_t reportedDuring = 0;
+            if (row.state == TabsState::changing) {
+                check(bool(f.tabs.onPageChange([&](OptionValue, OptionValue) {
+                    const auto diagnostics = f.ui->diagnostics().size();
+                    during = request();
+                    reportedDuring = f.ui->diagnostics().size() - diagnostics;
+                })), what.c_str());
+                check(bool(f.tabs.activate({"two"})), what.c_str());
+                check(during.status == (typed ? row.typed : row.semantic) && reportedDuring == 0, what.c_str());
+                check(test::requireValue(f.tabs.active()) == OptionValue{"two"}, what.c_str());
+                continue;
+            }
+            const auto before = test::requireValue(f.tabs.describe());
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            const auto result = request();
+
+            check(result.status == (typed ? row.typed : row.semantic), what.c_str());
+            const bool reported = typed && row.diagnostic;
+            check(f.ui->diagnostics().size() == diagnostics + (reported ? 1 : 0), (what + " diagnostics").c_str());
+            if (reported)
+                check(f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.diagnostic, what.c_str());
+            check(!f.ui->stopReason(), what.c_str());
+            const auto after = test::requireValue(f.tabs.describe());
+            if (result) {
+                const bool activates = row.verb == Verb::select && std::string_view(row.page) == "two";
+                check(f.changes == (activates ? 1 : 0), (what + " page changes").c_str());
+                check(test::requireValue(f.tabs.active()) == OptionValue{activates ? "two" : "one"}, what.c_str());
+                if (row.verb == Verb::focus)
+                    check(after.focused && after.candidate == OptionValue{row.page ? row.page : "one"},
+                          (what + " focus").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0 && f.changes == 0, (what + " notifications").c_str());
+            check(after == before, (what + " state").c_str());
+        }
+}
+
+void tabsCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addTabs({.id = "tabs"}, tabPages)), "Create the tabs that take the id");
+    const auto member = test::requireValue(ui->addButton({.id = "member"}));
+    const auto refused = [&](ComponentConfig config, std::vector<TabPage> pages, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addTabs(std::move(config), std::move(pages));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addTabs: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, tabPages, "id must not be empty");
+    refused({.id = "tabs"}, tabPages, "id 'tabs' is already in use; existing component type: tabs");
+    refused({.id = "spaced", .lineSpacing = 2.0}, tabPages,
+            "config has invalid text alignment, justification, or spacing");
+    refused({.id = "none"}, {}, "pages must start with an enabled tab");
+    refused({.id = "off"}, {{{"one"}, u"One", false, {}}}, "pages must start with an enabled tab");
+    refused({.id = "twice"}, {{{"one"}, u"One", true, {}}, {{"one"}, u"Again", true, {}}},
+            "pages must have distinct nonempty IDs");
+    refused({.id = "shared"}, {{{"one"}, u"One", true, {member}}, {{"two"}, u"Two", true, {member}}},
+            "pages must have distinct live members that belong to no page");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+    check(bool(ui->addTabs({.id = "free"}, {{{"one"}, u"One", true, {member}}})), "A refusal takes no member");
+}
+
+void tabsInternalFailureNamesTheOperation() {
+    for (const auto& row : tabsUsageErrors) {
+        TabsFixture f;
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.operation);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1049,6 +1230,9 @@ int main() {
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
         {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
+        {"Tabs usage errors change nothing", tabsUsageErrorsChangeNothing},
+        {"Tabs channels accept and refuse alike", tabsChannelsAcceptAndRefuseAlike},
+        {"Tabs creation names the operation", tabsCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1071,6 +1255,7 @@ int main() {
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
+        {"Tabs internal failure names the operation", tabsInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

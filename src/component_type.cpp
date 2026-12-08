@@ -29,7 +29,8 @@ struct UiState::Internals {
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
     template <class U> static auto& radios(U& ui) { return ui.radios_; }
     template <class U> static auto& dropdowns(U& ui) { return ui.dropdowns_; }
-    template <class U> static auto& tabs(U& ui) { return ui.tabs_; }
+    template <class U> static auto& pages(U& ui, std::string_view id) { return ui.pagesAt(id); }
+    static std::unique_ptr<InstanceState> newPages() { return std::make_unique<UiState::PagesState>(); }
     template <class U> static auto& lists(U& ui) { return ui.lists_; }
     template <class U> static auto& numerics(U& ui) { return ui.numerics_; }
     static auto& drawings(UiState& ui) { return ui.drawings_; }
@@ -50,9 +51,6 @@ struct UiState::Internals {
 Palette ComponentPaint::palette() const { return ui.effectivePalette(appearance); }
 ComponentPresentation ComponentPaint::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
 ComponentPresentation ComponentLayout::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
-// The width a line of text keeps when it starts at `textX` instead of at its natural `gap` (a ring pushes text inward) and `trailing`
-// pixels stay free on the right.
-static int roomAfter(int width, int trailing, int textX, int gap) { return std::max(0, width - trailing - (textX - gap)); }
 int textRow(int lineHeight, double lineSpacing) {
     return std::max(lineHeight, static_cast<int>(std::lround(lineHeight * lineSpacing)));
 }
@@ -175,7 +173,6 @@ int errorLines(ComponentLayout& c, int y, const ComponentSnapshot& semantics, in
     if (!semantics.invalid) return y;
     return stackLines(c, c.placement.errorLines, semantics.error, y, inset, inset > 0 ? std::max(1, c.width - 2 * inset) : c.width);
 }
-template<class F> void marked(ComponentPaint& c, PaintRole role, F&& paint) { c.role(role); paint(); c.role(PaintRole::content); }
 void paintErrors(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color) {
     marked(c, PaintRole::errorText, [&] { for (const auto& line : lines) c.text(line.text, pixels, line.bounds.x, line.bounds.y, color); });
 }
@@ -285,34 +282,6 @@ std::optional<Result> flowPerform(const PerformContext& c) {
         if (auto multiple = std::get_if<double>(&c.argument)) return c.ui.setLineSpacing(c.ref.id, *multiple);
     } else if (auto dip = std::get_if<int>(&c.argument)) return c.ui.setParagraphSpacing(c.ref.id, *dip);
     return c.invalidArgument();
-}
-// Tabs and navigation lists share their pages: the candidate, the options with their error marks, the selected page's label.
-void describePages(const UiState& ui, const Component& c, ComponentSnapshot& s) {
-    auto& all = UiState::Internals::tabs(ui);
-    auto it = all.find(c.id);
-    if (it == all.end()) return;
-    const auto& t = it->second;
-    s.candidate = t.pages[t.candidate].value;
-    for (std::size_t i = 0; i < t.pages.size(); ++i) {
-        const auto& page = t.pages[i];
-        bool invalid = false;
-        for (const auto& member : page.members) {
-            auto memberId = ui.layoutId(member);
-            if (memberId) {
-                auto& errors = UiState::Internals::errors(ui);
-                auto error = errors.find(*memberId);
-                if (error != errors.end() && !error->second.empty()) { invalid = true; break; }
-            }
-        }
-        s.items.push_back({page.value, page.label, page.enabled, i == t.active, invalid});
-        if (i == t.active) s.value = page.label;
-    }
-}
-// A release over the page the press armed selects it: tabs and navigation lists share their pages.
-Result pageRelease(UiState& ui, const PointerRelease& release) {
-    auto& pages = UiState::Internals::tabs(ui).at(release.id).pages;
-    if (!release.pressedOption || release.pressedOption != release.option || *release.option >= pages.size()) return {};
-    return ui.activateTab(release.id, pages[*release.option].value);
 }
 class Label final : public ComponentType {
 public:
@@ -1512,100 +1481,11 @@ public:
     bool canFocus() const override { return false; }
     bool acceptsPointer() const override { return false; }
 };
-class Tabs final : public ComponentType {
-public:
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::candidate, S::error}); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override { describePages(ui, c, s); }
-    void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
-    void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot& n) const override { n.selectionRequired = true; }
-    void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
-        if (!c.item) { ComponentType::verbs(c, out); return; }
-        if (c.admits(Admission::focus) || c.admits(Admission::select)) out.push_back(Verb::select);
-        if (c.admits(Admission::focus)) out.push_back(Verb::focus);
-    }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        if (c.ref.item && c.verb == Verb::select) return std::get<TabsHandle>(c.ui.layoutHandle(c.ref.id)).activate(*c.ref.item);
-        if (c.ref.item && c.verb == Verb::focus) return std::get<TabsHandle>(c.ui.layoutHandle(c.ref.id)).focus(*c.ref.item);
-        return std::nullopt;
-    }
-    std::string_view name() const override { return "tabs"; }
-    Role role() const override { return Role::tabs; }
-    std::optional<Role> itemRole() const override { return Role::tabItem; }
-    bool requiresTypedCreation() const override { return true; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<TabsHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        auto semantics = *c.ui.describe(c.control.id);
-        // A tab is tall enough for its ring, and its label starts a ring's thickness from the edge, focused or not.
-        const int ring = focusRingWidth(c.ui, c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
-        const int lineHeight = c.measure.lineHeight(c.placement.textSize);
-        int height = std::max(AppearanceCalls(c.appearance, c.ui).buttonHeight(lineHeight, c.scale, c.ui.presentation().density), lineHeight + 2 * ring);
-        c.placement.labelLines = block(c.measure, semantics.name, c.placement.textSize, c.width);
-        int top = heightOf(c.placement.labelLines);
-        if (top) top += scaled(c.scale, c.presentation().gapSmall);
-        int count = static_cast<int>(semantics.items.size());
-        for (int i = 0; i < count; ++i) {
-            int left = c.width * i / count, right = c.width * (i + 1) / count;
-            c.placement.options.push_back({left, top, right - left, height});
-            const auto& option = semantics.items[static_cast<std::size_t>(i)];
-            std::u16string prefix = option.invalid ? c.presentation().invalidTabMarker : u"";
-            if (!option.enabled) prefix += c.presentation().disabledTabMarker;
-            auto label = option.label;
-            const int room = roomAfter(right - left, scaled(c.scale, c.presentation().gap), textX, scaled(c.scale, c.presentation().gapSmall));
-            while (!label.empty() && c.measure.measure(prefix + label, c.placement.textSize).width > room) {
-                if (label.back() >= 0xdc00 && label.back() <= 0xdfff && label.size() > 1) label.pop_back();
-                label.pop_back();
-            }
-            label = prefix + label;
-            c.placement.lines.push_back({{left + textX, top + (height - c.measure.lineHeight(c.placement.textSize)) / 2,
-                                         room, height}, std::move(label)});
-        }
-        c.placement.bounds = {0, 0, c.width, top + height};
-    }
-    void paint(ComponentPaint& c) const override {
-        auto palette = c.palette();
-        paintLines(c, c.placement.labelLines, c.placement.textSize, palette.text);
-        for (std::size_t i = 0; i < c.placement.options.size(); ++i) {
-            const auto& option = c.semantics.items[i]; auto rect = c.placement.options[i];
-            // The ring frames the candidate tab; the tab keeps its fill, and the selected tab its underline, inside the ring.
-            const Color tabFill = option.selected ? palette.selection : palette.surface;
-            ComponentPaint::RingShape shape{rect, 0, 0};
-            const bool framed = c.focusVisible && c.semantics.candidate && *c.semantics.candidate == option.value;
-            if (framed) shape = c.focusRing(rect, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), tabFill, c.semantics.invalid);
-            marked(c, option.selected ? PaintRole::selection : PaintRole::content, [&] { if (framed) c.rounded(shape.inner, shape.innerRadius, tabFill); else c.fill(rect, tabFill); });
-            if (c.hovered(option.value)) c.hover(shape.inner, shape.innerRadius);
-            if (option.selected) {
-                const int thickness = scaled(c.scale, c.presentation().focus);
-                marked(c, PaintRole::selection, [&] { c.fill({shape.inner.x, shape.inner.y + shape.inner.h - thickness, shape.inner.w, thickness}, palette.accent); });
-            }
-            const auto& line = c.placement.lines[i];
-            marked(c, option.invalid ? PaintRole::errorText : PaintRole::content, [&] { c.text(line.text, c.placement.textSize, line.bounds.x, line.bounds.y, option.enabled ? palette.text : palette.muted); });
-        }
-    }
-    bool handlesKey(const UiState&, const Component&, KeyPress key) const override {
-        return plainKey(key) && (key.key == Key::enter || key.key == Key::space || key.key == Key::left || key.key == Key::right);
-    }
-    Result keyDown(UiState& ui, KeyPress key) const override {
-        UiState::OperationScope operation(&ui);
-        auto& t = UiState::Internals::tabs(ui).at(ui.focused());
-        if (key.key == Key::left || key.key == Key::right) {
-            int dir = key.key == Key::left ? -1 : 1;
-            int i = static_cast<int>(t.candidate);
-            for (std::size_t n = 0; n < t.pages.size(); ++n) {
-                i = (i + dir + static_cast<int>(t.pages.size())) % static_cast<int>(t.pages.size());
-                if (t.pages[static_cast<std::size_t>(i)].enabled) { t.candidate = static_cast<std::size_t>(i); break; }
-            }
-            ui.invalidate();
-            return {};
-        }
-        return commandKeyDown(ui, key);
-    }
-    void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override { ui.armPointer(c.id, option); }
-    Result pointerUp(UiState& ui, const PointerRelease& release) const override { return pageRelease(ui, release); }
-};
 class NavigationList final : public ComponentType {
 public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected}); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override { describePages(ui, c, s); }
+    std::unique_ptr<InstanceState> createState(const Component&) const override { return UiState::Internals::newPages(); }
+    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override { ui.describePages(c.id, s); }
     void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot& n) const override { n.selectionRequired = true; }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (!c.item) { ComponentType::verbs(c, out); return; }
@@ -1673,7 +1553,7 @@ public:
     Result keyDown(UiState& ui, KeyPress key) const override {
         UiState::OperationScope operation(&ui);
         if (auto r = ui.available(ui.focused()); !r) return r;
-        auto& t = UiState::Internals::tabs(ui).at(ui.focused());
+        auto& t = UiState::Internals::pages(ui, ui.focused());
         int index = static_cast<int>(t.candidate), last = static_cast<int>(t.pages.size()) - 1;
         if (key.key == Key::home) index = -1;
         else if (key.key == Key::end) index = last + 1;
@@ -1685,14 +1565,15 @@ public:
     }
     bool ignoresPress(const UiState& ui, const Component& c, std::optional<std::size_t> option) const override {
         if (!option) return false;
-        const auto& pages = UiState::Internals::tabs(ui).at(c.id).pages;
+        const auto& pages = UiState::Internals::pages(ui, c.id).pages;
         return *option >= pages.size() || !pages[*option].enabled;
     }
     void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override { ui.armPointer(c.id, option); }
-    Result pointerUp(UiState& ui, const PointerRelease& release) const override { return pageRelease(ui, release); }
+    Result pointerUp(UiState& ui, const PointerRelease& release) const override {
+        return ui.releasePage(release.id, release.pressedOption, release.option);
+    }
 };
 NavigationList navigationList;
-Tabs tabs;
 DrawingArea drawingArea;
 Progress progress;
 Slider slider;
@@ -1706,7 +1587,7 @@ Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
         {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
-        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
+        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabsType()}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }
 // Test registrations belong to the thread owning their UI. Built-in lookups remain immutable

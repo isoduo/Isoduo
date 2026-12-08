@@ -338,7 +338,6 @@ public:
     void deliverDrawingUsageDiagnostics();
     ProgressHandle addProgress(Component control);
     DropdownHandle addDropdown(Component control, std::vector<OptionItem> options);
-    TabsHandle addTabs(Component control, std::vector<TabPage> pages);
     NavigationListHandle addNavigationList(Component control, std::vector<NavigationPage> pages, OptionValue initial);
     Result activateTab(const Id& id, OptionValue page, std::string_view usageOperation = {});
     Result focusPage(const Id& id, OptionValue page, std::string_view usageOperation = {});
@@ -346,6 +345,8 @@ public:
     Result enablePage(const Id& id, const OptionValue& page, bool enabled);
     Result onPageChange(const Id& id, std::function<void(OptionValue, OptionValue)> callback);
     Query<OptionValue> activePage(const Id& id) const;
+    void describePages(std::string_view id, ComponentSnapshot& snapshot) const;
+    Result releasePage(const Id& id, std::optional<std::size_t> pressed, std::optional<std::size_t> released);
     Query<ComponentSnapshot> handleDescribe(std::string_view id) const;
     Result focusError(const Id& id);
     ListHandle addList(Component control, std::vector<OptionItem> items);
@@ -470,8 +471,9 @@ public:
     // Internal inspection seam for reclamation regressions.
     std::array<std::size_t, 10> storageCounts() const {
         std::size_t members = 0;
-        for (const auto& [id, tabs] : tabs_)
-            for (const auto& page : tabs.pages) members += page.members.size();
+        for (const auto& [id, instance] : instances_)
+            if (const auto* state = dynamic_cast<const PagesState*>(instance.state.get()))
+                for (const auto& page : state->pages) members += page.members.size();
         return {controls_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
                 tooltips_.size(), instances_.size(), confirmationButtons_.size(),
                 confirmationMembers_.size(), pendingRemovals_.size()};
@@ -977,13 +979,24 @@ private:
         ScrollState scroll; bool reveal = true;
     };
     std::map<Id, DropdownField, std::less<>> dropdowns_;
-    struct TabsState {
+    // The instance state of tabs and of a navigation list (components/tabs.cpp).
+    struct PagesState final : InstanceState {
         std::vector<TabPage> pages;
         std::size_t active = 0, candidate = 0;
         bool switching = false;
         std::function<void(OptionValue, OptionValue)> changed;
     };
-    std::map<Id, TabsState, std::less<>> tabs_;
+    // The pages of a component known to have them; a missing state is an internal framework error.
+    PagesState& pagesAt(std::string_view id) {
+        auto* state = instanceState<PagesState>(id);
+        if (!state) throw std::logic_error("Component has no pages");
+        return *state;
+    }
+    const PagesState& pagesAt(std::string_view id) const {
+        const auto* state = instanceState<PagesState>(id);
+        if (!state) throw std::logic_error("Component has no pages");
+        return *state;
+    }
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
     using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
     // The connection's sourceValue is the selection the source last notified; reads that need the live one ask again.

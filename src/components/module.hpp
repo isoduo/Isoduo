@@ -18,6 +18,7 @@
 namespace isoduo::detail {
 // ---- The type objects of the modules, for types() in component_type.cpp.
 const ComponentType& checkboxType();
+const ComponentType& tabsType();
 
 // ---- The removal every handle's remove() runs.
 inline auto UiState::removeOperation(const Id& id) {
@@ -44,7 +45,14 @@ template <class T> bool diverged(bool connected, const T& origin, const T& sourc
     return connected && origin != source && value != source;
 }
 bool plainKey(KeyPress key);
+// The width a line of text keeps when it starts at `textX` instead of at its natural `gap` (a ring pushes text inward) and `trailing`
+// pixels stay free on the right.
+inline int roomAfter(int width, int trailing, int textX, int gap) { return std::max(0, width - trailing - (textX - gap)); }
+template <class F> void marked(ComponentPaint& c, PaintRole role, F&& paint) { c.role(role); paint(); c.role(PaintRole::content); }
 int scaled(float scale, int value);
+// Plain text wrapped to a width, one row per line, and the height of such rows.
+std::vector<Line> block(LayoutMeasure& measure, std::u16string_view text, int size, int width);
+int heightOf(const std::vector<Line>& lines);
 // The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
 Rect commandBox(const ComponentPaint& c, int indicator);
 // The source-conflict note and the error message under a component; each returns the row below its last line.
