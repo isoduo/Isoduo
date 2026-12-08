@@ -177,6 +177,8 @@ public:
 Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
 // Whether a text field of this configuration can hold this text.
 bool validTextValue(const ComponentConfig& control, std::u16string_view text);
+// Whether every item of a component has a nonempty id of its own.
+bool validItemIds(const std::vector<OptionItem>& items);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -347,7 +349,6 @@ public:
     TextFieldHandle addTextField(Component control);
     ButtonHandle addButton(Component control);
     LabelHandle addLabel(Component control);
-    RadioGroupHandle addRadioGroup(Component control, std::vector<OptionItem> options);
     SliderHandle addSlider(Component control, SliderRange range);
     DrawingAreaHandle addDrawingArea(Component control);
     void invalidateDrawings();
@@ -976,7 +977,6 @@ private:
     std::map<Id, Field, std::less<>> edits_;
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
     struct RadioField : RadioConnection { std::vector<OptionItem> options; };
-    std::map<Id, RadioField, std::less<>> radios_;
     using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
     struct DropdownField : DropdownConnection {  // the items are the policy's
         std::optional<OptionValue> candidate;
@@ -1074,7 +1074,10 @@ private:
             return state ? &state->connection : nullptr;
         }
         else if constexpr (std::is_same_v<Handle, TextFieldHandle>) return entry(edits_);
-        else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) return entry(radios_);
+        else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) {
+            auto* state = instanceState<FieldInstance<RadioField>>(id);
+            return state ? &state->connection : nullptr;
+        }
         else if constexpr (std::is_same_v<Handle, DropdownHandle>) return entry(dropdowns_);
         else if constexpr (std::is_same_v<Handle, ListHandle>) return entry(lists_);
         else { static_assert(std::is_same_v<Handle, SliderHandle>); return entry(numerics_); }
@@ -1135,7 +1138,6 @@ private:
     FrameClock::time_point frameTime_{};
     bool dispatchingFrames_ = false;
     std::map<Id, DrawingAreaState, std::less<>> drawings_;
-    Result selectOption(const Id& id, OptionValue value, std::string_view usageOperation = {});
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
     std::set<Id, std::less<>> confirmationButtons_;

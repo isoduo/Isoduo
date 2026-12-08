@@ -27,7 +27,6 @@ struct UiState::Internals {
             ui.callApplication(Stop{"Internals::retire: unsubscribe"}, std::array<bool*, 0>{}, entry.mapped().disconnect);
     }
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
-    template <class U> static auto& radios(U& ui) { return ui.radios_; }
     template <class U> static auto& dropdowns(U& ui) { return ui.dropdowns_; }
     template <class U> static auto& tabs(U& ui) { return ui.tabs_; }
     template <class U> static auto& lists(U& ui) { return ui.lists_; }
@@ -39,7 +38,6 @@ struct UiState::Internals {
     template <class U, class F> static bool sourceMatches(const U& ui, const F& field) { return ui.sourceMatches(field); }
     template <class U, class F> static auto insertionStyle(const U& ui, const F& field, unsigned first, unsigned last) { return ui.insertionStyle(field, first, last); }
     template <class U> static const WordBreaker& dictionary(const U& ui) { return ui.dictionary(); }
-    static Result selectOption(UiState& ui, const Id& id, OptionValue value) { return ui.selectOption(id, std::move(value)); }
     static Result selectDropdown(UiState& ui, const Id& id, OptionValue value) { return ui.selectDropdown(id, std::move(value)); }
     static double sliderDisplayRatio(const UiState& ui, std::string_view id) { return ui.sliderDisplayRatio(id); }
     static void sliderStartedMoving(UiState& ui, const Id& id, double from, int valueBefore) { ui.sliderStartedMoving(id, from, valueBefore); }
@@ -254,10 +252,10 @@ void Command::paint(ComponentPaint& c) const {
     paintLines(c, item.lines, item.textSize, enabled ? p.text : p.muted);
 }
 int Command::naturalWidth(const ComponentLayout& c) const { return commandWidth(c); }
-namespace {
 bool arrowKey(Key key) {
     return key == Key::left || key == Key::right || key == Key::up || key == Key::down || key == Key::home || key == Key::end;
 }
+namespace {
 // A text field the user can change now: not read only, not composing, with a source and a write timing. The edit operations
 // and the editing items of the context menu both follow this one rule.
 template <class Field> bool textEditable(const Component& control, const Field& field) {
@@ -902,114 +900,6 @@ public:
     Result keyDown(UiState& ui, KeyPress key) const override { return commandKeyDown(ui, key); }
     void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
 };
-class RadioGroup final : public ComponentType {
-public:
-    void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::radios(ui), id); }
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::error, S::conflict}); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
-        auto& radios = UiState::Internals::radios(ui);
-        auto it = radios.find(c.id);
-        if (it == radios.end()) return;
-        s.sourceConflict = diverged(it->second.connected, it->second.origin, it->second.sourceValue, it->second.value);
-        for (const auto& option : it->second.options) {
-            bool selected = it->second.value && *it->second.value == option.value;
-            s.items.push_back({option.value, option.label, option.enabled, selected});
-            if (selected) s.value = option.label;
-        }
-    }
-    void describeAdmissions(const UiState& ui, const Component& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        auto& radios = UiState::Internals::radios(ui);
-        auto it = radios.find(c.id);
-        if (it == radios.end()) return;
-        const auto& f = it->second;
-        if (f.writable() && std::any_of(f.options.begin(), f.options.end(), [](const auto& option) { return option.enabled; }))
-            out.push_back(Admission::select);
-    }
-    void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
-        if (c.item) { if (c.admits(Admission::select)) out.push_back(Verb::select); }
-        else ComponentType::verbs(c, out);
-    }
-    bool confirmPending(const UiState& ui, const Component& c) const override { return hasConfirmedWrite(UiState::Internals::radios(ui), c); }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        if (c.ref.item && c.verb == Verb::select) return std::get<RadioGroupHandle>(c.ui.layoutHandle(c.ref.id)).select(*c.ref.item);
-        return std::nullopt;
-    }
-    std::string_view name() const override { return "radio_group"; }
-    Role role() const override { return Role::radioGroup; }
-    std::optional<Role> itemRole() const override { return Role::radioOption; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<RadioGroupHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement;
-        auto semantics = *c.ui.describe(c.control.id);
-        // The ring frames one option row: the row is tall enough for the label and the circle plus a ring above and below,
-        // and both keep a ring's thickness from the row's edges.
-        const int ring = focusRingWidth(c.ui, c.appearance, c.scale), size = scaled(c.scale, c.presentation().indicator);
-        int line = c.measure.lineHeight(p.textSize), row = std::max({scaled(c.scale, 24), line + scaled(c.scale, c.presentation().gap), line + 2 * ring, size + 2 * ring});
-        const int circleX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
-        const int labelX = std::max(scaled(c.scale, c.presentation().radioLabelOffset), circleX + size + scaled(c.scale, c.presentation().gap));
-        p.lines.push_back({{0, 0, c.width, line}, semantics.name + (semantics.enabled ? u"" : c.presentation().disabledSuffix)});
-        int y = line + scaled(c.scale, c.presentation().gapSmall);
-        for (const auto& option : semantics.items) {
-            p.options.push_back({0, y, c.width, row});
-            p.lines.push_back({{labelX, y + (row - line) / 2, std::max(0, c.width - labelX - ring), line}, option.label + (option.enabled ? u"" : c.presentation().disabledSuffix)});
-            y += row;
-        }
-        y = conflictLines(c, y, semantics.sourceConflict);
-        y = errorLines(c, y, semantics);
-        p.bounds = {0, 0, c.width, y};
-    }
-    void paint(ComponentPaint& c) const override {
-        auto p = c.palette();
-        const auto& item = c.placement;
-        if (!item.lines.empty()) c.text(item.lines[0].text, item.textSize, item.lines[0].bounds.x, item.lines[0].bounds.y, c.semantics.enabled ? p.text : p.muted);
-        // The ring and keyboard input use the same enabled option, even when selection is disabled.
-        std::optional<std::size_t> framed;
-        if (c.focusVisible) {
-            const auto target = focusOption(c.semantics);
-            for (std::size_t i = 0; i < c.semantics.items.size() && i < item.options.size(); ++i)
-                if (c.semantics.items[i].value == target) { framed = i; break; }
-        }
-        for (std::size_t i = 0; i < item.options.size(); ++i) {
-            const auto& r = item.options[i]; const auto& option = c.semantics.items[i];
-            int size = scaled(c.scale, c.presentation().indicator), inset = scaled(c.scale, c.presentation().focus);
-            int x = r.x + std::max(scaled(c.scale, c.presentation().gapSmall), focusRingWidth(c.ui, c.appearance, c.scale)), y = r.y + (r.h - size) / 2;
-            Rect shown = r; int shownRadius = 0;  // what hover covers: the row, or what the ring leaves of it
-            if (framed == i) {
-                const auto shape = c.focusRing(r, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
-                shown = shape.inner; shownRadius = shape.innerRadius;
-            }
-            if (c.hovered(option.value)) c.hover(shown, shownRadius);
-            auto color = option.enabled && c.semantics.enabled ? p.outline : p.border;
-            c.rounded({x, y, size, size}, size / 2, color);
-            c.rounded({x + inset, y + inset, size - 2 * inset, size - 2 * inset}, size / 2, option.selected ? p.accent : p.surface);
-            const auto& label = item.lines[i + 1];
-            c.text(label.text, item.textSize, label.bounds.x, label.bounds.y, option.enabled && c.semantics.enabled ? p.text : p.muted);
-        }
-        paintLines(c, item.descriptionLines, item.textSize, p.muted);
-        paintErrors(c, item.errorLines, item.textSize, p.error);
-    }
-    bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && arrowKey(key.key); }
-    Result keyDown(UiState& ui, KeyPress key) const override {
-        UiState::OperationScope operation(&ui);
-        if (key.repeat) return {};
-        int direction = key.key == Key::right || key.key == Key::down ? 1 : key.key == Key::left || key.key == Key::up ? -1 : 0;
-        if (!direction) return {};
-        auto& field = UiState::Internals::radios(ui).at(ui.focused());
-        const auto target = focusOption(*ui.describe(ui.focused()));
-        int n = static_cast<int>(field.options.size()), index = direction > 0 ? -1 : n;
-        for (int i = 0; i < n; ++i) if (field.options[i].value == target) { index = i; break; }
-        for (int i = index + direction; i >= 0 && i < n; i += direction)
-            if (field.options[i].enabled) return UiState::Internals::selectOption(ui, ui.focused(), field.options[i].value);
-        // At the boundary an unselected focus option can still be selected (including a sole enabled option).
-        return target ? UiState::Internals::selectOption(ui, ui.focused(), *target) : Result{};
-    }
-    void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override { ui.armPointer(c.id, option); }
-    Result pointerUp(UiState& ui, const PointerRelease& release) const override {
-        auto& field = UiState::Internals::radios(ui).at(release.id);
-        if (!release.pressedOption || release.pressedOption != release.option || *release.option >= field.options.size()) return {};
-        return UiState::Internals::selectOption(ui, release.id, field.options[*release.option].value);
-    }
-};
 class List final : public ComponentType {
     static std::u16string rowText(const OptionSnapshot& item, const ComponentPresentation& presentation) {
         auto text = (item.selected ? presentation.selectedMarker : presentation.unselectedMarker) + item.label;
@@ -1651,7 +1541,6 @@ DrawingArea drawingArea;
 Slider slider;
 List list;
 Dropdown dropdown;
-RadioGroup radioGroup;
 Label label;
 Text text;
 Button button;
@@ -1659,7 +1548,7 @@ Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
         {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
-        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progressType()}, {ComponentKind::navigationList, &navigationList}};
+        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroupType()}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progressType()}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }
 // Test registrations belong to the thread owning their UI. Built-in lookups remain immutable
