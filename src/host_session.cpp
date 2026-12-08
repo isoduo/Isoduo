@@ -116,10 +116,10 @@ void HostSession::pointerLeft() {
     if (!textDrag_ && !thumbDrag_ && sliderDrag_.empty()) claim_.state().pointerLeft();
 }
 
-bool HostSession::beginThumbDrag(const Placement* hit, int x, int y) {
+bool HostSession::beginThumbDrag(const Placement* hit, int x, int y, bool touch) {
     thumbDrag_ = pressThumb(ui_, frame_, hit, x, y);
     if (!thumbDrag_) return false;
-    claim_.state().hoverCapture({}); // the thumb is not a component: keep what is hovered
+    if (!touch) claim_.state().hoverCapture({}); // the thumb is not a component: keep what is hovered
     capture();
     invalidate();
     return true;
@@ -262,6 +262,7 @@ bool HostSession::routePointer(const PointerInput& input) {
     }
     if (input.action == PointerAction::release && !std::exchange(leftPressed_, false)) return false;
     if (state.menuOpen()) {
+        if (input.touch && input.action == PointerAction::move) return false;
         if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
         return false;
     }
@@ -270,7 +271,7 @@ bool HostSession::routePointer(const PointerInput& input) {
     const Id id = hit ? hit->id : Id{};
     const bool selectsText = hit && componentType(hit->kind).selectsText();
     if (input.action == PointerAction::move || input.action == PointerAction::press)
-        state.pointerOver(frame_, input.x, input.y);
+        state.pointerOver(frame_, input.x, input.y, input.touch);
     if (input.action == PointerAction::rightRelease) {
         if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
             const bool onRow = componentType(target->kind).hasRowCursor(); // read before the frame can change
@@ -278,12 +279,14 @@ bool HostSession::routePointer(const PointerInput& input) {
             return onRow;
         }
     } else if (input.action == PointerAction::move) {
+        if (input.leftUp) return false;
         if (textDrag_) dragText(input.x, input.y, input.now);
-        else if (!sliderDrag_.empty()) state.sliderPointer(sliderDrag_, input.x);
+        // A copy: writing the value runs application code, which can end the drag.
+        else if (!sliderDrag_.empty()) state.sliderPointer(Id(sliderDrag_), input.x);
         else if (thumbDrag_ && dragThumb(ui_, frame_, *thumbDrag_, input.x, input.y)) invalidate();
     } else if (input.action == PointerAction::press) {
         if (!hit || !hit->dropdownPanel) state.closePopup();
-        if (beginThumbDrag(hit, input.x, input.y) || !hit) return false;
+        if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
         if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;
         capture();
@@ -298,7 +301,7 @@ bool HostSession::routePointer(const PointerInput& input) {
             const auto cell = placementTextCell(frame_, id, input.x, input.y);
             if (field && state.textPointerDown(id, caret, cell, input.x, input.y, input.shift)) {
                 textDrag_ = *field;
-                state.hoverCapture(id);
+                if (!input.touch) state.hoverCapture(id);
             }
         } else if (type.beginValueDrag(state, *placed, input.x, geometry_.scale)) {
             sliderDrag_ = id;
@@ -306,16 +309,16 @@ bool HostSession::routePointer(const PointerInput& input) {
         return onRow;
     } else if (input.action == PointerAction::release) {
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
-        if (!sliderDrag_.empty()) {
-            state.sliderPointer(sliderDrag_, input.x);
-            state.pointerUp(sliderDrag_);
+        if (const Id held = sliderDrag_; !held.empty()) {
+            state.sliderPointer(held, input.x);
+            state.pointerUp(held);
         } else if (!textDrag_ && !thumbDrag_ && !id.empty()) {
             state.pointerUp(id, option);
         }
         state.cancelPointer();
         clearDrag();
         state.hoverRelease();
-        state.pointerOver(frame_, input.x, input.y);
+        state.pointerOver(frame_, input.x, input.y, input.touch); // the pointer may have left the dragged component
     }
     return false;
 }

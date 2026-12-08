@@ -20,6 +20,8 @@ struct PointerInput {
     int x = 0, y = 0;
     bool shift = false;
     std::uint64_t now = 0; // milliseconds on the host's monotonic clock
+    bool touch = false;    // touch or pen input: it neither hovers nor highlights
+    bool leftUp = false;   // a move the host knows arrives with the left button up: it drags nothing
 };
 
 // A turn of the wheel at a point.
@@ -171,7 +173,7 @@ private:
     void dragText(int x, int y, std::uint64_t now);
     void clearDrag();
     void capture();
-    bool beginThumbDrag(const Placement* hit, int x, int y);
+    bool beginThumbDrag(const Placement* hit, int x, int y, bool touch);
 
     Window& window_;
     HostClaim& claim_;

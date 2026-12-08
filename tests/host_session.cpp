@@ -341,6 +341,62 @@ void pressOutsideTheMenuOnlyClosesIt() {
     check(runs == 1, "The next click reaches the button");
 }
 
+void touchNeitherHoversNorHighlights() {
+    World world;
+    world.claim.state().windowActive(true);
+    const auto value = std::make_shared<int>(50);
+    const auto field = world.addField({.id = "name", .label = u"Name", .value = u"hello"});
+    const auto slider = world.addSlider("level", value);
+    world.session.arrange();
+    const auto track = world.session.frame().find(slider)->sliderTrack;
+    const int x = track.x + track.w / 2, y = track.y + track.h / 2;
+    const auto touch = [&](detail::PointerAction action, int atX, int atY) {
+        world.session.pointer({action, atX, atY, false, 0, true});
+    };
+    const auto editor = world.session.frame().find(field)->textField.editor;
+    touch(detail::PointerAction::move, x, y);
+    touch(detail::PointerAction::press, editor.x + 2, editor.y + editor.h / 2);
+    check(!world.claim.state().hoverTarget(), "A touch move and a touch press on text hover nothing");
+    touch(detail::PointerAction::release, editor.x + 2, editor.y + editor.h / 2);
+    check(!world.claim.state().hoverTarget(), "A touch release hovers nothing");
+    touch(detail::PointerAction::press, x, y);
+    touch(detail::PointerAction::move, track.x - 40, y);
+    check(*value == 0, "A touch still drags");
+    touch(detail::PointerAction::release, track.x - 40, y);
+
+    world.session.arrange();
+    const auto again = world.session.frame().find(field)->textField.editor;
+    send(world, detail::PointerAction::rightPress, again.x + 2, again.y + again.h / 2);
+    send(world, detail::PointerAction::rightRelease, again.x + 2, again.y + again.h / 2);
+    check(menuIsOpen(world), "The field's context menu opens");
+    world.session.arrange();
+    const auto row = menuRow(world, menuSelectAll);
+    const auto highlighted = [&] {
+        for (const auto& item : test::requireValue(world.ui.contextMenu()).items)
+            if (item.id == menuSelectAll) return item.highlighted;
+        return false;
+    };
+    touch(detail::PointerAction::move, row.x + row.w / 2, row.y + row.h / 2);
+    check(!highlighted(), "A touch move highlights no menu row");
+    send(world, detail::PointerAction::move, row.x + row.w / 2, row.y + row.h / 2);
+    check(highlighted(), "A mouse move does");
+}
+
+void moveWithTheButtonUpDragsNothing() {
+    World world;
+    const auto value = std::make_shared<int>(50);
+    const auto slider = world.addSlider("level", value);
+    world.session.arrange();
+    const auto track = world.session.frame().find(slider)->sliderTrack;
+    const int y = track.y + track.h / 2;
+    send(world, detail::PointerAction::press, track.x + track.w / 2, y);
+    const int pressed = *value;
+    world.session.pointer({detail::PointerAction::move, track.x - 40, y, false, 0, false, true});
+    check(*value == pressed, "A move without the button leaves the value");
+    send(world, detail::PointerAction::move, track.x - 40, y);
+    check(*value == 0, "The drag follows again while the button is down");
+}
+
 void cancelPointerAbandonsThePress() {
     World world;
     auto button = world.add("button");
@@ -1043,6 +1099,8 @@ int main() {
         {"text_drag_scrolls_on_the_hosts_clock", textDragScrollsOnTheHostsClock},
         {"slider_drag_follows_the_pointer", sliderDragFollowsThePointer},
         {"slider_release_targets_the_slider_that_started_the_drag", sliderReleaseTargetsTheSliderThatStartedTheDrag},
+        {"touch_neither_hovers_nor_highlights", touchNeitherHoversNorHighlights},
+        {"move_with_the_button_up_drags_nothing", moveWithTheButtonUpDragsNothing},
         {"scrollbar_drag_scrolls_the_page", scrollbarDragScrollsThePage},
         {"wheel_scrolls_the_page", wheelScrollsThePage},
         {"right_click_and_click_run_a_menu_row", rightClickAndClickRunAMenuRow},

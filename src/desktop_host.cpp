@@ -244,18 +244,12 @@ void DesktopHost::cleanUpAfterRendererFailure() {
 }
 void DesktopHost::stopRendererAnimations() { hostSession_.stopAnimations(); }
 void DesktopHost::stopRendererTimers() {
+    hostSession_.stopDragScroll();
     pendingPaintTime_.reset();
     cancelTimer();
     for (auto timer : {dragScrollTimer, presentRetryTimer}) KillTimer(window_, timer);
 }
-void DesktopHost::cancelRendererPointerDrag() {
-    drag_ = Drag::none;
-    thumbGrab_.reset();
-    swallowLeft_ = swallowRight_ = false;
-    claim_.state().cancelPointer();
-    claim_.state().pointerLeft();
-    if (GetCapture() == window_) ReleaseCapture();
-}
+void DesktopHost::cancelRendererPointerDrag() { cancelPointer(); }
 void DesktopHost::discardRendererFrame() {
     paintObservations_.clear(); // Renderer::draw discards the failed submission.
 }
@@ -548,6 +542,37 @@ ClientGeometry DesktopHost::geometry() const {
     if (painting_ && perfEnabled_ && perfOffscreen_ && client.right > 0 && client.bottom > 0) return {3840, 2160, 2.f};
     return {client.right, client.bottom, scale()};
 }
+void DesktopHost::requestRedraw() {
+    if (window_) InvalidateRect(window_, nullptr, FALSE);
+}
+void DesktopHost::releasePointer() {
+    if (GetCapture() != window_) return;
+    releasingCapture_ = true;
+    ReleaseCapture();
+    releasingCapture_ = false;
+}
+void DesktopHost::sendPointer(PointerAction action, int x, int y, WPARAM keys) {
+    hostSession_.pointer({action, x, y, (keys & MK_SHIFT) != 0, static_cast<std::uint64_t>(GetTickCount64()),
+                          synthesizedByTouch(), action == PointerAction::move && !(keys & MK_LBUTTON)});
+    scheduleDragScroll();
+}
+void DesktopHost::sendWheel(WPARAM w, LPARAM l, bool horizontal) {
+    POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+    ScreenToClient(window_, &point);
+    const int amount = GET_WHEEL_DELTA_WPARAM(w) * static_cast<int>(48 * scale()) / WHEEL_DELTA;
+    hostSession_.wheel({point.x, point.y, amount, horizontal, (GET_KEYSTATE_WPARAM(w) & MK_SHIFT) != 0});
+}
+void DesktopHost::cancelPointer() {
+    hostSession_.cancelPointer();
+    scheduleDragScroll();
+}
+void DesktopHost::scheduleDragScroll() {
+    if (!window_) return;
+    const auto deadline = hostSession_.dragDeadline();
+    if (!deadline) { KillTimer(window_, dragScrollTimer); return; }
+    const auto now = static_cast<std::uint64_t>(GetTickCount64());
+    SetTimer(window_, dragScrollTimer, static_cast<UINT>(*deadline > now ? *deadline - now : 1), nullptr);
+}
 void DesktopHost::prepareAtlas(float scale) {
     if (atlasScale_ && atlasScale_ != scale) text_.clearAtlas();
     atlasScale_ = scale;
@@ -770,7 +795,8 @@ void DesktopHost::updateIme(const std::optional<ImeState>& state, bool) {
         ImmReleaseContext(window_, imc);
     }
 }
-// Right button released over a component: focus it, place the caret or select the row, open its menu.
+// A context menu asked for at a point (WM_CONTEXTMENU): focus the component there, place the caret or select the row,
+// open its menu. The right button's own release goes through the session.
 void DesktopHost::openPointerMenu(int x, int y) {
     auto before = detail::access(ui_).focused();
     const auto target = detail::pointerMenuTarget(detail::access(ui_), hostSession_.frame(), x, y);
@@ -780,8 +806,6 @@ void DesktopHost::openPointerMenu(int x, int y) {
     afterInput(before);
     if (detail::componentType(target->kind).hasRowCursor()) hostSession_.dropReveal();  // the pressed row is already visible
 }
-// Extend the selection of the field being dragged; outside a multi-line field's top or bottom edge it
-// scrolls a line, and a timer repeats that while the pointer rests there.
 // Scrolling moves a composing caret's line; the input method's window must move with it.
 void DesktopHost::followComposition() {
     if (!hostSession_.composing()) return;
@@ -791,22 +815,13 @@ void DesktopHost::followComposition() {
 void DesktopHost::relayout() {
     if (window_ && !painting_) updateLayout();
 }
-void DesktopHost::dragText(int x, int y) {
-    const auto& id = detail::access(ui_).focused();
-    auto handle = detail::access(ui_).layoutHandle(id);
-    if (auto* field = std::get_if<TextFieldHandle>(&handle)) {
-        if (!hostSession_.frame().selectTo(ui_, *field, x, y)) return;
-        const auto* placed = detail::findPlacement(hostSession_.frame(), id);
-        const bool outside = placed && placed->multiline && (y < placed->view.text.y || y >= placed->view.text.y + placed->view.text.h);
-        if (outside) SetTimer(window_, dragScrollTimer, 60, nullptr);
-        else KillTimer(window_, dragScrollTimer);
-    }
-    syncIme();
-    InvalidateRect(window_, nullptr, FALSE);
-}
 void DesktopHost::afterInput(const Id& focusBefore) {
     if (stopReason()) return;
     hostSession_.afterInput(focusBefore);
+    settleInput();
+}
+void DesktopHost::settleInput() {
+    if (stopReason()) return;
     // The input method anchors at the caret's wrapped line, so settle the lines this input changed first.
     if (const auto* focused = detail::access(ui_).find(detail::access(ui_).focused()); focused && focused->multiline) relayout();
     syncIme();
@@ -931,9 +946,10 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (w == dragScrollTimer) {
-            POINT point{};
-            if (drag_ != Drag::text || !GetCursorPos(&point) || !ScreenToClient(window_, &point)) { KillTimer(window_, dragScrollTimer); return 0; }
-            dragText(point.x, point.y);
+            KillTimer(window_, dragScrollTimer);
+            hostSession_.continueDrag(GetTickCount64());
+            followComposition();
+            scheduleDragScroll();
             return 0;
         }
         break;
@@ -941,73 +957,53 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         logIme(L"wm:killfocus");
         claim_.state().windowActive(false);
         detail::access(ui_).cancelInput();
-        drag_ = Drag::none;
+        cancelPointer();
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) {
             detail::access(ui_).cancelInput();
-            // An interrupted slider drag returns its thumb to the value's tick.
-            if (drag_ == Drag::slider) { drag_ = Drag::none; InvalidateRect(window_, nullptr, FALSE); }
-            detail::access(ui_).hoverRelease();
+            cancelPointer();  // an interrupted slider drag returns its thumb to the value's tick
+            InvalidateRect(window_, nullptr, FALSE);
         }
         break;
     case WM_CANCELMODE:
         detail::access(ui_).cancelInput();
-        drag_ = Drag::none;
-        detail::access(ui_).hoverRelease();
-        if (GetCapture() == window_) ReleaseCapture();
+        cancelPointer();
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
     case WM_CAPTURECHANGED:
-        if (reinterpret_cast<HWND>(l) != window_) { detail::access(ui_).cancelInput(); detail::access(ui_).hoverRelease(); drag_ = Drag::none; KillTimer(window_, dragScrollTimer); InvalidateRect(window_, nullptr, FALSE); }
+        if (reinterpret_cast<HWND>(l) != window_ && !releasingCapture_) {
+            detail::access(ui_).cancelInput();
+            cancelPointer();
+            InvalidateRect(window_, nullptr, FALSE);
+        }
         return 0;
-    case WM_MOUSEWHEEL: {
-        POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-        ScreenToClient(window_, &point);
-        int delta = GET_WHEEL_DELTA_WPARAM(w) * static_cast<int>(48 * scale()) / WHEEL_DELTA;
-        (void)hostSession_.frame().wheel(ui_, point.x, point.y, delta, (GET_KEYSTATE_WPARAM(w) & MK_SHIFT) != 0);
+    case WM_MOUSEWHEEL:
+        sendWheel(w, l, false);
         followComposition();
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
-    }
-    case WM_MOUSEHWHEEL: {
-        POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-        ScreenToClient(window_, &point);
-        int delta = GET_WHEEL_DELTA_WPARAM(w) * static_cast<int>(48 * scale()) / WHEEL_DELTA;
-        (void)hostSession_.frame().hwheel(ui_, point.x, point.y, delta);
+    case WM_MOUSEHWHEEL:
+        sendWheel(w, l, true);
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
-    }
     case WM_SETTINGCHANGE:  // one case for every system setting we follow (a second label would not compile)
         refreshSystemAnimations();  // "Show animations in Windows"
         // "Always underline access keys and show keyboard focus": takes effect without a restart.
         if (w == SPI_SETKEYBOARDCUES || w == 0) claim_.state().setSystemKeyboardCues(systemKeyboardCues());
         break;
     case WM_RBUTTONDOWN: {
-        detail::access(ui_).pointerPressed();  // the right button is a press in the client area too (code review 2026-11-12, item 1)
         SetFocus(window_);
-        int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
-        auto before = detail::access(ui_).focused();
-        // A press outside only dismisses the menu; the release is swallowed with it.
-        if (detail::access(ui_).menuOpen() && detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::rightPress, x, y)) {
-            swallowRight_ = true;
-            afterInput(before);
-        }
+        finishComposition();  // only the host can ask the native IME, so before the session sees the press
+        sendPointer(PointerAction::rightPress, GET_X_LPARAM(l), GET_Y_LPARAM(l), w);
+        settleInput();
         return 0;
     }
-    case WM_RBUTTONUP: {
-        int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
-        if (std::exchange(swallowRight_, false)) return 0;
-        auto before = detail::access(ui_).focused();
-        if (detail::access(ui_).menuOpen()) {
-            detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::rightRelease, x, y);
-            afterInput(before);
-            return 0;
-        }
-        openPointerMenu(x, y);
+    case WM_RBUTTONUP:
+        sendPointer(PointerAction::rightRelease, GET_X_LPARAM(l), GET_Y_LPARAM(l), w);
+        settleInput();
         return 0;
-    }
     case WM_CONTEXTMENU: {
         auto before = detail::access(ui_).focused();
         if (detail::access(ui_).menuOpen()) return 0;
@@ -1023,109 +1019,37 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_LBUTTONDOWN: {
-        detail::access(ui_).pointerPressed();  // any press in the client area hides the indicator
         SetFocus(window_);
-        int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
-        const bool touch = synthesizedByTouch();
-        if (detail::access(ui_).menuOpen()) {
-            auto before = detail::access(ui_).focused();
-            // Outside the menu the press only closes it: it reaches nothing underneath.
-            if (detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::press, x, y)) swallowLeft_ = true;
-            afterInput(before);
-            return 0;
-        }
-        auto before = detail::access(ui_).focused();
+        finishComposition();  // only the host can ask the native IME, so before the session sees the press
         pendingHigh_ = 0;
-        const auto* hit = detail::hitPlacement(hostSession_.frame(), x, y);
-        if (!hit || !hit->dropdownPanel) detail::access(ui_).closePopup();
-        if ((thumbGrab_ = detail::pressThumb(ui_, hostSession_.frame(), hit, x, y))) {
-            drag_ = Drag::thumb;
-            if (!touch) detail::access(ui_).hoverCapture({});  // the thumb is not a component: keep what is hovered
-            SetCapture(window_);
-            InvalidateRect(window_, nullptr, FALSE);
-            return 0;
-        }
-        if (!hit || !detail::componentType(hit->kind).acceptsPointer()) return 0;
-        Id id = hit->id;
-        const auto& type = detail::componentType(hit->kind);
-        const bool onList = type.hasRowCursor();  // afterInput may arrange again, which replaces the frame hit points into
-        finishComposition();
-        if (detail::access(ui_).pointerDown(id, hostSession_.frame().optionAt(*hit, x, y))) {
-            if (type.selectsText()) {
-                // Core counts the clicks (double click time and box come from the current Windows settings) and
-                // picks a caret, a word or a paragraph; a drag then grows the selection by the same unit.
-                auto at = detail::placementTextHit(hostSession_.frame(), id, x, y);
-                auto cell = detail::placementTextCell(hostSession_.frame(), id, x, y);
-                claim_.state().setClickSettings({GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)});
-                detail::access(ui_).textPointerDown(id, at, cell, x, y, (w & MK_SHIFT) != 0);
-                drag_ = Drag::text;
-                if (!touch) detail::access(ui_).hoverCapture(id);
-            }
-            if (type.beginValueDrag(detail::access(ui_), *hit, x, scale())) drag_ = Drag::slider;
-            SetCapture(window_);
-        }
-        afterInput(before);
-        // A pointer already targets a visible row. Revealing the list's entry cursor here
-        // would move the row before button-up and cancel or redirect the click.
-        if (onList) hostSession_.dropReveal();
+        // Core counts the clicks and picks a caret, a word or a paragraph, from the current Windows settings.
+        claim_.state().setClickSettings({GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)});
+        sendPointer(PointerAction::press, GET_X_LPARAM(l), GET_Y_LPARAM(l), w);
+        settleInput();
         return 0;
     }
     case WM_MOUSELEAVE:
-        detail::access(ui_).pointerLeft();
+        hostSession_.pointerLeft();
         return 0;
     case WM_MOUSEMOVE: {
-        int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
+        const int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
         const bool touch = synthesizedByTouch();
         if (!touch) {
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window_, 0};
             TrackMouseEvent(&track);
         }
-        updateHover(x, y, touch);
-        if (detail::access(ui_).menuOpen()) {
-            // A menu row's hover is its own highlight (lines are ignored); touch moves do not hover.
-            if (!touch) detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::move, x, y);
-            InvalidateRect(window_, nullptr, FALSE);
-            return 0;
-        }
-        if (drag_ == Drag::text && (w & MK_LBUTTON)) {
-            dragText(x, y);
-        } else if (drag_ == Drag::slider && (w & MK_LBUTTON)) {
-            detail::access(ui_).sliderPointer(detail::access(ui_).focused(), x);
-            InvalidateRect(window_, nullptr, FALSE);
-        } else if (drag_ == Drag::thumb && (w & MK_LBUTTON)) {
-            if (thumbGrab_) detail::dragThumb(ui_, hostSession_.frame(), *thumbGrab_, x, y);
-            followComposition();
-            InvalidateRect(window_, nullptr, FALSE);
-        }
+        // An open menu takes the pointer, but hover and tooltips still follow its position.
+        const bool menu = detail::access(ui_).menuOpen();
+        if (menu) updateHover(x, y, touch);
+        sendPointer(PointerAction::move, x, y, w);
+        if (w & MK_LBUTTON) followComposition();  // a drag may have scrolled the composing caret's line
+        if (menu || (w & MK_LBUTTON)) InvalidateRect(window_, nullptr, FALSE);
         return 0;
     }
-    case WM_LBUTTONUP: {
-        int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
-        auto before = detail::access(ui_).focused();
-        if (std::exchange(swallowLeft_, false)) return 0;
-        if (detail::access(ui_).menuOpen()) {
-            detail::routeMenuPointer(detail::access(ui_), hostSession_.frame(), detail::PointerAction::release, x, y);
-            afterInput(before);
-            return 0;
-        }
-        if (drag_ == Drag::slider) {
-            const auto id = detail::access(ui_).focused();
-            detail::access(ui_).sliderPointer(id, x);
-            detail::access(ui_).pointerUp(id);
-        } else if (drag_ == Drag::none) {
-            const auto* hit = detail::hitPlacement(hostSession_.frame(), x, y);
-            // Settle the press before releasing capture; capture loss would cancel it.
-            detail::access(ui_).pointerUp(hit ? std::string_view(hit->id) : std::string_view{}, hit ? hostSession_.frame().optionAt(*hit, x, y) : std::nullopt);
-        }
-        if (drag_ == Drag::text) detail::access(ui_).endTextDrag();
-        drag_ = Drag::none; thumbGrab_.reset();
-        KillTimer(window_, dragScrollTimer);
-        if (GetCapture() == window_) ReleaseCapture();
-        detail::access(ui_).hoverRelease();
-        updateHover(x, y, synthesizedByTouch());  // the pointer may have left the dragged component
-        afterInput(before);
+    case WM_LBUTTONUP:
+        sendPointer(PointerAction::release, GET_X_LPARAM(l), GET_Y_LPARAM(l), w);
+        settleInput();
         return 0;
-    }
     case WM_SYSKEYDOWN:
         if (w == VK_F4 && (l & (1LL << 29))) { SendMessageW(window_, WM_CLOSE, 0, 0); return 0; }
         if (w == VK_F10 || w == VK_MENU) {
