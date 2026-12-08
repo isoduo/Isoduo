@@ -103,7 +103,6 @@ Rect commandBox(const ComponentPaint& c, int indicator) {
     box.h = std::min(box.h, commandHeight(c.ui, c.appearance, c.scale, textHeight, std::max(textHeight, indicator)));
     return box;
 }
-Rect offset(Rect rect, Rect origin) { return {rect.x + origin.x, rect.y + origin.y, rect.w, rect.h}; }
 // The one place the lines of a message under a component are laid out: `text` wrapped to `width` pixels into `out`, the
 // lines stacked from row `y` down and `inset` pixels in from the left. Returns the row below the last line.
 int stackLines(ComponentLayout& c, std::vector<Line>& out, std::u16string_view text, int y, int inset, int width) {
@@ -133,34 +132,6 @@ void paintLines(ComponentPaint& c, const std::vector<Line>& lines, int pixels, C
             c.text(piece, pixels, line.bounds.x + static_cast<int>(std::floor(x)), line.bounds.y, color);  // a label floors, so a piece never starts past its place
         });
     }
-}
-// The focus ring of a text field is drawn at the edge of its surface, so whatever the surface holds (the editor and, in an
-// appearance that puts it inside, the label) keeps a ring's thickness of room from every edge. Missing room is added: the
-// content moves in from the sides, and the surface grows at the top and bottom, pushing what follows it down. It does this
-// whether or not the field is focused, so focus never moves anything.
-void keepRingRoom(TextFieldLayout& f, int ring) {
-    const Rect surface = f.surface;
-    if (surface.w <= 0 || surface.h <= 0) return;
-    auto held = [&](const Rect& r) {
-        return r.w > 0 && r.h > 0 && r.x >= surface.x && r.y >= surface.y && r.x + r.w <= surface.x + surface.w && r.y + r.h <= surface.y + surface.h;
-    };
-    Rect* contents[] = {&f.label, &f.editor};
-    int left = ring, right = ring, top = ring, bottom = ring;  // the room each side already has, capped at what is needed
-    for (const Rect* r : contents) {
-        if (!held(*r)) continue;
-        left = std::min(left, r->x - surface.x);
-        right = std::min(right, surface.x + surface.w - (r->x + r->w));
-        top = std::min(top, r->y - surface.y);
-        bottom = std::min(bottom, surface.y + surface.h - (r->y + r->h));
-    }
-    const int addLeft = ring - left, addRight = ring - right, addTop = ring - top, addBottom = ring - bottom;
-    if (!addLeft && !addRight && !addTop && !addBottom) return;
-    const int grow = addTop + addBottom, below = surface.y + surface.h;
-    for (Rect* r : contents)
-        if (held(*r)) { r->x += addLeft; r->w = std::max(0, r->w - addLeft - addRight); r->y += addTop; }
-    for (Rect* r : {&f.description, &f.error}) if (r->h > 0 && r->y >= below) r->y += grow;
-    f.surface.h += grow;
-    f.height += grow;
 }
 bool plainKey(KeyPress key) { return !key.ctrl || !key.letter; }
 bool Command::supportsState(ComponentState state) const { return supports(state, {S::normal, S::disabled}); }
