@@ -12,6 +12,7 @@ struct ArrangingScope {
     ~ArrangingScope() { flag = false; }
 };
 constexpr auto frameInterval = std::chrono::milliseconds(16);
+constexpr auto coveredInterval = std::chrono::milliseconds(250);
 // Tooltip delays count whole milliseconds, so every reported time falls on one.
 std::chrono::milliseconds wholeMilliseconds(HostSession::Clock::time_point time) {
     return std::chrono::floor<std::chrono::milliseconds>(time.time_since_epoch());
@@ -206,22 +207,31 @@ void HostSession::startClocks() {
     state.tooltipClock([&window = window_] { return static_cast<std::uint64_t>(wholeMilliseconds(window.now()).count()); });
 }
 
-std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hidden) const {
+std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hidden, Clock::time_point now) {
     std::optional<Clock::time_point> next;
+    const auto earlier = [&next](Clock::time_point due) { if (!next || due < *next) next = due; };
+    const Clock::time_point current{wholeMilliseconds(now)};
     // An overdue frame is due at the current time.
-    if (!hidden && !window_.pacesFrames() && wantsFrame())
-        next = std::max(nextFrameAt_, Clock::time_point(wholeMilliseconds(window_.now())));
-    if (const auto tooltip = claim_.state().tooltipDeadline()) {
-        const Clock::time_point due{std::chrono::milliseconds(*tooltip)};
-        if (!next || due < *next) next = due;
+    if (!hidden && !window_.pacesFrames() && wantsFrame()) earlier(std::max(nextFrameAt_, current));
+    // The time of the next look is kept, so asking again does not postpone it.
+    if (window_.covered() && claim_.state().hasFrameRequests()) {
+        if (!nextLookAt_) nextLookAt_ = current + coveredInterval;
+        earlier(*nextLookAt_);
+    } else {
+        nextLookAt_.reset();
     }
+    if (const auto tooltip = claim_.state().tooltipDeadline())
+        earlier(Clock::time_point(std::chrono::milliseconds(*tooltip)));
     return next;
 }
 
-void HostSession::runDueTimers() {
+void HostSession::runDueTimers(Clock::time_point reached) {
+    // The host looks at the window when this time arrives; the next look gets a new time.
+    if (nextLookAt_ && *nextLookAt_ <= reached) nextLookAt_.reset();
+    // Tooltips compare their delays with their own reading of the clock, so one that is early stays hidden.
     auto& state = claim_.state();
     const auto tooltip = state.tooltipDeadline();
-    if (tooltip && *tooltip <= static_cast<std::uint64_t>(wholeMilliseconds(window_.now()).count())) state.refreshTooltips();
+    if (tooltip && *tooltip <= static_cast<std::uint64_t>(wholeMilliseconds(reached).count())) state.refreshTooltips();
 }
 
 bool HostSession::wantsFrame() const {
@@ -229,9 +239,11 @@ bool HostSession::wantsFrame() const {
     return transitionPending_ || state.animationRunning() || state.framesReady();
 }
 
-bool HostSession::animationDue() const {
-    return wantsFrame() && (window_.pacesFrames() || window_.now() >= nextFrameAt_);
+bool HostSession::animationDue(Clock::time_point reached) const {
+    return wantsFrame() && (window_.pacesFrames() || reached >= nextFrameAt_);
 }
+
+bool HostSession::transitionFramePending() const { return transitionPending_ || claim_.state().animationRunning(); }
 
 bool HostSession::beginAnimationFrame() {
     const bool running = claim_.state().animationRunning();
@@ -245,6 +257,7 @@ bool HostSession::beginAnimationFrame() {
 void HostSession::stopAnimations() {
     transitionPending_ = false;
     nextFrameAt_ = {};
+    nextLookAt_.reset();
     claim_.state().finishAnimations();
 }
 }

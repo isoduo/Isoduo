@@ -463,7 +463,7 @@ struct Timed {
         session.arrange();
     }
     // The wait the session asks the host for, from the fake window's current time.
-    std::optional<milliseconds> wait(bool hidden = false) const {
+    std::optional<milliseconds> wait(bool hidden = false) {
         const auto next = session.nextDeadline(hidden);
         if (!next) return std::nullopt;
         return std::chrono::duration_cast<milliseconds>(*next - window.time);
@@ -554,6 +554,51 @@ void stoppedAnimationsScheduleNothing() {
     check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
     check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");
 }
+
+void coveredWindowIsLookedAtAgain() {
+    Timed timed;
+    timed.window.obscured = true;
+    check(!timed.wait(true), "A covered window with nothing requested schedules nothing");
+    check(bool(timed.area.requestFrame()), "Request a frame");
+    check(timed.wait(true) == milliseconds(250), "The session reports when to look at the window again");
+    timed.advance(100);
+    check(timed.wait(true) == milliseconds(150), "Asking again does not postpone the look");
+    timed.advance(150);
+    timed.session.runDueTimers();
+    check(timed.wait(true) == milliseconds(250), "A window that is still covered is looked at once more");
+    check(bool(timed.area.cancelFrame()) && !timed.wait(true), "Nothing is looked for without a request");
+    timed.advance(40);
+    check(bool(timed.area.requestFrame()) && timed.wait(true) == milliseconds(250), "A new request starts a new wait");
+}
+
+void firedTimerCountsAsReached() {
+    Timed timed;
+    timed.step();
+    check(timed.session.beginAnimationFrame(), "The transition runs");
+    const auto next = timed.session.nextDeadline(false);
+    check(next.has_value(), "The next frame has a time");
+    timed.advance(10);  // a native timer may fire before the window's clock gets there
+    check(!timed.session.animationDue(), "By the window's clock the frame is not due");
+    check(timed.session.animationDue(*next), "The reached deadline makes the frame due");
+    timed.window.obscured = true;
+    check(bool(timed.area.requestFrame()), "Request a frame");
+    const auto look = timed.session.nextDeadline(true);
+    check(look.has_value(), "The covered window has a time");
+    timed.session.runDueTimers(*look);
+    check(timed.wait(true) == milliseconds(250), "The reached deadline starts the next wait");
+}
+
+void transitionFramesAreToldApartFromRequests() {
+    Timed timed;
+    check(bool(timed.area.requestFrame()) && !timed.session.transitionFramePending(), "A request alone draws nothing");
+    timed.step();
+    check(timed.session.transitionFramePending(), "A running transition has to be drawn");
+    check(timed.session.beginAnimationFrame(), "The transition runs");
+    timed.advance(200);
+    timed.session.arrange();
+    check(timed.session.transitionFramePending(), "The landed position still has to be drawn");
+    check(timed.session.beginAnimationFrame() && !timed.session.transitionFramePending(), "Then nothing is left to draw");
+}
 }
 
 int main() {
@@ -584,6 +629,9 @@ int main() {
         {"paced_window_gets_no_frame_time", pacedWindowGetsNoFrameTime},
         {"application_frame_request_is_scheduled", applicationFrameRequestIsScheduled},
         {"stopped_animations_schedule_nothing", stoppedAnimationsScheduleNothing},
+        {"covered_window_is_looked_at_again", coveredWindowIsLookedAtAgain},
+        {"fired_timer_counts_as_reached", firedTimerCountsAsReached},
+        {"transition_frames_are_told_apart_from_requests", transitionFramesAreToldApartFromRequests},
     };
     return test::run("host_session", cases);
 }

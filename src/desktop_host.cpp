@@ -26,10 +26,8 @@ bool systemKeyboardCues() {
 }
 const wchar_t* windowClass = L"Isoduo.DesktopHost";
 constexpr UINT_PTR presentRetryTimer = 4;
-constexpr UINT_PTR tooltipTimer = 1;
+constexpr UINT_PTR sessionTimer = 1;     // set for the next time HostSession reports
 constexpr UINT_PTR dragScrollTimer = 2;  // keeps a text drag scrolling while the pointer rests outside the field
-constexpr UINT_PTR animationTimer = 3;    // distinct from the other timer ids: they run side by side
-constexpr UINT animationFrameMs = 16;
 // Windows "Show animations in Windows" (SPI_GETCLIENTAREAANIMATION). When it cannot be read, the
 // Windows default (on) applies.
 bool systemClientAnimations() {
@@ -156,14 +154,13 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         clipboard_ = std::make_unique<WindowsClipboard>(window_);
         claim_.state().setClipboard(clipboard_.get());
         claim_.state().bindAppearance(&appearance_);
-        claim_.state().tooltipClock([] { return static_cast<std::uint64_t>(GetTickCount64()); });
+        hostSession_.startClocks();
         claim_.state().setSystemKeyboardCues(systemKeyboardCues());
-        claim_.state().animationTime(std::chrono::steady_clock::now);
-        claim_.state().scheduleFrames = [this] { scheduleAnimation(); };
+        claim_.state().scheduleFrames = [this] { scheduleTimer(); };
         refreshSystemAnimations();
         claim_.state().setClickClock([] { return static_cast<std::uint64_t>(GetTickCount64()); });  // multi-click counting
         refreshVisibility();
-        claim_.state().onInvalidate([this] { ++layoutRevision_; if (window_) { scheduleTooltip(); InvalidateRect(window_, nullptr, FALSE); } });
+        claim_.state().onInvalidate([this] { ++layoutRevision_; if (window_) { scheduleTimer(); InvalidateRect(window_, nullptr, FALSE); } });
         // Cursor keys need the current wrapping; a key can arrive before the paint that would settle it.
         claim_.state().onRelayout([this] { relayout(); });
         claim_.state().onSemanticPending([this] { if (window_) PostMessageW(window_, WM_APP + 45, 0, 0); });
@@ -236,7 +233,7 @@ std::vector<const AtlasPage*> DesktopHost::rendererAtlasPages() const {
     return text_.atlasPages();
 }
 void DesktopHost::resumeAfterRendererRebuild() {
-    scheduleTooltip();
+    scheduleTimer();
     InvalidateRect(window_, nullptr, FALSE);
 }
 void DesktopHost::cancelRendererIme() {
@@ -250,15 +247,11 @@ void DesktopHost::cancelRendererIme() {
         state.compositionCancel();
     }
 }
-void DesktopHost::stopRendererAnimations() {
-    transitionScheduled_ = false;
-    claim_.state().finishAnimations();
-}
+void DesktopHost::stopRendererAnimations() { hostSession_.stopAnimations(); }
 void DesktopHost::stopRendererTimers() {
-    frameInterval_ = 0;
     pendingPaintTime_.reset();
-    for (auto timer : {tooltipTimer, animationTimer, dragScrollTimer, presentRetryTimer})
-        KillTimer(window_, timer);
+    cancelTimer();
+    for (auto timer : {dragScrollTimer, presentRetryTimer}) KillTimer(window_, timer);
 }
 void DesktopHost::cancelRendererPointerDrag() {
     drag_ = Drag::none;
@@ -430,7 +423,7 @@ void DesktopHost::release() {
             ImmReleaseContext(window_, imc);
         }
     }
-    if (window_) { KillTimer(window_, tooltipTimer); KillTimer(window_, dragScrollTimer); KillTimer(window_, animationTimer); }
+    if (window_) { cancelTimer(); KillTimer(window_, dragScrollTimer); }
     if (!window_) { claim_.release(); return; }
     ImmAssociateContext(window_, inputContext_);
     SetWindowLongPtrW(window_, GWLP_USERDATA, 0);
@@ -479,18 +472,46 @@ void DesktopHost::dispatch(MSG& message) try {
     access(ui_).stop(StopReasonKind::internalError, "DesktopHost::followFocus", std::current_exception());
     finishStop();
 }
-void DesktopHost::deliverFrameTimerForTest() {
-    if (frameInterval_) SendMessageW(window_, WM_TIMER, animationTimer, 0);
+void DesktopHost::deliverTimerForTest() {
+    if (timerDue_) SendMessageW(window_, WM_TIMER, sessionTimer, 0);
 }
-void DesktopHost::scheduleTooltip() {
-    if (!window_) return;
-    KillTimer(window_, tooltipTimer);
-    if (recovery_.failed()) return;
-    if (auto deadline = detail::access(ui_).tooltipDeadline()) {
-        auto now = static_cast<std::uint64_t>(GetTickCount64());
-        auto wait = *deadline > now ? *deadline - now : 1;
-        SetTimer(window_, tooltipTimer, static_cast<UINT>(std::min<std::uint64_t>(wait, USER_TIMER_MAXIMUM)), nullptr);
+void DesktopHost::cancelTimer() {
+    timerDue_.reset();
+    timerDelay_ = 0;
+    KillTimer(window_, sessionTimer);
+}
+void DesktopHost::scheduleTimer() {
+    if (!window_ || claim_.status() != Status::ok) return;
+    const auto time = now();
+    const auto next = recovery_.failed() ? std::nullopt : hostSession_.nextDeadline(hidden_, time);
+    if (!next) return cancelTimer();
+    // Setting a timer again restarts its wait. Keep the one that is set for this time, or already overdue.
+    if (timerDue_ && (*timerDue_ == *next || (*timerDue_ <= time && *next <= time))) return;
+    const auto wait = std::chrono::ceil<std::chrono::milliseconds>(*next - std::chrono::floor<std::chrono::milliseconds>(time));
+    timerDue_ = next;
+    timerDelay_ = static_cast<UINT>(std::clamp<std::chrono::milliseconds::rep>(wait.count(), 1, USER_TIMER_MAXIMUM));
+    SetTimer(window_, sessionTimer, timerDelay_, nullptr);
+}
+void DesktopHost::runTimer() {
+    if (!timerDue_) return;
+    // The native timer may fire a little before the session's clock reaches its time.
+    const auto reached = std::max(*timerDue_, now());
+    cancelTimer();
+    refreshVisibility();
+    hostSession_.runDueTimers(reached);
+    if (!hidden_ && !recovery_.failed() && hostSession_.animationDue(reached)) {
+        if (hostSession_.transitionFramePending() || GetUpdateRect(window_, nullptr, FALSE)) {
+            InvalidateRect(window_, nullptr, FALSE);
+        } else {
+            // Only frame callbacks are due: run them without drawing unless they change something.
+            auto& state = claim_.state();
+            hostSession_.beginAnimationFrame();
+            detail::UiState::HostFrame clock(state);
+            state.dispatchFrames();
+            if (window_ && GetUpdateRect(window_, nullptr, FALSE)) pendingPaintTime_ = clock.time();
+        }
     }
+    scheduleTimer();
 }
 void DesktopHost::refreshSystemAnimations() {
     const bool enabled = animationReader_ ? animationReader_() : systemClientAnimations();
@@ -500,24 +521,11 @@ void DesktopHost::refreshVisibility() {
     const bool unavailable = hiddenReader_ ? hiddenReader_() : !window_ || IsIconic(window_) || !IsWindowVisible(window_) || cloaked(window_);
     covered_ = !unavailable && (coveredReader_ ? coveredReader_() : !hiddenReader_ && coveredByAnotherWindow(window_));
     const bool hidden = unavailable || covered_;
-    if (hidden == hidden_) { scheduleAnimation(); return; }
+    if (hidden == hidden_) { scheduleTimer(); return; }
     hidden_ = hidden;
     if (hidden && window_) KillTimer(window_, presentRetryTimer);
     claim_.state().setWindowHidden(hidden);
-    scheduleAnimation();  // hiding lands every running transition at once
-}
-void DesktopHost::scheduleAnimation() {
-    if (!window_ || claim_.status() != Status::ok) return;
-    auto& state = claim_.state();
-    UINT interval = 0;
-    if (!recovery_.failed()) {
-        if (covered_ && state.hasFrameRequests()) interval = 250;
-        else if (!hidden_ && (state.framesReady() || transitionScheduled_)) interval = animationFrameMs;
-    }
-    if (interval == frameInterval_) return;
-    frameInterval_ = interval;
-    if (interval) SetTimer(window_, animationTimer, interval, nullptr);
-    else KillTimer(window_, animationTimer);
+    scheduleTimer();  // hiding lands every running transition at once
 }
 // Windows tags mouse messages that touch or pen input synthesizes in the message extra info.
 bool DesktopHost::touchSignature(std::uintptr_t extraInfo) { return (extraInfo & 0xFFFFFF00) == 0xFF515700; }
@@ -584,6 +592,8 @@ void DesktopHost::paint() {
         if (revision != layoutRevision_) updateLayout();
         if (stopReason()) return;
     }
+    // The frame's time is held, so the layout above already shows what this frame advances a transition to.
+    hostSession_.beginAnimationFrame();
     // Draw at the size the current frame was arranged for.
     const auto [width, height, s] = hostSession_.geometry();
     auto afterLayout=std::chrono::steady_clock::now();
@@ -640,8 +650,7 @@ void DesktopHost::paint() {
     ++frames_;
     if (onPresented) onPresented();
     syncIme();
-    transitionScheduled_ = state.animationRunning();
-    scheduleAnimation();
+    scheduleTimer();
     PostMessageW(window_,WM_APP+43,0,0);
 }
 Frame DesktopHost::layout(int width, int height, float s, ScrollState& scroll, std::string_view reveal) {
@@ -914,28 +923,8 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             if (!hidden_) InvalidateRect(window_, nullptr, FALSE);
             return 0;
         }
-        if (w == animationTimer) {
-            if (!frameInterval_) return 0;
-            KillTimer(window_, animationTimer);
-            frameInterval_ = 0;
-            refreshVisibility();
-            if (!hidden_ && !recovery_.failed()) {
-                auto& state = claim_.state();
-                if (transitionScheduled_ || GetUpdateRect(window_, nullptr, FALSE)) {
-                    InvalidateRect(window_, nullptr, FALSE);
-                } else {
-                    detail::UiState::HostFrame clock(state);
-                    state.dispatchFrames();
-                    if (window_ && GetUpdateRect(window_, nullptr, FALSE)) pendingPaintTime_ = clock.time();
-                }
-            }
-            scheduleAnimation();
-            return 0;
-        }
-        if (w == tooltipTimer) {
-            KillTimer(window_, tooltipTimer);
-            detail::access(ui_).tooltipTime(GetTickCount64());
-            scheduleTooltip();
+        if (w == sessionTimer) {
+            runTimer();
             return 0;
         }
         if (w == dragScrollTimer) {

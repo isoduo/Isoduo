@@ -16,5 +16,7 @@ struct FakeWindow final : isoduo::detail::HostSession::Window {
     bool paced = false;
     isoduo::detail::HostSession::Clock::time_point now() const override { return time; }
     bool pacesFrames() const override { return paced; }
+    bool obscured = false;
+    bool covered() const override { return obscured; }
 };
 }

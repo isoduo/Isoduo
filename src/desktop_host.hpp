@@ -95,8 +95,8 @@ public:
     // desktop cannot decide the outcome; with no reader the real window state is used.
     void hiddenSource(std::function<bool()> reader) { hiddenReader_ = std::move(reader); refreshVisibility(); }
     void coveredSource(std::function<bool()> reader) { coveredReader_ = std::move(reader); refreshVisibility(); }
-    UINT scheduledFrameInterval() const { return frameInterval_; }
-    void deliverFrameTimerForTest();
+    UINT scheduledTimerDelay() const { return timerDelay_; }  // 0 while HostSession reports no time
+    void deliverTimerForTest();
     bool windowHidden() const { return hidden_; }
     void close();
     void requestQuit() { quit_ = true; }
@@ -198,7 +198,10 @@ private:
     void dragText(int x, int y);       // pointer drag over the focused text field
     void followComposition();          // re-anchor the input method after a scroll
     void relayout();                    // arrange again now, outside a paint
-    void scheduleTooltip();
+    bool covered() const override { return covered_; }
+    void scheduleTimer();              // set the native timer for the next time HostSession reports
+    void cancelTimer();
+    void runTimer();                   // the native timer fired
     void updateHover(int x, int y, bool touch = false);  // pointer position in client pixels; touch/pen messages are ignored
     bool synthesizedByTouch() const;  // the message being handled came from touch or pen
     std::function<bool()> touchSource_;
@@ -206,13 +209,13 @@ private:
     std::string syncedFocus_;
     std::function<bool()> animationReader_, hiddenReader_;
     std::function<bool()> coveredReader_;
-    bool hidden_ = false, covered_ = false, transitionScheduled_ = false;
+    bool hidden_ = false, covered_ = false;
     std::uint64_t layoutRevision_ = 0;
     std::optional<std::chrono::steady_clock::time_point> pendingPaintTime_;
-    UINT frameInterval_ = 0;
+    std::optional<std::chrono::steady_clock::time_point> timerDue_;  // what the native timer is set for
+    UINT timerDelay_ = 0;
     void refreshSystemAnimations();
     void refreshVisibility();         // minimized / not shown / cloaked / fully covered: motion ends at once
-    void scheduleAnimation();         // next frame while a transition runs, nothing otherwise
     void afterInput(const std::string& focusBefore);
     void logIme(const wchar_t* event, std::u16string_view detail = {});
 };

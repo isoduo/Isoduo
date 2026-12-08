@@ -50,6 +50,11 @@ editForm::Ids alternateIds() {
     i.apply = "go"; i.state = "s"; i.draft = "d"; i.result = "r"; i.count = "c"; i.latest = "latest";
     return i;
 }
+// The time the host runs tooltips on, in milliseconds. A test clock starts from it and hands back to it.
+std::uint64_t hostClockMs() {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<std::uint64_t>(std::chrono::floor<std::chrono::milliseconds>(now).count());
+}
 struct Report {
     std::ofstream out;
     int failures = 0, checks = 0;
@@ -412,7 +417,7 @@ void terminalSliderFrame() {
     if (!test::requireValue(ui.animating())) throw std::runtime_error("Expected an active slider transition");
     const auto before = f.host.frames();
     now += 200ms;
-    f.host.deliverFrameTimerForTest();
+    f.host.deliverTimerForTest();
     UpdateWindow(f.host.window());
     const auto track = f.host.frame().find(f.form.handles.volume)->sliderTrack;
     const int endpoint = track.x + static_cast<int>(std::lround(track.w * 0.45));
@@ -421,7 +426,7 @@ void terminalSliderFrame() {
         return mark.owner == f.ids.volume && focusMarks::isThumb(mark.bounds) &&
                mark.bounds.x + mark.bounds.w / 2 == endpoint;
     })) throw std::runtime_error("Terminal paint must place the thumb at the 45 tick");
-    if (f.host.frames() != before + 1 || test::requireValue(ui.animating()) || f.host.scheduledFrameInterval())
+    if (f.host.frames() != before + 1 || test::requireValue(ui.animating()) || f.host.scheduledTimerDelay())
         throw std::runtime_error("Delayed timer must present the terminal slider frame once");
 }
 struct ProcessCpu {
@@ -506,26 +511,26 @@ int drawingFrames() {
     int baseline = host.frames();
     for (int i = 0; i < 3; ++i) {
         now += 16ms;
-        host.deliverFrameTimerForTest();
+        host.deliverTimerForTest();
     }
     if (calls.size() != 3 || baseline != host.frames()) throw std::runtime_error("Callback-only frames submitted");
     covered = true;
-    host.deliverFrameTimerForTest();
-    if (calls.size() != 3 || host.scheduledFrameInterval() != 250) throw std::runtime_error("Occluded pacing");
+    host.deliverTimerForTest();
+    if (calls.size() != 3 || host.scheduledTimerDelay() != 250) throw std::runtime_error("Occluded pacing");
     area.cancelFrame();
-    if (host.scheduledFrameInterval()) throw std::runtime_error("Idle occlusion timer");
+    if (host.scheduledTimerDelay()) throw std::runtime_error("Idle occlusion timer");
     area.requestFrame();
     covered = false;
     now += 250ms;
-    host.deliverFrameTimerForTest();
+    host.deliverTimerForTest();
     if (calls.size() != 4 || calls.back() - calls[2] != 250ms) throw std::runtime_error("Occlusion resume");
     hidden = true;
-    host.deliverFrameTimerForTest();
+    host.deliverTimerForTest();
     now += 2s;
-    if (test::requireValue(ui.animating()) || host.scheduledFrameInterval()) throw std::runtime_error("Hidden pacing");
+    if (test::requireValue(ui.animating()) || host.scheduledTimerDelay()) throw std::runtime_error("Hidden pacing");
     hidden = false;
     host.hiddenSource([&] { return hidden || IsIconic(host.window()); });
-    host.deliverFrameTimerForTest();
+    host.deliverTimerForTest();
     if (calls.size() != 5 || calls.back() - calls[3] != 2s) throw std::runtime_error("Hidden resume");
     scroll.offset = 100;
     host.paint();
@@ -694,7 +699,7 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
             if(scenario==7) setup=setup && bool(list.handles.zero.invoke());
         } else {
             setup=bool(h.tabs.activate({"v03"}));
-            if(scenario==8) { std::uint64_t now=GetTickCount64(); state.tooltipClock([&]{return now;}); SendMessageW(f.host.window(),WM_SETFOCUS,0,0); setup=setup && bool(h.progressHalf.focus()); f.tap(VK_RIGHT); f.settle(); now+=600; state.tooltipTime(now); setup=setup && test::requireValue(h.progressTip.visible()); state.tooltipClock({}); }
+            if(scenario==8) { std::uint64_t now=hostClockMs(); state.tooltipClock([&]{return now;}); SendMessageW(f.host.window(),WM_SETFOCUS,0,0); setup=setup && bool(h.progressHalf.focus()); f.tap(VK_RIGHT); f.settle(); now+=600; state.tooltipTime(now); setup=setup && test::requireValue(h.progressTip.visible()); state.tooltipClock({}); }
             if(scenario==9) { state.setSystemKeyboardCues(true); setup=setup && bool(h.dialogOpen.invoke()) && test::requireValue(h.dialog.isOpen()); }
         }
         int width=960,height=720;
@@ -2735,7 +2740,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 sample + ": modal wheel=" + (maximum == 0 ? std::string("N/A (no overflow)") : std::to_string(blocked)) + ", scroll maximum=" + std::to_string(maximum) + ", Esc=" + std::to_string(dialogEscape) +
                 ", Cancel=" + std::to_string(cancel) + ", Confirm=" + std::to_string(confirm));
 
-            std::uint64_t now = GetTickCount64();
+            std::uint64_t now = hostClockMs();
             auto& state = detail::access(f.form.ui);
             state.tooltipClock([&] { return now; });
             SendMessageW(f.host.window(), WM_SETFOCUS, 0, 0);
@@ -2905,7 +2910,7 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
                 sample + ": shown=" + std::to_string(shown) + ", transparent=" + std::to_string(transparent) +
                 ", Esc=" + std::to_string(tipEscape) + ", focus leave=" + std::to_string(focusLeave && reshown) +
                 ", pointer shown=" + std::to_string(pointerShown) + ", pointer leave=" + std::to_string(pointerLeave) + " (controlled dwell clock)");
-            state.tooltipClock([] { return static_cast<std::uint64_t>(GetTickCount64()); });
+            state.tooltipClock(hostClockMs);
         }
 }
 
@@ -3336,7 +3341,7 @@ void x04TooltipMatrix(const Appearance& appearance, Report& report) {
             SendMessageW(f.host.window(), WM_KEYDOWN, VK_ESCAPE, keyLparam(VK_ESCAPE, false, false));
             SendMessageW(f.host.window(), WM_KEYUP, VK_ESCAPE, keyLparam(VK_ESCAPE, false, true));
             bool restored = !test::requireValue(f.form.handles.progressTip.visible()) && test::requireValue(f.form.handles.progressHalf.describe()).focused;
-            state.tooltipClock([] { return static_cast<std::uint64_t>(GetTickCount64()); });
+            state.tooltipClock(hostClockMs);
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
                 std::to_string(size.second) + " " + std::to_string(int(scale * 100)) + "% " + test::requireValue(semantic).id;
             report.check("X04-tip-member", driven && text && transparent && restored,
