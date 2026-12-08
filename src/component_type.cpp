@@ -1,4 +1,5 @@
 #include "component_type.hpp"
+#include "components/module.hpp"
 #include "core_internal.hpp"
 #include "vertical.hpp"
 #include "justify.hpp"
@@ -26,7 +27,6 @@ struct UiState::Internals {
             ui.callApplication(Stop{"Internals::retire: unsubscribe"}, std::array<bool*, 0>{}, entry.mapped().disconnect);
     }
     template <class U> static auto& edits(U& ui) { return ui.edits_; }
-    template <class U> static auto& bools(U& ui) { return ui.bools_; }
     template <class U> static auto& radios(U& ui) { return ui.radios_; }
     template <class U> static auto& dropdowns(U& ui) { return ui.dropdowns_; }
     template <class U> static auto& tabs(U& ui) { return ui.tabs_; }
@@ -83,10 +83,6 @@ ComponentPaint::ComponentPaint(UiState& state, const Placement& item, const Comp
                                const Appearance& look, float renderScale, bool activeWindow)
     : ui(state), placement(item), semantics(semantic), appearance(look), scale(renderScale), windowFocused(activeWindow),
       focusVisible(state.drawsFocusIndicator(semantic)) {}
-namespace {
-bool supports(ComponentState state, std::initializer_list<ComponentState> states) {
-    return std::find(states.begin(), states.end(), state) != states.end();
-}
 using S = ComponentState;
 std::vector<Line> block(LayoutMeasure& measure, std::u16string_view text, int size, int width) {
     std::vector<Line> lines;
@@ -168,14 +164,14 @@ int stackLines(ComponentLayout& c, std::vector<Line>& out, std::u16string_view t
     return y + heightOf(out);
 }
 // The source-conflict note under a component (a second line of text in the description lines), when there is a conflict.
-int conflictLines(ComponentLayout& c, int y, bool conflict, int inset = 0) {
+int conflictLines(ComponentLayout& c, int y, bool conflict, int inset) {
     if (!conflict) return y;
     return stackLines(c, c.placement.descriptionLines, c.presentation().conflictSuffix, y, inset, std::max(1, c.width - 2 * inset));
 }
 // The error message under a component, when it is invalid. Text set in from the edges keeps at least one pixel of width;
 // text across the whole width takes the width as given, even none. (A text field does not use this: its appearance decides the
 // rectangle of its error text, so arrangeTextField wraps the message to that rectangle and anchors it there.)
-int errorLines(ComponentLayout& c, int y, const ComponentSnapshot& semantics, int inset = 0) {
+int errorLines(ComponentLayout& c, int y, const ComponentSnapshot& semantics, int inset) {
     if (!semantics.invalid) return y;
     return stackLines(c, c.placement.errorLines, semantics.error, y, inset, inset > 0 ? std::max(1, c.width - 2 * inset) : c.width);
 }
@@ -227,10 +223,42 @@ void keepRingRoom(TextFieldLayout& f, int ring) {
     f.height += grow;
 }
 bool plainKey(KeyPress key) { return !key.ctrl || !key.letter; }
+bool Command::supportsState(ComponentState state) const { return supports(state, {S::normal, S::disabled}); }
+ComponentHandle Command::handle(UiState& ui, const Component& c) const { return ui.typedHandle<ButtonHandle>(c); }
+void Command::arrange(ComponentLayout& c) const {
+    auto& p = c.placement;
+    int line = c.measure.lineHeight(p.textSize);
+    int w = std::min(c.width, commandWidth(c));
+    int room = std::max(1, w - 2 * commandPadding(c));
+    auto lines = wrapStyled(c.measure, commandTitle(c), p.textSize, room, {});
+    int textHeight = static_cast<int>(lines.size()) * line;
+    int h = commandHeight(c.ui, c.appearance, c.scale, textHeight, std::max(textHeight, indicatorPx(c.ui, c.appearance, c.scale)));
+    p.bounds = {0, 0, w, h};
+    int y = (h - textHeight) / 2;
+    for (auto& text : lines) {
+        int width = static_cast<int>(std::ceil(c.measure.measure(text, p.textSize).width));
+        p.lines.push_back({{(w - width) / 2, y, width, line}, std::move(text)});
+        y += line;
+    }
+}
+void Command::paint(ComponentPaint& c) const {
+    const auto& item = c.placement;
+    auto p = c.palette();
+    auto d = [&](int value) { return scaled(c.scale, value); };
+    bool focused = c.focusVisible, enabled = c.semantics.enabled;
+    const int radius = d(AppearanceCalls(c.appearance, c.ui).radius());
+    const Color fill = enabled ? p.surface : p.background;
+    const Rect box = commandBox(c, indicatorPx(c.ui, c.appearance, c.scale));
+    const auto shape = focused ? c.focusRing(box, radius, fill, c.semantics.invalid)
+                               : c.frame(box, radius, d(c.presentation().thin), enabled ? p.border : p.background, fill);
+    if (c.hovered()) c.hover(shape.inner, shape.innerRadius);
+    paintLines(c, item.lines, item.textSize, enabled ? p.text : p.muted);
+}
+int Command::naturalWidth(const ComponentLayout& c) const { return commandWidth(c); }
+namespace {
 bool arrowKey(Key key) {
     return key == Key::left || key == Key::right || key == Key::up || key == Key::down || key == Key::home || key == Key::end;
 }
-template <class T> bool diverged(bool connected, const T& origin, const T& source, const T& value) { return connected && origin != source && value != source; }
 // A text field the user can change now: not read only, not composing, with a source and a write timing. The edit operations
 // and the editing items of the context menu both follow this one rule.
 template <class Field> bool textEditable(const Component& control, const Field& field) {
@@ -830,45 +858,6 @@ public:
     }
     Result keyDown(UiState& ui, KeyPress key) const override { return UiState::Internals::editKey(ui, key); }
 };
-// Legacy toggle/navigation use the button presentation, but have no button activation behavior.
-class Command : public ComponentType {
-public:
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled}); }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<ButtonHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement;
-        int line = c.measure.lineHeight(p.textSize);
-        int w = std::min(c.width, commandWidth(c));
-        int room = std::max(1, w - 2 * commandPadding(c));
-        auto lines = wrapStyled(c.measure, commandTitle(c), p.textSize, room, {});
-        int textHeight = static_cast<int>(lines.size()) * line;
-        int h = commandHeight(c.ui, c.appearance, c.scale, textHeight, std::max(textHeight, indicatorPx(c.ui, c.appearance, c.scale)));
-        p.bounds = {0, 0, w, h};
-        int y = (h - textHeight) / 2;
-        for (auto& text : lines) {
-            int width = static_cast<int>(std::ceil(c.measure.measure(text, p.textSize).width));
-            p.lines.push_back({{(w - width) / 2, y, width, line}, std::move(text)});
-            y += line;
-        }
-    }
-    void paint(ComponentPaint& c) const override {
-        const auto& item = c.placement;
-        auto p = c.palette();
-        auto d = [&](int value) { return scaled(c.scale, value); };
-        bool focused = c.focusVisible, enabled = c.semantics.enabled;
-        const int radius = d(AppearanceCalls(c.appearance, c.ui).radius());
-        const Color fill = enabled ? p.surface : p.background;
-        const Rect box = commandBox(c, indicatorPx(c.ui, c.appearance, c.scale));
-        const auto shape = focused ? c.focusRing(box, radius, fill, c.semantics.invalid)
-                                   : c.frame(box, radius, d(c.presentation().thin), enabled ? p.border : p.background, fill);
-        if (c.hovered()) c.hover(shape.inner, shape.innerRadius);
-        paintLines(c, item.lines, item.textSize, enabled ? p.text : p.muted);
-    }
-    int naturalWidth(const ComponentLayout& c) const override { return commandWidth(c); }
-protected:
-    // What the box must hold besides its title: the checkbox's square.
-    virtual int indicatorPx(const UiState&, const Appearance&, float) const { return 0; }
-};
 class Button final : public Command {
 public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::executing}); }
@@ -914,71 +903,6 @@ public:
     bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && (key.key == Key::enter || key.key == Key::space); }
     Result keyDown(UiState& ui, KeyPress key) const override { return commandKeyDown(ui, key); }
     void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
-};
-class Checkbox final : public Command {
-public:
-    void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::bools(ui), id); }
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::error, S::conflict}); }
-    std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override {
-        auto& bools = UiState::Internals::bools(ui);
-        if (auto it = bools.find(c.id); it != bools.end()) return std::u16string(it->second.value ? u"true" : u"false");
-        return std::nullopt;
-    }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
-        auto& bools = UiState::Internals::bools(ui);
-        if (auto it = bools.find(c.id); it != bools.end()) {
-            s.checked = it->second.value;
-            s.sourceConflict = diverged(it->second.connected, it->second.origin, it->second.sourceValue, it->second.value);
-        }
-    }
-    void describeAdmissions(const UiState& ui, const Component& c, const ComponentSnapshot& s, std::vector<Admission>& out) const override {
-        auto& bools = UiState::Internals::bools(ui);
-        auto it = bools.find(c.id);
-        if (!s.executing && (it == bools.end() || it->second.writable())) out.push_back(Admission::activate);
-    }
-    void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
-        ComponentType::verbs(c, out);
-        if (!c.item && c.admits(Admission::activate)) out.push_back(Verb::toggle);
-    }
-    bool confirmPending(const UiState& ui, const Component& c) const override { return hasConfirmedWrite(UiState::Internals::bools(ui), c); }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        if (!c.ref.item) return c.ui.performCheckbox(c.ref.id, c.verb);
-        return std::nullopt;
-    }
-    std::string_view name() const override { return "checkbox"; }
-    Role role() const override { return Role::checkbox; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<CheckboxHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        Command::arrange(c);
-        int extra = scaled(c.scale, c.presentation().checkboxExtra);
-        c.placement.bounds.w = std::min(c.width, c.placement.bounds.w + extra);
-        for (auto& line : c.placement.lines) line.bounds.x += extra;
-        auto semantics = *c.ui.describe(c.control.id);
-        c.placement.bounds.h = conflictLines(c, c.placement.bounds.h, semantics.sourceConflict);
-        c.placement.bounds.h = errorLines(c, c.placement.bounds.h, semantics);
-    }
-    void paint(ComponentPaint& c) const override {
-        Command::paint(c);
-        paintLines(c, c.placement.descriptionLines, c.placement.textSize, c.palette().muted);
-        paintErrors(c, c.placement.errorLines, c.placement.textSize, c.palette().error);
-        auto p = c.palette();
-        int size = scaled(c.scale, c.presentation().indicator);
-        int x = c.placement.bounds.x + std::max(scaled(c.scale, c.presentation().gap), focusRingWidth(c.ui, c.appearance, c.scale));  // never under the ring
-        int y = c.placement.bounds.y + (commandBox(c, size).h - size) / 2;
-
-        c.fill({x, y, size, size}, c.semantics.enabled ? p.outline : p.border);
-        int inset = scaled(c.scale, c.presentation().inset);
-        c.fill({x + inset, y + inset, size - inset * 2, size - inset * 2}, p.surface);
-        if (c.semantics.checked.value_or(false))
-            c.fill({x + 2 * inset, y + 2 * inset, size - 4 * inset, size - 4 * inset}, p.accent);
-    }
-    bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && (key.key == Key::enter || key.key == Key::space); }
-    Result keyDown(UiState& ui, KeyPress key) const override { return key.key == Key::space ? commandKeyDown(ui, key) : Result{}; }
-    void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
-protected:
-    int indicatorPx(const UiState& ui, const Appearance& appearance, float scale) const override {
-        return scaled(scale, AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density).indicator);
-    }
 };
 class RadioGroup final : public ComponentType {
 public:
@@ -1775,7 +1699,6 @@ Slider slider;
 List list;
 Dropdown dropdown;
 RadioGroup radioGroup;
-Checkbox checkbox;
 Label label;
 Text text;
 Button button;
@@ -1783,7 +1706,7 @@ Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
         {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
-        {ComponentKind::checkbox, &checkbox}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
+        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }
 // Test registrations belong to the thread owning their UI. Built-in lookups remain immutable

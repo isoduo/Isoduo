@@ -273,6 +273,24 @@ void checkboxChannelsAcceptAndRefuseAlike() {
         }
 }
 
+// Creation refusals and internal failures name the public function as the application spells it, on every platform.
+void checkboxCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addCheckbox({.id = "box"})), "Create the checkbox that takes the id");
+    const auto refused = [&](ComponentConfig config, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addCheckbox(std::move(config));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addCheckbox: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, "id must not be empty");
+    refused({.id = "box"}, "id 'box' is already in use; existing component type: checkbox");
+    refused({.id = "spaced", .lineSpacing = 2.0}, "config has invalid text alignment, justification, or spacing");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
 // A framework failure inside an operation stops the UI under the declared name, which every platform spells alike.
 void checkboxInternalFailureNamesTheOperation() {
     for (const auto& row : checkboxUsageErrors) {
@@ -1030,6 +1048,7 @@ int main() {
         {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
         {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
         {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
+        {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},

@@ -155,6 +155,11 @@ public:
     // Ends the state's source subscriptions. Called once, before destruction.
     virtual void unsubscribe() {}
 };
+// The checks every component creation makes, in order, then the type's own `extra` (the slider's range). A refusal is
+// diagnosed under `operation`, except where the UI environment itself admits no creation.
+Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
+// Whether a text field of this configuration can hold this text.
+bool validTextValue(const ComponentConfig& control, std::u16string_view text);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -169,6 +174,9 @@ class UiState {
     friend class isoduo::SemanticTree;
 public:
     using Action = std::function<Result()>;
+    // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
+    // UiState it reaches the lifecycle, focus and engine internals without being named here.
+    template <class Handle> struct TypeModule;
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
@@ -322,9 +330,6 @@ public:
     TextFieldHandle addTextField(Component control);
     ButtonHandle addButton(Component control);
     LabelHandle addLabel(Component control);
-    CheckboxHandle addCheckbox(Component control);
-    // A semantic verb on a checkbox, run from the declaration its typed handle uses; nullopt: the checkbox has none.
-    std::optional<Result> performCheckbox(const Id& id, Verb verb);
     RadioGroupHandle addRadioGroup(Component control, std::vector<OptionItem> options);
     SliderHandle addSlider(Component control, SliderRange range);
     DrawingAreaHandle addDrawingArea(Component control);
@@ -919,9 +924,14 @@ private:
     };
     using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
     using TextConnection = FieldConnection<std::u16string, TextFieldHandle, TextWrite>;
-    std::map<Id, CheckboxConnection, std::less<>> bools_;
+    // The instance state of a field type: its data connection (or a record derived from one), whose source
+    // subscription ends with the component.
+    template <class Connection> struct FieldInstance final : InstanceState {
+        Connection connection;
+        void unsubscribe() override { if (connection.disconnect) connection.disconnect(); }
+    };
     // The source notification of a field the engine connects.
-    template <class Handle> void fieldSourceChanged(const Id& id) { fieldsOf<Handle>().at(id).sourceChanged(*this, id); }
+    template <class Handle> void fieldSourceChanged(const Id& id) { fieldAt<Handle>(id).sourceChanged(*this, id); }
     // The draft is the edit session's text. A rich field adds its styles.
     struct Field : TextConnection {
         EditSession session;
@@ -1042,20 +1052,34 @@ private:
     Result selectDropdown(const Id& id, OptionValue value, std::string_view usageOperation = {});
     using SliderConnection = FieldConnection<int, SliderHandle>;
     std::map<Id, SliderConnection, std::less<>> numerics_;
-    // The field state behind a field's handle, by handle kind (the one place that pairs a kind with its map).
-    template <class Handle> auto& fieldsOf() {
-        if constexpr (std::is_same_v<Handle, TextFieldHandle>) return edits_;
-        else if constexpr (std::is_same_v<Handle, CheckboxHandle>) return bools_;
-        else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) return radios_;
-        else if constexpr (std::is_same_v<Handle, DropdownHandle>) return dropdowns_;
-        else if constexpr (std::is_same_v<Handle, ListHandle>) return lists_;
-        else { static_assert(std::is_same_v<Handle, SliderHandle>); return numerics_; }
+    // The field state behind a field's handle, by handle kind (the one place that pairs a kind with where it is kept:
+    // the instance record for a type with its own module, else its map). Null when the component has none.
+    template <class Handle> auto* fieldOf(std::string_view id) {
+        const auto entry = [&](auto& fields) {
+            const auto it = fields.find(id);
+            return it == fields.end() ? nullptr : &it->second;
+        };
+        if constexpr (std::is_same_v<Handle, CheckboxHandle>) {
+            auto* state = instanceState<FieldInstance<CheckboxConnection>>(id);
+            return state ? &state->connection : nullptr;
+        }
+        else if constexpr (std::is_same_v<Handle, TextFieldHandle>) return entry(edits_);
+        else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) return entry(radios_);
+        else if constexpr (std::is_same_v<Handle, DropdownHandle>) return entry(dropdowns_);
+        else if constexpr (std::is_same_v<Handle, ListHandle>) return entry(lists_);
+        else { static_assert(std::is_same_v<Handle, SliderHandle>); return entry(numerics_); }
+    }
+    // The same for a component known to have it; a missing one is an internal framework error.
+    template <class Handle> auto& fieldAt(std::string_view id) {
+        auto* field = fieldOf<Handle>(id);
+        if (!field) throw std::logic_error("Component has no field state");
+        return *field;
     }
     // Runs f on the connection of the field with this id, whichever confirmable kind (a ConfirmField alternative) it is.
     template <class F> void withConnection(std::string_view id, F&& f) {
         [&]<class... Handle>(std::variant<Handle...>*) {
-            auto visit = [&](auto& fields) { if (auto it = fields.find(id); it != fields.end()) f(it->second); };
-            (visit(fieldsOf<Handle>()), ...);
+            auto visit = [&]<class One>() { if (auto* field = fieldOf<One>(id)) f(*field); };
+            (visit.template operator()<Handle>(), ...);
         }(static_cast<ConfirmField*>(nullptr));
     }
     // The write paths behind FieldConnection's write-back (a text field adds history and composition).
@@ -1064,16 +1088,13 @@ private:
     template <class Handle> Result confirmField(const Handle& handle, std::string_view operationName);
     template <class Handle> Result useLatestField(const Handle& handle, std::string_view operationName);
     template <class FieldType> Result writeImmediately(const Id& id, FieldType& field, const typename FieldType::Change& change);
-    // The declarations behind those write paths and removal. Defined in core.cpp, before their uses. `field` returns
+    // The declarations behind those write paths and removal. Defined in field_connection.hpp and components/module.hpp.
+    // `field` returns
     // the connection and is called only for a component that is still alive; `id` outlives the operation.
-    template <class Field, class Write> static auto fieldWriteOperation(const Id& id, Field field, Write write, bool immediate);
+    template <class FieldAccess, class Write> static auto fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate);
     template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
     template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
     static auto removeOperation(const Id& id);
-    // The checkbox operations both channels run. checkboxToggle is also the checkbox's bound action.
-    static auto checkboxToggle(const Id& id);
-    static auto checkboxFocus(const Id& id);
-    static auto checkboxConfirm(const CheckboxHandle& handle);
     // runOperation for a semantic request. As with a typed handle call, an internal stop names the declared operation.
     template <class Validate, class Apply>
     Result performDeclared(const Id& id, Operation<Validate, Apply> operation) {
