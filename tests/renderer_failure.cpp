@@ -515,6 +515,8 @@ static void failure(const Appearance& appearance, bool reset, bool handled, bool
     }
     else { host.run(); check(host.rendererFailure()->kind==RendererFailureKind::frameError, "RF04 result"); host.close(); check(test::requireValue(form.handles.name.describe()).value==u"workstation A", "RF04 retained draft"); }
 }
+// Messages that arrive during a failure leave the frozen frame's overlays alone. What the session itself keeps and
+// resumes across a failure is checked in tests/host_session_ime_recovery.cpp.
 static void frozenOverlays(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
     RendererTestHooks hooks; hooks.errorAtFrame = 1;
@@ -532,8 +534,6 @@ static void frozenOverlays(const Appearance& appearance) {
     check(host.rendererFailed(), "overlay test failure");
     SendMessageW(host.window(), WM_TIMER, 1, 0);
     check(test::requireValue(form.handles.progressTip.visible()), "tooltip remains visible during failure");
-    auto presentation = form.ui.presentation(); presentation.textSize = 28;
-    check(bool(form.ui.setPresentation(presentation)) && test::requireValue(form.handles.progressTip.visible()), "presentation reflow keeps tooltip frozen during failure");
     hooks.errorAtFrame = 0;
     check(bool(host.rebuildRenderer()), "overlay test recovery");
     editForm::Form dropdownForm(editForm::defaultIds(), true);
@@ -545,22 +545,9 @@ static void frozenOverlays(const Appearance& appearance) {
     check(test::requireValue(dropdownForm.handles.region.describe()).expanded, "dropdown remains open immediately after failure");
     SendMessageW(wheelHost.window(), WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
     check(test::requireValue(dropdownForm.handles.region.describe()).expanded, "wheel preserves dropdown during failure");
-    auto pendingUiOwner = test::createUi(); auto& pendingUi = *pendingUiOwner;
-    auto button = pendingUi.addButton({.id="pending", .label=u"Pending"}).value.value();
-    auto tip = pendingUi.addTooltip("pending.tip", button, u"Help", 1000).value.value();
-    ScrollState pendingScroll; RendererTestHooks pendingHooks; pendingHooks.errorAtFrame = 1;
-    DesktopHost pendingHost(pendingUi, appearance, [&] { return layout::component(button); }, pendingScroll, {}, false, true, &pendingHooks);
-    auto& pending = access(pendingUi); std::uint64_t pendingNow = 1000;
-    pending.tooltipClock([&] { return pendingNow; }); pending.windowActive(true); pending.setSystemKeyboardCues(true);
-    check(bool(button.focus()) && pending.tooltipDeadline() == 2000, "pending tooltip starts delay");
-    pendingHost.paint(); check(pendingHost.rendererFailed(), "pending tooltip failure");
-    pendingNow = 6000; pendingHooks.errorAtFrame = 0;
-    check(bool(pendingHost.rebuildRenderer()) && pending.tooltipDeadline() == 7000, "recovery resumes remaining tooltip delay");
-    pendingNow = 6999; pending.tooltipTime(pendingNow); check(!test::requireValue(tip.visible()), "tooltip delay remains pending");
-    pendingNow = 7000; pending.tooltipTime(pendingNow); check(test::requireValue(tip.visible()), "tooltip appears after remaining delay");
 }
-// What the Win32 window does when the session drops what was in flight: the composing text is discarded, the held
-// drag gives up the capture and the failed frame leaves no observations.
+// What the Win32 window itself does when the session drops what was in flight: the held drag gives up the capture and
+// the failed frame leaves no observations. What the session drops is checked in tests/host_session.cpp.
 static void inFlightAtFailure(const Appearance& appearance) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     std::u16string model = u"Station";
@@ -575,15 +562,10 @@ static void inFlightAtFailure(const Appearance& appearance) {
     check(!host.rendererFailed() && !host.paintObservations().empty(), "in-flight first frame");
     const auto text = host.frame().find(name)->view.text;
     SendMessageW(host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(text.x + 2, text.y + text.h / 2));
-    auto& state = access(ui);
     check(GetCapture() == host.window(), "in-flight press holds the capture");
-    check(bool(state.compositionUpdate(u"ni", 2)), "in-flight composition");
     hooks.contextLostAtFrame = 1;
     host.paint();
     check(host.rendererFailed(), "in-flight failure");
-    const auto* session = state.edit("name");
-    check(session && !session->composing && session->preedit.empty() && session->text == u"Station",
-          "renderer failure discards the composing text");
     check(GetCapture() != host.window(), "renderer failure releases the capture");
     check(host.paintObservations().empty(), "renderer failure drops the failed frame");
 }

@@ -1,12 +1,12 @@
 #include "check.hpp"
-#include "diagnostic_queue.hpp"
 #include "fake_measure.hpp"
+#include "fake_renderer_failure.hpp"
 #include "fake_window.hpp"
 #include "isoduo/appearance.hpp"
-#include "renderer_recovery.hpp"
 
 using namespace isoduo;
 using test::check;
+using test::failRenderer;
 
 namespace {
 // A HostSession on a fake window. The page is a column with no padding of `buttons`, then `more`, scrolled when
@@ -984,7 +984,7 @@ void losingTheTargetCancelsTheComposition() {
     check(!typing.world.session.composing(), "Its composition is canceled");
 }
 
-// Core-seam twin of IMT01 and IMT02 in tests/host_verify.cpp.
+// Core-seam twin of IMT01 in tests/host_verify.cpp.
 void menuOrMissingPlacementLeavesNoTarget() {
     Typing typing(u"ab");
     check(bool(typing.world.claim.state().keyDown({Key::menu})) && typing.world.claim.state().menuOpen(),
@@ -1023,20 +1023,6 @@ void compositionDroppedByTheUiStartsANewTarget() {
     check(typing.edit().text == u"ab", "Text for the dropped composition is ignored");
     typing.sync();
     check(typing.target() != target, "The input method starts over");
-}
-
-// The host's side of renderer recovery. A frame failure asks nothing of it: the session does the cleanup.
-struct IdleRendererHost final : detail::RendererRecovery::Host {
-    std::unique_ptr<detail::Renderer> createRenderer() override { return {}; }
-    std::vector<const detail::AtlasPage*> rendererAtlasPages() const override { return {}; }
-    void closeAfterRendererFailure() override {}
-    void resumeAfterRendererRebuild() override {}
-};
-void failRenderer(detail::HostClaim& claim, detail::HostSession& session) {
-    IdleRendererHost host;
-    detail::DiagnosticQueue diagnostics({}, &claim);
-    detail::RendererRecovery recovery(host, session, claim, diagnostics, nullptr);
-    recovery.fail({{RendererFailureKind::frameError, 0, u"Frame failed"}, {}});
 }
 
 void rendererFailureCancelsTheComposition() {
