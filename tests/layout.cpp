@@ -387,7 +387,7 @@ void longTextKeepsCaretVisibleAndResetClearsOffset() {
     detail::access(ui).focus("apply");
     arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
     check(detail::access(ui).textOffset("name") > 0, "Leaving the field keeps its display offset");
-    detail::access(ui).replaceText("name", u"測試使用者");
+    detail::access(ui).replaceRich("name", {u"測試使用者", {}});
     check(detail::access(ui).textOffset("name") == 0 && detail::access(ui).undo("name").status == Status::emptyHistory, "Owner reset clears offset and history");
 }
 }

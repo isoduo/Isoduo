@@ -44,6 +44,50 @@ struct PlainText {
     static constexpr int readsBeforeSubscribe = 0;
 };
 
+// A rich text field under the names the suite uses: its value is the text with its styles.
+struct RichFieldHandle {
+    TextFieldHandle field;
+    Result connectSource(Source<RichText> source) const { return field.connectRichSource(std::move(source)); }
+    Result connectImmediate(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
+        return field.connectRichImmediate(std::move(write));
+    }
+    Result connectConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
+        return field.connectRichConfirmed(std::move(write));
+    }
+    Query<RichText> draft() const { return field.richValue(); }
+    Query<ComponentSnapshot> describe() const { return field.describe(); }
+    Result confirm() const { return field.confirm(); }
+    Result useLatest() const { return field.useLatest(); }
+};
+// The state shows the text only; draft() is where the styles are read back.
+struct ShownText {
+    std::u16string text;
+    bool operator==(const RichText& value) const { return text == value.text; }
+};
+
+struct RichTextKind {
+    using Handle = RichFieldHandle;
+    using Value = RichText;
+    static inline const Value first{u"alpha", {{.start = 0, .length = 5, .bold = true, .color = {}}}};
+    static inline const Value second{u"beta", {{.start = 0, .length = 2, .italic = true, .color = {}}}};
+    static inline const Value third{u"alpha", {{.start = 0, .length = 5, .underline = true, .color = {}}}};  // styles only
+    static Handle add(Ui& ui) {
+        return {test::requireValue(ui.addTextField({.id = "field", .label = u"Field", .multiline = true, .rich = true}))};
+    }
+    static Result tryEdit(const Handle& handle) {
+        return handle.field.setRichValue(test::requireValue(handle.draft()) == first ? second : first);
+    }
+    static void edit(const Handle& handle) { check(bool(tryEdit(handle)), "The user changes the value"); }
+    static ShownText shown(const CommonState& state) { return {state.value}; }
+    static constexpr std::string_view immediateWriteSite = "submitField: write";
+    static constexpr int readsBeforeSubscribe = 0;
+};
+
+// The change record a kind's writes are handed.
+template <class Kind> struct RecordOf { using Type = Change<typename Kind::Handle>; };
+template <> struct RecordOf<RichTextKind> { using Type = Change<TextFieldHandle, RichText>; };
+template <class Kind> using Record = typename RecordOf<Kind>::Type;
+
 struct Slider {
     using Handle = SliderHandle;
     using Value = int;
@@ -163,7 +207,7 @@ template <class Kind> void fieldWithoutDraftFollowsSource() {
 template <class Kind> void draftIsKeptAndMarked() {
     Fixture<Kind> f;
     check(bool(f.field.connectSource(f.model.source())), "The source connects");
-    std::optional<Change<typename Kind::Handle>> written;
+    std::optional<Record<Kind>> written;
     check(bool(f.field.connectConfirmed([&](const auto& change) {
         written = change;
         return Result{};
@@ -186,7 +230,7 @@ template <class Kind> void draftIsKeptAndMarked() {
 // Only for a kind with a third value: the source can then move away from both the draft and the draft's origin.
 template <class Kind> void draftIsMarkedWhenTheSourceMovesToAThirdValue() {
     Fixture<Kind> f;
-    std::optional<Change<typename Kind::Handle>> written;
+    std::optional<Record<Kind>> written;
     check(bool(f.field.connectSource(f.model.source())), "The source connects");
     check(bool(f.field.connectConfirmed([&](const auto& change) {
         written = change;
@@ -218,12 +262,12 @@ template <class Kind> void replacementStartsFromTheNewSource() {
 // A write a model refuses, or accepts and stores; it records every change record it is handed.
 template <class Kind> struct Write {
     Fixture<Kind>& f;
-    std::optional<Change<typename Kind::Handle>> last{};
+    std::optional<Record<Kind>> last{};
     int calls = 0;
     Result answer{};
     std::function<void()> during{};  // runs inside the next write only
     auto callback() {
-        return [this](const Change<typename Kind::Handle>& change) {
+        return [this](const Record<Kind>& change) {
             ++calls;
             last = change;
             // Taken out before it runs: a hook that edits the field again must not run twice or destroy itself.
@@ -366,7 +410,7 @@ template <class Kind> void confirmedWriteTakesTheDraft() {
 
 template <class Kind> void draftTheSourceDidNotFollowKeepsItsOrigin() {
     Fixture<Kind> f;
-    std::optional<Change<typename Kind::Handle>> written;
+    std::optional<Record<Kind>> written;
     check(bool(f.field.connectSource(f.model.source())), "The source connects");
     check(bool(f.field.connectConfirmed([&](const auto& change) {
         written = change;
@@ -500,6 +544,41 @@ void textCompositionHoldsOffTheSource() {
     check(f.field.confirm().status == Status::busy, "Text under composition cannot be confirmed");
 }
 
+// A rich field takes only a value that has a normal form, and takes that form.
+void richSourceValueIsNormalizedOrPassedOver() {
+    Fixture<RichTextKind> f;
+    const RichText pastTheText{u"ab", {{.start = 0, .length = 3, .bold = true, .color = {}}}};
+    f.model.value = pastTheText;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(f.shows(RichText{}) && f.field.useLatest().status == Status::invalidValue, "The field has no source value yet");
+    f.publish({u"alpha", {{.start = 0, .length = 2, .bold = true, .color = {}},
+                          {.start = 2, .length = 3, .bold = true, .color = {}}}});
+    check(f.shows(RichTextKind::first) && !f.conflicted(), "A valid value is shown in its normal form");
+    f.publish(pastTheText);
+    check(f.shows(RichTextKind::first) && !f.conflicted() && showsError(f, u"") && !f.ui->stopReason(),
+          "The field keeps the last valid value without an error or a mark");
+}
+
+void richCompositionHoldsOffTheSource() {
+    Fixture<RichTextKind> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
+    check(bool(f.field.field.focus()), "The field takes focus");
+    detail::access(*f.ui).compositionUpdate(u"x", 1);
+    f.publish(RichTextKind::second);
+    check(test::requireValue(f.field.draft()) == RichTextKind::first, "The source does not replace text under composition");
+    check(f.field.confirm().status == Status::busy, "Text under composition cannot be confirmed");
+}
+
+void richSourceThrowingOnReadStopsTheUi() {
+    Fixture<RichTextKind> f;
+    const auto failed = f.field.connectSource({[]() -> RichText { throw std::runtime_error("read failed"); },
+                                               [](std::function<void()>) { return std::function<void()>([] {}); }});
+    check(failed.status == Status::failed && failed.message == u"Source read failed", "Connecting reports the failure");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == "sourceChanged: rich read" && stop->message == "read failed", "The UI stops");
+}
+
 void textSourceThrowingOnReadStopsTheUi() {
     Fixture<PlainText> f;
     const auto failed = f.field.connectSource({[]() -> std::u16string { throw std::runtime_error("read failed"); },
@@ -602,6 +681,21 @@ int main() {
         {"text: unusable source value", textSourceValueTheFieldCannotHoldIsPassedOver},
         {"text: composition", textCompositionHoldsOffTheSource},
         {"text: throwing read", textSourceThrowingOnReadStopsTheUi},
+        {"rich text: follows its source", fieldWithoutDraftFollowsSource<RichTextKind>},
+        {"rich text: keeps and marks a draft", draftIsKeptAndMarked<RichTextKind>},
+        {"rich text: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RichTextKind>},
+        {"rich text: a new source replaces the draft", replacementStartsFromTheNewSource<RichTextKind>},
+        {"rich text: failed subscribe", failedSubscribeLeavesTheUiRunning<RichTextKind>},
+        {"rich text: immediate write", immediateWriteSucceeds<RichTextKind>},
+        {"rich text: refused immediate write", immediateWriteIsRefused<RichTextKind>},
+        {"rich text: running immediate write", runningImmediateWriteIsNotReentered<RichTextKind>},
+        {"rich text: throwing immediate write", immediateWriteThrows<RichTextKind>},
+        {"rich text: confirmed write", confirmedWriteTakesTheDraft<RichTextKind>},
+        {"rich text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RichTextKind>},
+        {"rich text: use latest", useLatestDiscardsTheDraft<RichTextKind>},
+        {"rich text: unusable source value", richSourceValueIsNormalizedOrPassedOver},
+        {"rich text: composition", richCompositionHoldsOffTheSource},
+        {"rich text: throwing read", richSourceThrowingOnReadStopsTheUi},
         {"radio group: follows its source", fieldWithoutDraftFollowsSource<RadioGroup>},
         {"radio group: keeps and marks a draft", draftIsKeptAndMarked<RadioGroup>},
         {"radio group: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>},

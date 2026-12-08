@@ -388,6 +388,10 @@ void retainedFramesRejectRemovedScrollRegions() {
 }
 // A removed component keeps no state to inspect, so what shows that a read was not applied is the host's repaint
 // request: none may arrive before the removal safe point, where the source is cancelled.
+template <class Handle, class Value> Result connectReadSource(const Handle& field, Source<Value> source) {
+    if constexpr (std::is_same_v<Value, RichText>) return field.connectRichSource(std::move(source));
+    else return field.connectSource(std::move(source));
+}
 template <class Value, class Add> void expectReadRequestingRemovalChangesNothing(Add add, Value read) {
     for (bool whileConnecting : {true, false}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -398,7 +402,7 @@ template <class Value, class Add> void expectReadRequestingRemovalChangesNothing
         detail::access(ui).onInvalidate([&] { ++repaints; });
         const std::function<void()> cancel = [&] { repaintsAtCancel = repaints; };
         // Armed by subscribe: the slider also reads before it, to validate the initial value.
-        const auto connected = field.connectSource({[&] {
+        const auto connected = connectReadSource(field, Source<Value>{[&] {
             if (removeOnRead) check(bool(field.remove()), "Removal is accepted inside read");
             return read;
         }, [&](std::function<void()> notify) {
@@ -434,6 +438,11 @@ void sourceReadRequestingRemovalLeavesTheFieldAlone() {
     expectReadRequestingRemovalChangesNothing(
         [](Ui& ui) { return test::requireValue(ui.addList({.id = "field", .label = u"Field"}, choices)); },
         std::optional<OptionValue>{{"a"}});
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) {
+            return test::requireValue(ui.addTextField({.id = "field", .label = u"Field", .multiline = true, .rich = true}));
+        },
+        RichText{u"value", {{.start = 0, .length = 5, .bold = true, .color = {}}}});
 }
 void listSubscribeRequestingRemovalSkipsTheRead() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
