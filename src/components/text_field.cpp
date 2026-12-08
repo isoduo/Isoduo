@@ -1,5 +1,6 @@
-// The text field component type module (module.hpp says what a module holds). The editing and clipboard operations, the
-// style and color operations, and the layout, scroll and word operations are still in core.cpp.
+// The text field component type module (module.hpp says what a module holds). The editing and clipboard operations and
+// the style and color operations are still in core.cpp. The layout, scroll and word operations are in their own section
+// at the end.
 #include "module.hpp"
 #include "../field_connection.hpp"
 #include "../justify.hpp"
@@ -11,6 +12,8 @@
 
 namespace isoduo {
 namespace detail {
+// The layout, scroll and word section's semantic verbs; nullopt: not one of them.
+std::optional<Result> performTextView(const PerformContext& c);
 template <> struct UiState::TypeModule<TextFieldHandle> {
     // ---- State: UiState::Field, the data connection with the edit session, its history, the styles and the view
     // position. The draft is the edit session's text. The class is declared in core_internal.hpp because core.cpp and the
@@ -427,24 +430,8 @@ public:
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         auto& ui = c.ui;
-        if (auto result = flowPerform(c)) return result;
+        if (auto result = performTextView(c)) return result;
         if (auto result = Module::perform(c)) return result;
-        if (c.verb == Verb::scroll) {
-            if (!ui.find(c.ref.id)->multiline) return Result{Status::notSupported, {}};
-            if (auto line = std::get_if<int>(&c.argument); line && *line >= 0) return ui.setScrollLine(c.ref.id, static_cast<unsigned>(*line));
-            return c.invalidArgument();
-        }
-        if (c.verb == Verb::selectWord || c.verb == Verb::selectParagraph || c.verb == Verb::doubleClick || c.verb == Verb::tripleClick) {
-            auto offset = std::get_if<int>(&c.argument);
-            if (!offset || *offset < 0) return c.invalidArgument();
-            const auto at = static_cast<unsigned>(*offset);
-            return c.verb == Verb::selectWord ? ui.selectWord(c.ref.id, at) : c.verb == Verb::selectParagraph ? ui.selectParagraph(c.ref.id, at)
-                 : c.verb == Verb::doubleClick ? ui.doubleClick(c.ref.id, at) : ui.tripleClick(c.ref.id, at);
-        }
-        if (c.verb == Verb::setWordSegmentation) {
-            if (auto mode = std::get_if<WordSegmentation>(&c.argument)) return ui.setWordSegmentation(c.ref.id, *mode);
-            return c.invalidArgument();
-        }
         if (c.verb == Verb::setStyle) {
             if (auto edit = std::get_if<StyleEdit>(&c.argument)) return ui.setStyle(c.ref.id, edit->begin, edit->end, edit->change);
             return c.invalidArgument();
@@ -790,4 +777,287 @@ Query<ComponentSnapshot> TextFieldHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(describe(), &ComponentSnapshot::value); }
+
+// ==== Layout, scrolling and words: visible lines, scroll position, alignment, spacing and word segmentation. ==========
+namespace detail {
+// Names the part of the text field's module that holds these operations.
+struct TextView;
+template <> struct UiState::TypeModule<TextView> {
+    using Unit = Field::UnitDrag::Unit;
+    // ---- Operations. Each declaration borrows its id and result until it has run. The text flow ones are
+    // textFlowOperation, shared with labels (module.hpp).
+    // Owner configuration: reflows at once.
+    static auto setVisibleLines(const Id& id, unsigned lines) {
+        return Operation{"setVisibleLines",
+            [&id, lines](UiState& ui, const UsageError& usage) -> Result {
+                if (auto access = ui.configurationAccess(id); !access) return access;
+                if (!ui.find(id)->multiline) return {Status::notSupported, u"Not a multi-line field"};
+                if (lines < 1 || lines > maxVisibleLines) return usage(u"visibleLines must be between 1 and 1000");
+                return {};
+            },
+            [&id, lines](UiState& ui) -> Result {
+                const_cast<Component*>(ui.find(id))->visibleLines = lines;
+                auto& m = ui.fieldAt<TextFieldHandle>(id).multi;
+                if (m.placed) {  // keep the position valid for the new page size until the next arrange settles it
+                    m.view.visible = lines;
+                    const auto count = static_cast<unsigned>(m.view.lines.size());
+                    ui.scrollLinesTo(id, std::min(m.first, count > lines ? count - lines : 0));
+                }
+                if (ui.invalidate_) ui.invalidate_();
+                return {};
+            }};
+    }
+    static auto setScrollLine(const Id& id, unsigned first) {
+        return Operation{"TextFieldHandle::setScrollLine",
+            [&id, first](UiState& ui, const UsageError& usage) -> Result {
+                if (auto access = ui.available(id); !access) return access;
+                if (!ui.find(id)->multiline) return {Status::notSupported, u"Not a multi-line field"};
+                const auto& m = ui.fieldAt<TextFieldHandle>(id).multi;
+                const auto count = static_cast<unsigned>(m.view.lines.size());
+                if (!m.placed || first <= (count > m.view.visible ? count - m.view.visible : 0)) return {};
+                // The semantic scroll words the refusal for its own caller.
+                if (usage.channel == CallChannel::semantic) return {Status::invalidValue, u"No such scroll position"};
+                return usage(u"firstVisibleLine is past the last scroll position");
+            },
+            [&id, first](UiState& ui) -> Result {
+                auto& m = ui.fieldAt<TextFieldHandle>(id).multi;
+                if (!m.placed) {  // clamped by the first arrange
+                    m.pendingFirst = first;
+                    if (ui.invalidate_) ui.invalidate_();
+                    return {};
+                }
+                ui.scrollLinesTo(id, first);
+                return {};
+            }};
+    }
+    static auto setWordSegmentation(const Id& id, WordSegmentation mode) {
+        return Operation{"setWordSegmentation",
+            [&id, mode](UiState& ui, const UsageError& usage) -> Result {
+                if (auto access = ui.configurationAccess(id); !access) return access;
+                if (mode != WordSegmentation::dictionary && mode != WordSegmentation::perCharacter &&
+                    mode != WordSegmentation::scriptRun)
+                    return usage(u"Unknown word segmentation");
+                return {};
+            },
+            [&id, mode](UiState& ui) -> Result {
+                auto& field = ui.fieldAt<TextFieldHandle>(id);
+                field.segmentation = mode;
+                field.drag = {};
+                return {};
+            }};
+    }
+    // Selects the word or paragraph at the offset; `arm`: as a double or triple click, so that a drag grows it.
+    static auto selectUnit(std::string_view name, const Id& id, unsigned offset, Unit unit, bool arm) {
+        return Operation{name,
+            [&id, offset](UiState& ui, const UsageError& usage) -> Result {
+                if (auto access = ui.available(id); !access) return access;
+                const auto* field = ui.textState(id);
+                if (!field) return {Status::invalidValue, u"Component is not a text field"};
+                if (field->session.composing) return {Status::busy, u"Finish or cancel text composition first"};
+                if (offset > field->session.text.size()) return usage(pastTheEnd);
+                return {};
+            },
+            [&id, offset, unit, arm](UiState& ui) -> Result {
+                auto& field = ui.fieldAt<TextFieldHandle>(id);
+                const auto& text = field.session.text;
+                const TextSpan span = unit == Unit::word ? wordSpan(text, ui.wordsOf(field), offset)
+                                                         : paragraphSpan(text, offset);
+                field.session.select(span.begin, span.end);
+                field.drag = {};
+                if (arm) field.drag = {unit, span, field.session.selection};
+                return {};
+            }};
+    }
+    // ---- Reading words and paragraphs: the text is not changed, and a disabled or read-only field answers.
+    static constexpr const char16_t* pastTheEnd = u"Offset is past the end of the text";
+    template <class Value> using Read = Value (*)(const UiState&, const Field&, unsigned offset);
+    static TextSpan word(const UiState& ui, const Field& field, unsigned offset) {
+        return wordSpan(field.session.text, ui.wordsOf(field), offset);
+    }
+    static TextSpan paragraph(const UiState&, const Field& field, unsigned offset) {
+        return paragraphSpan(field.session.text, offset);
+    }
+    static unsigned stopAfter(const UiState& ui, const Field& field, unsigned offset) {
+        return nextWordStop(field.session.text, ui.wordsOf(field), offset, true);
+    }
+    static unsigned stopBefore(const UiState& ui, const Field& field, unsigned offset) {
+        return nextWordStop(field.session.text, ui.wordsOf(field), offset, false);
+    }
+    static Result positionAccess(const UiState& ui, std::string_view id, unsigned offset, const UsageError& usage) {
+        if (auto access = ui.configurationAccess(id, true); !access) return access;
+        const auto* field = ui.textState(id);
+        if (!field) return {Status::notSupported, u"Not a text field"};
+        if (offset > field->session.text.size()) return usage(pastTheEnd);
+        return {};
+    }
+    // The typed reads run through the executor, whose apply step leaves the answer in `value`.
+    template <class Value>
+    static Query<Value> ask(const TextFieldHandle& handle, std::string_view name, unsigned offset, Read<Value> read) {
+        return operateHandle(handle, [&]() -> Query<Value> {
+            UiState& state = *handle.ui_;
+            const Id& id = handle.id_;
+            Value value{};
+            auto result = state.runOperation(id, CallChannel::typed, Operation{name,
+                [&](UiState& ui, const UsageError& usage) { return positionAccess(ui, id, offset, usage); },
+                [&](UiState& ui) -> Result { value = read(ui, *ui.textState(id), offset); return {}; }});
+            if (!result) return {result.status, std::move(result.message), std::nullopt};
+            return {Status::ok, {}, value};
+        }, componentGone, name, false);
+    }
+    // The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
+    template <class Value>
+    static Query<Value> answer(UiState& ui, std::string_view id, unsigned offset, Read<Value> read) {
+        const UsageError usage{ui, {}, id, CallChannel::semantic};
+        if (auto result = positionAccess(ui, id, offset, usage); !result)
+            return {result.status, std::move(result.message), std::nullopt};
+        return {Status::ok, {}, read(ui, *ui.textState(id), offset)};
+    }
+    // ---- A semantic verb, run from the declaration the typed handle uses; nullopt: not one of this section's.
+    static std::optional<Result> perform(const PerformContext& c) {
+        UiState& ui = c.ui;
+        const Id& id = c.ref.id;
+        if (!c.ref.item && isFlowVerb(c.verb)) {
+            const auto flow = [&](std::string_view name, const auto* value) -> Result {
+                if (!value) return c.invalidArgument();
+                return ui.performDeclared(id, textFlowOperation(name, id, *value));
+            };
+            if (c.verb == Verb::setTextAlign) return flow("setTextAlign", std::get_if<TextAlign>(&c.argument));
+            if (c.verb == Verb::setJustifyMethod)
+                return flow("setJustifyMethod", std::get_if<JustifyMethod>(&c.argument));
+            if (c.verb == Verb::setLineSpacing) return flow("setLineSpacing", std::get_if<double>(&c.argument));
+            return flow("setParagraphSpacing", std::get_if<int>(&c.argument));
+        }
+        const auto* number = std::get_if<int>(&c.argument);
+        const bool offset = number && *number >= 0;
+        const auto at = offset ? static_cast<unsigned>(*number) : 0u;
+        if (c.verb == Verb::scroll) {
+            if (!ui.find(id)->multiline) return Result{Status::notSupported, {}};
+            if (!offset) return c.invalidArgument();
+            return ui.performDeclared(id, setScrollLine(id, at));
+        }
+        if (c.verb == Verb::setWordSegmentation) {
+            if (const auto* mode = std::get_if<WordSegmentation>(&c.argument))
+                return ui.performDeclared(id, setWordSegmentation(id, *mode));
+            return c.invalidArgument();
+        }
+        const auto select = [&](std::string_view name, Unit unit, bool arm) -> Result {
+            if (!offset) return c.invalidArgument();
+            return ui.performDeclared(id, selectUnit(name, id, at, unit, arm));
+        };
+        if (c.verb == Verb::selectWord) return select("TextFieldHandle::selectWord", Unit::word, false);
+        if (c.verb == Verb::selectParagraph) return select("TextFieldHandle::selectParagraph", Unit::paragraph, false);
+        if (c.verb == Verb::doubleClick) return select("TextFieldHandle::doubleClick", Unit::word, true);
+        if (c.verb == Verb::tripleClick) return select("TextFieldHandle::tripleClick", Unit::paragraph, true);
+        return std::nullopt;
+    }
+};
+std::optional<Result> performTextView(const PerformContext& c) { return UiState::TypeModule<TextView>::perform(c); }
+
+// ---- Members of UiState that only a text field has: the semantic tree's reads and the pointer's multi-click.
+Query<TextSpan> UiState::wordAt(std::string_view id, unsigned offset) {
+    return TypeModule<TextView>::answer<TextSpan>(*this, id, offset, TypeModule<TextView>::word);
+}
+Query<TextSpan> UiState::paragraphAt(std::string_view id, unsigned offset) {
+    return TypeModule<TextView>::answer<TextSpan>(*this, id, offset, TypeModule<TextView>::paragraph);
+}
+Query<unsigned> UiState::wordStop(std::string_view id, unsigned offset, bool forward) {
+    using View = TypeModule<TextView>;
+    return View::answer<unsigned>(*this, id, offset, forward ? View::stopAfter : View::stopBefore);
+}
+Result UiState::doubleClick(std::string_view id, unsigned offset) {
+    const Id target(id);
+    return runOperation(target, CallChannel::semantic, TypeModule<TextView>::selectUnit(
+        "TextFieldHandle::doubleClick", target, offset, TypeModule<TextView>::Unit::word, true));
+}
+Result UiState::tripleClick(std::string_view id, unsigned offset) {
+    const Id target(id);
+    return runOperation(target, CallChannel::semantic, TypeModule<TextView>::selectUnit(
+        "TextFieldHandle::tripleClick", target, offset, TypeModule<TextView>::Unit::paragraph, true));
+}
+}
+
+// ---- The typed handle's layout, scroll and word members.
+using TextViewModule = detail::UiState::TypeModule<detail::TextView>;
+Result TextFieldHandle::setVisibleLines(unsigned lines) const {
+    return detail::UiState::execute(*this, TextViewModule::setVisibleLines(id_, lines));
+}
+Query<unsigned> TextFieldHandle::visibleLines() const {
+    return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
+        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
+        const auto* control = ui_->find(id_);
+        if (!control->multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
+        return {Status::ok, {}, control->visibleLines};
+    });
+}
+Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {
+    return detail::UiState::execute(*this, TextViewModule::setScrollLine(id_, firstVisibleLine));
+}
+Query<unsigned> TextFieldHandle::scrollLine() const {
+    return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
+        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
+        if (!ui_->find(id_)->multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
+        const auto& m = ui_->fieldAt<TextFieldHandle>(id_).multi;
+        return {Status::ok, {}, m.pendingFirst.value_or(m.first)};
+    });
+}
+Result TextFieldHandle::setTextAlign(TextAlign align) const {
+    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setTextAlign", id_, align));
+}
+Query<TextAlign> TextFieldHandle::textAlign() const { return semanticProperty(describe(), &ComponentSnapshot::textAlign); }
+Result TextFieldHandle::setJustifyMethod(JustifyMethod method) const {
+    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setJustifyMethod", id_, method));
+}
+Query<JustifyMethod> TextFieldHandle::justifyMethod() const { return semanticProperty(describe(), &ComponentSnapshot::justifyMethod); }
+Result TextFieldHandle::setLineSpacing(double multiple) const {
+    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setLineSpacing", id_, multiple));
+}
+Query<double> TextFieldHandle::lineSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::lineSpacing); }
+Result TextFieldHandle::setParagraphSpacing(int dip) const {
+    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setParagraphSpacing", id_, dip));
+}
+Query<int> TextFieldHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
+Result TextFieldHandle::setWordSegmentation(WordSegmentation mode) const {
+    return detail::UiState::execute(*this, TextViewModule::setWordSegmentation(id_, mode));
+}
+Query<WordSegmentation> TextFieldHandle::wordSegmentation() const {
+    return detail::UiState::operate(*this, [&]() -> Query<WordSegmentation> {
+        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
+        return {Status::ok, {}, ui_->fieldAt<TextFieldHandle>(id_).segmentation};
+    });
+}
+Query<WordSegmentation> TextFieldHandle::wordSegmentationInUse() const {
+    return detail::UiState::operate(*this, [&]() -> Query<WordSegmentation> {
+        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
+        const auto& field = ui_->fieldAt<TextFieldHandle>(id_);
+        return {Status::ok, {}, detail::segmentationInUse(field.session.text, field.segmentation, ui_->dictionary())};
+    });
+}
+Query<TextSpan> TextFieldHandle::wordAt(unsigned offset) const {
+    return TextViewModule::ask<TextSpan>(*this, "TextFieldHandle::wordAt", offset, TextViewModule::word);
+}
+Query<TextSpan> TextFieldHandle::paragraphAt(unsigned offset) const {
+    return TextViewModule::ask<TextSpan>(*this, "TextFieldHandle::paragraphAt", offset, TextViewModule::paragraph);
+}
+Query<unsigned> TextFieldHandle::nextWordStop(unsigned offset) const {
+    return TextViewModule::ask<unsigned>(*this, "TextFieldHandle::nextWordStop", offset, TextViewModule::stopAfter);
+}
+Query<unsigned> TextFieldHandle::previousWordStop(unsigned offset) const {
+    return TextViewModule::ask<unsigned>(*this, "TextFieldHandle::previousWordStop", offset, TextViewModule::stopBefore);
+}
+Result TextFieldHandle::selectWord(unsigned offset) const {
+    return detail::UiState::execute(*this, TextViewModule::selectUnit(
+        "TextFieldHandle::selectWord", id_, offset, TextViewModule::Unit::word, false));
+}
+Result TextFieldHandle::selectParagraph(unsigned offset) const {
+    return detail::UiState::execute(*this, TextViewModule::selectUnit(
+        "TextFieldHandle::selectParagraph", id_, offset, TextViewModule::Unit::paragraph, false));
+}
+Result TextFieldHandle::doubleClick(unsigned offset) const {
+    return detail::UiState::execute(*this, TextViewModule::selectUnit(
+        "TextFieldHandle::doubleClick", id_, offset, TextViewModule::Unit::word, true));
+}
+Result TextFieldHandle::tripleClick(unsigned offset) const {
+    return detail::UiState::execute(*this, TextViewModule::selectUnit(
+        "TextFieldHandle::tripleClick", id_, offset, TextViewModule::Unit::paragraph, true));
+}
 }

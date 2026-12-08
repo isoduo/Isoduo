@@ -209,7 +209,8 @@ template <class Fields> bool hasConfirmedWrite(const Fields& fields, const Compo
     return it != fields.end() && bool(it->second.confirmed);
 }
 }
-// Labels and text fields share the text flow verbs; the same UiState entry points as the typed handles, so the same Status.
+// A label performs the text flow verbs it shares with text fields here, through the UiState entry points of its typed
+// handle, so the same Status.
 std::optional<Result> flowPerform(const PerformContext& c) {
     if (c.ref.item || !isFlowVerb(c.verb)) return std::nullopt;
     if (c.verb == Verb::setTextAlign) {
