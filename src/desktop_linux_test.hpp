@@ -29,8 +29,6 @@ public:
     static void observeWait(Desktop&, std::function<void(int)>);
     static void setVisible(Desktop&, bool);
     static void queueCloseRequest(Desktop&);
-    // Route a click through the host using drawable client coordinates.
-    static void click(Desktop&, int x, int y);
     static void observeFrames(Desktop&, std::function<void(const Frame&, const ClientGeometry&)>);
     static void observePaint(Desktop&, std::function<void(const Frame&, const DrawList&)>);
     // Opt-in native-window performance probe. The renderer timing excludes swap wait.

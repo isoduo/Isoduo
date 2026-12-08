@@ -235,7 +235,13 @@ void DesktopHost::resumeAfterRendererRebuild() {
     scheduleTimer();
     InvalidateRect(window_, nullptr, FALSE);
 }
-void DesktopHost::cancelRendererIme() { hostSession_.cancelComposition(); }
+void DesktopHost::cleanUpAfterRendererFailure() {
+    hostSession_.cancelComposition();
+    stopRendererAnimations();
+    stopRendererTimers();
+    cancelRendererPointerDrag();
+    discardRendererFrame();
+}
 void DesktopHost::stopRendererAnimations() { hostSession_.stopAnimations(); }
 void DesktopHost::stopRendererTimers() {
     pendingPaintTime_.reset();
