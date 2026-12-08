@@ -183,8 +183,8 @@ void everyBuiltInTypeRetiresItsSourceOnce() {
     for (const auto& kind : kinds) {
         std::cout << "ComponentKind " << static_cast<int>(kind.kind) << '\n';
         // A type moved into its own module (src/components/) retires through the one generic release.
-        const std::string_view site = kind.kind == ComponentKind::checkbox ? "releaseInstanceState: unsubscribe"
-                                                                           : "Internals::retire: unsubscribe";
+        const bool hasModule = kind.kind == ComponentKind::checkbox || kind.kind == ComponentKind::slider;
+        const std::string_view site = hasModule ? "releaseInstanceState: unsubscribe" : "Internals::retire: unsubscribe";
         bool changed = false;
         int reads = 0, cancellations = 0;
         bool throwing = false;

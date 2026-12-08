@@ -239,7 +239,7 @@ void detail::UiState::commitRemovals() {
         menuAttachments_.erase(id);
         if (keyArmed_ == id) keyArmed_.clear();
         if (pointerArmed_ == id) { pointerArmed_.clear(); pointerOption_.reset(); pointerOptionValue_.reset(); sliderDrag_.reset(); }
-        sliderTargets_.erase(id); animations_.cancel(sliderAnimationKey(id));
+        animations_.cancel(id);  // a component's display transitions end with it
         if (tooltipHover_ == id) tooltipHover_.clear();
         for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
         if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
@@ -428,7 +428,6 @@ detail::UiState::~UiState() {
     for (auto& [id, field] : radios_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : dropdowns_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : lists_) if (field.disconnect) field.disconnect();
-    for (auto& [id, field] : numerics_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : progresses_) if (field.disconnect) field.disconnect();
     for (auto& [id, bound] : providers_) if (bound.disconnect) bound.disconnect();
 }
@@ -1156,207 +1155,12 @@ Query<std::optional<OptionValue>> DropdownHandle::draft() const {
         return {Status::ok, {}, ui_->dropdowns_.at(id_).value};
     });
 }
-namespace {
-int snapSlider(SliderRange range, int input) {
-    const long long lo = range.minimum, hi = range.maximum, step = range.step;
-    const long long value = std::clamp<long long>(input, lo, hi);
-    const long long lower = lo + ((value - lo) / step) * step;
-    const long long upper = std::min(hi, lower + step);
-    return static_cast<int>(value - lower < upper - value ? lower : upper);
-}
-}
-std::u16string_view detail::FieldPolicy<SliderHandle>::refusal(int value) const {
-    return snapSlider(range, value) == value ? std::u16string_view() : u"Source value is outside the slider's valid values";
-}
-SliderHandle detail::UiState::addSlider(Component control, SliderRange range) {
-    if (control.id.empty() || find(control.id) || range.minimum >= range.maximum || range.step <= 0)
-        throw std::invalid_argument("Invalid slider component or range");
-    OperationScope operation(this);
-    auto id = addInstance(std::move(control));
-    SliderConnection field{}; field.policy.range = range; field.value = field.sourceValue = field.origin = range.minimum;
-    numerics_.emplace(id, std::move(field));
-    return SliderHandle(this, componentLifetime(id), id);
-}
-Result SliderHandle::setValue(int value) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginValidated(id_, [&]() -> Result {
-            if (auto result = ui_->available(id_); !result) return result;
-            const auto range = ui_->numerics_.at(id_).policy.range;
-            if (value < range.minimum || value > range.maximum)
-                return ui_->rejectUsage("SliderHandle::setValue", u"Value is outside the slider range", id_);
-            if (ui_->find(id_)->readOnly) return {Status::readOnly, u"Component is read only"};
-            if (!ui_->numerics_.at(id_).writable())
-                return ui_->rejectUsage("SliderHandle::setValue", u"Connect an explicit write timing before editing", id_);
-            return {};
-        }); !result) return result;
-        return ui_->sliderSetValue(id_, value);
-    });
-}
-Result SliderHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result SliderHandle::enable(bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        ui_->enable(id_, enabled); return {};
-    });
-}
-Result SliderHandle::useLatest() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::SliderConnection::useLatest(*ui_, *this, "SliderHandle::useLatest");
-    });
-}
-Result SliderHandle::connectSource(Source<int> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        if (!source.read || !source.subscribe)
-            return ui_->rejectUsage("SliderHandle::connectSource", u"A numeric source requires read and subscribe", id_);
-        if (auto r = detail::UiState::SliderConnection::validateInitial(*ui_, *this, source, "SliderHandle::connectSource"); !r)
-            return r;
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto r = operation.beginValidated(id_, [&] { return ui_->configurationAccess(id_); }); !r) return r;
-        return ui_->numerics_.at(id_).connect(*ui_, id_, std::move(source));
-    });
-}
-Result SliderHandle::connectImmediate(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->numerics_.at(id_).connectWrite(*ui_, id_, std::move(write), true);
-    });
-}
-Result SliderHandle::connectConfirmed(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        if (auto r = ui_->configurationAccess(id_); !r) return r;
-        return ui_->numerics_.at(id_).connectWrite(*ui_, id_, std::move(write), false);
-    });
-}
-Result SliderHandle::confirm() const {
-    return detail::UiState::operateUnscoped(*this, [&] {
-        return detail::UiState::SliderConnection::confirm(*ui_, *this, "SliderHandle::confirm");
-    });
-}
-Result detail::UiState::sliderSetValue(const Id& id, int value) {
-    OperationScope operation(this);
-    if (auto r = available(id); !r) return r;
-    auto& f = numerics_.at(id);
-    if (find(id)->readOnly) return {Status::readOnly, u"Component is read only"};
-    if (!f.writable()) return {Status::invalidValue, u"Connect an explicit write timing before editing"};
-    if (dispatching_) return {Status::busy, u"Operation is already executing"};
-    value = snapSlider(f.policy.range, value);
-    if (f.value == value) return {};
-    sliderLand(id);  // the user's own input starts its slide afterwards (sliderStartedMoving); any other change shows at once
-    return f.edit(*this, SliderHandle(this, componentLifetime(id), id), value);
-}
-namespace {
-double sliderShare(const SliderRange& range, int value) {
-    return (static_cast<double>(value) - range.minimum) / (static_cast<double>(range.maximum) - range.minimum);
-}
-// Pointer movement up to this many device-independent pixels from the press still counts as a click, not a drag.
-constexpr double sliderDragThresholdDip = 4;
-// The thumb's place on a track as a share of it: the pointer x clamped to the track's ends.
-double trackShare(double x, double origin, double width) { return std::clamp((x - origin) / width, 0.0, 1.0); }
-}
-Result detail::UiState::sliderPointerDown(const Id& id, int x, Rect track, float scale) {
-    OperationScope operation(this);
-    if (pointerArmed_ != id || track.w <= 0) return {Status::invalidValue, u"No slider drag is active"};
-    // With motion the thumb stays on its tick (sliding there after a value change) until the pointer
-    // moves like a drag; without motion it follows the pointer from the press, as in #73.
-    sliderDrag_ = SliderDrag{id, static_cast<double>(track.x), static_cast<double>(track.w), x, x, !motionEnabled(),
-                              static_cast<double>(track.x), static_cast<double>(track.w), static_cast<int>(std::lround(sliderDragThresholdDip * std::max(scale, 0.f)))};
-    return sliderPointer(id, x);
-}
-Result detail::UiState::sliderPointer(const Id& id, int x) {
-    OperationScope operation(this);
-    if (pointerArmed_ != id || !sliderDrag_ || sliderDrag_->id != id) return {Status::invalidValue, u"No slider drag is active"};
-    sliderDrag_->x = x;
-    if (!sliderDrag_->held && std::abs(x - sliderDrag_->pressX) > sliderDrag_->threshold) {
-        // A real drag: the thumb follows the hand, so a running slide to a tick is dropped.
-        sliderDrag_->held = true;
-        sliderLand(id);
-    }
-    const bool held = sliderDrag_->held;
-    const auto basis = *sliderDrag_;
-    auto& f = numerics_.at(id);
-    const double from = sliderDisplayRatio(id);
-    const int before = f.value;
-    double ratio = trackShare(x, basis.origin, basis.width);
-    double value = static_cast<double>(f.policy.range.minimum) +
-                   ratio * (static_cast<double>(f.policy.range.maximum) - f.policy.range.minimum);
-    auto result = sliderSetValue(id, static_cast<int>(std::floor(value + 0.5)));
-    if (!held) sliderStartedMoving(id, from, before);
-    return result;
-}
-std::optional<int> detail::UiState::sliderDragX(std::string_view id) const {
-    if (sliderDrag_ && pointerArmed_ == id && sliderDrag_->id == id) return sliderDrag_->x;
-    return std::nullopt;
-}
-std::optional<int> detail::UiState::sliderHeldX(std::string_view id) const {
-    if (sliderDrag_ && sliderDrag_->held && pointerArmed_ == id && sliderDrag_->id == id) return sliderDrag_->x;
-    return std::nullopt;
-}
-// A thumb transition is live only while it is still heading to the slider's current value: any
-// other change (application code, undo, a semantic or UIA set, the data source) leaves it stale
-// and the thumb is drawn at the new value at once.
-bool detail::UiState::sliderTransitionLive(std::string_view id) const {
-    auto target = sliderTargets_.find(id);
-    auto field = numerics_.find(id);
-    return target != sliderTargets_.end() && field != numerics_.end() && field->second.value == target->second &&
-           animations_.active(sliderAnimationKey(id));
-}
-std::optional<double> detail::UiState::sliderAnimatedRatio(std::string_view id) const {
-    if (!sliderTransitionLive(id)) return std::nullopt;
-    return animations_.value(sliderAnimationKey(id));
-}
-// Where the thumb is shown now, as a share of the track.
-double detail::UiState::sliderDisplayRatio(std::string_view id) const {
-    if (auto animated = sliderAnimatedRatio(id)) return *animated;
-    const auto& f = numerics_.find(id)->second;
-    // The held thumb is drawn at the pointer on the track of the latest frame, so its share is measured there.
-    if (sliderDrag_ && sliderDrag_->held && sliderDrag_->id == id)
-        return trackShare(sliderDrag_->x, sliderDrag_->seenOrigin, sliderDrag_->seenWidth);
-    return sliderShare(f.policy.range, f.value);
-}
-// The value changed through the user's own input on this slider: slide the thumb from where it was shown.
-void detail::UiState::sliderStartedMoving(const Id& id, double from, int valueBefore) {
-    auto it = numerics_.find(id);
-    if (it == numerics_.end() || it->second.value == valueBefore || !motionEnabled()) return;
-    animations_.start(sliderAnimationKey(id), from, sliderShare(it->second.policy.range, it->second.value));
-    sliderTargets_.insert_or_assign(id, it->second.value);
-}
-// The drag ended while holding the thumb off its tick. Letting go slides it there from the pixel it was drawn at;
-// an interruption (capture loss, focus move, a new press) puts it on the tick at once.
-void detail::UiState::endSliderDrag(bool slide) {
-    if (!sliderDrag_) return;
-    const auto drag = *sliderDrag_;
-    sliderDrag_.reset();
-    auto it = numerics_.find(drag.id);
-    if (!slide || !drag.held || it == numerics_.end() || !motionEnabled()) return;
-    const double from = trackShare(drag.x, drag.seenOrigin, drag.seenWidth);
-    const double to = sliderShare(it->second.policy.range, it->second.value);
-    if (std::abs(from - to) < 1e-9) return;
-    animations_.start(sliderAnimationKey(drag.id), from, to);
-    sliderTargets_.insert_or_assign(drag.id, it->second.value);
-}
-// The latest frame's track for the dragged slider: the held thumb is drawn on it, wherever layout moved it.
-void detail::UiState::sliderTrackRefresh(const Frame& frame) {
-    if (!sliderDrag_) return;
-    if (const auto* item = findPlacement(frame, sliderDrag_->id); item && item->sliderTrack.w > 0) {
-        sliderDrag_->seenOrigin = item->sliderTrack.x;
-        sliderDrag_->seenWidth = item->sliderTrack.w;
-    }
-}
-// The thumb is at its value from now on: nothing slides (any change that is not the user's own input on the slider).
-void detail::UiState::sliderLand(std::string_view id) {
-    sliderTargets_.erase(Id(id));
-    animations_.cancel(sliderAnimationKey(id));
-}
 bool detail::UiState::motionEnabled() const {
     return animations_.hasTimeSource() && motionPreference() == MotionPreference::noPreference && !windowHidden_;
 }
 void detail::UiState::finishAnimations() {
     const bool wasRunning = animationRunning();
-    animations_.finishAll(); sliderTargets_.clear();
+    animations_.finishAll();
     if (wasRunning && invalidate_) invalidate_();  // draw the landed frame
 }
 MotionPreference detail::UiState::motionPreference() const {
@@ -1462,22 +1266,13 @@ Result detail::UiState::simulateFrame(FrameClock::duration advance) {
     return dispatchFrames();
 }
 bool detail::UiState::animationRunning() const {
-    for (const auto& [id, target] : sliderTargets_) if (sliderTransitionLive(id)) return true;
-    return false;
+    return std::any_of(instances_.begin(), instances_.end(),
+                       [&](const auto& entry) { return sliderTransitionLive(entry.first); });
 }
 Query<bool> detail::UiState::animating() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
     if (stopped()) return {Status::failed, u"UI is stopped", std::nullopt};
     return {Status::ok, {}, animationRunning() || framesReady()};
-}
-Query<ComponentSnapshot> SliderHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
-Query<int> SliderHandle::draft() const {
-    return detail::UiState::operate(*this, [&]() -> Query<int> {
-        auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
-        return {Status::ok, {}, ui_->numerics_.at(id_).value};
-    });
 }
 ComponentHandle detail::UiState::layoutHandle(std::string_view id) {
     OperationScope operation(this);
@@ -2205,9 +2000,6 @@ Result LabelHandle::remove() const {
 Result RadioGroupHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
-Result SliderHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
-}
 Result DrawingAreaHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
@@ -2224,14 +2016,6 @@ Result ListHandle::remove() const {
 
 Result TextFieldHandle::focus() const {
     return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result SliderHandle::onBlur(std::function<void()> callback) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        if (callback) ui_->blurCallbacks_.insert_or_assign(id_, std::move(callback));
-        else ui_->blurCallbacks_.erase(id_);
-        return {};
-    });
 }
 Result TextFieldHandle::onBlur(std::function<void()> callback) const {
     return detail::UiState::operate(*this, [&]() -> Result {
@@ -4028,7 +3812,7 @@ static Query<Handle> rejectCreation(detail::UiState& state, std::string_view ope
     return {failure.status, std::move(failure.message), std::nullopt};
 }
 // Every component creation: one component of `kind`, the same checks in the same order, then `create` (the matching
-// UiState::add_x). `extra` is a check of the type's own parameters (the slider's range), made after the shared ones.
+// UiState::add_x). `extra` is a check of the type's own parameters, made after the shared ones.
 template <class Handle, class Create>
 static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, ComponentConfig config, Create create,
                                   Result extra = {}, std::source_location site = std::source_location::current()) {
@@ -4060,14 +3844,6 @@ Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<Op
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<RadioGroupHandle> {
         return addComponent<RadioGroupHandle>(*state_, ComponentKind::radioGroup, std::move(config),
             [&](auto c) { return state_->addRadioGroup(std::move(c), std::move(items)); });
-    });
-}
-Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<SliderHandle> {
-        Result validRange = range.minimum >= range.maximum || range.step <= 0
-            ? Result{Status::invalidValue, u"range needs minimum < maximum and a positive step"} : Result{};
-        return addComponent<SliderHandle>(*state_, ComponentKind::slider, std::move(config),
-            [&](auto c) { return state_->addSlider(std::move(c), range); }, std::move(validRange));
     });
 }
 Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {

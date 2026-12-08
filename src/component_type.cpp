@@ -31,7 +31,6 @@ struct UiState::Internals {
     template <class U> static auto& dropdowns(U& ui) { return ui.dropdowns_; }
     template <class U> static auto& tabs(U& ui) { return ui.tabs_; }
     template <class U> static auto& lists(U& ui) { return ui.lists_; }
-    template <class U> static auto& numerics(U& ui) { return ui.numerics_; }
     static auto& drawings(UiState& ui) { return ui.drawings_; }
     template <class U> static auto& progresses(U& ui) { return ui.progresses_; }
     template <class U> static auto& errors(U& ui) { return ui.errors_; }
@@ -42,8 +41,6 @@ struct UiState::Internals {
     template <class U> static const WordBreaker& dictionary(const U& ui) { return ui.dictionary(); }
     static Result selectOption(UiState& ui, const Id& id, OptionValue value) { return ui.selectOption(id, std::move(value)); }
     static Result selectDropdown(UiState& ui, const Id& id, OptionValue value) { return ui.selectDropdown(id, std::move(value)); }
-    static double sliderDisplayRatio(const UiState& ui, std::string_view id) { return ui.sliderDisplayRatio(id); }
-    static void sliderStartedMoving(UiState& ui, const Id& id, double from, int valueBefore) { ui.sliderStartedMoving(id, from, valueBefore); }
     static Result editKey(UiState& ui, KeyPress key) { return ui.editKey(key); }
     static Result deleteSelection(UiState& ui, std::string_view id) { return ui.deleteSelection(id); }
 };
@@ -255,16 +252,16 @@ void Command::paint(ComponentPaint& c) const {
     paintLines(c, item.lines, item.textSize, enabled ? p.text : p.muted);
 }
 int Command::naturalWidth(const ComponentLayout& c) const { return commandWidth(c); }
-namespace {
 bool arrowKey(Key key) {
     return key == Key::left || key == Key::right || key == Key::up || key == Key::down || key == Key::home || key == Key::end;
 }
+std::u16string numberText(int value) { auto digits = std::to_string(value); return {digits.begin(), digits.end()}; }
+namespace {
 // A text field the user can change now: not read only, not composing, with a source and a write timing. The edit operations
 // and the editing items of the context menu both follow this one rule.
 template <class Field> bool textEditable(const Component& control, const Field& field) {
     return !control.readOnly && !field.session.composing && field.writable();
 }
-std::u16string numberText(int value) { auto digits = std::to_string(value); return {digits.begin(), digits.end()}; }
 template <class Fields> bool hasConfirmedWrite(const Fields& fields, const Component& c) {
     auto it = fields.find(c.id);
     return it != fields.end() && bool(it->second.confirmed);
@@ -1309,117 +1306,6 @@ public:
         return std::get<DropdownHandle>(ui.layoutHandle(release.id)).open();
     }
 };
-class Slider final : public ComponentType {
-public:
-    void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::numerics(ui), id); }
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::error, S::conflict}); }
-    std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override {
-        auto& numerics = UiState::Internals::numerics(ui);
-        if (auto it = numerics.find(c.id); it != numerics.end()) return numberText(it->second.value);
-        return std::nullopt;
-    }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
-        auto& numerics = UiState::Internals::numerics(ui);
-        auto it = numerics.find(c.id);
-        if (it == numerics.end()) return;
-        s.sourceConflict = diverged(it->second.connected, it->second.origin, it->second.sourceValue, it->second.value);
-        s.range = it->second.policy.range; s.numericValue = it->second.value;
-    }
-    void describeAdmissions(const UiState& ui, const Component& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        auto& numerics = UiState::Internals::numerics(ui);
-        auto it = numerics.find(c.id);
-        if (it != numerics.end() && !c.readOnly && it->second.writable()) out.push_back(Admission::edit);
-    }
-    void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
-        ComponentType::verbs(c, out);
-        if (!c.item && c.admits(Admission::edit)) out.push_back(Verb::setValue);
-    }
-    bool confirmPending(const UiState& ui, const Component& c) const override { return hasConfirmedWrite(UiState::Internals::numerics(ui), c); }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        if (c.verb == Verb::setValue) {
-            if (auto value = std::get_if<int>(&c.argument)) return std::get<SliderHandle>(c.ui.layoutHandle(c.ref.id)).setValue(*value);
-            return c.invalidArgument();
-        }
-        return std::nullopt;
-    }
-    std::string_view name() const override { return "slider"; }
-    Role role() const override { return Role::slider; }
-    bool requiresTypedCreation() const override { return true; }
-    bool beginValueDrag(UiState& ui, const Placement& p, int x, float scale) const override { ui.sliderPointerDown(p.id, x, p.sliderTrack, scale); return true; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<SliderHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement;
-        auto semantics = *c.ui.describe(c.control.id);
-        // The ring frames the title and the track, so both keep a ring's thickness from its edge; the track also leaves room
-        // for the enlarged thumb at its ends. All of it is reserved whether or not the slider is focused.
-        const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        const int thumb = scaled(c.scale, AppearanceCalls(c.appearance, c.ui).componentPresentation().bodySpacing);
-        int line = c.measure.lineHeight(p.textSize), trackHeight = scaled(c.scale, c.presentation().sliderHeight);
-        const int pad = std::max(scaled(c.scale, c.presentation().sliderPad), ring + (thumb + 1) / 2);
-        auto title = semantics.name + u": " + semantics.value + (semantics.enabled ? u"" : c.presentation().disabledSuffix);
-        if (semantics.sourceConflict) title += c.presentation().conflictSuffix;
-        p.lines = block(c.measure, title, p.textSize, std::max(1, c.width - 2 * ring));
-        for (auto& l : p.lines) { l.bounds.x += ring; l.bounds.y += ring; }
-        int y = ring + heightOf(p.lines) + scaled(c.scale, c.presentation().gapSmall);
-        p.sliderTrack = {pad, y, std::max(1, c.width - 2 * pad), trackHeight};
-        y += trackHeight + ring;
-        y = errorLines(c, y, semantics);
-        p.bounds = {0, 0, c.width, std::max(y, line)};
-    }
-    void paint(ComponentPaint& c) const override {
-        const auto& item = c.placement; auto palette = c.palette();
-        if (c.focusVisible) {  // the ring frames the title and the track; error text stays outside it
-            const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-            c.focusRing({item.bounds.x, item.bounds.y, item.bounds.w, item.sliderTrack.y + item.sliderTrack.h + ring - item.bounds.y},
-                         scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), c.backdrop(), c.semantics.invalid);
-        }
-        paintLines(c, item.lines, item.textSize, c.semantics.enabled ? palette.text : palette.muted);
-        paintErrors(c, item.errorLines, item.textSize, palette.error);
-        auto track = item.sliderTrack; int thickness = scaled(c.scale, c.presentation().focus);
-        c.fill({track.x, track.y + track.h / 2 - thickness / 2, track.w, thickness}, c.semantics.enabled ? palette.outline : palette.border);
-        if (c.semantics.range && c.semantics.numericValue) {
-            const auto range = *c.semantics.range;
-            double ratio = (static_cast<double>(*c.semantics.numericValue) - range.minimum) /
-                           (static_cast<double>(range.maximum) - range.minimum);
-            int x = track.x + static_cast<int>(std::lround(track.w * ratio));
-            // While the pointer holds the thumb it sits under the pointer (kept on the current track);
-            // the value is still the snapped one. Releasing or interrupting the drag slides it back to the
-            // tick, and a value change from the user's own input slides it to the new tick (#75).
-            if (const auto animated = c.ui.sliderAnimatedRatio(item.id)) x = track.x + static_cast<int>(std::lround(track.w * *animated));
-            else if (const auto held = c.ui.sliderHeldX(item.id)) x = std::clamp(*held, track.x, track.x + track.w);
-            int size = scaled(c.scale, c.focusVisible ? AppearanceCalls(c.appearance, c.ui).componentPresentation().bodySpacing : AppearanceCalls(c.appearance, c.ui).componentPresentation().rowPadding);
-            Rect thumb{x - size / 2, track.y + (track.h - size) / 2, size, size};
-            c.rounded(thumb, size / 2, c.semantics.enabled ? palette.accent : palette.muted);
-            if (c.hovered()) c.hover(thumb, size / 2);  // anywhere on the slider marks the thumb
-        }
-    }
-    bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && arrowKey(key.key); }
-    Result keyDown(UiState& ui, KeyPress key) const override {
-        UiState::OperationScope operation(&ui);
-        const Id id = ui.focused();
-        auto& f = UiState::Internals::numerics(ui).at(id);
-        const long long lo = f.policy.range.minimum, hi = f.policy.range.maximum, step = f.policy.range.step,
-                        value = f.value;
-        long long target = value;
-        switch (key.key) {
-        case Key::home: target = lo; break;
-        case Key::end: target = hi; break;
-        case Key::right: case Key::up:
-            if (value < hi) target = std::min(hi, lo + ((value - lo) / step + 1) * step);
-            break;
-        case Key::left: case Key::down:
-            if (value > lo) target = lo + ((value - lo - 1) / step) * step;
-            break;
-        default: return {};
-        }
-        const double from = UiState::Internals::sliderDisplayRatio(ui, id);
-        auto result = ui.sliderSetValue(id, static_cast<int>(target));
-        UiState::Internals::sliderStartedMoving(ui, id, from, static_cast<int>(value));
-        return result;
-    }
-    void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override { ui.armPointer(c.id, option); }
-    Result pointerUp(UiState&, const PointerRelease&) const override { return {}; }
-};
 class DrawingArea final : public ComponentType {
 public:
     std::string_view name() const override { return "drawingArea"; }
@@ -1695,7 +1581,6 @@ NavigationList navigationList;
 Tabs tabs;
 DrawingArea drawingArea;
 Progress progress;
-Slider slider;
 List list;
 Dropdown dropdown;
 RadioGroup radioGroup;
@@ -1706,7 +1591,7 @@ Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
         {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
-        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
+        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &sliderType()}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }
 // Test registrations belong to the thread owning their UI. Built-in lookups remain immutable
