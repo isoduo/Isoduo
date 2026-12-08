@@ -11,7 +11,7 @@
 namespace isoduo::detail {
 struct ApplicationCallProbe {
     static bool textSubmitting(Ui& ui, const char* id) { return access(ui).edits_.at(id).submitting; }
-    static bool checkboxSubmitting(Ui& ui, const char* id) { return access(ui).bools_.at(id).submitting; }
+    static bool checkboxSubmitting(Ui& ui, const char* id) { return access(ui).fieldAt<CheckboxHandle>(id).submitting; }
     static bool listSubmitting(Ui& ui, const char* id) { return access(ui).lists_.at(id).submitting; }
     static bool invoking(Ui& ui) { return access(ui).invoking_; }
     static std::string executing(Ui& ui) { return access(ui).executing_; }

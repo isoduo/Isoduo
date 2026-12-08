@@ -3,28 +3,28 @@
 // to use the typed handles in the public headers; this is not a public plug-in API.
 //
 // Everything that differs between component types is asked of the type here, never decided from ComponentKind elsewhere:
-// ComponentKind is the key of the registry (and public data), nothing more. The type's own behavior is one class in
-// component_type.cpp, registered in types(), that overrides what it needs: arrange and paint; name and role; the keys it
+// ComponentKind is the key of the registry (and public data), nothing more. The type's own behavior is one class,
+// registered in types() (component_type.cpp), that overrides what it needs: arrange and paint; name and role; the keys it
 // takes (handlesKey, keyDown) and its press and release (pointerDown, pointerUp); its part of the semantic tree
 // (describe, describeAdmissions, describeNode, verbs, perform); and the host, layout and menu questions at the end of
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
 // same way. The type receives each component as a detail::Component: the application's ComponentConfig plus its
 // ComponentKind.
 //
-// A type that applications configure from code also needs, outside this file (names follow CODING_STANDARDS.md,
-// "public names": one word for the enumerator, the addX suffix and the handle prefix):
+// A type that applications configure from code has its own module, one file holding its state, its handle operations,
+// Ui::addX and its type class: see components/module.hpp (components/checkbox.cpp is the reference). Besides that file it
+// needs only (names follow CODING_STANDARDS.md, "public names": one word for the enumerator, the addX suffix and the
+// handle prefix):
 //   - its ComponentKind enumerator, and its typed XxxHandle class and the ComponentHandle variant, in include/isoduo/core.hpp;
-//   - Ui::addX (core.cpp), which gives the component its ComponentKind (the caller's ComponentConfig names none), and
-//     UiState::addX with its kind check, which registers the component and its state;
-//   - its state: a field struct and map in UiState (core_internal.hpp) with an accessor in UiState::Internals
-//     (defined in component_type.cpp), and, when the state holds a source subscription, a line in the UiState destructor's
-//     disconnect loop, and a retire() override that releases its state and source subscription at removal. A type whose
-//     state is an InstanceState (createState) needs none of these: UiState releases it at removal and destruction;
+//   - its line in types();
+//   - for a writable field, its line in UiState::fieldOf (core_internal.hpp), through which the shared engine finds it;
 //   - a Role in include/isoduo/semantics.hpp and its UIA mapping, only if no existing Role fits.
+// The types still in component_type.cpp keep their state in a map in UiState, with an accessor in UiState::Internals, a
+// retire() override and a line in the UiState destructor, until each moves to its module.
 // A type that is created as data (UiState constructor, TestProbe::seedTestControls) needs none of this but its ComponentKind
 // value (a test type takes one no built-in has), named in each detail::Component it is given: the class and its
 // registration are enough. createState() makes the state the component's instance record keeps (the type object is
-// shared by every UI and holds none itself); adopt() fills a built-in type's map entry.
+// shared by every UI and holds none itself); adopt() fills the map entry of a type that has not moved yet.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"

@@ -1,0 +1,67 @@
+#pragma once
+// What a component type module is made of. A module is one file, src/components/<type>.cpp, holding all one type owns:
+//   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
+//      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>.
+//      The module needs no map in UiState, no retire() and no adopt().
+//   2. detail::UiState::TypeModule<XxxHandle>: the type's operations and creation. Each operation is declared once
+//      (detail::Operation) and both channels run that declaration.
+//   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation
+//      starts with detail::admitCreation and names itself with a literal.
+//   4. The ComponentType class, handed to the registry by a function declared below.
+// UiState keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the reference.
+// This header holds what modules share with each other and with the types still in component_type.cpp.
+#include "../component_type.hpp"
+#include "../core_internal.hpp"
+#include <algorithm>
+#include <initializer_list>
+
+namespace isoduo::detail {
+// ---- The type objects of the modules, for types() in component_type.cpp.
+const ComponentType& checkboxType();
+
+// ---- The removal every handle's remove() runs.
+inline auto UiState::removeOperation(const Id& id) {
+    return Operation{"removeComponent",
+        [&id](UiState& ui, const UsageError& usage) -> Result {
+            if (auto r = ui.configurationAccess(id); !r) return r;
+            if (ui.dialogMember(id) || std::any_of(ui.dialogs_.begin(), ui.dialogs_.end(), [&](const auto& entry) {
+                return entry.second.initial == id || entry.second.fallback == id || entry.second.nameLabel == id;
+            })) return usage(u"Dialog references must remain alive");
+            return {};
+        },
+        [&id](UiState& ui) -> Result {
+            ui.pendingRemovals_.push_back(id);
+            return {};
+        }};
+}
+
+// ---- Presentation and input shared between types; defined in component_type.cpp.
+inline bool supports(ComponentState state, std::initializer_list<ComponentState> states) {
+    return std::find(states.begin(), states.end(), state) != states.end();
+}
+// A draft that the source has moved away from.
+template <class T> bool diverged(bool connected, const T& origin, const T& source, const T& value) {
+    return connected && origin != source && value != source;
+}
+bool plainKey(KeyPress key);
+int scaled(float scale, int value);
+// The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
+Rect commandBox(const ComponentPaint& c, int indicator);
+// The source-conflict note and the error message under a component; each returns the row below its last line.
+int conflictLines(ComponentLayout& c, int y, bool conflict, int inset = 0);
+int errorLines(ComponentLayout& c, int y, const ComponentSnapshot& semantics, int inset = 0);
+void paintLines(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color);
+void paintErrors(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color);
+// Legacy toggle/navigation use the button presentation, but have no button activation behavior.
+class Command : public ComponentType {
+public:
+    bool supportsState(ComponentState state) const override;
+    ComponentHandle handle(UiState& ui, const Component& c) const override;
+    void arrange(ComponentLayout& c) const override;
+    void paint(ComponentPaint& c) const override;
+    int naturalWidth(const ComponentLayout& c) const override;
+protected:
+    // What the box must hold besides its title: the checkbox's square.
+    virtual int indicatorPx(const UiState&, const Appearance&, float) const { return 0; }
+};
+}

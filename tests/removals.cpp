@@ -173,6 +173,64 @@ void allEightKindsCanBeRemoved() {
         }
     }
 }
+// The retire rules every built-in type with remove() keeps (spec isoduo/Isoduo-issues#242), whether its state is in the
+// instance record or still in a map of its own. Tabs and navigation lists cannot be removed.
+void everyBuiltInTypeRetiresItsSourceOnce() {
+    std::vector<RemovableKind> kinds(std::begin(removableKinds), std::end(removableKinds));
+    kinds.push_back({ComponentKind::drawingArea, [](Ui& ui, ComponentConfig c) -> ComponentHandle {
+        return test::requireValue(ui.addDrawingArea({.id = std::move(c.id), .label = std::move(c.label)}));
+    }});
+    for (const auto& kind : kinds) {
+        std::cout << "ComponentKind " << static_cast<int>(kind.kind) << '\n';
+        // A type moved into its own module (src/components/) retires through the one generic release.
+        const std::string_view site = kind.kind == ComponentKind::checkbox ? "releaseInstanceState: unsubscribe"
+                                                                           : "Internals::retire: unsubscribe";
+        bool changed = false;
+        int reads = 0, cancellations = 0;
+        bool throwing = false;
+        std::function<void()> notification;
+        const Subscribe subscribe = [&](std::function<void()> callback) {
+            notification = std::move(callback);
+            return std::function<void()>([&] {
+                ++cancellations;
+                if (throwing) throw std::runtime_error("unsubscribe failed");
+            });
+        };
+        // Removed: cancelled once, and neither a late notification nor the Ui's end reaches it again.
+        auto uiOwner = test::createUi();
+        auto handle = make(*uiOwner, kind);
+        const bool hasSource = bool(connect(handle, changed, reads, subscribe));
+        const int expected = hasSource ? 1 : 0;
+        check(bool(remove(handle)) && cancellations == expected && describe(handle).status != Status::ok,
+              "Removal cancels the source once");
+        const int readsBefore = reads;
+        if (notification) notification();
+        check(reads == readsBefore, "A removed component is no longer read");
+        uiOwner.reset();
+        check(cancellations == expected, "The end of the Ui does not cancel a removed source again");
+        // Kept: the end of the Ui cancels it.
+        cancellations = 0;
+        uiOwner = test::createUi();
+        handle = make(*uiOwner, kind);
+        connect(handle, changed, reads, subscribe);
+        uiOwner.reset();
+        check(cancellations == expected && describe(handle).status == Status::notFound,
+              "The end of the Ui cancels every source once");
+        if (!hasSource) continue;
+        // A cancellation that throws stops the Ui.
+        uiOwner = test::createUi();
+        handle = make(*uiOwner, kind);
+        connect(handle, changed, reads, subscribe);
+        throwing = true;
+        remove(handle);
+        const auto& stop = uiOwner->stopReason();
+        check(stop && stop->kind == StopReasonKind::applicationException && stop->message == "unsubscribe failed",
+              "A failing cancellation stops the Ui");
+        if (stop && stop->where != site)
+            throw std::runtime_error("Stopped at \"" + stop->where + "\" instead of " + std::string(site));
+        throwing = false;
+    }
+}
 void confirmationLosesRemovedDraftsAndDissolves() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addTextField({.id = "first", .label = u"First"}).value.value();
@@ -552,6 +610,7 @@ void failedUnsubscribeAtRemovalStopsTheUi() {
 int main() {
     const test::Case cases[] = {
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
+        {"every built-in type retires its source once", everyBuiltInTypeRetiresItsSourceOnce},
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
         {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
