@@ -54,6 +54,7 @@ struct RichFieldHandle {
     Result connectConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
         return field.connectRichConfirmed(std::move(write));
     }
+    operator ConfirmField() const { return field; }
     Query<RichText> draft() const { return field.richValue(); }
     Query<ComponentSnapshot> describe() const { return field.describe(); }
     Result confirm() const { return field.confirm(); }
@@ -439,6 +440,131 @@ template <class Kind> void useLatestDiscardsTheDraft() {
     check(f.shows(Kind::second), "The field follows its source again");
 }
 
+// A confirmation group of one field: the same kind of write model as Write, behind the group's single entry.
+template <class Kind> struct Group {
+    Fixture<Kind>& f;
+    ButtonHandle apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    std::optional<Record<Kind>> last{};
+    ConfirmationResult answer{};
+
+    void connect() {
+        check(bool(f.ui->connectConfirmation(apply, {f.field}, [this](const std::vector<ConfirmFieldChange>& changes) {
+            check(changes.size() == 1, "The group hands over one record per field");
+            last = std::get<Record<Kind>>(changes.front());
+            return answer;
+        })), "Connect the group");
+    }
+    bool handed(typename Kind::Value value, typename Kind::Value origin) const {
+        return last && last->value == value && last->origin == origin;
+    }
+};
+
+template <class Kind> void groupAcceptsTheDraft() {
+    Fixture<Kind> f;
+    Group<Kind> group{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    group.connect();
+    Kind::edit(f.field);
+    group.answer = {{Status::invalidValue, u"Rejected"}, {{f.field, u"Rejected"}}};
+    check(group.apply.invoke().status == Status::invalidValue, "The group is refused first");
+    group.answer = {};
+    check(bool(group.apply.invoke()) && group.handed(Kind::second, Kind::first), "The draft and its origin are submitted");
+    check(f.shows(Kind::second) && f.conflicted() && showsError(f, u""),
+          "The accepted draft stays over the lagging source, without the earlier error");
+    check(bool(group.apply.invoke()) && group.handed(Kind::second, Kind::second),
+          "The accepted value is the next record's origin");
+}
+
+template <class Kind> void groupRefusesTheField() {
+    Fixture<Kind> f;
+    Group<Kind> group{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    group.connect();
+    Kind::edit(f.field);
+    group.answer = {{Status::invalidValue, u"Rejected"}, {{f.field, u"Field rejected"}}};
+    const auto refused = group.apply.invoke();
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "The button answers with the refusal");
+    check(f.shows(Kind::second) && showsError(f, u"Field rejected") && test::requireValue(f.field.describe()).focused,
+          "The refused draft is kept, marked and focused");
+    check(!group.apply.invoke() && group.handed(Kind::second, Kind::first), "The draft keeps its origin");
+}
+
+template <class Kind> void groupSubmitThrows() {
+    Fixture<Kind> f;
+    auto apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.ui->connectConfirmation(apply, {f.field}, [](const std::vector<ConfirmFieldChange>&) -> ConfirmationResult {
+        throw std::runtime_error("submit failed");
+    })), "Connect the group");
+    Kind::edit(f.field);
+    const auto failed = apply.invoke();
+    check(failed.status == Status::failed && failed.message.empty(), "The button reports the failed submit");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == "connectConfirmation: submit" && stop->message == "submit failed", "The UI stops");
+}
+
+// One batch of every kind a group takes: one entry receives them in group order, and answers for all of them or names
+// the fields it refuses.
+void groupSubmitsEveryKindAsOneBatch() {
+    const std::vector<OptionItem> options{{{"a"}, u"A"}, {{"b"}, u"B"}};
+    auto ui = test::createUi();
+    auto text = test::requireValue(ui->addTextField({.id = "text"}));
+    auto rich = test::requireValue(ui->addTextField({.id = "rich", .multiline = true, .rich = true}));
+    auto box = test::requireValue(ui->addCheckbox({.id = "box"}));
+    auto radio = test::requireValue(ui->addRadioGroup({.id = "radio"}, options));
+    auto slider = test::requireValue(ui->addSlider({.id = "slider"}, {0, 10, 1}));
+    auto dropdown = test::requireValue(ui->addDropdown({.id = "dropdown"}, options));
+    auto apply = test::requireValue(ui->addButton({.id = "apply"}));
+    const RichText before{u"old", {{.start = 0, .length = 3, .bold = true, .color = {}}}};
+    const RichText after{u"new", {{.start = 0, .length = 3, .italic = true, .color = {}}}};
+    check(bool(text.connectSource({[] { return std::u16string(u"old"); }, test::ignoreNotifications})) &&
+              bool(rich.connectRichSource({[&] { return before; }, test::ignoreNotifications})) &&
+              bool(box.connectSource({[] { return false; }, test::ignoreNotifications})) &&
+              bool(radio.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})) &&
+              bool(slider.connectSource({[] { return 3; }, test::ignoreNotifications})) &&
+              bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})),
+          "The sources connect");
+    int calls = 0;
+    std::vector<ConfirmFieldChange> batch;
+    ConfirmationResult answer{{Status::invalidValue, u"Rejected"}, {{dropdown, u"Dropdown rejected"}, {box, u"Box rejected"}}};
+    check(bool(ui->connectConfirmation(apply, {text, rich, box, radio, slider, dropdown},
+        [&](const std::vector<ConfirmFieldChange>& changes) {
+            ++calls;
+            batch = changes;
+            return answer;
+        })), "Connect the group");
+    check(bool(text.setValue(u"new")) && bool(rich.setRichValue(after)) && bool(box.toggle()) &&
+              bool(radio.select({"b"})) && bool(slider.setValue(7)) && bool(dropdown.select({"b"})),
+          "Every field takes a draft");
+    // Whether the batch carries every draft, with the origins the last call should have left.
+    const auto handed = [&](bool accepted) {
+        if (batch.size() != 6) return false;
+        const auto& t = std::get<Change<TextFieldHandle>>(batch[0]);
+        const auto& r = std::get<Change<TextFieldHandle, RichText>>(batch[1]);
+        const auto& c = std::get<Change<CheckboxHandle>>(batch[2]);
+        const auto& g = std::get<Change<RadioGroupHandle>>(batch[3]);
+        const auto& s = std::get<Change<SliderHandle>>(batch[4]);
+        const auto& d = std::get<Change<DropdownHandle>>(batch[5]);
+        const std::optional<OptionValue> a{{"a"}}, b{{"b"}};
+        return t.field == text && t.value == u"new" && t.origin == (accepted ? u"new" : u"old") &&
+               r.field == rich && r.value == after && r.origin == (accepted ? after : before) &&
+               c.field == box && c.value && c.origin == accepted &&
+               g.field == radio && g.value == b && g.origin == (accepted ? b : a) &&
+               s.field == slider && s.value == 7 && s.origin == (accepted ? 7 : 3) &&
+               d.field == dropdown && d.value == b && d.origin == (accepted ? b : a);
+    };
+    const auto error = [](const auto& field) { return test::requireValue(field.describe()).error; };
+    check(!apply.invoke() && calls == 1 && handed(false), "One call receives every draft with its origin");
+    check(error(box) == u"Box rejected" && error(dropdown) == u"Dropdown rejected" && error(text).empty() &&
+              error(rich).empty() && error(radio).empty() && error(slider).empty(),
+          "Only the refused fields are marked");
+    check(test::requireValue(box.describe()).focused, "The first refused field in group order has the focus");
+    answer = {};
+    check(bool(apply.invoke()) && calls == 2 && handed(false), "A refused batch adopts no draft");
+    check(error(box).empty() && error(dropdown).empty(), "Accepting the batch clears the errors");
+    check(bool(apply.invoke()) && handed(true), "An accepted batch makes every submitted value an origin");
+}
+
 template <class Kind> void failedSubscribeLeavesTheUiRunning() {
     Fixture<Kind> f;
     int reads = 0;
@@ -656,6 +782,7 @@ void dropdownKeepsNoSelectionWhenTheSourceMovesOn() {
 
 int main() {
     const test::Case cases[] = {
+        {"confirmation group: every kind in one batch", groupSubmitsEveryKindAsOneBatch},
         {"checkbox: follows its source", fieldWithoutDraftFollowsSource<Checkbox>},
         {"checkbox: keeps and marks a draft", draftIsKeptAndMarked<Checkbox>},
         {"checkbox: a new source replaces the draft", replacementStartsFromTheNewSource<Checkbox>},
@@ -667,6 +794,9 @@ int main() {
         {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
         {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
         {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
+        {"checkbox: group accepts the draft", groupAcceptsTheDraft<Checkbox>},
+        {"checkbox: group refuses the field", groupRefusesTheField<Checkbox>},
+        {"checkbox: group submit throws", groupSubmitThrows<Checkbox>},
         {"text: follows its source", fieldWithoutDraftFollowsSource<PlainText>},
         {"text: keeps and marks a draft", draftIsKeptAndMarked<PlainText>},
         {"text: a new source replaces the draft", replacementStartsFromTheNewSource<PlainText>},
@@ -678,6 +808,9 @@ int main() {
         {"text: confirmed write", confirmedWriteTakesTheDraft<PlainText>},
         {"text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<PlainText>},
         {"text: use latest", useLatestDiscardsTheDraft<PlainText>},
+        {"text: group accepts the draft", groupAcceptsTheDraft<PlainText>},
+        {"text: group refuses the field", groupRefusesTheField<PlainText>},
+        {"text: group submit throws", groupSubmitThrows<PlainText>},
         {"text: unusable source value", textSourceValueTheFieldCannotHoldIsPassedOver},
         {"text: composition", textCompositionHoldsOffTheSource},
         {"text: throwing read", textSourceThrowingOnReadStopsTheUi},
@@ -693,6 +826,9 @@ int main() {
         {"rich text: confirmed write", confirmedWriteTakesTheDraft<RichTextKind>},
         {"rich text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RichTextKind>},
         {"rich text: use latest", useLatestDiscardsTheDraft<RichTextKind>},
+        {"rich text: group accepts the draft", groupAcceptsTheDraft<RichTextKind>},
+        {"rich text: group refuses the field", groupRefusesTheField<RichTextKind>},
+        {"rich text: group submit throws", groupSubmitThrows<RichTextKind>},
         {"rich text: unusable source value", richSourceValueIsNormalizedOrPassedOver},
         {"rich text: composition", richCompositionHoldsOffTheSource},
         {"rich text: throwing read", richSourceThrowingOnReadStopsTheUi},
@@ -708,6 +844,9 @@ int main() {
         {"radio group: confirmed write", confirmedWriteTakesTheDraft<RadioGroup>},
         {"radio group: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RadioGroup>},
         {"radio group: use latest", useLatestDiscardsTheDraft<RadioGroup>},
+        {"radio group: group accepts the draft", groupAcceptsTheDraft<RadioGroup>},
+        {"radio group: group refuses the field", groupRefusesTheField<RadioGroup>},
+        {"radio group: group submit throws", groupSubmitThrows<RadioGroup>},
         {"slider: follows its source", fieldWithoutDraftFollowsSource<Slider>},
         {"slider: keeps and marks a draft", draftIsKeptAndMarked<Slider>},
         {"slider: a new source replaces the draft", replacementStartsFromTheNewSource<Slider>},
@@ -719,6 +858,9 @@ int main() {
         {"slider: confirmed write", confirmedWriteTakesTheDraft<Slider>},
         {"slider: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Slider>},
         {"slider: use latest", useLatestDiscardsTheDraft<Slider>},
+        {"slider: group accepts the draft", groupAcceptsTheDraft<Slider>},
+        {"slider: group refuses the field", groupRefusesTheField<Slider>},
+        {"slider: group submit throws", groupSubmitThrows<Slider>},
         {"slider: validates the initial value", sliderValidatesTheInitialValue},
         {"slider: reads again after subscribing", sliderReadsAgainAfterSubscribing},
         {"slider: invalid source change", sliderKeepsItsValueOnAnInvalidChange},
@@ -734,6 +876,9 @@ int main() {
         {"dropdown: confirmed write", confirmedWriteTakesTheDraft<Dropdown>},
         {"dropdown: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Dropdown>},
         {"dropdown: use latest", useLatestDiscardsTheDraft<Dropdown>},
+        {"dropdown: group accepts the draft", groupAcceptsTheDraft<Dropdown>},
+        {"dropdown: group refuses the field", groupRefusesTheField<Dropdown>},
+        {"dropdown: group submit throws", groupSubmitThrows<Dropdown>},
         {"dropdown: no selection for a value it cannot show", dropdownShowsNoSelectionForAValueItCannotShow},
         {"dropdown: draft over a value it cannot show", dropdownDraftStartsFromTheValueItCannotShow},
         {"dropdown: use a latest value it cannot show", dropdownUsesALatestValueItCannotShow},

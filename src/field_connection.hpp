@@ -128,6 +128,27 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::writeDraft(UiStat
     return ui.notify();
 }
 template <class Value, class Handle, class Write>
+ConfirmFieldChange detail::UiState::FieldConnection<Value, Handle, Write>::draftChange(const Handle& handle) const {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        const auto& field = static_cast<const Field&>(*this);
+        if (field.rich)
+            return Change<TextFieldHandle, RichText>{handle, RichText{field.session.text, field.spans},
+                                                     RichText{origin, field.originSpans}};
+        return Change<TextFieldHandle>{handle, field.session.text, origin};
+    } else return Change<Handle>{handle, this->value, origin};
+}
+template <class Value, class Handle, class Write>
+void detail::UiState::FieldConnection<Value, Handle, Write>::acceptDraft(const ConfirmFieldChange& written) {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        if (const auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&written)) {
+            origin = rich->value.text;
+            static_cast<Field&>(*this).originSpans = rich->value.spans;
+            return;
+        }
+    }
+    origin = std::get<Change<Handle>>(written).value;
+}
+template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::validateInitial(UiState& ui, const Handle& handle,
         const Source<Value>& next, std::string_view operationName) {
     const auto& id = handle.id_;
