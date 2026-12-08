@@ -778,11 +778,114 @@ void dropdownKeepsNoSelectionWhenTheSourceMovesOn() {
     check(f.shows(std::nullopt) && f.conflicted(), "No selection is kept and marked");
     check(bool(f.field.useLatest()) && f.shows(Dropdown::first) && !f.conflicted(), "Using the latest value shows it");
 }
+
+// The usage errors of a kind's source connection, and what useLatest says before there is a source.
+template <class Kind> struct Refusals;
+struct OptionRefusals {
+    static constexpr std::string_view source = "An option source requires read and subscribe";
+    static constexpr std::string_view latest = "Source is not connected";
+};
+template <> struct Refusals<Checkbox> {
+    static constexpr std::string_view handle = "CheckboxHandle", connect = "connectSource";
+    static constexpr std::string_view source = "A boolean source requires read and subscribe";
+    static constexpr std::string_view latest = "Source is not connected";
+};
+template <> struct Refusals<PlainText> {
+    static constexpr std::string_view handle = "TextFieldHandle", connect = "connectSource";
+    static constexpr std::string_view source = "A text source requires read and subscribe";
+    static constexpr std::string_view latest = "Text source is not connected";
+};
+template <> struct Refusals<RichTextKind> : Refusals<PlainText> {
+    static constexpr std::string_view connect = "connectRichSource";
+    static constexpr std::string_view source = "A rich text source requires read and subscribe";
+};
+template <> struct Refusals<RadioGroup> : OptionRefusals {
+    static constexpr std::string_view handle = "RadioGroupHandle", connect = "connectSource";
+};
+template <> struct Refusals<Slider> {
+    static constexpr std::string_view handle = "SliderHandle", connect = "connectSource";
+    static constexpr std::string_view source = "A numeric source requires read and subscribe";
+    static constexpr std::string_view latest = "Source is not connected";
+};
+template <> struct Refusals<Dropdown> : OptionRefusals {
+    static constexpr std::string_view handle = "DropdownHandle", connect = "connectSource";
+};
+template <> struct Refusals<List> : OptionRefusals {
+    static constexpr std::string_view handle = "ListHandle", connect = "connectSource";
+};
+
+// Whether a call was refused as a usage error, diagnosed under this operation with this message.
+template <class Kind>
+bool diagnosed(Fixture<Kind>& f, const Result& result, std::string_view operation, std::string_view message) {
+    const auto expected = "Isoduo usageError " + std::string(operation) + ": " + std::string(message);
+    return result.status == Status::invalidValue && !f.ui->diagnostics().empty() &&
+        f.ui->diagnostics().back() == expected;
+}
+
+template <class Kind> void refusesWhatItCannotConnectOrWrite() {
+    using Expected = Refusals<Kind>;
+    Fixture<Kind> f;
+    const auto member = [](std::string_view name) { return std::string(Expected::handle) + "::" + std::string(name); };
+    const auto accept = [](const auto&) { return Result{}; };
+    check(diagnosed(f, f.field.connectSource({{}, test::ignoreNotifications}), member(Expected::connect), Expected::source),
+          "A source without read is refused");
+    check(diagnosed(f, f.field.connectSource({[] { return Kind::first; }, {}}), member(Expected::connect), Expected::source),
+          "A source without subscribe is refused");
+    if constexpr (keepsDraft<Kind>) {
+        constexpr std::string_view write = "Provide a write callback for an ungrouped connected source";
+        check(diagnosed(f, f.field.connectImmediate(accept), "connectImmediate", write) &&
+                  diagnosed(f, f.field.connectConfirmed(accept), "connectConfirmed", write),
+              "A write needs a source first");
+        check(diagnosed(f, f.field.confirm(), member("confirm"), "No confirmed write is connected"),
+              "Nothing to confirm without a confirmed write");
+        check(diagnosed(f, f.field.useLatest(), member("useLatest"), Expected::latest), "No latest value without a source");
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        if constexpr (std::is_same_v<Kind, RichTextKind>) {
+            constexpr std::string_view missing = "A write callback is required";
+            check(diagnosed(f, f.field.connectImmediate({}), member("connectRichImmediate"), missing) &&
+                      diagnosed(f, f.field.connectConfirmed({}), member("connectRichConfirmed"), missing),
+                  "An empty write is refused");
+        } else {
+            check(diagnosed(f, f.field.connectImmediate({}), "connectImmediate", write) &&
+                      diagnosed(f, f.field.connectConfirmed({}), "connectConfirmed", write),
+                  "An empty write is refused");
+        }
+    } else {
+        constexpr std::string_view write = "A connected source and a write callback are required";
+        check(diagnosed(f, f.field.connectImmediate(accept), member("connectImmediate"), write), "A write needs a source first");
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(diagnosed(f, f.field.connectImmediate({}), member("connectImmediate"), write), "An empty write is refused");
+    }
+    check(f.shows(Kind::first) && !f.ui->stopReason(), "The refusals changed nothing");
+}
+
+// A plain and a rich text field each take only their own connections, and say so without a diagnostic.
+void textFieldRefusesTheOtherKindOfConnection() {
+    auto ui = test::createUi();
+    const auto plain = test::requireValue(ui->addTextField({.id = "plain"}));
+    const auto rich = test::requireValue(ui->addTextField({.id = "rich", .multiline = true, .rich = true}));
+    const auto refused = [](const Result& result, std::u16string_view message) {
+        return result.status == Status::notSupported && result.message == message;
+    };
+    const Source<std::u16string> text{[] { return std::u16string(); }, test::ignoreNotifications};
+    const Source<RichText> styled{[] { return RichText{}; }, test::ignoreNotifications};
+    const auto accept = [](const auto&) { return Result{}; };
+    check(refused(rich.connectSource(text), u"A rich field connects with connect_rich_source") &&
+              refused(rich.connectImmediate(accept), u"A rich field connects with connect_rich_immediate") &&
+              refused(rich.connectConfirmed(accept), u"A rich field connects with connect_rich_confirmed"),
+          "A rich field refuses plain connections");
+    check(refused(plain.connectRichSource(styled), u"Not a rich text field") &&
+              refused(plain.connectRichImmediate(accept), u"Not a rich text field") &&
+              refused(plain.connectRichConfirmed(accept), u"Not a rich text field"),
+          "A plain field refuses rich connections");
+    check(ui->diagnostics().empty() && !ui->stopReason(), "No diagnostic and no stop");
+}
 }
 
 int main() {
     const test::Case cases[] = {
         {"confirmation group: every kind in one batch", groupSubmitsEveryKindAsOneBatch},
+        {"checkbox: refused connections", refusesWhatItCannotConnectOrWrite<Checkbox>},
         {"checkbox: follows its source", fieldWithoutDraftFollowsSource<Checkbox>},
         {"checkbox: keeps and marks a draft", draftIsKeptAndMarked<Checkbox>},
         {"checkbox: a new source replaces the draft", replacementStartsFromTheNewSource<Checkbox>},
@@ -797,6 +900,7 @@ int main() {
         {"checkbox: group accepts the draft", groupAcceptsTheDraft<Checkbox>},
         {"checkbox: group refuses the field", groupRefusesTheField<Checkbox>},
         {"checkbox: group submit throws", groupSubmitThrows<Checkbox>},
+        {"text: refused connections", refusesWhatItCannotConnectOrWrite<PlainText>},
         {"text: follows its source", fieldWithoutDraftFollowsSource<PlainText>},
         {"text: keeps and marks a draft", draftIsKeptAndMarked<PlainText>},
         {"text: a new source replaces the draft", replacementStartsFromTheNewSource<PlainText>},
@@ -811,9 +915,11 @@ int main() {
         {"text: group accepts the draft", groupAcceptsTheDraft<PlainText>},
         {"text: group refuses the field", groupRefusesTheField<PlainText>},
         {"text: group submit throws", groupSubmitThrows<PlainText>},
+        {"text: the other kind of connection", textFieldRefusesTheOtherKindOfConnection},
         {"text: unusable source value", textSourceValueTheFieldCannotHoldIsPassedOver},
         {"text: composition", textCompositionHoldsOffTheSource},
         {"text: throwing read", textSourceThrowingOnReadStopsTheUi},
+        {"rich text: refused connections", refusesWhatItCannotConnectOrWrite<RichTextKind>},
         {"rich text: follows its source", fieldWithoutDraftFollowsSource<RichTextKind>},
         {"rich text: keeps and marks a draft", draftIsKeptAndMarked<RichTextKind>},
         {"rich text: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RichTextKind>},
@@ -832,6 +938,7 @@ int main() {
         {"rich text: unusable source value", richSourceValueIsNormalizedOrPassedOver},
         {"rich text: composition", richCompositionHoldsOffTheSource},
         {"rich text: throwing read", richSourceThrowingOnReadStopsTheUi},
+        {"radio group: refused connections", refusesWhatItCannotConnectOrWrite<RadioGroup>},
         {"radio group: follows its source", fieldWithoutDraftFollowsSource<RadioGroup>},
         {"radio group: keeps and marks a draft", draftIsKeptAndMarked<RadioGroup>},
         {"radio group: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>},
@@ -847,6 +954,7 @@ int main() {
         {"radio group: group accepts the draft", groupAcceptsTheDraft<RadioGroup>},
         {"radio group: group refuses the field", groupRefusesTheField<RadioGroup>},
         {"radio group: group submit throws", groupSubmitThrows<RadioGroup>},
+        {"slider: refused connections", refusesWhatItCannotConnectOrWrite<Slider>},
         {"slider: follows its source", fieldWithoutDraftFollowsSource<Slider>},
         {"slider: keeps and marks a draft", draftIsKeptAndMarked<Slider>},
         {"slider: a new source replaces the draft", replacementStartsFromTheNewSource<Slider>},
@@ -864,6 +972,7 @@ int main() {
         {"slider: validates the initial value", sliderValidatesTheInitialValue},
         {"slider: reads again after subscribing", sliderReadsAgainAfterSubscribing},
         {"slider: invalid source change", sliderKeepsItsValueOnAnInvalidChange},
+        {"dropdown: refused connections", refusesWhatItCannotConnectOrWrite<Dropdown>},
         {"dropdown: follows its source", fieldWithoutDraftFollowsSource<Dropdown>},
         {"dropdown: keeps and marks a draft", draftIsKeptAndMarked<Dropdown>},
         {"dropdown: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<Dropdown>},
@@ -883,6 +992,7 @@ int main() {
         {"dropdown: draft over a value it cannot show", dropdownDraftStartsFromTheValueItCannotShow},
         {"dropdown: use a latest value it cannot show", dropdownUsesALatestValueItCannotShow},
         {"dropdown: keeps no selection when the source moves on", dropdownKeepsNoSelectionWhenTheSourceMovesOn},
+        {"list: refused connections", refusesWhatItCannotConnectOrWrite<List>},
         {"list: follows its source", fieldWithoutDraftFollowsSource<List>},
         {"list: a new source replaces the old one", replacementStartsFromTheNewSource<List>},
         {"list: failed subscribe", failedSubscribeLeavesTheUiRunning<List>},
