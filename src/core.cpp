@@ -256,12 +256,11 @@ void detail::UiState::commitRemovals() {
             std::erase(group->second, id);
             if (group->second.empty()) {
                 actions_.erase(group->first);
-                confirmationButtons_.erase(group->first);
                 group = confirmationMembers_.erase(group);
             } else ++group;
         }
         if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
-        actions_.erase(id); confirmationButtons_.erase(id); errors_.erase(id); tooltips_.erase(id); diagnosedNames_.erase(id);
+        actions_.erase(id); errors_.erase(id); tooltips_.erase(id); diagnosedNames_.erase(id);
         componentType(find(id)->kind).retire(*this, id);
         releaseInstanceState(id);
         textScrolls_.erase(id); verticalScrolls_.erase(id); visibility_.erase(id);
@@ -721,13 +720,6 @@ TextFieldHandle detail::UiState::addTextField(Component control) {
     Id id = addInstance(std::move(control));
     edits_.emplace(id, std::move(field));
     return TextFieldHandle(this, componentLifetime(id), id);
-}
-ButtonHandle detail::UiState::addButton(Component control) {
-    if (control.id.empty() || find(control.id))
-        throw std::invalid_argument("Invalid button component");
-    OperationScope operation(this);
-    Id id = addInstance(std::move(control));
-    return ButtonHandle(this, componentLifetime(id), id);
 }
 LabelHandle detail::UiState::addLabel(Component control) {
     if (control.id.empty() || find(control.id))
@@ -1754,34 +1746,8 @@ void detail::UiState::setLabelWriting(std::string_view id, std::optional<Writing
     if (digits) control->verticalDigits = *digits;
     if (changed && invalidate_) invalidate_();
 }
-Result ButtonHandle::focus() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->focus(id_); });
-}
-Result ButtonHandle::bind(std::function<Result()> action) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!action) return ui_->rejectUsage("ButtonHandle::bind", u"An action is required", id_);
-            if (ui_->confirmationButtons_.contains(id_)) return ui_->rejectUsage("ButtonHandle::bind", u"Confirmation action cannot be rebound", id_);
-            return {};
-        }); !result) return result;
-        ui_->faultPoint(detail::FaultPoint::buttonBind);
-        ui_->bind(id_, std::move(action));
-        return {};
-    });
-}
-Result ButtonHandle::enable(bool enabled) const {
-    return detail::UiState::operate(*this, [&]() -> Result {
-        if (auto result = ui_->configurationAccess(id_); !result) return result;
-        ui_->enable(id_, enabled);
-        return {};
-    });
-}
 Result detail::UiState::removeComponent(const Id& id) {
     return runOperation(id, CallChannel::typed, removeOperation(id));
-}
-Result ButtonHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 Result TextFieldHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
@@ -1851,10 +1817,6 @@ Result detail::UiState::resetToSource(const Id& id, std::string_view usageOperat
     it->second.originSpans = it->second.sourceSpans;
     return setError(id, u"");
 }
-Result ButtonHandle::invoke() const {
-    return detail::UiState::operate(*this, [&]() -> Result { return ui_->invoke(id_); });
-}
-Query<bool> ButtonHandle::executing() const { return semanticProperty(describe(), &ComponentSnapshot::executing); }
 Result TextFieldHandle::paste(std::u16string_view text) const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->paste(id_, text, "TextFieldHandle::paste"); });
 }
@@ -1903,7 +1865,6 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         return {};
     }); !result) return result;
     for (const auto& member : fields) std::visit([&](const auto& h) { fieldAt<std::decay_t<decltype(h)>>(h.id_).confirmationMember = true; }, member);
-    confirmationButtons_.insert(button.id_);
     confirmationMembers_[button.id_] = {members.begin(), members.end()};
     bind(button.id_, [this, fields = std::move(fields), submit = std::move(submit)] {
         // The action's handles retain identity, while membership can shrink between invocations.
@@ -2221,9 +2182,6 @@ Query<unsigned> detail::UiState::scrollLine(std::string_view id) const {
     return {Status::ok, {}, m.pendingFirst.value_or(m.first)};
 }
 Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(describe(), &ComponentSnapshot::value); }
-Query<ComponentSnapshot> ButtonHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
 Query<ComponentSnapshot> LabelHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
@@ -2986,14 +2944,18 @@ void detail::UiState::endTextDrag() {
     OperationScope operation(this);
     for (auto& [id, field] : edits_) field.drag = {};
 }
-Result detail::UiState::invoke(std::string_view id) {
-    OperationScope operation(this);
+Result detail::UiState::invocable(std::string_view id) const {
     if (auto result = available(id); !result) return result;
     if (dispatching_ || invoking_) return {Status::busy, u"An operation is already in progress"};
     for (const auto& [key, field] : edits_)
         if (field.session.composing) return {Status::busy, u"Finish text composition first"};
+    if (!actions_.contains(id)) return {Status::notSupported, u"Component does not support this action"};
+    return {};
+}
+Result detail::UiState::invoke(std::string_view id) {
+    OperationScope operation(this);
+    if (auto result = invocable(id); !result) return result;
     auto it = actions_.find(id);
-    if (it == actions_.end()) return {Status::notSupported, u"Component does not support this action"};
     const auto kind = it->second.failureKind;
     executing_ = id;
     struct Reset {
@@ -3542,11 +3504,6 @@ static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, Co
 Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TextFieldHandle> {
         return addComponent<TextFieldHandle>(*state_, ComponentKind::textField, std::move(config), [&](auto c) { return state_->addTextField(std::move(c)); });
-    });
-}
-Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ButtonHandle> {
-        return addComponent<ButtonHandle>(*state_, ComponentKind::button, std::move(config), [&](auto c) { return state_->addButton(std::move(c)); });
     });
 }
 Query<LabelHandle> Ui::addLabel(ComponentConfig config) {

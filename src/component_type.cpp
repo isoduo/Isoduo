@@ -32,7 +32,6 @@ struct UiState::Internals {
     static auto& drawings(UiState& ui) { return ui.drawings_; }
     template <class U> static auto& errors(U& ui) { return ui.errors_; }
     template <class U> static auto& providers(U& ui) { return ui.providers_; }
-    template <class U> static auto& shortcuts(U& ui) { return ui.shortcuts_; }
     template <class U, class F> static bool sourceMatches(const U& ui, const F& field) { return ui.sourceMatches(field); }
     template <class U, class F> static auto insertionStyle(const U& ui, const F& field, unsigned first, unsigned last) { return ui.insertionStyle(field, first, last); }
     template <class U> static const WordBreaker& dictionary(const U& ui) { return ui.dictionary(); }
@@ -844,52 +843,6 @@ public:
     }
     Result keyDown(UiState& ui, KeyPress key) const override { return UiState::Internals::editKey(ui, key); }
 };
-class Button final : public Command {
-public:
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::executing}); }
-    void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
-    void describeNode(const UiState& ui, const Component& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
-        if (ref.item) return;
-        for (const auto& binding : UiState::Internals::shortcuts(ui)) {
-            if (binding.target != c.id) continue;
-            const auto& chord = binding.chord;
-            if (chord.ctrl) n.acceleratorKey += u"Ctrl+";
-            if (chord.shift) n.acceleratorKey += u"Shift+";
-            if (chord.letter) n.acceleratorKey += chord.letter;
-            else {
-                switch (chord.key) {
-                case Key::enter: n.acceleratorKey += u"Enter"; break;
-                case Key::space: n.acceleratorKey += u"Space"; break;
-                case Key::left: n.acceleratorKey += u"Left"; break;
-                case Key::right: n.acceleratorKey += u"Right"; break;
-                case Key::up: n.acceleratorKey += u"Up"; break;
-                case Key::down: n.acceleratorKey += u"Down"; break;
-                case Key::home: n.acceleratorKey += u"Home"; break;
-                case Key::end: n.acceleratorKey += u"End"; break;
-                case Key::pageUp: n.acceleratorKey += u"PageUp"; break;
-                case Key::pageDown: n.acceleratorKey += u"PageDown"; break;
-                case Key::backspace: n.acceleratorKey += u"Backspace"; break;
-                case Key::del: n.acceleratorKey += u"Delete"; break;
-                default: break;
-                }
-            }
-            break;
-        }
-    }
-    void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
-        ComponentType::verbs(c, out);
-        if (!c.item && c.ui.hasAction(c.control.id) && c.admits(Admission::activate)) out.push_back(Verb::invoke);
-    }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        if (c.verb == Verb::invoke) return c.ui.invoke(c.ref.id);
-        return std::nullopt;
-    }
-    std::string_view name() const override { return "button"; }
-    Role role() const override { return Role::button; }
-    bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && (key.key == Key::enter || key.key == Key::space); }
-    Result keyDown(UiState& ui, KeyPress key) const override { return commandKeyDown(ui, key); }
-    void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
-};
 class Slider final : public ComponentType {
 public:
     void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::numerics(ui), id); }
@@ -1234,11 +1187,10 @@ DrawingArea drawingArea;
 Slider slider;
 Label label;
 Text text;
-Button button;
 Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
-        {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
+        {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &buttonType()},
         {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroupType()}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdownType()}, {ComponentKind::list, &listType()}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progressType()}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }

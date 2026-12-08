@@ -18,6 +18,7 @@
 
 namespace isoduo::detail {
 // ---- The type objects of the modules, for types() in component_type.cpp.
+const ComponentType& buttonType();
 const ComponentType& checkboxType();
 const ComponentType& progressType();
 const ComponentType& radioGroupType();

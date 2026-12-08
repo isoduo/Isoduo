@@ -1149,6 +1149,163 @@ void listInternalFailureNamesTheOperation() {
     }
 }
 
+// The button operations that have a usage error, with the request that raises each; names are the literals an application
+// matches diagnostics against.
+enum class ButtonWiring { none, action, confirmation };
+struct ButtonFixture {
+    std::unique_ptr<Ui> ui = test::createUi();
+    ButtonHandle button = test::requireValue(ui->addButton({.id = "button"}));
+    int calls = 0;
+    ButtonFixture(ButtonWiring wiring, const char* what, bool dialogMember = false) {
+        if (wiring == ButtonWiring::action)
+            check(bool(button.bind([this] { ++calls; return Result{}; })), what);
+        if (wiring == ButtonWiring::confirmation) {
+            const auto box = test::requireValue(ui->addCheckbox({.id = "box"}));
+            check(bool(box.connectSource({[] { return true; }, test::ignoreNotifications})), what);
+            check(bool(ui->connectConfirmation(button, {box}, [this](const auto&) {
+                ++calls;
+                return ConfirmationResult{};
+            })), what);
+        }
+        if (!dialogMember) return;
+        const auto close = test::requireValue(ui->addButton({.id = "close"}));
+        const auto opener = test::requireValue(ui->addButton({.id = "opener"}));
+        const auto title = test::requireValue(ui->addLabel({.id = "title"}));
+        test::requireValue(ui->addDialog("dialog", {button, close, title}, close, opener, [](bool) {}, title));
+    }
+};
+struct ButtonUsageError {
+    const char* operation;
+    const char* message;
+    ButtonWiring wiring;
+    Result (*request)(const ButtonHandle&);
+    bool dialogMember = false;
+};
+const ButtonUsageError buttonUsageErrors[] = {
+    {"ButtonHandle::bind", "An action is required", ButtonWiring::action,
+     [](const ButtonHandle& button) { return button.bind({}); }},
+    {"ButtonHandle::bind", "An action is required", ButtonWiring::confirmation,
+     [](const ButtonHandle& button) { return button.bind({}); }},
+    {"ButtonHandle::bind", "Confirmation action cannot be rebound", ButtonWiring::confirmation,
+     [](const ButtonHandle& button) { return button.bind([] { return Result{}; }); }},
+    {"removeComponent", "Dialog references must remain alive", ButtonWiring::action,
+     [](const ButtonHandle& button) { return button.remove(); }, true},
+};
+
+void buttonUsageErrorsChangeNothing() {
+    for (const auto& row : buttonUsageErrors) {
+        ButtonFixture f(row.wiring, row.message, row.dialogMember);
+        const auto before = test::requireValue(f.button.describe());
+        const auto diagnostics = f.ui->diagnostics().size();
+        int changes = 0, events = 0;
+        check(bool(f.ui->onChange([&] { ++changes; })), row.message);
+        auto tree = f.ui->semantics();
+        auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+        check(row.request(f.button).status == Status::invalidValue, row.message);
+        check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back() == std::string("Isoduo usageError ") + row.operation + ": " + row.message,
+              row.message);
+        tree.dispatchEvents();
+        check(changes == 0 && events == 0 && f.calls == 0, row.message);
+        check(test::requireValue(f.button.describe()) == before && !f.ui->stopReason(), row.message);
+    }
+}
+
+// The button operations the semantic tree also offers, asked for through each channel.
+enum class ButtonState { ready, disabled, behindDialog, removed };
+struct ButtonRequest {
+    const char* what;
+    Verb verb;
+    ButtonWiring wiring;
+    ButtonState state;
+    Status expected;
+};
+const ButtonRequest buttonRequests[] = {
+    {"invoke", Verb::invoke, ButtonWiring::action, ButtonState::ready, Status::ok},
+    {"invoke confirmation", Verb::invoke, ButtonWiring::confirmation, ButtonState::ready, Status::ok},
+    {"invoke unbound", Verb::invoke, ButtonWiring::none, ButtonState::ready, Status::notSupported},
+    {"invoke disabled", Verb::invoke, ButtonWiring::action, ButtonState::disabled, Status::disabled},
+    {"invoke behind a dialog", Verb::invoke, ButtonWiring::action, ButtonState::behindDialog, Status::blockedByModal},
+    {"invoke removed", Verb::invoke, ButtonWiring::action, ButtonState::removed, Status::notFound},
+    {"focus", Verb::focus, ButtonWiring::none, ButtonState::ready, Status::ok},
+    {"focus disabled", Verb::focus, ButtonWiring::none, ButtonState::disabled, Status::disabled},
+    {"focus behind a dialog", Verb::focus, ButtonWiring::none, ButtonState::behindDialog, Status::blockedByModal},
+    {"focus removed", Verb::focus, ButtonWiring::none, ButtonState::removed, Status::notFound},
+};
+
+void buttonChannelsAcceptAndRefuseAlike() {
+    for (const auto& row : buttonRequests)
+        for (const bool typed : {true, false}) {
+            const auto what = std::string(row.what) + (typed ? " (typed)" : " (semantic)");
+            ButtonFixture f(row.wiring, what.c_str());
+            if (row.state == ButtonState::disabled) check(bool(f.button.enable(false)), what.c_str());
+            if (row.state == ButtonState::behindDialog) {
+                const auto close = test::requireValue(f.ui->addButton({.id = "close"}));
+                const auto opener = test::requireValue(f.ui->addButton({.id = "opener"}));
+                const auto title = test::requireValue(f.ui->addLabel({.id = "title"}));
+                const auto dialog = test::requireValue(
+                    f.ui->addDialog("dialog", {close, title}, close, opener, [](bool) {}, title));
+                check(bool(dialog.open()), what.c_str());
+            }
+            if (row.state == ButtonState::removed) check(bool(f.button.remove()), what.c_str());
+            const auto before = f.button.describe();
+            const auto diagnostics = f.ui->diagnostics().size();
+            int changes = 0, events = 0;
+            check(bool(f.ui->onChange([&] { ++changes; })), what.c_str());
+            auto tree = f.ui->semantics();
+            auto subscription = test::requireValue(tree.subscribe([&](const SemanticEvent&) { ++events; }));
+
+            Result result;
+            if (!typed) result = tree.perform({"button"}, row.verb);
+            else if (row.verb == Verb::invoke) result = f.button.invoke();
+            else result = f.button.focus();
+
+            check(result.status == row.expected, what.c_str());
+            check(f.ui->diagnostics().size() == diagnostics && !f.ui->stopReason(), (what + " diagnostics").c_str());
+            if (result) {
+                check(f.calls == (row.verb == Verb::invoke ? 1 : 0), (what + " calls").c_str());
+                continue;
+            }
+            tree.dispatchEvents();
+            check(changes == 0 && events == 0 && f.calls == 0, (what + " notifications").c_str());
+            const auto after = f.button.describe();
+            check(after.status == before.status && (!before || *after.get() == *before.get()), (what + " state").c_str());
+        }
+}
+
+void buttonCreationNamesTheOperation() {
+    auto ui = test::createUi();
+    check(bool(ui->addButton({.id = "button"})), "Create the button that takes the id");
+    const auto refused = [&](ComponentConfig config, const char* message) {
+        const auto diagnostics = ui->diagnostics().size();
+        const auto created = ui->addButton(std::move(config));
+        check(created.status == Status::invalidValue && !created.get() && ui->diagnostics().size() == diagnostics + 1,
+              message);
+        if (ui->diagnostics().back() != std::string("Isoduo usageError Ui::addButton: ") + message)
+            throw std::runtime_error("Diagnosed as \"" + ui->diagnostics().back() + "\"");
+    };
+    refused({.id = ""}, "id must not be empty");
+    refused({.id = "button"}, "id 'button' is already in use; existing component type: button");
+    refused({.id = "spaced", .lineSpacing = 2.0}, "config has invalid text alignment, justification, or spacing");
+    check(!ui->stopReason(), "A refused creation does not stop the UI");
+}
+
+void buttonInternalFailureNamesTheOperation() {
+    for (const auto& row : buttonUsageErrors) {
+        ButtonFixture f(row.wiring, row.message, row.dialogMember);
+        const auto result = [&] {
+            RejectAllocations reject(0, true);
+            return row.request(f.button);
+        }();
+        const auto& stop = f.ui->stopReason();
+        check(rejectedAllocations == 1 && result.status == Status::failed && stop &&
+              stop->kind == StopReasonKind::internalError, row.message);
+        if (stop->where != row.operation)
+            throw std::runtime_error(std::string("Stopped at \"") + stop->where + "\" instead of " + row.operation);
+    }
+}
+
 void typedSelectionReportsStaleOptions() {
     auto owner = test::createUi();
     auto& ui = *owner;
@@ -1904,6 +2061,9 @@ int main() {
         {"List usage errors change nothing", listUsageErrorsChangeNothing},
         {"List channels accept and refuse alike", listChannelsAcceptAndRefuseAlike},
         {"List creation names the operation", listCreationNamesTheOperation},
+        {"Button usage errors change nothing", buttonUsageErrorsChangeNothing},
+        {"Button channels accept and refuse alike", buttonChannelsAcceptAndRefuseAlike},
+        {"Button creation names the operation", buttonCreationNamesTheOperation},
         {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
         {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
         {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
@@ -1929,6 +2089,7 @@ int main() {
         {"Radio internal failure names the operation", radioInternalFailureNamesTheOperation},
         {"Dropdown internal failure names the operation", dropdownInternalFailureNamesTheOperation},
         {"List internal failure names the operation", listInternalFailureNamesTheOperation},
+        {"Button internal failure names the operation", buttonInternalFailureNamesTheOperation},
         {"Source notification contains framework allocation failure", [] {
             std::function<void()> changed;
             auto ui = test::createUi();

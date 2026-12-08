@@ -352,7 +352,6 @@ public:
     ~UiState();
     // Called only by Ui::add_x (through addComponent in core.cpp), which builds `control` with the matching kind (#96).
     TextFieldHandle addTextField(Component control);
-    ButtonHandle addButton(Component control);
     LabelHandle addLabel(Component control);
     SliderHandle addSlider(Component control, SliderRange range);
     DrawingAreaHandle addDrawingArea(Component control);
@@ -484,12 +483,12 @@ public:
     UiState& operator=(const UiState&)=delete;
     const std::vector<Component>& controls() const { return controls_; }
     // Internal inspection seam for reclamation regressions.
-    std::array<std::size_t, 10> storageCounts() const {
+    std::array<std::size_t, 9> storageCounts() const {
         std::size_t members = 0;
         for (const auto& [id, tabs] : tabs_)
             for (const auto& page : tabs.pages) members += page.members.size();
         return {controls_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
-                tooltips_.size(), instances_.size(), confirmationButtons_.size(),
+                tooltips_.size(), instances_.size(),
                 confirmationMembers_.size(), pendingRemovals_.size()};
     }
     const Component* find(std::string_view id) const;
@@ -514,6 +513,8 @@ public:
     std::u16string text(std::string_view id) const;
     EditSession* edit(std::string_view id);
     Result setValue(std::string_view id, std::u16string value, std::string_view usageOperation = {});
+    // Whether invoke would run the component's action now; invoke asks the same.
+    Result invocable(std::string_view id) const;
     Result invoke(std::string_view id);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value) const;
@@ -1139,7 +1140,6 @@ private:
     std::map<Id, DrawingAreaState, std::less<>> drawings_;
     struct BoundAction { Action callback; StopReasonKind failureKind; };
     std::map<Id, BoundAction, std::less<>> actions_;
-    std::set<Id, std::less<>> confirmationButtons_;
     // One record per component, from its creation to its removal safe point: the token its handles watch and
     // the state its type keeps for it.
     struct ComponentInstance {
