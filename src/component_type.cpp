@@ -33,7 +33,6 @@ struct UiState::Internals {
     template <class U> static auto& lists(U& ui) { return ui.lists_; }
     template <class U> static auto& numerics(U& ui) { return ui.numerics_; }
     static auto& drawings(UiState& ui) { return ui.drawings_; }
-    template <class U> static auto& progresses(U& ui) { return ui.progresses_; }
     template <class U> static auto& errors(U& ui) { return ui.errors_; }
     template <class U> static auto& providers(U& ui) { return ui.providers_; }
     template <class U> static auto& shortcuts(U& ui) { return ui.shortcuts_; }
@@ -264,7 +263,6 @@ bool arrowKey(Key key) {
 template <class Field> bool textEditable(const Component& control, const Field& field) {
     return !control.readOnly && !field.session.composing && field.writable();
 }
-std::u16string numberText(int value) { auto digits = std::to_string(value); return {digits.begin(), digits.end()}; }
 template <class Fields> bool hasConfirmedWrite(const Fields& fields, const Component& c) {
     auto it = fields.find(c.id);
     return it != fields.end() && bool(it->second.confirmed);
@@ -1468,50 +1466,6 @@ public:
         }
     }
 };
-class Progress final : public ComponentType {
-public:
-    void retire(UiState& ui, const Id& id) const override { UiState::Internals::retire(ui, UiState::Internals::progresses(ui), id); }
-    bool supportsState(ComponentState state) const override { return supports(state, {S::normal}); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
-        auto& progresses = UiState::Internals::progresses(ui);
-        auto it = progresses.find(c.id);
-        if (it == progresses.end()) return;
-        s.readOnly = true;
-        if (it->second.source.read) {
-            auto read = ui.readSource(it->second.source.read, "Progress::describe: read");
-            if (!read) return;
-            int displayed = std::clamp(*read, 0, 100);
-            s.numericValue = displayed;
-            s.value = numberText(displayed) + u"%";
-        }
-    }
-    std::string_view name() const override { return "progress"; }
-    Role role() const override { return Role::progress; }
-    bool requiresTypedCreation() const override { return true; }
-    bool needsName() const override { return false; }
-    bool handlesKey(const UiState&, const Component&, KeyPress) const override { return false; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<ProgressHandle>(c); }
-    void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement;
-        auto semantic = *c.ui.describe(c.control.id);
-        auto title = semantic.name + (semantic.value.empty() ? u"" : u": " + semantic.value);
-        p.lines = block(c.measure, title, p.textSize, c.width);
-        int y = heightOf(p.lines) + scaled(c.scale, c.presentation().gapSmall);
-        p.progressTrack = {0, y, std::max(0, c.width), scaled(c.scale, c.presentation().rowPadding)};
-        p.progressFill = p.progressTrack;
-        p.progressFill.w = static_cast<int>(static_cast<long long>(p.progressTrack.w) * semantic.numericValue.value_or(0) / 100);
-        p.bounds = {0, 0, c.width, y + p.progressTrack.h};
-    }
-    void paint(ComponentPaint& c) const override {
-        auto palette = c.palette();
-        paintLines(c, c.placement.lines, c.placement.textSize, palette.text);
-        // The track is the only cue of the bar's extent when no value text is shown; with text it stays decorative.
-        c.fill(c.placement.progressTrack, c.semantics.value.empty() ? palette.outline : palette.border);
-        if (c.placement.progressFill.w > 0) c.fill(c.placement.progressFill, palette.accent);
-    }
-    bool canFocus() const override { return false; }
-    bool acceptsPointer() const override { return false; }
-};
 class Tabs final : public ComponentType {
 public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::candidate, S::error}); }
@@ -1694,7 +1648,6 @@ public:
 NavigationList navigationList;
 Tabs tabs;
 DrawingArea drawingArea;
-Progress progress;
 Slider slider;
 List list;
 Dropdown dropdown;
@@ -1706,7 +1659,7 @@ Command command;
 const std::map<ComponentKind, const ComponentType*>& types() {
     static const std::map<ComponentKind, const ComponentType*> registry{
         {ComponentKind::drawingArea, &drawingArea}, {ComponentKind::label, &label}, {ComponentKind::textField, &text}, {ComponentKind::button, &button},
-        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progress}, {ComponentKind::navigationList, &navigationList}};
+        {ComponentKind::checkbox, &checkboxType()}, {ComponentKind::radioGroup, &radioGroup}, {ComponentKind::slider, &slider}, {ComponentKind::dropdown, &dropdown}, {ComponentKind::list, &list}, {ComponentKind::tabs, &tabs}, {ComponentKind::progress, &progressType()}, {ComponentKind::navigationList, &navigationList}};
     return registry;
 }
 // Test registrations belong to the thread owning their UI. Built-in lookups remain immutable

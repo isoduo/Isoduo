@@ -429,7 +429,6 @@ detail::UiState::~UiState() {
     for (auto& [id, field] : dropdowns_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : lists_) if (field.disconnect) field.disconnect();
     for (auto& [id, field] : numerics_) if (field.disconnect) field.disconnect();
-    for (auto& [id, field] : progresses_) if (field.disconnect) field.disconnect();
     for (auto& [id, bound] : providers_) if (bound.disconnect) bound.disconnect();
 }
 namespace {
@@ -711,36 +710,10 @@ DrawingAreaHandle detail::UiState::addDrawingArea(Component control) {
     return DrawingAreaHandle(this, componentLifetime(id), id);
 }
 
-ProgressHandle detail::UiState::addProgress(Component control) {
-    if (control.id.empty() || find(control.id))
-        throw std::invalid_argument("Invalid progress component");
-    OperationScope operation(this);
-    Id id = addInstance(std::move(control));
-    progresses_.emplace(id, ProgressField{});
-    return ProgressHandle(this, componentLifetime(id), id);
-}
-Result ProgressHandle::connectSource(Source<int> source) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        if (auto result = operation.beginConfigured(id_, [&]() -> Result {
-            if (!source.read || !source.subscribe)
-                return ui_->rejectUsage("ProgressHandle::connectSource", u"A numeric source requires read and subscribe", id_);
-            return {};
-        }); !result) return result;
-        auto& field = ui_->progresses_.at(id_);
-        auto changed = ui_->sourceNotification(lifetime_, id_);
-        if (auto r = ui_->replaceSource(field.source, field.disconnect, std::move(source), [&](const auto& s) { return s.subscribe(changed); }); !r) return r;
-        if (ui_->invalidate_) ui_->invalidate_();
-        return {};
-    });
-}
 Query<ComponentSnapshot> DrawingAreaHandle::describe() const {
     return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
 }
 
-Query<ComponentSnapshot> ProgressHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
-}
 TextFieldHandle detail::UiState::addTextField(Component control) {
     if (control.id.empty() || find(control.id) || !detail::validTextControl(control))
         throw std::invalid_argument("config.value, config.visibleLines, or config.rich is invalid for the text field");
@@ -2181,9 +2154,6 @@ Result DrawingAreaHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
 
-Result ProgressHandle::remove() const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
-}
 Result DropdownHandle::remove() const {
     return detail::UiState::operateUnscoped(*this, [&]() -> Result { return ui_->removeComponent(id_); });
 }
@@ -3974,11 +3944,6 @@ Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
 Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {
     return detail::UiState::publicOperation(state_.get(), [&]() -> Query<DrawingAreaHandle> {
         return addComponent<DrawingAreaHandle>(*state_, ComponentKind::drawingArea, std::move(config), [&](auto c) { return state_->addDrawingArea(std::move(c)); });
-    });
-}
-Query<ProgressHandle> Ui::addProgress(ComponentConfig config) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ProgressHandle> {
-        return addComponent<ProgressHandle>(*state_, ComponentKind::progress, std::move(config), [&](auto c) { return state_->addProgress(std::move(c)); });
     });
 }
 Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages) {
