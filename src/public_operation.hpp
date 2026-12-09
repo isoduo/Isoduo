@@ -1,6 +1,6 @@
 #pragma once
-// The failure boundary of a public operation, for code that works through a narrow interface and so cannot see
-// UiState's members (semantic_tree.cpp). UiState::publicOperation and UiState::publicBoundary are these same templates.
+// The failure boundary of every public operation. Code calls these templates directly; UiState has no forwarders.
+// `where` is what an internal failure's StopReason names; publicOperation names the function that calls it.
 #include "core_types.hpp"
 #include <exception>
 #include <source_location>

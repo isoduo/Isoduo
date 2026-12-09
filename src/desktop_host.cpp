@@ -274,7 +274,7 @@ Result DesktopHost::post(std::function<void()> work) try {
             lock.unlock();
             if (onOwner && !closed && !quit_) {
                 auto& state = access(ui_);
-                return UiState::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
+                return detail::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
             }
             writeDesktopUsageDiagnostic(emptyPostDiagnostic);
             return rejected;
@@ -1156,7 +1156,7 @@ Desktop::Desktop(std::unique_ptr<Impl> impl):impl_(std::move(impl)) {}
 Desktop::~Desktop() = default;
 detail::DesktopHost& detail::DesktopHost::fromDesktop(Desktop& desktop) { return *desktop.impl_->host; }
 CreateResult Desktop::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll, DesktopConfig options) {
-    return detail::UiState::publicOperation(&detail::access(ui), [&] {
+    return detail::publicOperation(&detail::access(ui), [&] {
         return detail::DesktopHost::createForTest(ui, appearance, std::move(page), scroll, std::move(options), nullptr);
     });
 }
@@ -1228,7 +1228,7 @@ RunResult Desktop::run() {
 Result Desktop::setTitle(std::u16string title) {
     auto& host = *impl_->host;
     if (host.stopAdmission_->load(std::memory_order_acquire)) return {Status::failed, {}};
-    return detail::UiState::publicOperation(&detail::access(host.ui_), [&]() -> Result {
+    return detail::publicOperation(&detail::access(host.ui_), [&]() -> Result {
         if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, u"Operation requires the UI thread"};
         if (!validSingleLine(title, title.size())) {
             constexpr auto message = u"Title must be valid single-line text";
@@ -1243,7 +1243,7 @@ Result Desktop::setTitle(std::u16string title) {
 }
 Result Desktop::close() {
     auto& host = *impl_->host;
-    return detail::UiState::publicOperation(&detail::access(host.ui_), [&]() -> Result {
+    return detail::publicOperation(&detail::access(host.ui_), [&]() -> Result {
         if (std::this_thread::get_id() != impl_->owner) return {Status::wrongThread, u"Operation requires the UI thread"};
         host.requestQuit();
         return {};
@@ -1253,7 +1253,7 @@ void* Desktop::nativeWindow() const { return impl_->host->window(); }
 Result Desktop::post(std::function<void()> work) { return impl_->host->post(std::move(work)); }
 Result Desktop::rebuildRenderer() {
     auto& host = *impl_->host;
-    return detail::UiState::publicOperation(&detail::access(host.ui_), [&] { return host.rebuildRenderer(); });
+    return detail::publicOperation(&detail::access(host.ui_), [&] { return host.rebuildRenderer(); });
 }
 bool Desktop::rendererFailed() const { return impl_->host->rendererFailed(); }
 const RendererCapabilities& Desktop::capabilities() const noexcept { return impl_->host->capabilities(); }

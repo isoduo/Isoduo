@@ -357,7 +357,7 @@ const ComponentType& listType() {
 using ListModule = detail::UiState::TypeModule<ListHandle>;
 Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> items) {
     constexpr std::string_view operation = "Ui::addList";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<ListHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<ListHandle> {
         detail::Component component(ComponentKind::list, std::move(config));
         const Result validItems = detail::validOptionIds(items)
             ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};

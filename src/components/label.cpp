@@ -283,7 +283,7 @@ const ComponentType& labelType() {
 using LabelModule = detail::UiState::TypeModule<LabelHandle>;
 Query<LabelHandle> Ui::addLabel(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addLabel";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<LabelHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<LabelHandle> {
         detail::Component component(ComponentKind::label, std::move(config));
         if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};

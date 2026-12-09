@@ -148,7 +148,7 @@ using TabsModule = detail::UiState::TypeModule<TabsHandle>;
 using TabPages = detail::UiState::PageModule;
 Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages) {
     constexpr std::string_view operation = "Ui::addTabs";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<TabsHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<TabsHandle> {
         detail::Component component(ComponentKind::tabs, std::move(config));
         if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};

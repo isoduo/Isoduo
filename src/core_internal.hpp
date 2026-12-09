@@ -206,19 +206,6 @@ public:
     // handle whose lifetime has ended (its Ui is gone, its component removed, a tooltip's source removed) runs nothing and
     // answers notFound with `gone`. R is the operation's own return type (Result or a Query). A typed handle operation
     // is written as `return detail::UiState::operate(*this, [&]() -> Result { ... });`.
-    // Return a default failure without allocating in the exception path.
-    template <class Body, class R = std::invoke_result_t<Body&>>
-    static R publicOperation(UiState* state, Body&& body,
-                             std::source_location site = std::source_location::current()) {
-        return detail::publicBoundary(state, std::forward<Body>(body), site.function_name());
-    }
-private:
-    // `where` is what an internal failure's StopReason names.
-    template <class Body, class R = std::invoke_result_t<Body&>>
-    static R publicBoundary(UiState* state, Body&& body, std::string_view where) {
-        return detail::publicBoundary(state, std::forward<Body>(body), where);
-    }
-public:
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operate(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
                      std::source_location site = std::source_location::current()) {
@@ -251,7 +238,7 @@ private:
                            std::string_view where, bool capture) {
         const bool alive = !handle.lifetime_.expired();
         auto* state = alive ? handle.ui_ : nullptr;
-        return publicBoundary(state, [&]() -> R {
+        return detail::publicBoundary(state, [&]() -> R {
             OperationScope operation(capture ? state : nullptr);
             if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
                 R answer{};
@@ -1014,7 +1001,7 @@ private:
     template <class Validate, class Apply>
     Result performDeclared(const Id& id, Operation<Validate, Apply> operation) {
         const auto name = operation.name;
-        return publicBoundary(this, [&] { return runOperation(id, CallChannel::semantic, std::move(operation)); }, name);
+        return detail::publicBoundary(this, [&] { return runOperation(id, CallChannel::semantic, std::move(operation)); }, name);
     }
     // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new
     // source's subscribe runs first, before anything changes: if it throws, `installed` and `disconnect` keep the old

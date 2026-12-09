@@ -318,7 +318,7 @@ const ComponentType& dropdownType() {
 using DropdownModule = detail::UiState::TypeModule<DropdownHandle>;
 Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<OptionItem> items) {
     constexpr std::string_view operation = "Ui::addDropdown";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<DropdownHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<DropdownHandle> {
         detail::Component component(ComponentKind::dropdown, std::move(config));
         Result distinct = detail::validOptionIds(items)
             ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};

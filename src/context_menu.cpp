@@ -479,7 +479,7 @@ Query<std::vector<MenuItemSnapshot>> ContextMenuHandle::items() const {
 }
 
 Query<ContextMenuHandle> Ui::addContextMenu(ComponentHandle target, std::vector<MenuItem> items, MenuMode mode) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ContextMenuHandle> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<ContextMenuHandle> {
         if (auto access = state_->mutationAccess(); !access) return {access.status, access.message, {}};
         auto id = state_->layoutId(target);
         if (!id) return {Status::notFound, u"Component no longer exists", std::nullopt};
@@ -487,7 +487,7 @@ Query<ContextMenuHandle> Ui::addContextMenu(ComponentHandle target, std::vector<
     });
 }
 Result Ui::openContextMenu(ComponentHandle target, std::optional<MenuPosition> at, std::optional<OptionValue> item) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         if (auto access = state_->mutationAccess(); !access) return access;
         detail::UiState::OperationScope operation(state_.get());
         auto id = state_->layoutId(target);
@@ -496,7 +496,7 @@ Result Ui::openContextMenu(ComponentHandle target, std::optional<MenuPosition> a
     });
 }
 Result Ui::closeContextMenu() {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         detail::UiState::OperationScope operation(state_.get());
         if (auto r = state_->creationAccess(); !r && r.status != Status::rendererFailed) return r;
         return state_->closeMenu();
@@ -508,17 +508,17 @@ Query<bool> detail::UiState::menuOpenQuery() const {
     return {Status::ok, {}, menu_.has_value()};
 }
 Query<bool> Ui::contextMenuOpen() const {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<bool> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<bool> {
         return state_->menuOpenQuery();
     });
 }
 Query<MenuSnapshot> Ui::contextMenu() const {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<MenuSnapshot> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<MenuSnapshot> {
         return state_->menuInfo();
     });
 }
 Result Ui::invokeMenuItem(std::string id) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         detail::UiState::OperationScope operation(state_.get());
         if (auto r = state_->creationAccess(); !r) return r;
         return state_->menuExecute(id);

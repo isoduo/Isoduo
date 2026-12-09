@@ -315,7 +315,7 @@ const ComponentType& sliderType() {
 using SliderModule = detail::UiState::TypeModule<SliderHandle>;
 Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
     constexpr std::string_view operation = "Ui::addSlider";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<SliderHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<SliderHandle> {
         detail::Component component(ComponentKind::slider, std::move(config));
         Result validRange = range.minimum >= range.maximum || range.step <= 0
             ? Result{Status::invalidValue, u"range needs minimum < maximum and a positive step"} : Result{};

@@ -37,7 +37,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
               int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
     auto& state = detail::access(ui);
     Frame frame;
-    auto result = detail::UiState::publicOperation(&state, [&]() -> Result {
+    auto result = detail::publicOperation(&state, [&]() -> Result {
         if (state.drawing()) return {};
         if (layoutBuildFailed(root)) {
             state.stop(StopReasonKind::internalError, "layout builder", {});

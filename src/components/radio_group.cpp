@@ -206,7 +206,7 @@ const ComponentType& radioGroupType() {
 using RadioGroupModule = detail::UiState::TypeModule<RadioGroupHandle>;
 Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<OptionItem> items) {
     constexpr std::string_view operation = "Ui::addRadioGroup";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<RadioGroupHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<RadioGroupHandle> {
         detail::Component component(ComponentKind::radioGroup, std::move(config));
         const Result validItems = detail::validOptionIds(items)
             ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};

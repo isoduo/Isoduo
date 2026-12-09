@@ -94,7 +94,7 @@ const ComponentType& progressType() {
 using ProgressModule = detail::UiState::TypeModule<ProgressHandle>;
 Query<ProgressHandle> Ui::addProgress(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addProgress";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<ProgressHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<ProgressHandle> {
         detail::Component component(ComponentKind::progress, std::move(config));
         if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};

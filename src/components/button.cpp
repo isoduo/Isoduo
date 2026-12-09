@@ -113,7 +113,7 @@ const ComponentType& buttonType() {
 using ButtonModule = detail::UiState::TypeModule<ButtonHandle>;
 Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addButton";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<ButtonHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<ButtonHandle> {
         detail::Component component(ComponentKind::button, std::move(config));
         if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};

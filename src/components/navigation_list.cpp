@@ -158,7 +158,7 @@ using NavigationPages = detail::UiState::PageModule;
 Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::vector<NavigationPage> pages,
                                                   OptionValue initial) {
     constexpr std::string_view operation = "Ui::addNavigationList";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<NavigationListHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<NavigationListHandle> {
         detail::Component component(ComponentKind::navigationList, std::move(config));
         if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};

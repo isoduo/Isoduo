@@ -118,7 +118,7 @@ Result EditSession::updateComposition(std::u16string_view value, unsigned caret)
     catch (...) { return {Status::failed, {}}; }
 }
 Query<std::u16string> EditSession::visible() const noexcept {
-    return detail::UiState::publicOperation(nullptr, [&]() -> Query<std::u16string> {
+    return detail::publicOperation(nullptr, [&]() -> Query<std::u16string> {
         if (composing && end() > text.size()) {
             detail::outputStandaloneUsage("Isoduo usageError EditSession::visible: Selection is outside the text\n");
             return {Status::invalidValue, {}, {}};
@@ -205,7 +205,7 @@ std::function<void()> detail::UiState::sourceNotification(
     std::weak_ptr<void> lifetime, Id id, void (UiState::*changed)(const Id&)) {
     return [this, owner = owner_, lifetime = std::move(lifetime), id = std::move(id), changed] {
         if (std::this_thread::get_id() != owner || lifetime.expired() || stopped()) return;
-        publicOperation(this, [&] {
+        detail::publicOperation(this, [&] {
             if (removalPending(id)) return;
             if (changed) (this->*changed)(id);
             else if (invalidate_) invalidate_();
@@ -1219,16 +1219,16 @@ Query<std::u16string> pasteAsMultiLine(std::u16string_view text) noexcept {
     catch (...) { return {Status::failed, {}, {}}; }
 }
 bool Clipboard::write(std::u16string_view text) noexcept {
-    return detail::UiState::publicOperation(nullptr, [&] { return writeText(text); });
+    return detail::publicOperation(nullptr, [&] { return writeText(text); });
 }
 bool Clipboard::writeRich(std::u16string_view text, std::string_view payload) noexcept {
-    return detail::UiState::publicOperation(nullptr, [&] { return writeRichText(text, payload); });
+    return detail::publicOperation(nullptr, [&] { return writeRichText(text, payload); });
 }
 Query<std::u16string> Clipboard::read() noexcept {
-    return detail::UiState::publicOperation(nullptr, [&] { return readText(); });
+    return detail::publicOperation(nullptr, [&] { return readText(); });
 }
 Query<std::string> Clipboard::readRich() noexcept {
-    return detail::UiState::publicOperation(nullptr, [&] { return readRichText(); });
+    return detail::publicOperation(nullptr, [&] { return readRichText(); });
 }
 float detail::UiState::textOffset(std::string_view id) const {
     auto* state = textState(id);
@@ -1439,7 +1439,7 @@ Result detail::UiState::moveFocus(Id next) {
             if (!callApplication(Stop{"moveFocus: notify"}, std::array<bool*, 0>{}, callback))
                 return {Status::failed, u"Focus notification failed and the UI stopped"};
         }
-        if (!stopped() && focusMoved_) publicOperation(this, [&] { focusMoved_(from, to); });
+        if (!stopped() && focusMoved_) detail::publicOperation(this, [&] { focusMoved_(from, to); });
     }
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
@@ -1896,7 +1896,7 @@ static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, Co
     }
 }
 Query<TooltipHandle> Ui::addTooltip(std::string id, ComponentHandle source, std::u16string text, unsigned delayMs) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<TooltipHandle> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<TooltipHandle> {
         if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
         if (auto valid = state_->validateCreationId(id); !valid)
             return rejectCreation<TooltipHandle>(*state_, "Ui::addTooltip", id, std::move(valid.message));
@@ -1912,7 +1912,7 @@ Query<TooltipHandle> Ui::addTooltip(std::string id, ComponentHandle source, std:
     });
 }
 Query<DialogHandle> Ui::addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<DialogHandle> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<DialogHandle> {
         if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
         if (auto valid = state_->validateCreationId(id); !valid)
             return rejectCreation<DialogHandle>(*state_, "Ui::addDialog", id, std::move(valid.message));
@@ -1926,18 +1926,18 @@ Query<DialogHandle> Ui::addDialog(std::string id, std::vector<ComponentHandle> m
     });
 }
 Result Ui::addShortcut(Shortcut chord, ButtonHandle target, ComponentHandle scope) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->addShortcut(chord, std::move(target), std::move(scope));
     });
 }
 Result Ui::connectConfirmation(ButtonHandle button, std::vector<ConfirmField> fields,
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->connectConfirmation(std::move(button), std::move(fields), std::move(submit));
     });
 }
 Result Ui::onChange(std::function<void()> callback) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         if (auto access = state_->mutationAccess(); !access) return access;
         state_->onChange(std::move(callback));
         return {};
@@ -1945,61 +1945,61 @@ Result Ui::onChange(std::function<void()> callback) {
 }
 MotionPreference Ui::motionPreference() const { return state_->motionPreference(); }
 Result Ui::onMotionPreferenceChange(std::function<void(MotionPreference)> callback) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->onMotionPreferenceChange(std::move(callback));
     });
 }
 Result Ui::simulateFrame(std::chrono::steady_clock::duration advance) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->simulateFrame(advance);
     });
 }
 Result Ui::simulateSystemMotion(MotionPreference preference) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->simulateSystemMotion(preference);
     });
 }
 Result Ui::setPresentation(const PresentationSettings& settings) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->setPresentation(settings);
     });
 }
 Query<bool> Ui::animating() const {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<bool> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<bool> {
         return state_->animating();
     });
 }
 Query<std::optional<HoverTarget>> Ui::hover() const {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<std::optional<HoverTarget>> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<std::optional<HoverTarget>> {
         return state_->hoverQuery();
     });
 }
 Result Ui::simulateHover(const ComponentHandle& target, std::optional<OptionValue> item) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         auto id = state_->layoutId(target);
         if (!id) return {Status::notFound, u"Component no longer exists"};
         return state_->simulateHover(*id, item);
     });
 }
 Result Ui::clearSimulatedHover() {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->clearSimulatedHover();
     });
 }
 const PresentationSettings& Ui::presentation() const { return state_->presentation(); }
 Result Ui::setPaletteOverrides(std::vector<PaletteOverride> overrides) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         return state_->setPaletteOverrides(std::move(overrides));
     });
 }
 const std::vector<PaletteOverride>& Ui::paletteOverrides() const { return state_->paletteOverrides(); }
 Query<Palette> Ui::effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<Palette> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<Palette> {
         return state_->queryPalette(appearance, variant);
     });
 }
 Result Ui::bindAppearance(const Appearance* appearance) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         if (auto access = state_->mutationAccess(); !access) return access;
         state_->bindAppearance(appearance);
         return {};

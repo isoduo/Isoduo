@@ -370,7 +370,7 @@ detail::UiState* DrawingEnvironment::activeState() const noexcept {
     return std::this_thread::get_id() == owner_ && !commands_.expired() ? state_ : nullptr;
 }
 Query<DipSize> DrawingEnvironment::measureText(std::u16string_view text, DrawingTextStyle style, std::optional<float> width) const {
-    return detail::UiState::publicOperation(activeState(), [&]() -> Query<DipSize> {
+    return detail::publicOperation(activeState(), [&]() -> Query<DipSize> {
         if (auto result = access(); !result) return {result.status, result.message, {}};
         if (!validMultiLine(text) || (width && (!std::isfinite(*width) || *width < 0))) {
             auto result = state_->rejectUsage("DrawingEnvironment::measureText",
@@ -382,7 +382,7 @@ Query<DipSize> DrawingEnvironment::measureText(std::u16string_view text, Drawing
     });
 }
 Result DrawingEnvironment::drawText(std::u16string_view text, DipRect rect, DrawingTextStyle style, Color color, unsigned char opacity) const {
-    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+    return detail::publicOperation(activeState(), [&]() -> Result {
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
         if (!validMultiLine(text) || !detail::validDrawingRect(rect))
@@ -393,7 +393,7 @@ Result DrawingEnvironment::drawText(std::u16string_view text, DipRect rect, Draw
     });
 }
 Result DrawingEnvironment::clip(DipRect rect, const std::function<Result(const DrawingEnvironment&)>& draw) const {
-    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+    return detail::publicOperation(activeState(), [&]() -> Result {
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
         if (!detail::validDrawingRect(rect) || !draw)
@@ -416,7 +416,7 @@ Result DrawingEnvironment::clip(DipRect rect, const std::function<Result(const D
 }
 
 Result DrawingEnvironment::roundedRect(DipRect rect, float radius, Color color, unsigned char opacity) const {
-    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+    return detail::publicOperation(activeState(), [&]() -> Result {
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
         if (!detail::validDrawingRect(rect) || !std::isfinite(radius) || radius < 0)
@@ -428,7 +428,7 @@ Result DrawingEnvironment::roundedRect(DipRect rect, float radius, Color color, 
 }
 
 Result DrawingEnvironment::fillRect(DipRect rect, Color color, unsigned char opacity) const {
-    return detail::UiState::publicOperation(activeState(), [&]() -> Result {
+    return detail::publicOperation(activeState(), [&]() -> Result {
         if (auto result = access(); !result) return result;
         auto commands = commands_.lock();
         if (!detail::validDrawingRect(rect))
@@ -443,7 +443,7 @@ Result DrawingEnvironment::fillRect(DipRect rect, Color color, unsigned char opa
 using DrawingAreaModule = detail::UiState::TypeModule<DrawingAreaHandle>;
 Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addDrawingArea";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<DrawingAreaHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<DrawingAreaHandle> {
         detail::Component component(ComponentKind::drawingArea, std::move(config));
         if (auto admitted = detail::admitCreation(*state_, component, operation, DrawingAreaModule::supported(component));
             !admitted)

@@ -28,7 +28,7 @@ const Placement* detail::hitPlacement(const Frame& frame, int x, int y) {
 }
 Query<const Placement*> Frame::hit(int x, int y) const noexcept {
     auto* owner = ownerThread_ == std::this_thread::get_id() && !ownerLifetime_.expired() ? ownerState_ : nullptr;
-    return detail::UiState::publicOperation(owner, [&]() -> Query<const Placement*> {
+    return detail::publicOperation(owner, [&]() -> Query<const Placement*> {
         if (!result) return {result.status, result.message, {}};
         bool invalid = false;
         const auto* placement = findHit(*this, [&](const Placement& p) {
@@ -75,7 +75,7 @@ namespace {
 template<class Apply>
 Query<bool> frameInput(const Frame& frame, detail::UiState& owner, bool ownsFrame, Apply&& apply,
                        std::source_location site = std::source_location::current()) noexcept {
-    return detail::UiState::publicOperation(&owner, [&]() -> Query<bool> {
+    return detail::publicOperation(&owner, [&]() -> Query<bool> {
         if (auto access = owner.creationAccess(); !access) return {access.status, std::move(access.message), {}};
         if (!frame.result) return {frame.result.status, frame.result.message, {}};
         if (!ownsFrame) return {Status::ok, {}, false};

@@ -133,7 +133,7 @@ const ComponentType& checkboxType() {
 using CheckboxModule = detail::UiState::TypeModule<CheckboxHandle>;
 Query<CheckboxHandle> Ui::addCheckbox(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addCheckbox";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<CheckboxHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<CheckboxHandle> {
         detail::Component component(ComponentKind::checkbox, std::move(config));
         if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};

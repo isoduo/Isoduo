@@ -258,7 +258,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                 lock.unlock();
                 if (onOwner && !closed && !closing) {
                     auto& state = access(ui);
-                    return UiState::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
+                    return detail::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
                 }
                 writeDesktopUsageDiagnostic(emptyPostDiagnostic);
                 return rejected;
@@ -571,7 +571,7 @@ CreateResult Desktop::create(Ui& ui, const Appearance& appearance, std::function
 }
 CreateResult LinuxDesktopTest::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                                       ScrollState& scroll, DesktopConfig config, RendererTestHooks* hooks) {
-    return UiState::publicOperation(&access(ui), [&]() -> CreateResult {
+    return detail::publicOperation(&access(ui), [&]() -> CreateResult {
         HostClaim claim(ui);
         if (claim.status() == Status::busy) return {Status::busy, {}, {}};
         const auto backend = config.backend = selectedBackend(config.backend);
@@ -751,7 +751,7 @@ RunResult Desktop::run() {
 }
 Result Desktop::setTitle(std::u16string title) {
     if (impl_->stopAdmission->load(std::memory_order_acquire)) return {Status::failed, {}};
-    return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
+    return detail::publicOperation(&access(impl_->ui), [&]() -> Result {
         if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
         if (!impl_->window) return {Status::notFound, u"Desktop window is closed"};
         if (!validSingleLine(title, title.size())) {
@@ -768,7 +768,7 @@ Result Desktop::setTitle(std::u16string title) {
 }
 Result Desktop::post(std::function<void()> work) { return impl_->post(std::move(work)); }
 Result Desktop::close() {
-    return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
+    return detail::publicOperation(&access(impl_->ui), [&]() -> Result {
         if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
         if (impl_->attached && !impl_->recovery.failed()) impl_->hostSession.finishComposition();
         impl_->closing = true;
@@ -780,7 +780,7 @@ const RendererCapabilities& Desktop::capabilities() const noexcept { return impl
 bool Desktop::rendererFailed() const { return impl_->recovery.failed(); }
 Result Desktop::rebuildRenderer() {
     auto& host = *impl_;
-    return UiState::publicOperation(&access(host.ui), [&]() -> Result {
+    return detail::publicOperation(&access(host.ui), [&]() -> Result {
         if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
         if (!host.window) return {Status::notFound, u"Desktop window is closed"};
         return host.recovery.rebuild(host.painting);

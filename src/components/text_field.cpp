@@ -211,14 +211,14 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
 // An edit for no typed handle (the semantic tree, useLatest): the semantic channel, so no usage diagnostic.
 Result UiState::setValue(std::string_view id, std::u16string value) {
     const Id target(id);
-    return publicBoundary(this, [&] {
+    return detail::publicBoundary(this, [&] {
         return runOperation(target, CallChannel::semantic, TypeModule<TextFieldHandle>::setValue(target, value));
     }, "TextFieldHandle::setValue");
 }
 Result UiState::setRichValue(std::string_view id, RichText value) {
     const Id target(id);
     Query<RichText> normal;
-    return publicBoundary(this, [&] {
+    return detail::publicBoundary(this, [&] {
         return runOperation(target, CallChannel::semantic,
                             TypeModule<TextFieldHandle>::setRichValue(target, value, normal));
     }, "TextFieldHandle::setRichValue");
@@ -705,7 +705,7 @@ const ComponentType& textFieldType() {
 using TextFieldModule = detail::UiState::TypeModule<TextFieldHandle>;
 Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addTextField";
-    return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<TextFieldHandle> {
+    return detail::publicBoundary(state_.get(), [&]() -> Query<TextFieldHandle> {
         detail::Component component(ComponentKind::textField, std::move(config));
         const Result validComponent = detail::validTextField(component)
             ? Result{} : Result{Status::invalidValue, u"config.value, config.visibleLines, or config.rich is invalid for the text field"};
