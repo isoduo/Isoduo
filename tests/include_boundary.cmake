@@ -6,7 +6,10 @@ set(restrictedFiles
   src/host_session.cpp
   src/pointer_routing.hpp
   src/pointer_routing.cpp
-  src/layout.cpp)
+  src/layout.cpp
+  src/semantic_tree.cpp
+  src/uia_provider.cpp
+  src/linux_accessibility.cpp)
 
 # Follows the includes of `path` (relative to SOURCE_DIR); `chain` is how the check got there.
 function(check_includes path chain)

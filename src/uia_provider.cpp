@@ -2,7 +2,8 @@
 #include "utf.hpp"
 #include "uia_provider.hpp"
 #include "isoduo/semantics.hpp"
-#include "core_internal.hpp"
+#include "core_types.hpp"
+#include "semantic_panel.hpp"
 #include "menu_ids.hpp"
 #include "component_type.hpp"
 #include "rich_text.hpp"
@@ -286,7 +287,7 @@ public:
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** out) noexcept override try {
         if (!out) return E_POINTER; *out=nullptr; auto result=std::make_shared<Provider*>(nullptr); AddRef();
         auto hr=ctx->call([this,direction,result] { auto h=check(); if (FAILED(h)) return h;
-            const auto parent = access(*ctx->ui).semanticParent(ref);
+            const auto parent = SemanticPanel(access(*ctx->ui)).semanticParent(ref);
             auto tree = ctx->ui->semantics();
             // UIA walks trees one sibling at a time. Read snapshots only until
             // the next exposed node is found, including offscreen options.
@@ -675,7 +676,7 @@ class TextRange final : public ITextRangeProvider {
     // Boundaries in committed-text offsets from offsets of the visible text (composition included).
     std::vector<unsigned> committed(const std::vector<unsigned> &visible) const {
         std::vector<unsigned> out;
-        auto session = access(*owner_->ctx->ui).edit(owner_->ref.id);
+        auto session = SemanticPanel(access(*owner_->ctx->ui)).edit(owner_->ref.id);
         for (auto offset : visible) {
             if (session && session->composing && offset > session->begin()) {
                 auto end = session->begin() + static_cast<unsigned>(session->preedit.size());
@@ -719,8 +720,8 @@ class TextRange final : public ITextRangeProvider {
         if (unit == TextUnit_Character)
             return stops();
         if (unit == TextUnit_Word || unit == TextUnit_Paragraph) {
-            auto out = unit == TextUnit_Word ? access(*owner_->ctx->ui).wordUnitBoundaries(owner_->ref.id)
-                                             : access(*owner_->ctx->ui).paragraphBoundaries(owner_->ref.id);
+            auto out = unit == TextUnit_Word ? SemanticPanel(access(*owner_->ctx->ui)).wordUnitBoundaries(owner_->ref.id)
+                                             : SemanticPanel(access(*owner_->ctx->ui)).paragraphBoundaries(owner_->ref.id);
             if (out.empty() || out.back() != version_.size())
                 out.push_back(static_cast<unsigned>(version_.size()));
             return out;
@@ -1007,7 +1008,7 @@ class TextRange final : public ITextRangeProvider {
                     auto r = intersect({left, editor.y, std::max(0, right-left), editor.h}, clip);
                     if (r.w > 0 && r.h > 0) rectangles.push_back(r);
                 };
-                auto session = access(*owner_->ctx->ui).edit(owner_->ref.id);
+                auto session = SemanticPanel(access(*owner_->ctx->ui)).edit(owner_->ref.id);
                 if (session && session->composing) {
                     auto begin = session->begin(), end = session->end();
                     if (first_ < begin) add(first_, std::min(last_, begin));
@@ -1150,7 +1151,7 @@ class TextRange final : public ITextRangeProvider {
             if (!p || !p->multiline || !n.scroll)
                 return static_cast<HRESULT>(UIA_E_NOTSUPPORTED);
             // Offsets here are committed text; the lines are laid out over the visible text.
-            auto session = access(*owner_->ctx->ui).edit(owner_->ref.id);
+            auto session = SemanticPanel(access(*owner_->ctx->ui)).edit(owner_->ref.id);
             unsigned at = first_;
             if (session && session->composing && at > session->begin())
                 at += static_cast<unsigned>(session->preedit.size()) - (session->end() - session->begin());
@@ -1245,7 +1246,7 @@ HRESULT Provider::GetVisibleRanges(SAFEARRAY **out) {
             const auto endLine = std::min<std::size_t>(v.first + v.visible, v.lines.size());
             first = v.lines[v.first].begin; last = v.lines[endLine - 1].end;
         }
-        auto session = access(*ctx->ui).edit(ref.id);
+        auto session = SemanticPanel(access(*ctx->ui)).edit(ref.id);
         auto committed = [&](unsigned pos) {
             if (session && session->composing && pos > session->begin()) {
                 auto end = session->begin() + static_cast<unsigned>(session->preedit.size());
@@ -1279,7 +1280,7 @@ HRESULT Provider::RangeFromPoint(UiaPoint point, ITextRangeProvider **out) {
         POINT p{static_cast<LONG>(point.x), static_cast<LONG>(point.y)};
         ScreenToClient(ctx->hwnd, &p);
         unsigned offset = placementTextHit(ctx->frame(), ref.id, p.x, p.y).offset;
-        auto session = access(*ctx->ui).edit(ref.id);
+        auto session = SemanticPanel(access(*ctx->ui)).edit(ref.id);
         if (session && session->composing && offset > session->begin()) {
             auto end = session->begin() + static_cast<unsigned>(session->preedit.size());
             offset = offset < end ? session->begin()

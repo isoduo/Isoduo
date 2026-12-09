@@ -1,7 +1,8 @@
 #include "linux_accessibility.hpp"
 #include "linux_accessibility_protocol.hpp"
 #include "linux_window.hpp"
-#include "core_internal.hpp"
+#include "core_types.hpp"
+#include "semantic_panel.hpp"
 #include "rich_text.hpp"
 #include "renderer.hpp"
 #include "utf.hpp"
@@ -1150,7 +1151,7 @@ GVariant* LinuxAccessibility::Impl::text(const NodeSnapshot& node, unsigned id, 
     if (name == "SetCaretOffset") return select(integer(args), integer(args));
 
     const auto* placement = node.hidden ? nullptr : findPlacement(frame, node.ref.id);
-    const auto* edit = access(ui).edit(node.ref.id);
+    const auto* edit = SemanticPanel(access(ui)).edit(node.ref.id);
     const auto* composition = edit && edit->composing ? edit : nullptr;
     if (name == "GetOffsetAtPoint") {
         auto shift = origin(id, natural(args, 2));
