@@ -4,6 +4,7 @@
 #include "rich_text.hpp"
 #include "menu_ids.hpp"
 #include "component_type.hpp"
+#include "layout_frame.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -467,22 +468,6 @@ int Frame::offsetForThumb(int thumbTop) const {
 namespace {
 using layout::Node;
 
-std::u16string_view firstLayoutError(const Node& node, const detail::UiState& state) {
-    if (!node.validationError.empty()) return node.validationError;
-    if (node.kind == Node::Kind::component) {
-        auto id = state.layoutId(node.component);
-        if (!id || !state.find(*id)) return u"Layout component must exist in this UI";
-    }
-    for (const auto& child : node.children) {
-        if (auto error = firstLayoutError(child, state); !error.empty()) return error;
-    }
-    return {};
-}
-
-bool layoutBuildFailed(const Node& node) {
-    return node.status == Status::failed || std::ranges::any_of(node.children, layoutBuildFailed);
-}
-
 void translate(Placement& p, int dx, int dy) {
     auto move = [&](Rect& r) { r.x += dx; r.y += dy; };
     move(p.bounds);
@@ -879,7 +864,7 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
 }
 }
 
-static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& appearance, detail::LayoutMeasure& measure,
+Frame detail::arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& appearance, detail::LayoutMeasure& measure,
                           int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
     detail::UiState::OperationScope operation(&detail::access(ui));
     Arranger a{detail::access(ui), appearance, measure, scale, scroll, reveal, {}};
@@ -1004,27 +989,5 @@ static Frame arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& ap
     a.ui.hoverRefresh(a.frame);  // scrolling and reflow move components under a resting pointer
     a.ui.sliderTrackRefresh(a.frame);  // a held slider thumb is drawn on this frame's track
     return std::move(a.frame);
-}
-
-Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, TextMeasure& measure,
-              int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
-    auto& state = detail::access(ui);
-    Frame frame;
-    auto result = detail::UiState::publicOperation(&state, [&]() -> Result {
-        if (state.drawing()) return {};
-        if (layoutBuildFailed(root)) {
-            state.stop(StopReasonKind::internalError, "layout builder", {});
-            return {Status::failed, {}};
-        }
-        if (auto error = firstLayoutError(root, state); !error.empty())
-            return state.rejectUsage("arrange", std::u16string(error));
-        detail::LayoutMeasure metrics(measure, &state);
-        frame = arrangeFrame(root, ui, appearance, metrics, width, height, scale, scroll, reveal);
-        state.deliverDrawingUsageDiagnostics();
-        return {};
-    });
-    if (!result) frame = {};
-    frame.result = std::move(result);
-    return frame;
 }
 }
