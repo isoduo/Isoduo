@@ -33,6 +33,9 @@ public:
     void onFailure(std::function<void(const RendererFailure&)> callback) { callback_ = std::move(callback); }
     bool hasFailureHandler() const { return bool(callback_); }
     void prepareTeardown();
+    // prepareTeardown, with its failure recorded as an internal error that stops the UI environment. False means that
+    // happened, and the caller reports the stop and releases. A failure after a stop has been recorded ends the program.
+    bool prepareTeardownOrStop();
     void releaseRenderer();
 
 private:

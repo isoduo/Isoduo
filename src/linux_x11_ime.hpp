@@ -31,7 +31,7 @@ private:
     XIM method_ = nullptr;
     XIC context_ = nullptr;
     XIMStyle style_ = 0;
-    std::uint64_t target_ = 0;
+    std::uint64_t target_ = 0;  // the tag of the XIC alive now, which HostSession checks every edit against
     std::u32string preedit_;
     int cursor_ = 0;
     std::optional<Rect> caret_;

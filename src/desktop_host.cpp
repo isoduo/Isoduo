@@ -1,6 +1,7 @@
 #include "font_files.hpp"
 #include "utf.hpp"
 #include "core_internal.hpp"
+#include "host_boundary.hpp"
 #include "component_type.hpp"
 #include "desktop_host.hpp"
 #include "renderer_vulkan.hpp"
@@ -27,6 +28,7 @@ bool systemKeyboardCues() {
 const wchar_t* windowClass = L"Isoduo.DesktopHost";
 constexpr UINT_PTR presentRetryTimer = 4;
 constexpr UINT_PTR sessionTimer = 1;     // set for the next time HostSession reports
+// Only the Win32 timer id: HostSession owns the drag and its deadline (dragDeadline), scheduleDragScroll arms this timer to it.
 constexpr UINT_PTR dragScrollTimer = 2;  // keeps a text drag scrolling while the pointer rests outside the field
 // Windows "Show animations in Windows" (SPI_GETCLIENTAREAANIMATION). When it cannot be read, the
 // Windows default (on) applies.
@@ -359,16 +361,14 @@ void DesktopHost::reportStopAndRelease() noexcept {
     reportingStop_ = true;
     quit_ = true;
     failed_ = true;
-    try {
+    terminateIfThrows([&] {
         diagnostics_.notifyStop(*stopReason());
         if (hooks_ && hooks_->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
             hooks_->internalErrorOnce.reset();
             throw std::runtime_error("Injected stop cleanup failure");
         }
         release();
-    } catch (...) {
-        std::terminate();
-    }
+    });
 }
 void DesktopHost::close() {
     if (claim_.status() != Status::ok) return;
@@ -377,12 +377,7 @@ void DesktopHost::close() {
 }
 void DesktopHost::release() {
     if (claim_.status() != Status::ok) return;
-    try { recovery_.prepareTeardown(); }
-    catch (...) {
-        if (stopReason()) std::terminate();
-        claim_.stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
-        return reportStopAndRelease();
-    }
+    if (!recovery_.prepareTeardownOrStop()) return reportStopAndRelease();
     std::vector<std::function<void()>> discarded;
     {
         std::lock_guard lock(postMutex_);
@@ -883,10 +878,17 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         ui_.semantics().dispatchEvents(); return 0;
     case WM_PAINT: {
         ++paintMessages_;
-        PAINTSTRUCT ps{};
-        BeginPaint(window_, &ps);
-        try { paint(); } catch (...) { EndPaint(window_, &ps); throw; }
-        EndPaint(window_, &ps);
+        {
+            struct PaintScope {  // EndPaint also when paint() throws
+                HWND window;
+                PAINTSTRUCT ps{};
+                explicit PaintScope(HWND w) : window(w) { BeginPaint(window, &ps); }
+                ~PaintScope() { EndPaint(window, &ps); }
+                PaintScope(const PaintScope&) = delete;
+                PaintScope& operator=(const PaintScope&) = delete;
+            } scope(window_);
+            paint();
+        }
         if (recovery_.hasFailureHandler()) recovery_.notifyAfterPaint(painting_);
         return 0;
     }

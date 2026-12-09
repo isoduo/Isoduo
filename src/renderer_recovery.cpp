@@ -13,6 +13,18 @@ void RendererRecovery::prepareTeardown() {
     if (renderer_) renderer_->prepareTeardown();
 }
 
+bool RendererRecovery::prepareTeardownOrStop() {
+    try {
+        prepareTeardown();
+        return true;
+    } catch (...) {
+        auto& state = claim_.state();
+        if (state.stopped()) std::terminate();
+        claim_.stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
+        return false;
+    }
+}
+
 void RendererRecovery::releaseRenderer() {
     renderer_.reset();
 }

@@ -114,8 +114,10 @@ std::u16string detail::compositionText(const EditSession& session) {
     return value;
 }
 Result EditSession::updateComposition(std::u16string_view value, unsigned caret) noexcept {
-    try { setComposition(*this, std::u16string(value), caret); return {}; }
-    catch (...) { return {Status::failed, {}}; }
+    return detail::UiState::publicOperation(nullptr, [&] {
+        setComposition(*this, std::u16string(value), caret);
+        return Result{};
+    });
 }
 Query<std::u16string> EditSession::visible() const noexcept {
     return detail::UiState::publicOperation(nullptr, [&]() -> Query<std::u16string> {
@@ -1211,12 +1213,14 @@ Result detail::UiState::textInput(std::u16string_view text) {
     return replaceSelection(focus_, *field, text);
 }
 Query<std::u16string> pasteAsSingleLine(std::u16string_view text) noexcept {
-    try { return {Status::ok, {}, detail::normalizePaste(text, u' ')}; }
-    catch (...) { return {Status::failed, {}, {}}; }
+    return detail::UiState::publicOperation(nullptr, [&] {
+        return Query<std::u16string>{Status::ok, {}, detail::normalizePaste(text, u' ')};
+    });
 }
 Query<std::u16string> pasteAsMultiLine(std::u16string_view text) noexcept {
-    try { return {Status::ok, {}, detail::normalizePaste(text, u'\n')}; }
-    catch (...) { return {Status::failed, {}, {}}; }
+    return detail::UiState::publicOperation(nullptr, [&] {
+        return Query<std::u16string>{Status::ok, {}, detail::normalizePaste(text, u'\n')};
+    });
 }
 bool Clipboard::write(std::u16string_view text) noexcept {
     return detail::UiState::publicOperation(nullptr, [&] { return writeText(text); });
@@ -1797,10 +1801,10 @@ void detail::UiState::check(std::string_view id, bool checked) {
 }
 Ui::Ui() : state_(std::make_unique<detail::UiState>(std::vector<detail::Component>{})), semantics_(new SemanticTree(*state_)) {}
 
-Query<std::unique_ptr<Ui>> Ui::create() noexcept try {
-    return {Status::ok, {}, std::unique_ptr<Ui>(new Ui)};
-} catch (...) {
-    return {Status::failed, {}, {}};
+Query<std::unique_ptr<Ui>> Ui::create() noexcept {
+    return detail::UiState::publicOperation(nullptr, [] {
+        return Query<std::unique_ptr<Ui>>{Status::ok, {}, std::unique_ptr<Ui>(new Ui)};
+    });
 }
 SemanticTree& Ui::semantics() { return *semantics_; }
 Ui::~Ui() = default;
