@@ -2066,36 +2066,39 @@ std::string detail::UiState::semanticPage(std::string_view id) const {
     if (it == pageMembers_.end()) return "shared";
     return pagesAt(it->second.first).pages[it->second.second].value.id;
 }
+Query<NodeSnapshot> detail::UiState::semanticGet(const NodeRef& ref) {
+    auto& u = *this;
+    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
+    if (auto menu = u.menuNode(ref)) return *menu;
+    auto c = u.find(ref.id);
+    if (!c) {
+        auto overlay = u.overlayIds.find(ref.id);
+        if (overlay == u.overlayIds.end() || ref.item) return {Status::notFound, {}, {}};
+        NodeSnapshot n; n.ref = ref; n.role = overlay->second == "dialog" ? Role::dialog : Role::tooltip;
+        auto [instance, inserted] = u.semanticInstances_.try_emplace(ref.id, 0);
+        if (inserted) instance->second = ++u.nextSemanticInstance_;
+        n.instance = instance->second;
+        if (n.role == Role::dialog) {
+            n.hidden = !u.modal_ || u.activeDialog_ != ref.id;
+            const auto& label = u.dialogs_.at(ref.id).nameLabel;
+            if (!label.empty() && u.find(label)) { n.name = u.text(label); n.labelledBy.push_back({label}); }
+        }
+        else for (const auto& [source, id] : u.tooltipIds) if (id == ref.id) {
+            auto tip = u.tooltips_.find(source);
+            if (tip != u.tooltips_.end()) { n.name = tip->second.text; n.hidden = !tip->second.visible; }
+        }
+        auto bounds = u.semanticBounds_.find(ref.id);
+        if (!n.hidden && bounds != u.semanticBounds_.end()) { n.bounds = bounds->second; n.visible = true; }
+        if (n.role == Role::dialog && !n.hidden && !u.rendererFailed_) n.verbs.push_back(Verb::cancel);
+        return {Status::ok, {}, n};
+    }
+    if (u.removalPending(ref.id)) return {Status::notFound, {}, {}};
+    return u.semanticNode(ref, *u.describe(ref.id));
+}
 Query<NodeSnapshot> SemanticTree::get(const NodeRef& ref) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<NodeSnapshot> {
-        auto& u = *state_;
-        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-        if (u.stopped()) return {Status::failed, {}, {}};
-        if (auto menu = u.menuNode(ref)) return *menu;
-        auto c = u.find(ref.id);
-        if (!c) {
-            auto overlay = u.overlayIds.find(ref.id);
-            if (overlay == u.overlayIds.end() || ref.item) return {Status::notFound, {}, {}};
-            NodeSnapshot n; n.ref = ref; n.role = overlay->second == "dialog" ? Role::dialog : Role::tooltip;
-            auto [instance, inserted] = u.semanticInstances_.try_emplace(ref.id, 0);
-            if (inserted) instance->second = ++u.nextSemanticInstance_;
-            n.instance = instance->second;
-            if (n.role == Role::dialog) {
-                n.hidden = !u.modal_ || u.activeDialog_ != ref.id;
-                const auto& label = u.dialogs_.at(ref.id).nameLabel;
-                if (!label.empty() && u.find(label)) { n.name = u.text(label); n.labelledBy.push_back({label}); }
-            }
-            else for (const auto& [source, id] : u.tooltipIds) if (id == ref.id) {
-                auto tip = u.tooltips_.find(source);
-                if (tip != u.tooltips_.end()) { n.name = tip->second.text; n.hidden = !tip->second.visible; }
-            }
-            auto bounds = u.semanticBounds_.find(ref.id);
-            if (!n.hidden && bounds != u.semanticBounds_.end()) { n.bounds = bounds->second; n.visible = true; }
-            if (n.role == Role::dialog && !n.hidden && !u.rendererFailed_) n.verbs.push_back(Verb::cancel);
-            return {Status::ok, {}, n};
-        }
-        if (u.removalPending(ref.id)) return {Status::notFound, {}, {}};
-        return u.semanticNode(ref, *u.describe(ref.id));
+        return state_->semanticGet(ref);
     });
 }
 Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const ComponentSnapshot& s) {
@@ -2136,34 +2139,37 @@ NodeRef detail::UiState::semanticParent(const NodeRef& ref) const {
     if (auto dialog = dialogFor(ref.id)) return NodeRef{std::string(*dialog)};
     return {};
 }
+Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& parent) {
+    auto& u = *this;
+    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
+    if (auto menu = u.menuChildren(parent)) return {Status::ok, {}, *menu};
+    std::vector<NodeRef> result;
+    if (parent.id.empty() && !parent.item) {
+        for (const auto& c : u.controls_) if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
+        for (const auto& [id, type] : u.overlayIds) result.push_back({id});
+        std::stable_sort(result.begin(), result.end(), [&](const NodeRef& a, const NodeRef& b) {
+            auto ai = u.semanticPositions_.find(a.id), bi = u.semanticPositions_.find(b.id);
+            if (ai == u.semanticPositions_.end()) return false;
+            if (bi == u.semanticPositions_.end()) return true;
+            return ai->second.y != bi->second.y ? ai->second.y < bi->second.y : ai->second.x < bi->second.x;
+        });
+    } else {
+        auto node = SemanticTree(*this).get(parent); if (!node) return {node.status, node.message, {}};
+        if (!parent.item && node.get()->role == Role::dialog) {
+            const auto& members = u.dialogs_.at(parent.id).members;
+            for (const auto& c : u.controls_)
+                if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
+        } else if (!parent.item) {
+            auto s = u.describe(parent.id); if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
+            if (u.menu_ && u.menu_->target == parent.id) result.push_back({detail::makeMenuNodeId(parent.id)});
+        }
+    }
+    return {Status::ok, {}, result};
+}
 Query<std::vector<NodeRef>> SemanticTree::children(const NodeRef& parent) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<std::vector<NodeRef>> {
-        auto& u = *state_;
-        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-        if (u.stopped()) return {Status::failed, {}, {}};
-        if (auto menu = u.menuChildren(parent)) return {Status::ok, {}, *menu};
-        std::vector<NodeRef> result;
-        if (parent.id.empty() && !parent.item) {
-            for (const auto& c : u.controls_) if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
-            for (const auto& [id, type] : u.overlayIds) result.push_back({id});
-            std::stable_sort(result.begin(), result.end(), [&](const NodeRef& a, const NodeRef& b) {
-                auto ai = u.semanticPositions_.find(a.id), bi = u.semanticPositions_.find(b.id);
-                if (ai == u.semanticPositions_.end()) return false;
-                if (bi == u.semanticPositions_.end()) return true;
-                return ai->second.y != bi->second.y ? ai->second.y < bi->second.y : ai->second.x < bi->second.x;
-            });
-        } else {
-            auto node = get(parent); if (!node) return {node.status, node.message, {}};
-            if (!parent.item && node.get()->role == Role::dialog) {
-                const auto& members = u.dialogs_.at(parent.id).members;
-                for (const auto& c : u.controls_)
-                    if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
-            } else if (!parent.item) {
-                auto s = u.describe(parent.id); if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
-                if (u.menu_ && u.menu_->target == parent.id) result.push_back({detail::makeMenuNodeId(parent.id)});
-            }
-        }
-        return {Status::ok, {}, result};
+        return state_->semanticChildren(parent);
     });
 }
 Query<bool> SemanticTree::animating() const {
@@ -2171,13 +2177,16 @@ Query<bool> SemanticTree::animating() const {
         return state_->animating();
     });
 }
+Query<Palette> detail::UiState::semanticPalette() {
+    auto& u = *this;
+    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
+    if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
+    return {Status::ok, {}, u.effectivePalette(*u.boundAppearance())};
+}
 Query<Palette> SemanticTree::effectivePalette() const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<Palette> {
-        auto& u = *state_;
-        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-        if (u.stopped()) return {Status::failed, {}, {}};
-        if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
-        return {Status::ok, {}, u.effectivePalette(*u.boundAppearance())};
+        return state_->semanticPalette();
     });
 }
 Query<std::optional<NodeRef>> SemanticTree::hover() const {
@@ -2193,16 +2202,19 @@ Result SemanticTree::clearSimulatedHover() {
         return state_->clearSimulatedHover();
     });
 }
+Query<Color> detail::UiState::semanticTextColor(const NodeRef& ref, std::string_view name) {
+    auto& u = *this;
+    if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
+    if (u.stopped()) return {Status::failed, {}, {}};
+    if (ref.item || !u.find(ref.id) || u.removalPending(ref.id)) return {Status::notFound, {}, {}};
+    if (!u.isRich(ref.id)) return {Status::notSupported, u"Not a rich text field", {}};
+    if (auto named = u.namedColor(ref.id, name)) return {Status::ok, {}, *named};
+    if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
+    return {Status::ok, {}, u.effectivePalette(*u.boundAppearance()).text};
+}
 Query<Color> SemanticTree::textColor(const NodeRef& ref, std::string_view name) const {
     return detail::UiState::publicOperation(state_, [&]() -> Query<Color> {
-        auto& u = *state_;
-        if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
-        if (u.stopped()) return {Status::failed, {}, {}};
-        if (ref.item || !u.find(ref.id) || u.removalPending(ref.id)) return {Status::notFound, {}, {}};
-        if (!u.isRich(ref.id)) return {Status::notSupported, u"Not a rich text field", {}};
-        if (auto named = u.namedColor(ref.id, name)) return {Status::ok, {}, *named};
-        if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
-        return {Status::ok, {}, u.effectivePalette(*u.boundAppearance()).text};
+        return state_->semanticTextColor(ref, name);
     });
 }
 Query<TextSpan> SemanticTree::textUnit(std::string_view id, TextUnitKind unit, unsigned offset) const {
@@ -2333,48 +2345,54 @@ void detail::UiState::semanticDiff() {
     semanticPending_.insert(semanticPending_.end(), std::make_move_iterator(changes.begin()), std::make_move_iterator(changes.end()));
     if (wasEmpty && !semanticPending_.empty() && semanticSchedule_) semanticSchedule_();
 }
+Query<Subscription> detail::UiState::subscribeSemantics(std::function<void(const SemanticEvent&)> callback) {
+    if (auto access = mutationAccess(); !access)
+        return {access.status, std::move(access.message), {}};
+    if (!callback) {
+        auto rejected = rejectUsage("SemanticTree::subscribe", u"A subscriber callback is required");
+        return {rejected.status, std::move(rejected.message), {}};
+    }
+    const auto id = nextSemanticSubscriber_ + 1;
+    std::weak_ptr<void> lifetime = lifetime_;
+    auto* state = this;
+    auto entry = std::make_shared<std::function<void(const SemanticEvent&)>>(std::move(callback));
+    auto subscription = Subscription([state, lifetime, id] {
+        if (!lifetime.expired()) state->semanticSubscribers_.erase(id);
+    });
+    semanticSubscribers_.emplace(id, std::move(entry));
+    nextSemanticSubscriber_ = id;
+    return {Status::ok, {}, std::move(subscription)};
+}
 Query<Subscription> SemanticTree::subscribe(std::function<void(const SemanticEvent&)> callback) {
     return detail::UiState::publicOperation(state_, [&]() -> Query<Subscription> {
-        if (auto access = state_->mutationAccess(); !access)
-            return {access.status, std::move(access.message), {}};
-        if (!callback) {
-            auto rejected = state_->rejectUsage("SemanticTree::subscribe", u"A subscriber callback is required");
-            return {rejected.status, std::move(rejected.message), {}};
-        }
-        const auto id = state_->nextSemanticSubscriber_ + 1;
-        std::weak_ptr<void> lifetime = state_->lifetime_;
-        auto* state = state_;
-        auto entry = std::make_shared<std::function<void(const SemanticEvent&)>>(std::move(callback));
-        auto subscription = Subscription([state, lifetime, id] {
-            if (!lifetime.expired()) state->semanticSubscribers_.erase(id);
-        });
-        state_->semanticSubscribers_.emplace(id, std::move(entry));
-        state_->nextSemanticSubscriber_ = id;
-        return {Status::ok, {}, std::move(subscription)};
+        return state_->subscribeSemantics(std::move(callback));
     });
+}
+void detail::UiState::dispatchSemanticEvents() {
+    auto& u = *this;
+    if (std::this_thread::get_id() != u.owner_ || u.stopped() || u.drawing_ || u.semanticDispatching_) return;
+    u.semanticDispatching_ = true;
+    struct Reset { bool& dispatching; ~Reset() { dispatching = false; } } reset{u.semanticDispatching_};
+    for (unsigned round = 0; round < 64 && !u.semanticPending_.empty(); ++round) {
+        auto batch = std::exchange(u.semanticPending_, {});
+        for (const auto& event : batch) {
+            // Keep callbacks alive through unsubscription without copying their state.
+            auto subscribers = u.semanticSubscribers_;
+            for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
+                u.callApplication(detail::Stop{"SemanticTree::dispatchEvents: subscriber"}, std::array<bool*, 0>{},
+                                  [&] { (*callback)(event); });
+                if (u.stopped()) return;
+            }
+        }
+        u.commitRemovals();
+        if (u.stopped()) return;
+    }
+    u.semanticDispatching_ = false;
+    if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();
 }
 void SemanticTree::dispatchEvents() {
     return detail::UiState::publicOperation(state_, [&] {
-        auto& u = *state_;
-        if (std::this_thread::get_id() != u.owner_ || u.stopped() || u.drawing_ || u.semanticDispatching_) return;
-        u.semanticDispatching_ = true;
-        struct Reset { bool& dispatching; ~Reset() { dispatching = false; } } reset{u.semanticDispatching_};
-        for (unsigned round = 0; round < 64 && !u.semanticPending_.empty(); ++round) {
-            auto batch = std::exchange(u.semanticPending_, {});
-            for (const auto& event : batch) {
-                // Keep callbacks alive through unsubscription without copying their state.
-                auto subscribers = u.semanticSubscribers_;
-                for (const auto& [id, callback] : subscribers) if (u.semanticSubscribers_.contains(id)) {
-                    u.callApplication(detail::Stop{"SemanticTree::dispatchEvents: subscriber"}, std::array<bool*, 0>{},
-                                      [&] { (*callback)(event); });
-                    if (u.stopped()) return;
-                }
-            }
-            u.commitRemovals();
-            if (u.stopped()) return;
-        }
-        u.semanticDispatching_ = false;
-        if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();
+        state_->dispatchSemanticEvents();
     });
 }
 namespace {

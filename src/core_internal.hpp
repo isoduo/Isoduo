@@ -1081,6 +1081,14 @@ private:
     bool semanticInspecting_ = false;
     std::function<void()> semanticSchedule_;
     std::function<void(const Id&)> revealRequested_;
+    // The bodies of the public SemanticTree operations that read the semantic bookkeeping above; SemanticTree calls them
+    // inside its operation boundary (semantic_tree.cpp).
+    Query<NodeSnapshot> semanticGet(const NodeRef& ref);
+    Query<std::vector<NodeRef>> semanticChildren(const NodeRef& parent);
+    Query<Palette> semanticPalette();
+    Query<Color> semanticTextColor(const NodeRef& ref, std::string_view name);
+    Query<Subscription> subscribeSemantics(std::function<void(const SemanticEvent&)> callback);
+    void dispatchSemanticEvents();
     Query<NodeSnapshot> semanticNode(const NodeRef&, const ComponentSnapshot&);
     std::vector<NodeSnapshot> semanticSnapshot();
     void semanticDiff();
