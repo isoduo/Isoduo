@@ -8,6 +8,7 @@
 #include "animation.hpp"
 #include "appearance_calls.hpp"
 #include "core_types.hpp"
+#include "layout_measure.hpp"
 #include "word_break.hpp"
 #include <array>
 #include <atomic>
@@ -31,31 +32,6 @@ std::u16string compositionText(const EditSession& session);
 inline const char* stopReasonCode(StopReasonKind kind) noexcept {
     return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
 }
-class LayoutMeasure {
-public:
-    explicit LayoutMeasure(TextMeasure& measure, UiState* ui = nullptr) noexcept : measure_(measure), ui_(ui) {}
-    TextRun measure(std::u16string_view text, int pixels) {
-        return invoke("TextMeasure::measure", [&] { return measure_.measureText(text, pixels); });
-    }
-    TextRun measure(std::u16string_view text, int pixels, FontStyle style) {
-        return invoke("TextMeasure::measure", [&] { return measure_.measureStyledText(text, pixels, style); });
-    }
-    TextRun measureApart(std::u16string_view text, int pixels, FontStyle style) {
-        return invoke("TextMeasure::measureApart", [&] { return measure_.measureTextApart(text, pixels, style); });
-    }
-    int lineHeight(int pixels) {
-        return invoke("TextMeasure::lineHeight", [&] { return measure_.measureLineHeight(pixels); });
-    }
-private:
-    // Defined after UiState, whose callApplication it uses.
-    template<class Body> std::invoke_result_t<Body&> invoke(const char* where, Body&& body);
-    TextMeasure& measure_;
-    UiState* ui_;
-};
-std::vector<std::u16string> wrapStyled(LayoutMeasure&, std::u16string_view, int pixels, int width, FontStyle);
-std::vector<WrappedLine> wrapMarked(LayoutMeasure&, std::u16string_view, int pixels, int width);
-std::vector<TextFieldLine> wrapLines(LayoutMeasure&, std::u16string_view, int pixels, int width,
-                                     const std::vector<StyleSpan>* spans = nullptr);
 // The places in the UI environment's own code paths where a test can make an internal step throw.
 enum class FaultPoint { buttonBind };  // ButtonHandle::bind, after validation and before the action is stored
 // What callApplication does when application code throws (ADR 0022); every call site names one.
