@@ -264,8 +264,8 @@ void UiState::replaceRich(std::string_view id, RichText rich) {
     field.multi.first = field.multi.anchor = 0; field.multi.caret = ~0u; field.multi.pendingFirst.reset();  // show the caret afresh
 }
 
+using TextFieldModule = UiState::TypeModule<TextFieldHandle>;
 namespace {
-using Module = UiState::TypeModule<TextFieldHandle>;
 using S = ComponentState;
 Rect offset(Rect rect, Rect origin) { return {rect.x + origin.x, rect.y + origin.y, rect.w, rect.h}; }
 // The focus ring of a text field is drawn at the edge of its surface, so whatever the surface holds (the editor and, in an
@@ -304,7 +304,7 @@ template <class Field> bool textEditable(const Component& component, const Field
 class TextField final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component& c) const override {
-        auto state = std::make_unique<Module::State>();
+        auto state = std::make_unique<TextFieldModule::State>();
         state->connection.session.text = c.value; state->connection.rich = c.rich;
         return state;
     }
@@ -324,7 +324,7 @@ public:
     }
     bool hasBuiltinMenu() const override { return true; }
     void builtinMenuEntries(const UiState& ui, const Component& c, bool clipboardText, std::vector<UiState::MenuEntry>& raw) const override {
-        const auto* state = Module::state(ui, c.id);
+        const auto* state = TextFieldModule::state(ui, c.id);
         if (!state) throw std::logic_error("Component has no field state");
         const auto& field = *state;
         const bool editable = textEditable(c, field);
@@ -355,24 +355,24 @@ public:
         if (command == menuCut) return ui.cut(target);
         if (command == menuCopy) return ui.copy(target);
         if (command == menuPaste) return ui.pasteClipboard(target);
-        if (command == menuDelete) return Module::deleteSelection(ui, target);
+        if (command == menuDelete) return TextFieldModule::deleteSelection(ui, target);
         if (command == menuBold) return ui.toggleStyle(target, StyleAttribute::bold);
         if (command == menuItalic) return ui.toggleStyle(target, StyleAttribute::italic);
         if (command == menuUnderline) return ui.toggleStyle(target, StyleAttribute::underline);
         if (command == menuSelectAll) {
-            const auto* field = Module::state(ui, target);
+            const auto* field = TextFieldModule::state(ui, target);
             if (!field) return {Status::invalidValue, u"Component is not a text field"};
             return ui.select(target, 0, static_cast<unsigned>(field->session.text.size()));
         }
         return {Status::notFound, u"Menu item not found"};
     }
     std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override {
-        if (const auto* field = Module::state(ui, c.id)) return field->session.text;
+        if (const auto* field = TextFieldModule::state(ui, c.id)) return field->session.text;
         return std::nullopt;
     }
     void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         s.multiline = c.multiline;
-        const auto* state = Module::state(ui, c.id);
+        const auto* state = TextFieldModule::state(ui, c.id);
         if (!state) return;
         const auto& field = *state;
         if (c.multiline) {
@@ -380,11 +380,11 @@ public:
             s.scroll = TextFieldScroll{m.pendingFirst.value_or(m.first), c.visibleLines,
                                   m.placed ? static_cast<unsigned>(m.view.lines.size()) : 0};
         }
-        s.sourceConflict = field.connected && (field.origin != field.sourceValue || field.originSpans != field.sourceSpans) && !Module::sourceMatches(ui, field);
+        s.sourceConflict = field.connected && (field.origin != field.sourceValue || field.originSpans != field.sourceSpans) && !TextFieldModule::sourceMatches(ui, field);
         s.rich = field.rich;
     }
     void describeAdmissions(const UiState& ui, const Component& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        const auto* state = Module::state(ui, c.id);
+        const auto* state = TextFieldModule::state(ui, c.id);
         if (!state) return;
         if (c.multiline) out.push_back(Admission::scroll);
         out.insert(out.end(), {Admission::select, Admission::copy});
@@ -397,17 +397,17 @@ public:
         }
     }
     void describeNode(const UiState& ui, const Component& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
-        const auto* state = Module::state(ui, c.id);
+        const auto* state = TextFieldModule::state(ui, c.id);
         if (!state) return;
         const auto& field = *state;
         n.textSelection = field.session.selection; n.textRevision = field.session.revision;
         if (field.rich) {
             n.styles = field.spans;
-            n.typingStyle = Module::insertionStyle(ui, field, field.session.begin(), field.session.end());
+            n.typingStyle = TextFieldModule::insertionStyle(ui, field, field.session.begin(), field.session.end());
         }
         if (!ref.item) {
             n.wordSegmentation = field.segmentation;
-            n.wordSegmentationInUse = segmentationInUse(field.session.text, field.segmentation, Module::dictionary(ui));
+            n.wordSegmentationInUse = segmentationInUse(field.session.text, field.segmentation, TextFieldModule::dictionary(ui));
         }
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
@@ -429,13 +429,13 @@ public:
             add(wordVerb, c.admits(Admission::select));
     }
     bool confirmPending(const UiState& ui, const Component& c) const override {
-        const auto* field = Module::state(ui, c.id);
+        const auto* field = TextFieldModule::state(ui, c.id);
         return field && bool(field->confirmed);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         auto& ui = c.ui;
         if (auto result = performTextView(c)) return result;
-        if (auto result = Module::perform(c)) return result;
+        if (auto result = TextFieldModule::perform(c)) return result;
         if (c.verb == Verb::setStyle) {
             if (auto edit = std::get_if<StyleEdit>(&c.argument)) return ui.setStyle(c.ref.id, edit->begin, edit->end, edit->change);
             return c.invalidArgument();
@@ -692,7 +692,7 @@ public:
             (key.key == Key::left || key.key == Key::right || key.key == Key::home || key.key == Key::end || key.key == Key::backspace || key.key == Key::del ||
              (multi && (key.key == Key::enter || key.key == Key::up || key.key == Key::down || key.key == Key::pageUp || key.key == Key::pageDown)));
     }
-    Result keyDown(UiState& ui, KeyPress key) const override { return Module::editKey(ui, key); }
+    Result keyDown(UiState& ui, KeyPress key) const override { return TextFieldModule::editKey(ui, key); }
 };
 }
 const ComponentType& textFieldType() {
@@ -702,7 +702,7 @@ const ComponentType& textFieldType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using TextFieldModule = detail::UiState::TypeModule<TextFieldHandle>;
+using detail::TextFieldModule;
 Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addTextField";
     return detail::publicBoundary(state_.get(), [&]() -> Query<TextFieldHandle> {
