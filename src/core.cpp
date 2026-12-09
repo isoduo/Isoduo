@@ -188,6 +188,14 @@ void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exc
     std::terminate();
 }
 
+bool detail::ownedByCallingThread(const UiState* state) noexcept {
+    return state && std::this_thread::get_id() == state->owner_;
+}
+bool detail::stoppedByOwner(const UiState* state) noexcept { return state->stopped(); }
+void detail::stopAfterInternalError(UiState* state, std::string_view where, std::exception_ptr exception) noexcept {
+    state->stop(StopReasonKind::internalError, where, exception);
+}
+
 Result detail::UsageError::operator()(std::u16string message) const {
     if (channel == CallChannel::typed) return ui.rejectUsage(operation, std::move(message), component);
     return {Status::invalidValue, std::move(message)};

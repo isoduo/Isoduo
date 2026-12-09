@@ -9,6 +9,7 @@
 #include "appearance_calls.hpp"
 #include "core_types.hpp"
 #include "layout_measure.hpp"
+#include "public_operation.hpp"
 #include "word_break.hpp"
 #include <array>
 #include <atomic>
@@ -134,6 +135,8 @@ bool validOptionIds(const std::vector<OptionItem>& items);
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
     friend class HostClaim;
+    friend bool ownedByCallingThread(const UiState*) noexcept;  // public_operation.hpp
+    friend void stopAfterInternalError(UiState*, std::string_view, std::exception_ptr) noexcept;
     friend struct TestProbe;  // test-only entry points, defined in tests/test_probe.hpp
     friend class DesktopHost;
     friend class isoduo::Desktop;
@@ -207,38 +210,13 @@ public:
     template <class Body, class R = std::invoke_result_t<Body&>>
     static R publicOperation(UiState* state, Body&& body,
                              std::source_location site = std::source_location::current()) {
-        return publicBoundary(state, std::forward<Body>(body), site.function_name());
+        return detail::publicBoundary(state, std::forward<Body>(body), site.function_name());
     }
 private:
     // `where` is what an internal failure's StopReason names.
     template <class Body, class R = std::invoke_result_t<Body&>>
     static R publicBoundary(UiState* state, Body&& body, std::string_view where) {
-        const bool owner = state && std::this_thread::get_id() == state->owner_;
-        auto hasStopped = [&] { return owner && state->stopped(); };
-        auto failed = []() -> R {
-            if constexpr (requires(R result) { result.status = Status::failed; }) {
-                R result{};
-                result.status = Status::failed;
-                return result;
-            } else if constexpr (!std::is_void_v<R>) {
-                return R{};
-            }
-        };
-        if constexpr (!std::is_void_v<R>)
-            if (hasStopped()) return failed();
-        try {
-            if constexpr (std::is_void_v<R>) {
-                body();
-            } else {
-                auto result = body();
-                if constexpr (requires { result.status; })
-                    if (hasStopped() && result.status != Status::failed) return failed();
-                return result;
-            }
-        } catch (...) {
-            if (owner) state->stop(StopReasonKind::internalError, where, std::current_exception());
-            return failed();
-        }
+        return detail::publicBoundary(state, std::forward<Body>(body), where);
     }
 public:
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>

@@ -16,8 +16,9 @@ set(allowedCatches
   src/linux_fonts.cpp=1
   src/palette.cpp=1
   src/rich_text.cpp=4          # includes std::range_error on clipboard text
-  # callApplication and publicOperation.
-  src/core_internal.hpp=2
+  # callApplication, and publicOperation (public_operation.hpp).
+  src/core_internal.hpp=1
+  src/public_operation.hpp=1
   # Public functions (updateComposition, pasteAsSingleLine, pasteAsMultiLine, Ui::create), UiState::stop reading the
   # message of the exception it records (3), ~HostClaim, and std::invalid_argument turned into invalidValue (3).
   src/core.cpp=11
