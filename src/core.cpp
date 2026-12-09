@@ -267,7 +267,7 @@ void detail::UiState::commitRemovals() {
         visibility_.erase(id);
         semanticBounds_.erase(id); semanticOptions_.erase(id); semanticPositions_.erase(id);
         std::erase(semanticOrder_, id);
-        std::erase_if(controls_, [&](const Component& control) { return control.id == id; });
+        std::erase_if(components_, [&](const Component& control) { return control.id == id; });
         semanticInstances_.erase(id);
         instances_.erase(id);
         retiring_.clear();
@@ -281,7 +281,7 @@ Id detail::UiState::addInstance(Component component) {
     ComponentInstance instance;
     instance.state = componentType(component.kind).createState(component);
     instances_.insert_or_assign(id, std::move(instance));
-    controls_.push_back(std::move(component));
+    components_.push_back(std::move(component));
     return id;
 }
 // The generic end of a type's state at the removal safe point: subscriptions first, then the state itself.
@@ -401,23 +401,23 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
     if (invalidate_) invalidate_();
     return {};
 }
-detail::UiState::UiState(std::vector<Component> controls) : controls_(std::move(controls)) {
+detail::UiState::UiState(std::vector<Component> components) : components_(std::move(components)) {
     OperationScope operation(this);
     std::map<Id, bool> ids;
-    for (const auto& component : controls_) {
+    for (const auto& component : components_) {
         (void)detail::componentType(component.kind);
         if (detail::componentType(component.kind).requiresTypedCreation()) throw std::invalid_argument("Component requires typed creation");
         if (component.id.empty() || !ids.emplace(component.id, true).second)
-            throw std::invalid_argument("Control IDs must be nonempty and unique");
+            throw std::invalid_argument("Component IDs must be nonempty and unique");
         if (!validTextFlow(component)) throw std::invalid_argument("Invalid text alignment or spacing");
         instances_.try_emplace(component.id);
         detail::componentType(component.kind).adopt(*this, component);
     }
-    for (const auto& component : controls_)
+    for (const auto& component : components_)
         if (!component.target.empty() && (!detail::componentType(component.kind).canTarget() || !ids.contains(component.target)))
-            throw std::invalid_argument("Only labels may target, and only known controls");
+            throw std::invalid_argument("Only labels may target, and only known components");
     // Only after every component is accepted: a refused construction leaves no subscription behind.
-    for (const auto& component : controls_)
+    for (const auto& component : components_)
         instances_.at(component.id).state = detail::componentType(component.kind).createState(component);
 }
 bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) const {
@@ -1063,7 +1063,7 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view id) 
     s.textAlign = control->textAlign; s.justifyMethod = control->justifyMethod; s.lineSpacing = control->lineSpacing; s.paragraphSpacing = control->paragraphSpacing;
     if (auto it = errors_.find(id); it != errors_.end()) s.error = it->second;
     s.invalid = !s.error.empty();
-    for (const auto& other : controls_) {
+    for (const auto& other : components_) {
         if (other.target != id || removalPending(other.id)) continue;
         s.labels.push_back(other.id);
         if (other.labelKind == LabelKind::name) s.name = text(other.id);
@@ -1097,8 +1097,8 @@ std::u16string detail::UiState::text(std::string_view id) const {
     return control->value;
 }
 const detail::Component* detail::UiState::find(std::string_view id) const {
-    auto it = std::find_if(controls_.begin(), controls_.end(), [&](const auto& control) { return control.id == id; });
-    return it == controls_.end() ? nullptr : &*it;
+    auto it = std::find_if(components_.begin(), components_.end(), [&](const auto& control) { return control.id == id; });
+    return it == components_.end() ? nullptr : &*it;
 }
 EditSession* detail::UiState::edit(std::string_view id) {
     OperationScope operation(this);
@@ -1403,7 +1403,7 @@ void detail::UiState::clearVerticalScroll(const Id& id) {
 }
 std::vector<Id> detail::UiState::focusOrder() const {
     std::vector<Id> order;
-    for (const auto& control : controls_)
+    for (const auto& control : components_)
         if (focusable(control)) order.push_back(control.id);
     return order;
 }
@@ -2031,7 +2031,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
             options.assign(popupAt(p.id).items, {});
             for (std::size_t i=0; i<p.options.size(); ++i) options[p.optionStart+i] = intersect(p.options[i], p.clip);
         } else for (auto option : p.options) options.push_back(intersect(option, p.clip));
-        for (const auto& control : controls_) {
+        for (const auto& control : components_) {
             if (control.target != p.id || removalPending(control.id)) continue;
             const std::vector<Line>* lines = nullptr;
             if (control.labelKind == LabelKind::name) lines = &p.labelLines;
@@ -2153,7 +2153,7 @@ Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& par
     if (auto menu = u.menuChildren(parent)) return {Status::ok, {}, *menu};
     std::vector<NodeRef> result;
     if (parent.id.empty() && !parent.item) {
-        for (const auto& c : u.controls_) if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
+        for (const auto& c : u.components_) if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
         for (const auto& [id, type] : u.overlayIds) result.push_back({id});
         std::stable_sort(result.begin(), result.end(), [&](const NodeRef& a, const NodeRef& b) {
             auto ai = u.semanticPositions_.find(a.id), bi = u.semanticPositions_.find(b.id);
@@ -2165,7 +2165,7 @@ Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& par
         auto node = SemanticTree(*this).get(parent); if (!node) return {node.status, node.message, {}};
         if (!parent.item && node.get()->role == Role::dialog) {
             const auto& members = u.dialogs_.at(parent.id).members;
-            for (const auto& c : u.controls_)
+            for (const auto& c : u.components_)
                 if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
         } else if (!parent.item) {
             auto s = u.describe(parent.id); if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});

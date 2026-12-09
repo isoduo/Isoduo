@@ -8,9 +8,9 @@ void TestProbe::seedTestComponents(UiState& ui, std::vector<Component> component
     UiState::OperationScope operation(&ui);
     for (auto& component : components) {
         const auto& type = componentType(component.kind);
-        if (component.id.empty() || ui.find(component.id)) throw std::invalid_argument("Control IDs must be nonempty and unique");
+        if (component.id.empty() || ui.find(component.id)) throw std::invalid_argument("Component IDs must be nonempty and unique");
         ui.addInstance(std::move(component));
-        type.adopt(ui, ui.controls_.back());
+        type.adopt(ui, ui.components_.back());
     }
 }
 void TestProbe::injectFault(UiState& ui, FaultPoint point, void (*raise)()) {

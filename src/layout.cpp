@@ -973,7 +973,7 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     auto record = [&](const Placement& p) {
         visibility[p.id] = visibility[p.id] || visible(p.bounds, p.clip);
         if (!detail::componentType(p.kind).labelsInPlacement()) return;
-        for (const auto& control : a.ui.controls()) {
+        for (const auto& control : a.ui.components()) {
             if (control.target != p.id || a.ui.available(control.id, true).status == Status::notFound) continue;
             const std::vector<Line>* lines = nullptr;
             if (control.labelKind == LabelKind::name) lines = &p.labelLines;

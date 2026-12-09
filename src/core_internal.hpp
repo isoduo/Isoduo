@@ -261,7 +261,7 @@ private:
         }, where);
     }
 public:
-    explicit UiState(std::vector<Component> controls);
+    explicit UiState(std::vector<Component> components);
     ~UiState();
     // Defined in components/drawing_area.cpp, which holds the drawing areas' state.
     void invalidateDrawings();
@@ -379,14 +379,14 @@ public:
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit);
     UiState(const UiState&)=delete;
     UiState& operator=(const UiState&)=delete;
-    const std::vector<Component>& controls() const { return controls_; }
+    const std::vector<Component>& components() const { return components_; }
     // Internal inspection seam for reclamation regressions.
     std::array<std::size_t, 9> storageCounts() const {
         std::size_t members = 0;
         for (const auto& [id, instance] : instances_)
             if (const auto* state = dynamic_cast<const PagesState*>(instance.state.get()))
                 for (const auto& page : state->pages) members += page.members.size();
-        return {controls_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
+        return {components_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
                 tooltips_.size(), instances_.size(),
                 confirmationMembers_.size(), pendingRemovals_.size()};
     }
@@ -693,7 +693,7 @@ private:
     const Appearance* boundAppearance_ = nullptr;
     bool drawing_ = false;
     std::thread::id owner_ = std::this_thread::get_id();
-    std::vector<Component> controls_;
+    std::vector<Component> components_;
     std::map<Id, std::uint64_t, std::less<>> semanticInstances_;
     std::uint64_t nextSemanticInstance_ = 0;
     struct Snapshot { std::u16string text; Selection selection; std::vector<StyleSpan> spans; };
