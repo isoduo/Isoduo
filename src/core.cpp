@@ -2104,11 +2104,6 @@ Query<NodeSnapshot> detail::UiState::semanticGet(const NodeRef& ref) {
     if (u.removalPending(ref.id)) return {Status::notFound, {}, {}};
     return u.semanticNode(ref, *u.describe(ref.id));
 }
-Query<NodeSnapshot> SemanticTree::get(const NodeRef& ref) const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<NodeSnapshot> {
-        return state_->semanticGet(ref);
-    });
-}
 Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const ComponentSnapshot& s) {
     auto& u = *this;
     const auto* c = find(ref.id);
@@ -2175,40 +2170,12 @@ Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& par
     }
     return {Status::ok, {}, result};
 }
-Query<std::vector<NodeRef>> SemanticTree::children(const NodeRef& parent) const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<std::vector<NodeRef>> {
-        return state_->semanticChildren(parent);
-    });
-}
-Query<bool> SemanticTree::animating() const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<bool> {
-        return state_->animating();
-    });
-}
 Query<Palette> detail::UiState::semanticPalette() {
     auto& u = *this;
     if (std::this_thread::get_id() != u.owner_) return {Status::wrongThread, {}, {}};
     if (u.stopped()) return {Status::failed, {}, {}};
     if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
     return {Status::ok, {}, u.effectivePalette(*u.boundAppearance())};
-}
-Query<Palette> SemanticTree::effectivePalette() const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<Palette> {
-        return state_->semanticPalette();
-    });
-}
-Query<std::optional<NodeRef>> SemanticTree::hover() const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<std::optional<NodeRef>> {
-        auto target = state_->hoverQuery();
-        if (!target) return {target.status, target.message, std::nullopt};
-        if (!*target.get()) return {Status::ok, {}, std::optional<NodeRef>{}};
-        return {Status::ok, {}, std::optional<NodeRef>{NodeRef{(*target.get())->id, (*target.get())->item}}};
-    });
-}
-Result SemanticTree::clearSimulatedHover() {
-    return detail::UiState::publicOperation(state_, [&]() -> Result {
-        return state_->clearSimulatedHover();
-    });
 }
 Query<Color> detail::UiState::semanticTextColor(const NodeRef& ref, std::string_view name) {
     auto& u = *this;
@@ -2219,32 +2186,6 @@ Query<Color> detail::UiState::semanticTextColor(const NodeRef& ref, std::string_
     if (auto named = u.namedColor(ref.id, name)) return {Status::ok, {}, *named};
     if (!u.boundAppearance()) return {Status::notFound, u"No appearance is bound to this Ui", {}};
     return {Status::ok, {}, u.effectivePalette(*u.boundAppearance()).text};
-}
-Query<Color> SemanticTree::textColor(const NodeRef& ref, std::string_view name) const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<Color> {
-        return state_->semanticTextColor(ref, name);
-    });
-}
-Query<TextSpan> SemanticTree::textUnit(std::string_view id, TextUnitKind unit, unsigned offset) const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<TextSpan> {
-        auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
-        if (n.get()->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
-        return unit == TextUnitKind::word ? state_->wordAt(id, offset) : state_->paragraphAt(id, offset);
-    });
-}
-Query<unsigned> SemanticTree::wordStop(std::string_view id, unsigned offset, bool forward) const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<unsigned> {
-        auto n = get({std::string(id)}); if (!n) return {n.status, n.message, std::nullopt};
-        if (n.get()->role != Role::textField) return {Status::notSupported, {}, std::nullopt};
-        return state_->wordStop(id, offset, forward);
-    });
-}
-Query<std::u16string> SemanticTree::text(std::string_view id) const {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<std::u16string> {
-        auto n = get({std::string(id)}); if (!n) return {n.status, n.message, {}};
-        if (n.get()->role != Role::textField) return {Status::notSupported, {}, {}};
-        return {Status::ok, {}, n.get()->value};
-    });
 }
 std::vector<NodeSnapshot> detail::UiState::semanticSnapshot() {
     SemanticTree tree(*this); std::vector<NodeSnapshot> nodes;
@@ -2371,11 +2312,6 @@ Query<Subscription> detail::UiState::subscribeSemantics(std::function<void(const
     nextSemanticSubscriber_ = id;
     return {Status::ok, {}, std::move(subscription)};
 }
-Query<Subscription> SemanticTree::subscribe(std::function<void(const SemanticEvent&)> callback) {
-    return detail::UiState::publicOperation(state_, [&]() -> Query<Subscription> {
-        return state_->subscribeSemantics(std::move(callback));
-    });
-}
 void detail::UiState::dispatchSemanticEvents() {
     auto& u = *this;
     if (std::this_thread::get_id() != u.owner_ || u.stopped() || u.drawing_ || u.semanticDispatching_) return;
@@ -2397,95 +2333,5 @@ void detail::UiState::dispatchSemanticEvents() {
     }
     u.semanticDispatching_ = false;
     if (!u.semanticPending_.empty() && u.semanticSchedule_) u.semanticSchedule_();
-}
-void SemanticTree::dispatchEvents() {
-    return detail::UiState::publicOperation(state_, [&] {
-        state_->dispatchSemanticEvents();
-    });
-}
-namespace {
-bool matchesSemanticArgument(const detail::Component& control, Verb verb, const Argument& argument) {
-    const bool text = control.kind == ComponentKind::textField;
-    const bool label = control.kind == ComponentKind::label;
-    const auto* number = std::get_if<int>(&argument);
-    switch (verb) {
-    case Verb::contextMenu:
-        return std::holds_alternative<std::monostate>(argument) ||
-               std::holds_alternative<MenuPosition>(argument) || std::holds_alternative<OptionValue>(argument);
-    case Verb::setValue:
-        if (text) return std::holds_alternative<std::u16string>(argument) || std::holds_alternative<RichText>(argument);
-        return control.kind != ComponentKind::slider || number;
-    case Verb::select:
-        if (text) return std::holds_alternative<Selection>(argument);
-        return !std::holds_alternative<OptionValue>(argument) || !detail::componentType(control.kind).itemRole();
-    case Verb::paste: return !text || std::holds_alternative<std::u16string>(argument);
-    case Verb::setStyle: return !text || std::holds_alternative<StyleEdit>(argument);
-    case Verb::setTypingStyle: return !text || std::holds_alternative<TextStyle>(argument);
-    case Verb::setWordSegmentation: return !text || std::holds_alternative<WordSegmentation>(argument);
-    case Verb::selectWord:
-    case Verb::selectParagraph:
-    case Verb::doubleClick:
-    case Verb::tripleClick: return !text || (number && *number >= 0);
-    case Verb::scroll: return !text || !control.multiline || (number && *number >= 0);
-    case Verb::setWritingMode: return !label || std::holds_alternative<WritingMode>(argument);
-    case Verb::setVerticalDigits: return !label || number;
-    case Verb::setTextAlign: return !supportsTextFlow(control.kind) || std::holds_alternative<TextAlign>(argument);
-    case Verb::setJustifyMethod: return !supportsTextFlow(control.kind) || std::holds_alternative<JustifyMethod>(argument);
-    case Verb::setLineSpacing: return !supportsTextFlow(control.kind) || std::holds_alternative<double>(argument);
-    case Verb::setParagraphSpacing: return !supportsTextFlow(control.kind) || number;
-    default: return true;
-    }
-}
-}
-
-Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
-    return detail::UiState::publicOperation(state_, [&]() -> Result {
-        if (auto access = state_->mutationAccess(); !access) return access;
-        auto rejectArgument = [&](bool readOnly) -> Result {
-            if (auto result = state_->available(ref.id); !result) return result;
-            if ((verb == Verb::setValue || verb == Verb::paste) && readOnly) return {Status::readOnly, {}};
-            if (state_->textComposing(ref.id)) return {Status::busy, {}};
-            return state_->rejectUsage("SemanticTree::perform", u"The argument does not match this semantic action", ref.id);
-        };
-        if (!ref.item && !state_->removalPending(ref.id))
-            if (const auto* control = state_->find(ref.id); control && !matchesSemanticArgument(*control, verb, argument))
-                return rejectArgument(control->readOnly);
-        auto node = get(ref);
-        if (!node) return {node.status, node.message};
-        if (state_->rendererFailed_) return {Status::rendererFailed, {}};
-        if (node.get()->role == Role::menu) return verb == Verb::cancel ? state_->closeMenu() : Result{Status::notSupported, {}};
-        if (node.get()->role == Role::menuSeparator) return {Status::notSupported, {}};
-        if (node.get()->role == Role::menuItem) {
-            if (verb == Verb::invoke) return state_->menuExecute(ref.item->id);
-            if (verb == Verb::focus || verb == Verb::hover) return state_->menuHighlight(ref.item->id);  // a menu row's hover is its highlight
-            return {Status::notSupported, {}};
-        }
-        if (verb == Verb::hover) {
-            if (node.get()->role == Role::dialog || node.get()->role == Role::tooltip) return {Status::notSupported, {}};
-            return state_->simulateHover(ref.id, ref.item);
-        }
-        auto invalidArgument = [&] { return rejectArgument(node.get()->readOnly); };
-        if (verb == Verb::contextMenu) {
-            std::optional<MenuPosition> at; std::optional<OptionValue> item = ref.item;
-            if (auto position = std::get_if<MenuPosition>(&argument)) at = *position;
-            else if (auto value = std::get_if<OptionValue>(&argument)) item = *value;
-            else if (!std::holds_alternative<std::monostate>(argument)) return invalidArgument();
-            return state_->openMenu(ref.id, at, std::move(item));
-        }
-        const auto* control = state_->find(ref.id);
-        const detail::ComponentType* type = control ? &detail::componentType(control->kind) : nullptr;
-        if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
-        if (node.get()->role == Role::dialog && verb == Verb::cancel) return state_->settleDialog(ref.id, false);
-        if (!type) return {Status::notSupported, {}};
-        if (auto result = type->perform({*state_, ref, verb, argument, *node.get(), invalidArgument})) return *result;
-        // The shared focus verb, for a type that did not take it itself.
-        if (!ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return state_->focus(ref.id);
-        if (verb == Verb::confirm && !ref.item && type->confirmPending(*state_, *control))
-            return std::visit([](const auto& handle) -> Result {
-                if constexpr (requires { handle.confirm(); }) return handle.confirm();
-                else return {Status::notSupported, {}};
-            }, state_->layoutHandle(ref.id));
-        return {Status::notSupported, {}};
-    });
 }
 }

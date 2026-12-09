@@ -144,7 +144,7 @@ class UiState {
                                  int, int, float, ScrollState&, std::string_view);
     std::atomic_flag hostClaimed_{};
     void resetHost();
-    friend class isoduo::SemanticTree;
+    friend class SemanticPanel;  // semantic_panel.hpp
 public:
     using Action = std::function<Result()>;
     // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
@@ -689,7 +689,7 @@ private:
     friend class ::isoduo::ListHandle;
     friend class ::isoduo::DialogHandle;
     friend class ::isoduo::TooltipHandle;
-    // The bodies of the public simulation operations; only Ui and SemanticTree reach them.
+    // The bodies of the public simulation operations; only Ui and SemanticPanel reach them.
     friend class ::isoduo::Ui;
     Result simulateHover(std::string_view id, const std::optional<OptionValue>& item);
     Result clearSimulatedHover();
