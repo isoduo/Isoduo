@@ -1,5 +1,6 @@
 #pragma once
-// The one place a desktop host turns a failing cleanup into std::terminate (ADR 0022).
+// Turns a failing cleanup that follows a stop into std::terminate, for both desktop hosts (ADR 0022). A handler that
+// terminates only under a condition, such as RendererRecovery::prepareTeardownOrStop, stays beside its own state.
 #include <exception>
 
 namespace isoduo::detail {

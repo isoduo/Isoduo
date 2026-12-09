@@ -31,9 +31,10 @@ set(allowedCatches
   src/desktop_host.cpp=12
   # Linux: post (2), the frame's internal error, DeferredFrame and FrameError (3), Desktop::create (2), run (1).
   src/desktop_linux.cpp=8
-  # RendererRecovery: StartupError during a rebuild, and prepareTeardownOrStop, which both hosts call.
+  # RendererRecovery: StartupError during a rebuild, and prepareTeardownOrStop, which both hosts call. It terminates only
+  # when the Ui has already stopped; otherwise it records the failure, so it cannot use terminateIfThrows.
   src/renderer_recovery.cpp=2
-  # The terminate for a cleanup that must not fail, written once for both hosts.
+  # terminateIfThrows: the terminate for a cleanup that must not fail, shared by both hosts.
   src/host_boundary.hpp=1
   # OS and other external entry points.
   src/linux_accessibility.cpp=8
