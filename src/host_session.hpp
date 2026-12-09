@@ -2,7 +2,7 @@
 // Host logic shared by the native desktop hosts. A host translates native events into calls on a
 // HostSession and supplies the window adapter it works through.
 #include "client_geometry.hpp"
-#include "core_internal.hpp"
+#include "host_input.hpp"
 #include "ime.hpp"
 #include "isoduo/layout.hpp"
 #include "pointer_routing.hpp"
@@ -165,6 +165,8 @@ public:
 
 private:
     Frame buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal);
+    // The UI environment behind the claim: everything the session asks of it goes through this panel.
+    HostInput hostInput() const { return claim_.state(); }
     bool wantsFrame() const;
     // Input and IME may already have arranged the state that is about to be used.
     void arrangeIfNeeded();

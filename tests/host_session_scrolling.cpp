@@ -1,6 +1,7 @@
 // Layout and scrolling as every desktop host gets them: a HostSession on a fake window. The real-window tests keep
 // only the translation of native messages into these calls.
 #include "check.hpp"
+#include "core_internal.hpp"
 #include "drawing_frame_checks.hpp"
 #include "fake_measure.hpp"
 #include "fake_window.hpp"

@@ -2,6 +2,7 @@
 // tests keep only the translation of native messages into these calls; the real input method sessions in
 // tests/host_verify.cpp (--ime, --dpi) still drive the same scenarios through the platform.
 #include "check.hpp"
+#include "core_internal.hpp"
 #include "fake_measure.hpp"
 #include "fake_renderer_failure.hpp"
 #include "fake_window.hpp"

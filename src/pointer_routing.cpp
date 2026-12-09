@@ -3,7 +3,7 @@
 #include <algorithm>
 
 namespace isoduo::detail {
-bool routeMenuPointer(UiState& ui, const Frame& frame, PointerAction action, int x, int y) {
+bool routeMenuPointer(HostInput ui, const Frame& frame, PointerAction action, int x, int y) {
     const auto row = frame.menuItemAt(x, y);
     switch (action) {
     case PointerAction::move:
@@ -32,7 +32,7 @@ bool routeMenuPointer(UiState& ui, const Frame& frame, PointerAction action, int
     return false;
 }
 
-std::optional<PointerMenuTarget> pointerMenuTarget(UiState& ui, const Frame& frame, int x, int y) {
+std::optional<PointerMenuTarget> pointerMenuTarget(HostInput ui, const Frame& frame, int x, int y) {
     const auto* hit = hitPlacement(frame, x, y);
     std::optional<PointerMenuTarget> target;
     if (hit && !hit->dropdownPanel && !hit->tooltip) target = PointerMenuTarget{hit->id, hit->kind, frame.optionAt(*hit, x, y)};
@@ -41,14 +41,14 @@ std::optional<PointerMenuTarget> pointerMenuTarget(UiState& ui, const Frame& fra
     return target;
 }
 
-Result openPointerMenu(UiState& ui, const Frame& frame, const PointerMenuTarget& target, int x, int y) {
+Result openPointerMenu(HostInput ui, const Frame& frame, const PointerMenuTarget& target, int x, int y) {
     std::optional<unsigned> offset;
     if (componentType(target.kind).selectsText()) offset = placementTextHit(frame, target.id, x, y).offset;
     return ui.menuPointerOpen(target.id, target.option, offset, {x, y});
 }
 
 std::optional<ThumbGrab> pressThumb(Ui& ui, const Frame& frame, const Placement* hit, int x, int y) {
-    auto& state = access(ui);
+    const HostInput state = access(ui);
     const bool onPanel = hit && hit->dropdownPanel;
     for (auto it = frame.regions.rbegin(); it != frame.regions.rend(); ++it) {
         if (!it->state || state.retiredComponent(it->component)) continue;

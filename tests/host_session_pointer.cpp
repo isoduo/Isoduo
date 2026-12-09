@@ -1,6 +1,7 @@
 // Pointer and drag behavior as every desktop host gets it: a HostSession on a fake window. The real-window tests keep
 // only the translation of native messages into these calls.
 #include "check.hpp"
+#include "core_internal.hpp"
 #include "fake_measure.hpp"
 #include "fake_window.hpp"
 #include "isoduo/appearance.hpp"

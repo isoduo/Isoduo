@@ -6,6 +6,7 @@
 #include "desktop_linux_test.hpp"
 #include "desktop_paint.hpp"
 #include "diagnostic_queue.hpp"
+#include "core_internal.hpp"
 #include "host_session.hpp"
 #include "renderer_recovery.hpp"
 #include "utf.hpp"

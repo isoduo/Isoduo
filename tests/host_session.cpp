@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "core_internal.hpp"
 #include "fake_measure.hpp"
 #include "fake_renderer_failure.hpp"
 #include "fake_window.hpp"

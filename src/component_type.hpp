@@ -30,7 +30,7 @@
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
-#include "core_internal.hpp"
+#include "core_types.hpp"
 #include <map>
 #include <memory>
 #include <optional>
@@ -39,7 +39,6 @@
 #include <vector>
 
 namespace isoduo::detail {
-class UiState;
 struct ComponentLayout {
     UiState& ui;
     const Component& control;
@@ -230,7 +229,7 @@ public:
     // Context menu: a built-in menu (the editing commands of a text field) and the rows a menu can be opened for.
     virtual bool acceptsContextMenu() const { return true; }
     virtual bool hasBuiltinMenu() const { return false; }
-    virtual void builtinMenuEntries(const UiState&, const Component&, bool /*clipboardText*/, std::vector<UiState::MenuEntry>&) const {}
+    virtual void builtinMenuEntries(const UiState&, const Component&, bool /*clipboardText*/, std::vector<MenuEntry>&) const {}
     virtual Result runBuiltinMenu(UiState&, const std::string&, std::string_view) const { return {Status::notFound, u"Menu item not found"}; }
     virtual std::optional<OptionValue> menuCursor(const UiState&, const Component&) const { return std::nullopt; }
     virtual Result checkMenuItem(const UiState&, const Component&, const OptionValue&) const { return {Status::invalidValue, u"Only lists support specifying an item"}; }

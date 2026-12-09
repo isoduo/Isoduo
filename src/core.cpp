@@ -583,6 +583,9 @@ void detail::HostClaim::release() {
     state_->hostClaimed_.clear(std::memory_order_release);
     state_ = nullptr;
 }
+void detail::HostClaim::stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
+    state_->stop(kind, where, exception);
+}
 void detail::UiState::resetHost() {
     onUsageDiagnostic({});
     drawingUsageDiagnostics_.clear();

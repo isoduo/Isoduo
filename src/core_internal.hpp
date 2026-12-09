@@ -7,6 +7,7 @@
 #include "isoduo/semantics.hpp"
 #include "animation.hpp"
 #include "appearance_calls.hpp"
+#include "core_types.hpp"
 #include "word_break.hpp"
 #include <array>
 #include <atomic>
@@ -25,7 +26,6 @@
 namespace isoduo {
 class Desktop;
 struct RenderDiagnostic;
-using Id = std::string;
 namespace detail {
 std::u16string compositionText(const EditSession& session);
 inline const char* stopReasonCode(StopReasonKind kind) noexcept {
@@ -56,14 +56,6 @@ std::vector<std::u16string> wrapStyled(LayoutMeasure&, std::u16string_view, int 
 std::vector<WrappedLine> wrapMarked(LayoutMeasure&, std::u16string_view, int pixels, int width);
 std::vector<TextFieldLine> wrapLines(LayoutMeasure&, std::u16string_view, int pixels, int width,
                                      const std::vector<StyleSpan>* spans = nullptr);
-struct TextHit { unsigned offset = 0; bool upstream = false; };
-// A component as the framework keeps it: the application's configuration plus its component type (#96). The public
-// ComponentConfig names no type; Ui::add_x sets it, and a component created as data (the UiState constructor,
-// TestProbe::seedTestControls) names it here: `{ComponentKind::label, {.id = "intro", .value = u"..."}}`.
-struct Component : ComponentConfig {
-    ComponentKind kind;
-    Component(ComponentKind type, ComponentConfig config) : ComponentConfig(std::move(config)), kind(type) {}
-};
 // The places in the UI environment's own code paths where a test can make an internal step throw.
 enum class FaultPoint { buttonBind };  // ButtonHandle::bind, after validation and before the action is stored
 // What callApplication does when application code throws (ADR 0022); every call site names one.
@@ -155,17 +147,6 @@ template <> struct FieldPolicy<TextFieldHandle> {
 bool validTextControl(const Component& control);
 // A multi-line box is at least one line tall; the upper bound only keeps layout arithmetic sane.
 inline constexpr unsigned maxVisibleLines = 1000;
-// What one component instance keeps for its type, type-erased. The type creates it with the component
-// (ComponentType::createState); it is destroyed at the component's removal safe point or with the UiState.
-class InstanceState {
-public:
-    InstanceState() = default;
-    InstanceState(const InstanceState&) = delete;
-    InstanceState& operator=(const InstanceState&) = delete;
-    virtual ~InstanceState() = default;
-    // Ends the state's source subscriptions. Called once, before destruction.
-    virtual void unsubscribe() {}
-};
 // The checks every component creation makes, in order, then the type's own `extra` (the slider's range). A refusal is
 // diagnosed under `operation`, except where the UI environment itself admits no creation.
 Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
@@ -173,14 +154,6 @@ Result admitCreation(UiState& state, const Component& component, std::string_vie
 bool validTextValue(const ComponentConfig& control, std::u16string_view text);
 // Whether items have distinct nonempty IDs, as every list of options needs.
 bool validOptionIds(const std::vector<OptionItem>& items);
-// What the generic popup code (closing, layout, painting, semantic bounds) uses of a component whose type opens a popup
-// (ComponentType::popup). It refers into the component's instance state.
-struct PopupParts {
-    ScrollState& scroll;
-    bool& reveal;                          // the next layout scrolls the candidate into view, once
-    std::optional<OptionValue>& candidate;  // dropped when the popup closes
-    std::size_t items;
-};
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -714,15 +687,8 @@ public:
     }
     void rendererFailed(bool failed);
     // ---- Context menu (src/context_menu.cpp). One menu is open per window; it never changes focus_.
-    struct MenuEntry { std::string id; std::u16string label, hint; bool enabled = true, separator = false; char16_t accessKey = 0; };
-    struct MenuView {
-        Id target;
-        std::optional<OptionValue> item;      // list row the menu was opened for
-        std::optional<OptionValue> anchorItem;  // row a keyboard-opened menu hangs from
-        std::optional<MenuPosition> at;       // none: the keyboard position of the target
-        std::vector<MenuEntry> entries;
-        std::string highlighted;
-    };
+    using MenuEntry = detail::MenuEntry;
+    using MenuView = detail::MenuView;
     bool hasMenu(const Component& control) const;
     bool menuOpen() const { return menu_.has_value(); }
     Query<bool> menuOpenQuery() const;
@@ -1239,30 +1205,6 @@ template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const cha
     // A read that fails still has to record the stop on the live, UI-thread-owned state.
     return *const_cast<UiState&>(ui_).callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
 }
-// Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.
-class HostClaim {
-public:
-    explicit HostClaim(Ui& ui);
-    HostClaim(HostClaim&& other) noexcept : state_(std::exchange(other.state_, nullptr)) {}
-    ~HostClaim();
-    Status status() const { return state_ ? Status::ok : Status::busy; }
-    UiState& state() const { return *state_; }
-    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept {
-        state_->stop(kind, where, exception);
-    }
-    void release();
-private:
-    UiState* state_;
-};
-const Placement* findPlacement(const Frame& frame, std::string_view id) noexcept;
-const Placement* hitPlacement(const Frame& frame, int x, int y);
 void outputStandaloneUsage(const char* message) noexcept;
-unsigned placementTextOffset(const Frame& frame, std::string_view id, int x);
-// The caret position a pointer at (x, y) means; y only matters for multi-line fields.
-TextHit placementTextHit(const Frame& frame, std::string_view id, int x, int y);
-// The character under a pointer rather than the nearest caret stop: what a double or triple click means.
-unsigned placementTextCell(const Frame& frame, std::string_view id, int x, int y);
-UiState& access(Ui& ui);
-const UiState& access(const Ui& ui);
 }
 }

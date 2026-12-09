@@ -2,7 +2,6 @@
 #include "component_type.hpp"
 #include "utf.hpp"
 #include <algorithm>
-#include <array>
 #include <vector>
 
 namespace isoduo::detail {
@@ -33,7 +32,7 @@ void HostSession::arrange(std::string_view reveal) {
         frame_ = std::move(next);
     } else if (next.result.status == Status::invalidValue) {
         // Keep the previous geometry. Retired instances can no longer be painted or hit.
-        const auto retired = [this](const auto& entry) { return claim_.state().retiredComponent(entry.component); };
+        const auto retired = [this](const auto& entry) { return hostInput().retiredComponent(entry.component); };
         std::erase_if(frame_.items, retired);
         std::erase_if(frame_.overlays, retired);
         std::erase_if(frame_.regions, retired);
@@ -52,7 +51,7 @@ Frame HostSession::arrangePage(const ClientGeometry& geometry, ScrollState& scro
 Frame HostSession::buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal) {
     if (ui_.stopReason()) return {};
     const Id target(reveal); // page code may change the string the caller's view points into
-    auto root = claim_.state().callApplication(Stop{"page"}, std::array<bool*, 0>{}, [&] { return page_(); });
+    auto root = hostInput().callPage(page_);
     if (!root || ui_.stopReason()) return {};
     return isoduo::arrange(*root, ui_, appearance_, measure_, geometry.width, geometry.height, geometry.scale,
                            scroll, target);
@@ -72,14 +71,14 @@ void HostSession::reveal(Id target) {
 
 void HostSession::revealRowCursor(Key key) {
     if (ui_.stopReason()) return;
-    const auto& state = claim_.state();
+    const auto state = hostInput();
     if (const auto* focused = state.find(state.focused()); focused && revealsRowCursor(focused->kind, key))
         reveal(focused->id);
 }
 
 bool HostSession::afterInput(std::string_view focusBefore) {
     if (ui_.stopReason()) return false;
-    const auto& focused = claim_.state().focused();
+    const auto& focused = hostInput().focused();
     if (focused == focusBefore) return false;
     followedFocus_ = focused;
     reveal(focused);
@@ -105,7 +104,7 @@ void HostSession::capture() {
 }
 
 void HostSession::cancelPointer() {
-    auto& state = claim_.state();
+    auto state = hostInput();
     clearDrag();
     leftPressed_ = rightPressed_ = false;
     state.cancelPointer();
@@ -113,13 +112,13 @@ void HostSession::cancelPointer() {
 }
 
 void HostSession::pointerLeft() {
-    if (!textDrag_ && !thumbDrag_ && sliderDrag_.empty()) claim_.state().pointerLeft();
+    if (!textDrag_ && !thumbDrag_ && sliderDrag_.empty()) hostInput().pointerLeft();
 }
 
 bool HostSession::beginThumbDrag(const Placement* hit, int x, int y, bool touch) {
     thumbDrag_ = pressThumb(ui_, frame_, hit, x, y);
     if (!thumbDrag_) return false;
-    if (!touch) claim_.state().hoverCapture({}); // the thumb is not a component: keep what is hovered
+    if (!touch) hostInput().hoverCapture({}); // the thumb is not a component: keep what is hovered
     capture();
     invalidate();
     return true;
@@ -128,7 +127,7 @@ bool HostSession::beginThumbDrag(const Placement* hit, int x, int y, bool touch)
 void HostSession::wheel(const WheelInput& input) {
     arrangeIfNeeded();
     if (ui_.stopReason()) return;
-    if (input.horizontal && claim_.state().menuOpen()) return;
+    if (input.horizontal && hostInput().menuOpen()) return;
     const auto scrolled = input.horizontal ? frame_.hwheel(ui_, input.x, input.y, input.amount)
                                            : frame_.wheel(ui_, input.x, input.y, input.amount, input.shift);
     if (scrolled && *scrolled.get()) invalidate();
@@ -139,7 +138,7 @@ void HostSession::dragText(int x, int y, std::uint64_t now) {
     arrangeIfNeeded();
     if (ui_.stopReason()) return;
     const auto* field = textDrag_ ? frame_.find(*textDrag_) : nullptr;
-    if (!field || claim_.state().focused() != field->id) { textScrollDeadline_.reset(); return; }
+    if (!field || hostInput().focused() != field->id) { textScrollDeadline_.reset(); return; }
     const auto& view = field->view;
     const bool scrollAbove = y < view.text.y && view.first > 0;
     const bool scrollBelow = y >= view.text.y + view.text.h && view.first + view.visible < view.lines.size();
@@ -163,7 +162,7 @@ void HostSession::stopIme() {
 
 void HostSession::syncIme(bool active, bool externalChange) {
     if (!active) { stopIme(); return; }
-    auto& state = claim_.state();
+    auto state = hostInput();
     const auto& id = state.focused();
     const auto* field = state.find(id);
     const auto* session = state.edit(id);
@@ -184,13 +183,13 @@ void HostSession::syncIme(bool active, bool externalChange) {
 }
 
 bool HostSession::composing() const {
-    auto& state = claim_.state();
+    const auto state = hostInput();
     const auto* session = state.edit(state.focused());
     return session && session->composing;
 }
 void HostSession::finishComposition() {
     if (ui_.stopReason() || !composing()) return;
-    auto& state = claim_.state();
+    auto state = hostInput();
     const auto text = state.edit(state.focused())->preedit;
     stopIme(); // first, so the input method cannot commit the same text
     state.compositionCommit(text);
@@ -200,13 +199,13 @@ void HostSession::finishComposition() {
 bool HostSession::cancelComposition() {
     if (!composing()) return false;
     stopIme();
-    claim_.state().compositionCancel();
+    hostInput().compositionCancel();
     invalidate();
     return true;
 }
 
 void HostSession::editIme(ImeEdit edit) {
-    auto& state = claim_.state();
+    auto state = hostInput();
     if (imeField_.empty() || imeField_ != state.focused() || edit.target != imeTarget_) return;
     const auto* session = state.edit(imeField_);
     if (!session || (imeComposing_ && !session->composing)) return;
@@ -237,7 +236,7 @@ void HostSession::editIme(ImeEdit edit) {
 
 void HostSession::pointer(const PointerInput& input) {
     if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
-    const Id focusBefore = claim_.state().focused();
+    const Id focusBefore = hostInput().focused();
     const bool onRow = routePointer(input);
     afterInput(focusBefore);
     // Revealing the list's entry cursor would move the row before the release and redirect the click.
@@ -245,7 +244,7 @@ void HostSession::pointer(const PointerInput& input) {
 }
 
 bool HostSession::routePointer(const PointerInput& input) {
-    auto& state = claim_.state();
+    auto state = hostInput();
     arrangeIfNeeded();
     if (ui_.stopReason()) return false;
     if (input.action == PointerAction::rightPress) {
@@ -303,7 +302,7 @@ bool HostSession::routePointer(const PointerInput& input) {
                 textDrag_ = *field;
                 if (!input.touch) state.hoverCapture(id);
             }
-        } else if (type.beginValueDrag(state, *placed, input.x, geometry_.scale)) {
+        } else if (type.beginValueDrag(claim_.state(), *placed, input.x, geometry_.scale)) {
             sliderDrag_ = id;
         }
         return onRow;
@@ -324,7 +323,7 @@ bool HostSession::routePointer(const PointerInput& input) {
 }
 
 void HostSession::startClocks() {
-    auto& state = claim_.state();
+    auto state = hostInput();
     // The clocks hold the window, which outlives the claim that removes them.
     state.animationTime([&window = window_] { return window.now(); });
     state.tooltipClock([&window = window_] { return static_cast<std::uint64_t>(wholeMilliseconds(window.now()).count()); });
@@ -337,13 +336,13 @@ std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hid
     // An overdue frame is due at the current time.
     if (!hidden && !window_.pacesFrames() && wantsFrame()) earlier(std::max(nextFrameAt_, current));
     // The time of the next look is kept, so asking again does not postpone it.
-    if (window_.covered() && claim_.state().hasFrameRequests()) {
+    if (window_.covered() && hostInput().hasFrameRequests()) {
         if (!nextLookAt_) nextLookAt_ = current + coveredInterval;
         earlier(*nextLookAt_);
     } else {
         nextLookAt_.reset();
     }
-    if (const auto tooltip = claim_.state().tooltipDeadline())
+    if (const auto tooltip = hostInput().tooltipDeadline())
         earlier(Clock::time_point(std::chrono::milliseconds(*tooltip)));
     return next;
 }
@@ -352,13 +351,13 @@ void HostSession::runDueTimers(Clock::time_point reached) {
     // The host looks at the window when this time arrives; the next look gets a new time.
     if (nextLookAt_ && *nextLookAt_ <= reached) nextLookAt_.reset();
     // Tooltips compare their delays with their own reading of the clock, so one that is early stays hidden.
-    auto& state = claim_.state();
+    auto state = hostInput();
     const auto tooltip = state.tooltipDeadline();
     if (tooltip && *tooltip <= static_cast<std::uint64_t>(wholeMilliseconds(reached).count())) state.refreshTooltips();
 }
 
 bool HostSession::wantsFrame() const {
-    const auto& state = claim_.state();
+    const auto state = hostInput();
     return transitionPending_ || state.animationRunning() || state.framesReady();
 }
 
@@ -366,10 +365,10 @@ bool HostSession::animationDue(Clock::time_point reached) const {
     return wantsFrame() && (window_.pacesFrames() || reached >= nextFrameAt_);
 }
 
-bool HostSession::transitionFramePending() const { return transitionPending_ || claim_.state().animationRunning(); }
+bool HostSession::transitionFramePending() const { return transitionPending_ || hostInput().animationRunning(); }
 
 bool HostSession::beginAnimationFrame() {
-    const bool running = claim_.state().animationRunning();
+    const bool running = hostInput().animationRunning();
     const bool transition = transitionPending_ || running;
     transitionPending_ = running;
     nextFrameAt_ = Clock::time_point(wholeMilliseconds(window_.now())) + frameInterval;
@@ -381,7 +380,7 @@ void HostSession::stopAnimations() {
     transitionPending_ = false;
     nextFrameAt_ = {};
     nextLookAt_.reset();
-    claim_.state().finishAnimations();
+    hostInput().finishAnimations();
 }
 
 void HostSession::rendererFailed() {
