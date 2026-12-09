@@ -27,7 +27,11 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
     static const WordBreaker& dictionary(const UiState& ui) { return ui.dictionary(); }
     static Result editKey(UiState& ui, KeyPress key) { return ui.editKey(key); }
     static Result deleteSelection(UiState& ui, std::string_view id) { return ui.deleteSelection(id); }
-    struct Style;  // the style and color operations, at the end of this file
+    // The text field's operations are in parts, each defined further down this file: the layout, scroll and word view, the
+    // selection and clipboard editing, and the style and color operations.
+    struct View;
+    struct Editing;
+    struct Style;
 
     // ---- Operations. Each declaration borrows its id, arguments or handle until it has run.
     // The basic ones: owner configuration, and focus.
@@ -780,9 +784,7 @@ Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(d
 
 // ==== Layout, scrolling and words: visible lines, scroll position, alignment, spacing and word segmentation. ==========
 namespace detail {
-// Names the part of the text field's module that holds these operations.
-struct TextView;
-template <> struct UiState::TypeModule<TextView> {
+struct UiState::TypeModule<TextFieldHandle>::View {
     using Unit = Field::UnitDrag::Unit;
     // ---- Operations. Each declaration borrows its id and result until it has run. The text flow ones are
     // textFlowOperation, shared with labels (module.hpp).
@@ -951,33 +953,33 @@ template <> struct UiState::TypeModule<TextView> {
         return std::nullopt;
     }
 };
-std::optional<Result> performTextView(const PerformContext& c) { return UiState::TypeModule<TextView>::perform(c); }
+std::optional<Result> performTextView(const PerformContext& c) { return UiState::TypeModule<TextFieldHandle>::View::perform(c); }
 
 // ---- Members of UiState that only a text field has: the semantic tree's reads and the pointer's multi-click.
 Query<TextSpan> UiState::wordAt(std::string_view id, unsigned offset) {
-    return TypeModule<TextView>::answer<TextSpan>(*this, id, offset, TypeModule<TextView>::word);
+    return TypeModule<TextFieldHandle>::View::answer<TextSpan>(*this, id, offset, TypeModule<TextFieldHandle>::View::word);
 }
 Query<TextSpan> UiState::paragraphAt(std::string_view id, unsigned offset) {
-    return TypeModule<TextView>::answer<TextSpan>(*this, id, offset, TypeModule<TextView>::paragraph);
+    return TypeModule<TextFieldHandle>::View::answer<TextSpan>(*this, id, offset, TypeModule<TextFieldHandle>::View::paragraph);
 }
 Query<unsigned> UiState::wordStop(std::string_view id, unsigned offset, bool forward) {
-    using View = TypeModule<TextView>;
+    using View = TypeModule<TextFieldHandle>::View;
     return View::answer<unsigned>(*this, id, offset, forward ? View::stopAfter : View::stopBefore);
 }
 Result UiState::doubleClick(std::string_view id, unsigned offset) {
     const Id target(id);
-    return runOperation(target, CallChannel::semantic, TypeModule<TextView>::selectUnit(
-        "TextFieldHandle::doubleClick", target, offset, TypeModule<TextView>::Unit::word, true));
+    return runOperation(target, CallChannel::semantic, TypeModule<TextFieldHandle>::View::selectUnit(
+        "TextFieldHandle::doubleClick", target, offset, TypeModule<TextFieldHandle>::View::Unit::word, true));
 }
 Result UiState::tripleClick(std::string_view id, unsigned offset) {
     const Id target(id);
-    return runOperation(target, CallChannel::semantic, TypeModule<TextView>::selectUnit(
-        "TextFieldHandle::tripleClick", target, offset, TypeModule<TextView>::Unit::paragraph, true));
+    return runOperation(target, CallChannel::semantic, TypeModule<TextFieldHandle>::View::selectUnit(
+        "TextFieldHandle::tripleClick", target, offset, TypeModule<TextFieldHandle>::View::Unit::paragraph, true));
 }
 }
 
 // ---- The typed handle's layout, scroll and word members.
-using TextViewModule = detail::UiState::TypeModule<detail::TextView>;
+using TextViewModule = detail::UiState::TypeModule<TextFieldHandle>::View;
 Result TextFieldHandle::setVisibleLines(unsigned lines) const {
     return detail::UiState::execute(*this, TextViewModule::setVisibleLines(id_, lines));
 }
@@ -1065,12 +1067,7 @@ Result TextFieldHandle::tripleClick(unsigned offset) const {
 // ======== Editing and clipboard: select, undo, redo, paste, copy and cut ========
 namespace isoduo {
 namespace detail {
-// Names the part of the text field's module that declares these operations.
-struct TextEditing {};
-template <> struct UiState::TypeModule<TextEditing> {
-    static std::string_view reportedAs(const UsageError& usage) {
-        return TypeModule<TextFieldHandle>::reportedAs(usage);
-    }
+struct UiState::TypeModule<TextFieldHandle>::Editing {
     // Selecting needs no write connection and is allowed on a read-only field.
     static auto select(const Id& id, unsigned anchor, unsigned caret) {
         return Operation{"TextFieldHandle::select",
@@ -1165,7 +1162,7 @@ template <> struct UiState::TypeModule<TextEditing> {
             }};
     }
 };
-using TextEditingModule = UiState::TypeModule<TextEditing>;
+using TextEditingModule = UiState::TypeModule<TextFieldHandle>::Editing;
 
 std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak) {
     std::u16string result;
