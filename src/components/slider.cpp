@@ -64,6 +64,11 @@ template <> struct UiState::TypeModule<SliderHandle> {
             },
             [&id](UiState& ui) { return ui.focus(id); }};
     }
+    static auto enable(const Id& id, bool enabled) {
+        return Operation{"SliderHandle::enable",
+            [&id](UiState& ui, const UsageError&) { return ui.configurationAccess(id); },
+            [&id, enabled](UiState& ui) -> Result { ui.enable(id, enabled); return {}; }};
+    }
     static auto confirm(const SliderHandle& handle) { return confirmOperation(handle, "SliderHandle::confirm"); }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the slider has none.
     static std::optional<Result> perform(const PerformContext& c) {
@@ -346,9 +351,7 @@ Result SliderHandle::focus() const {
     return detail::UiState::execute(*this, SliderModule::focus(id_));
 }
 Result SliderHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, detail::Operation{"SliderHandle::enable",
-        [this](detail::UiState& ui, const detail::UsageError&) { return ui.configurationAccess(id_); },
-        [this, enabled](detail::UiState& ui) -> Result { ui.enable(id_, enabled); return {}; }});
+    return detail::UiState::execute(*this, SliderModule::enable(id_, enabled));
 }
 Result SliderHandle::connectSource(Source<int> source) const {
     // The engine reads and validates the initial value before the semantic capture, then runs the shared declaration.
