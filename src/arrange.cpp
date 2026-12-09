@@ -1,5 +1,5 @@
 #include "core_internal.hpp"
-#include "layout_frame.hpp"
+#include "layout_panel.hpp"
 #include <algorithm>
 
 // The public arrange: checks the request, refuses or stops on a bad layout and wraps the arrangement in an operation
@@ -23,6 +23,14 @@ std::u16string_view firstLayoutError(const Node& node, const detail::UiState& st
 bool layoutBuildFailed(const Node& node) {
     return node.status == Status::failed || std::ranges::any_of(node.children, layoutBuildFailed);
 }
+
+// The operation scope ends when the arrangement is done, before the drawing diagnostics are delivered.
+Frame arrangeInScope(const layout::Node& root, detail::UiState& state, const Appearance& appearance,
+                     detail::LayoutMeasure& measure, int width, int height, float scale, ScrollState& scroll,
+                     std::string_view reveal) {
+    detail::UiState::OperationScope operation(&state);
+    return detail::arrangeFrame(root, state, appearance, measure, width, height, scale, scroll, reveal);
+}
 }
 
 Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, TextMeasure& measure,
@@ -38,7 +46,7 @@ Frame arrange(const layout::Node& root, Ui& ui, const Appearance& appearance, Te
         if (auto error = firstLayoutError(root, state); !error.empty())
             return state.rejectUsage("arrange", std::u16string(error));
         detail::LayoutMeasure metrics(measure, &state);
-        frame = detail::arrangeFrame(root, ui, appearance, metrics, width, height, scale, scroll, reveal);
+        frame = arrangeInScope(root, state, appearance, metrics, width, height, scale, scroll, reveal);
         state.deliverDrawingUsageDiagnostics();
         return {};
     });

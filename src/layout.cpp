@@ -1,10 +1,12 @@
 #include <limits>
 #include "isoduo/layout.hpp"
-#include "core_internal.hpp"
+#include "core_types.hpp"
+#include "layout_measure.hpp"
+#include "layout_panel.hpp"
+#include "appearance_calls.hpp"
 #include "rich_text.hpp"
 #include "menu_ids.hpp"
 #include "component_type.hpp"
-#include "layout_frame.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -482,7 +484,8 @@ void translate(Placement& p, int dx, int dy) {
     move(p.columnLayout.track); move(p.columnLayout.thumb);
 }
 struct Arranger {
-    detail::UiState& ui;
+    detail::UiState& owner;  // only handed on, to code that sees all of it (component types, appearance calls)
+    detail::LayoutPanel ui;
     const Appearance& appearance;
     detail::LayoutMeasure& measure;
     float scale;
@@ -507,7 +510,7 @@ struct Arranger {
         if (!control) return -1;
         Placement p;
         p.textSize = pixels(node.textSize);
-        detail::ComponentLayout context{ui, *control, appearance, measure, p, 0, scale};
+        detail::ComponentLayout context{owner, *control, appearance, measure, p, 0, scale};
         return detail::componentType(control->kind).naturalWidth(context);
     }
     Placement build(const Node& node, int width) {
@@ -518,7 +521,7 @@ struct Arranger {
         p.id = control->id; p.kind = control->kind;
         p.component = node.component;
         p.textSize = pixels(node.textSize);
-        detail::ComponentLayout context{ui, *control, appearance, measure, p, width, scale, !measuring};
+        detail::ComponentLayout context{owner, *control, appearance, measure, p, width, scale, !measuring};
         context.drawingHeight = d(node.drawingHeight);
         context.verticalHeight = d(node.verticalHeight);
         detail::componentType(control->kind).arrange(context);
@@ -690,7 +693,7 @@ struct Arranger {
         int bar = d(10);
         // A scrolling text is framed by the focus ring at the edge of its viewport: it keeps a ring's thickness from the
         // sides whether or not it is focused (when it does not overflow it cannot be focused, and stays as padded).
-        const int side = node.scrollableText ? detail::focusRingWidth(ui, appearance, scale) : 0;
+        const int side = node.scrollableText ? detail::focusRingWidth(owner, appearance, scale) : 0;
         int content = height(child, std::max(0, r.w - 2 * side));
         int width = content > r.h ? std::max(0, r.w - bar - d(4)) : r.w;
         if (width != r.w) content = height(child, std::max(0, width - 2 * side));
@@ -787,14 +790,14 @@ Rect keyboardAnchor(detail::UiState& state, const Placement& target, const std::
 }
 // The open context menu is one overlay above everything: placed beside its anchor, flipped left and
 // up when the window edge is in the way, scrollable when even then it does not fit.
-void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearance, detail::LayoutMeasure& measure,
+void placeMenu(Frame& frame, detail::UiState& state, detail::LayoutPanel& ui, const Appearance& appearance, detail::LayoutMeasure& measure,
                 int width, int height, float scale) {
-    auto view = state.menuView();
+    auto view = ui.menuView();
     if (!view) return;
-    const auto look = detail::AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
+    const auto look = detail::AppearanceCalls(appearance, state).componentPresentation(ui.presentation().density);
     auto d = [&](int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); };
     const Placement* target = detail::findPlacement(frame, view->target);
-    const int pixels = target && target->textSize ? target->textSize : static_cast<int>(std::lround(state.presentation().textSize * scale));
+    const int pixels = target && target->textSize ? target->textSize : static_cast<int>(std::lround(ui.presentation().textSize * scale));
     const int line = measure.lineHeight(pixels);
     const int rowHeight = std::max(d(24), line + d(look.gap)), separatorHeight = d(look.gap);
     const int padX = d(look.gap) + d(look.gapSmall), padY = d(look.gapSmall), border = d(look.thin), hintGap = d(24);
@@ -823,7 +826,7 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
     else y = std::clamp(below, 0, std::max(0, height - h));
     Placement popup;
     popup.id = detail::makeMenuNodeId(view->target); popup.kind = target ? target->kind : ComponentKind::label;
-    popup.component = state.layoutHandle(view->target);
+    popup.component = ui.layoutHandle(view->target);
     popup.menu = popup.popup = true;
     popup.textSize = pixels; popup.menuPad = padX;
     popup.bounds = {x, y, w, h}; popup.clip = {0, 0, width, height}; popup.clipped = true;
@@ -831,9 +834,9 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
     popup.menuInner = inner;
     const int maximum = std::max(0, extent - inner.h);
     popup.menuMaximum = maximum;
-    auto* scroll = state.menuScroll();
+    auto* scroll = ui.menuScroll();
     int offset = scroll ? std::clamp(scroll->offset, 0, maximum) : 0;
-    if (scroll && state.menuReveal()) {
+    if (scroll && ui.menuReveal()) {
         int top = 0;
         for (const auto& entry : view->entries) {
             const int rh = entry.separator ? separatorHeight : rowHeight;
@@ -864,10 +867,10 @@ void placeMenu(Frame& frame, detail::UiState& state, const Appearance& appearanc
 }
 }
 
-Frame detail::arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& appearance, detail::LayoutMeasure& measure,
-                          int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
-    detail::UiState::OperationScope operation(&detail::access(ui));
-    Arranger a{detail::access(ui), appearance, measure, scale, scroll, reveal, {}};
+Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appearance& appearance, LayoutMeasure& measure,
+                           int width, int height, float scale, ScrollState& scroll, std::string_view reveal) {
+    LayoutPanel ui(owner);
+    Arranger a{owner, ui, appearance, measure, scale, scroll, reveal, {}};
     Rect window{0, 0, width, height};
     a.frame.viewport = window;
     a.ui.bindFrameOwner(a.frame);
@@ -889,16 +892,16 @@ Frame detail::arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& a
     auto popupSources = a.frame.modal ? a.frame.overlays : a.frame.items;
     for (const auto& source : popupSources) {
         if (!detail::componentType(source.kind).opensPopup()) continue;
-        auto s = detail::access(ui).describe(source.id);
+        auto s = ui.describe(source.id);
         if (!s || !s->expanded) continue;
         if (intersect(source.bounds, source.clip).h <= 0 || intersect(source.bounds, source.clip).w <= 0) {
-            detail::access(ui).closePopup();
+            ui.closePopup();
             continue;
         }
         Placement popup; popup.id = source.id; popup.kind = source.kind; popup.popup = true; popup.dropdownPanel = true;
         popup.component = source.component;
         popup.textSize = source.textSize; popup.clip = window;
-        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)));
+        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).gap * scale)));
         int h = std::min(height, row * std::max(1, std::min(10, static_cast<int>(s->items.size()))));
         int w = std::min(width, source.bounds.w);
         int x = std::clamp(source.bounds.x, 0, std::max(0, width - w));
@@ -908,8 +911,8 @@ Frame detail::arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& a
         if (h > belowSpace && h > above) h = std::max(belowSpace, above);
         int y = h <= belowSpace ? below : above - h;
         popup.bounds = {x, y, w, h};
-        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).noOptions});
-        const auto parts = detail::access(ui).popupAt(source.id);
+        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).noOptions});
+        const auto parts = ui.popupAt(source.id);
         auto& state = parts.scroll;
         int extent = row * static_cast<int>(s->items.size());
         int maximum = std::max(0, extent - h);
@@ -931,7 +934,7 @@ Frame detail::arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& a
         for (std::size_t i = first; i < last; ++i) {
             Rect r{x, y + static_cast<int>(i) * row - state.offset, w - bar, row};
             popup.options.push_back(r);
-            popup.lines.push_back({{r.x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(detail::AppearanceCalls(appearance, a.ui).componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
+            popup.lines.push_back({{r.x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
         }
         if (maximum) {
             ScrollRegion region; region.state=&state; region.viewport=region.clip=popup.bounds;
@@ -945,7 +948,7 @@ Frame detail::arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& a
     }
     // Tooltip content follows its source's appearance and is transparent to hit testing.
     if (!a.frame.modal) for (const auto& source : a.frame.items) {
-        const auto* text = detail::access(ui).tooltipText(source.id);
+        const auto* text = ui.tooltipText(source.id);
         auto visible = intersect(source.bounds, source.clip);
         if (!text || visible.w <= 0 || visible.h <= 0) continue;
         int margin = std::max(1, static_cast<int>(std::lround(8 * scale)));
@@ -964,7 +967,7 @@ Frame detail::arrangeFrame(const layout::Node& root, Ui& ui, const Appearance& a
                                     std::max(0, w - 2 * pad), lineHeight}, std::move(lines[i])});
         a.frame.overlays.push_back(std::move(popup));
     }
-    placeMenu(a.frame, detail::access(ui), appearance, measure, width, height, scale);
+    placeMenu(a.frame, owner, ui, appearance, measure, width, height, scale);
     std::map<Id, bool, std::less<>> visibility;
     auto visible = [](Rect bounds, Rect clip) { auto area = intersect(bounds, clip); return area.w > 0 && area.h > 0; };
     auto record = [&](const Placement& p) {
