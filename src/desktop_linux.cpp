@@ -7,6 +7,7 @@
 #include "desktop_paint.hpp"
 #include "diagnostic_queue.hpp"
 #include "core_internal.hpp"
+#include "host_boundary.hpp"
 #include "host_session.hpp"
 #include "renderer_recovery.hpp"
 #include "utf.hpp"
@@ -218,12 +219,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     void release() {
         checkPostFailure(true);
         reportStop();
-        try { recovery.prepareTeardown(); }
-        catch (...) {
-            if (ui.stopReason()) std::terminate();
-            access(ui).stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
-            reportStop();
-        }
+        if (!recovery.prepareTeardownOrStop()) reportStop();
         accessibility.reset();
         if (attached) {
             hostSession.stopIme();
@@ -292,19 +288,19 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         std::lock_guard lock(postMutex);
         return postFailure || !posted.empty() || rejectedPosts != 0;
     }
-    void reportStop() noexcept try {
-        if (!window || reportingStop) return;
-        const auto& stop = ui.stopReason();
-        if (!stop) return;
-        reportingStop = true;
-        closing = true;
-        diagnostics.notifyStop(*stop);
-        if (hooks && hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
-            hooks->internalErrorOnce.reset();
-            throw std::runtime_error("Injected stop cleanup failure");
-        }
-    } catch (...) {
-        std::terminate();
+    void reportStop() noexcept {
+        terminateIfThrows([&] {
+            if (!window || reportingStop) return;
+            const auto& stop = ui.stopReason();
+            if (!stop) return;
+            reportingStop = true;
+            closing = true;
+            diagnostics.notifyStop(*stop);
+            if (hooks && hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+                hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected stop cleanup failure");
+            }
+        });
     }
     void runPosted() {
         std::vector<std::function<void()>> work;
@@ -740,11 +736,7 @@ RunResult Desktop::run() {
         access(host.ui).stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
     }
     if (const auto& stop = host.ui.stopReason()) {
-        try {
-            host.release();
-        } catch (...) {
-            std::terminate();
-        }
+        terminateIfThrows([&] { host.release(); });
         return {Status::failed, {}, {}, stop};
     }
     return result;

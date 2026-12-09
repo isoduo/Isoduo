@@ -119,8 +119,12 @@ private:
     const Appearance& appearance_;
     HWND window_ = nullptr;
     HIMC inputContext_ = nullptr;
+    // Native state only. imeAssociated_ mirrors whether the window's IMM context is attached (ImmAssociateContext has
+    // no getter). imeTarget_ is the tag the IMM context was last bound to: HostSession owns the current target and
+    // refuses an edit whose tag is not it, so this copy must be the native context's own. Reading the session's
+    // instead would stamp a late edit from the old context with the new target.
     bool imeAssociated_ = true;
-    std::optional<std::uint64_t> imeTarget_;  // the HostSession target the input method works for
+    std::optional<std::uint64_t> imeTarget_;
     DiagnosticQueue diagnostics_;
     Text text_;
     std::u16string requestedFont_;

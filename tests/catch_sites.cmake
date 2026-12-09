@@ -19,17 +19,27 @@ set(allowedCatches
   # callApplication, and publicOperation (public_operation.hpp).
   src/core_internal.hpp=1
   src/public_operation.hpp=1
-  # Public functions (updateComposition, pasteAsSingleLine, pasteAsMultiLine, Ui::create), UiState::stop reading the
-  # message of the exception it records (3), ~HostClaim, and std::invalid_argument turned into invalidValue (3).
-  src/core.cpp=11
-  # Desktop hosts: public functions, window procedure and event dispatch entry points, startup, teardown and frame
-  # failures, cleanup and rethrow.
-  src/desktop_host.cpp=15
-  src/desktop_linux.cpp=11
-  src/renderer_recovery.cpp=1  # StartupError
+  # Public functions (UiState::stop reading the message of the exception it records (2), ~HostClaim, and
+  # std::invalid_argument turned into invalidValue (3)) and the terminate that ends a failed stop (1).
+  src/core.cpp=7
+  # Desktop hosts. Every handler is one of: an entry point the OS or the application calls into (window procedure,
+  # message dispatch, Desktop::create, run, post, rebuildRenderer), a catch of one specific environmental type
+  # (StartupError, DeferredFrame, FrameError), or the frame's internal-error stop. None calls application code:
+  # post, onCloseRequested, page and onRendererFailed run through callApplication.
+  # Windows: window procedure (1), message dispatch (1), startup (2), Desktop::create (2), post (2),
+  # rebuildRenderer (1), the frame's DeferredFrame and FrameError (2), Desktop::run (1).
+  src/desktop_host.cpp=12
+  # Linux: post (2), the frame's internal error, DeferredFrame and FrameError (3), Desktop::create (2), run (1).
+  src/desktop_linux.cpp=8
+  # RendererRecovery: StartupError during a rebuild, and prepareTeardownOrStop, which both hosts call.
+  src/renderer_recovery.cpp=2
+  # The terminate for a cleanup that must not fail, written once for both hosts.
+  src/host_boundary.hpp=1
   # OS and other external entry points.
   src/linux_accessibility.cpp=8
-  src/uia_provider.cpp=24
+  # UIA: UiaBridge::Impl::invokeProvider is the one handler for every COM method, beside the event worker thread's
+  # handler and call()'s own.
+  src/uia_provider.cpp=3
   # Cleanup and rethrow, and the OpenGL debug callback.
   src/linux_wayland.cpp=1
   src/linux_x11.cpp=1
