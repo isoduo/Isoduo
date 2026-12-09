@@ -140,8 +140,8 @@ struct UiState::PageModule {
         return std::nullopt;
     }
     // ---- Creation, once the type has accepted the pages: the instance, its members and its first page.
-    static Id add(UiState& ui, Component control, std::vector<TabPage> pages, std::size_t initial) {
-        Id id = ui.addInstance(std::move(control));
+    static Id add(UiState& ui, Component component, std::vector<TabPage> pages, std::size_t initial) {
+        Id id = ui.addInstance(std::move(component));
         for (std::size_t i = 0; i < pages.size(); ++i)
             for (const auto& handle : pages[i].members) ui.pageMembers_.emplace(*ui.layoutId(handle), std::make_pair(id, i));
         auto& state = ui.pagesAt(id);

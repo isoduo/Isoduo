@@ -92,9 +92,9 @@ void detail::UiState::FieldConnection<Value, Handle, Write>::sourceChanged(UiSta
 template <class Value, class Handle, class Write>
 bool detail::UiState::FieldConnection<Value, Handle, Write>::admits(const UiState& ui, const Id& id, Read& latest) const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        const auto& control = *ui.find(id);
-        if (!static_cast<const Field&>(*this).rich) return validTextValue(control, latest.text);
-        auto normalized = normalizeRichValue(std::move(latest), control.maxLength);
+        const auto& component = *ui.find(id);
+        if (!static_cast<const Field&>(*this).rich) return validTextValue(component, latest.text);
+        auto normalized = normalizeRichValue(std::move(latest), component.maxLength);
         if (!normalized) return false;
         latest = std::move(*normalized.get());
     }

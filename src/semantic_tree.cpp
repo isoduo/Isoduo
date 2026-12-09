@@ -84,9 +84,9 @@ void SemanticTree::dispatchEvents() {
 }
 namespace {
 bool supportsTextFlow(ComponentKind kind) { const auto* type = detail::findComponentType(kind); return type && type->supportsTextFlow(); }
-bool matchesSemanticArgument(const detail::Component& control, Verb verb, const Argument& argument) {
-    const bool text = control.kind == ComponentKind::textField;
-    const bool label = control.kind == ComponentKind::label;
+bool matchesSemanticArgument(const detail::Component& component, Verb verb, const Argument& argument) {
+    const bool text = component.kind == ComponentKind::textField;
+    const bool label = component.kind == ComponentKind::label;
     const auto* number = std::get_if<int>(&argument);
     switch (verb) {
     case Verb::contextMenu:
@@ -94,10 +94,10 @@ bool matchesSemanticArgument(const detail::Component& control, Verb verb, const 
                std::holds_alternative<MenuPosition>(argument) || std::holds_alternative<OptionValue>(argument);
     case Verb::setValue:
         if (text) return std::holds_alternative<std::u16string>(argument) || std::holds_alternative<RichText>(argument);
-        return control.kind != ComponentKind::slider || number;
+        return component.kind != ComponentKind::slider || number;
     case Verb::select:
         if (text) return std::holds_alternative<Selection>(argument);
-        return !std::holds_alternative<OptionValue>(argument) || !detail::componentType(control.kind).itemRole();
+        return !std::holds_alternative<OptionValue>(argument) || !detail::componentType(component.kind).itemRole();
     case Verb::paste: return !text || std::holds_alternative<std::u16string>(argument);
     case Verb::setStyle: return !text || std::holds_alternative<StyleEdit>(argument);
     case Verb::setTypingStyle: return !text || std::holds_alternative<TextStyle>(argument);
@@ -106,13 +106,13 @@ bool matchesSemanticArgument(const detail::Component& control, Verb verb, const 
     case Verb::selectParagraph:
     case Verb::doubleClick:
     case Verb::tripleClick: return !text || (number && *number >= 0);
-    case Verb::scroll: return !text || !control.multiline || (number && *number >= 0);
+    case Verb::scroll: return !text || !component.multiline || (number && *number >= 0);
     case Verb::setWritingMode: return !label || std::holds_alternative<WritingMode>(argument);
     case Verb::setVerticalDigits: return !label || number;
-    case Verb::setTextAlign: return !supportsTextFlow(control.kind) || std::holds_alternative<TextAlign>(argument);
-    case Verb::setJustifyMethod: return !supportsTextFlow(control.kind) || std::holds_alternative<JustifyMethod>(argument);
-    case Verb::setLineSpacing: return !supportsTextFlow(control.kind) || std::holds_alternative<double>(argument);
-    case Verb::setParagraphSpacing: return !supportsTextFlow(control.kind) || number;
+    case Verb::setTextAlign: return !supportsTextFlow(component.kind) || std::holds_alternative<TextAlign>(argument);
+    case Verb::setJustifyMethod: return !supportsTextFlow(component.kind) || std::holds_alternative<JustifyMethod>(argument);
+    case Verb::setLineSpacing: return !supportsTextFlow(component.kind) || std::holds_alternative<double>(argument);
+    case Verb::setParagraphSpacing: return !supportsTextFlow(component.kind) || number;
     default: return true;
     }
 }
@@ -129,8 +129,8 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
             return panel.rejectUsage("SemanticTree::perform", u"The argument does not match this semantic action", ref.id);
         };
         if (!ref.item && !panel.removalPending(ref.id))
-            if (const auto* control = panel.find(ref.id); control && !matchesSemanticArgument(*control, verb, argument))
-                return rejectArgument(control->readOnly);
+            if (const auto* component = panel.find(ref.id); component && !matchesSemanticArgument(*component, verb, argument))
+                return rejectArgument(component->readOnly);
         auto node = get(ref);
         if (!node) return {node.status, node.message};
         if (panel.rendererFailed()) return {Status::rendererFailed, {}};
@@ -153,15 +153,15 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
             else if (!std::holds_alternative<std::monostate>(argument)) return invalidArgument();
             return panel.openMenu(ref.id, at, std::move(item));
         }
-        const auto* control = panel.find(ref.id);
-        const detail::ComponentType* type = control ? &detail::componentType(control->kind) : nullptr;
+        const auto* component = panel.find(ref.id);
+        const detail::ComponentType* type = component ? &detail::componentType(component->kind) : nullptr;
         if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
         if (node.get()->role == Role::dialog && verb == Verb::cancel) return panel.settleDialog(ref.id, false);
         if (!type) return {Status::notSupported, {}};
         if (auto result = type->perform({panel.environment(), ref, verb, argument, *node.get(), invalidArgument})) return *result;
         // The shared focus verb, for a type that did not take it itself.
         if (!ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return panel.focus(ref.id);
-        if (verb == Verb::confirm && !ref.item && type->confirmPending(panel.environment(), *control))
+        if (verb == Verb::confirm && !ref.item && type->confirmPending(panel.environment(), *component))
             return std::visit([](const auto& handle) -> Result {
                 if constexpr (requires { handle.confirm(); }) return handle.confirm();
                 else return {Status::notSupported, {}};

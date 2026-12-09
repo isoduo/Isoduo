@@ -506,25 +506,25 @@ struct Arranger {
 
     int componentWidth(const Node& node) {
         auto id = node.kind == Node::Kind::component ? ui.layoutId(node.component) : std::nullopt;
-        auto control = id ? ui.find(*id) : nullptr;
-        if (!control) return -1;
+        auto component = id ? ui.find(*id) : nullptr;
+        if (!component) return -1;
         Placement p;
         p.textSize = pixels(node.textSize);
-        detail::ComponentLayout context{owner, *control, appearance, measure, p, 0, scale};
-        return detail::componentType(control->kind).naturalWidth(context);
+        detail::ComponentLayout context{owner, *component, appearance, measure, p, 0, scale};
+        return detail::componentType(component->kind).naturalWidth(context);
     }
     Placement build(const Node& node, int width) {
         auto id = ui.layoutId(node.component);
-        const auto* control = id ? ui.find(*id) : nullptr;
-        if (!control) throw std::logic_error("Validated layout component became unavailable during arrangement");
+        const auto* component = id ? ui.find(*id) : nullptr;
+        if (!component) throw std::logic_error("Validated layout component became unavailable during arrangement");
         Placement p;
-        p.id = control->id; p.kind = control->kind;
+        p.id = component->id; p.kind = component->kind;
         p.component = node.component;
         p.textSize = pixels(node.textSize);
-        detail::ComponentLayout context{owner, *control, appearance, measure, p, width, scale, !measuring};
+        detail::ComponentLayout context{owner, *component, appearance, measure, p, width, scale, !measuring};
         context.drawingHeight = d(node.drawingHeight);
         context.verticalHeight = d(node.verticalHeight);
-        detail::componentType(control->kind).arrange(context);
+        detail::componentType(component->kind).arrange(context);
         return p;
     }
 

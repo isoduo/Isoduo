@@ -39,9 +39,9 @@ template <> struct UiState::TypeModule<TabsHandle> {
         }
         return {};
     }
-    static TabsHandle create(UiState& ui, Component control, std::vector<TabPage> pages) {
+    static TabsHandle create(UiState& ui, Component component, std::vector<TabPage> pages) {
         OperationScope scope(&ui);
-        Id id = PageModule::add(ui, std::move(control), std::move(pages), 0);  // not const: the bound action must move without copying
+        Id id = PageModule::add(ui, std::move(component), std::move(pages), 0);  // not const: the bound action must move without copying
         ui.bind(id, [&ui, id] {
             const auto& t = ui.pagesAt(id);
             return PageModule::activateByInput(ui, id, t.pages[t.candidate].value);
@@ -73,7 +73,7 @@ public:
     bool requiresTypedCreation() const override { return true; }
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<TabsHandle>(c); }
     void arrange(ComponentLayout& c) const override {
-        auto semantics = *c.ui.describe(c.control.id);
+        auto semantics = *c.ui.describe(c.component.id);
         // A tab is tall enough for its ring, and its label starts a ring's thickness from the edge, focused or not.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
         const int lineHeight = c.measure.lineHeight(c.placement.textSize);

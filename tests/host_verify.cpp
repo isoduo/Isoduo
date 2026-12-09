@@ -1144,7 +1144,7 @@ void registeredComponentUsesNativeHost(const Appearance& appearance, Report& rep
     constexpr auto testKind = static_cast<ComponentKind>(100);
     TestComponent component;
     detail::ScopedComponentType registration(testKind, component);
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestControls(detail::access(ui), {{testKind, {.id = "probe", .value = u"Test component"}}});
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), {{testKind, {.id = "probe", .value = u"Test component"}}});
     auto& state = detail::access(ui);
     int activations = 0;
     state.bind("probe", [&] { ++activations; return Result{}; });

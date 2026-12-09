@@ -57,10 +57,10 @@ template <> struct UiState::TypeModule<NavigationListHandle> {
         }
         return {};
     }
-    static NavigationListHandle create(UiState& ui, Component control, std::vector<NavigationPage> pages,
+    static NavigationListHandle create(UiState& ui, Component component, std::vector<NavigationPage> pages,
                                        std::size_t initial) {
         OperationScope scope(&ui);
-        const Id id = PageModule::add(ui, std::move(control), std::move(pages), initial);
+        const Id id = PageModule::add(ui, std::move(component), std::move(pages), initial);
         return NavigationListHandle(&ui, ui.componentLifetime(id), id);
     }
 };
@@ -79,7 +79,7 @@ public:
         if (!c.item) { ComponentType::verbs(c, out); return; }
         if (c.admits(Admission::focus) || c.admits(Admission::select)) out.push_back(Verb::select);
         if (c.admits(Admission::focus)) out.push_back(Verb::focus);
-        if (c.ui.hasMenu(c.control) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);
+        if (c.ui.hasMenu(c.component) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         return Pages::perform(c.ui, c.ref, c.verb, Module::selectName, Module::focusName);
@@ -89,13 +89,13 @@ public:
     std::optional<Role> itemRole() const override { return Role::listItem; }
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<NavigationListHandle>(c); }
     int naturalWidth(const ComponentLayout& c) const override {
-        auto semantic = c.ui.describe(c.control.id);
+        auto semantic = c.ui.describe(c.component.id);
         int width = 0;
         for (const auto& option : semantic->items) width = std::max(width, static_cast<int>(c.measure.measure(option.label, c.placement.textSize).width));
         return std::max(scaled(c.scale, 160), width + scaled(c.scale, 48));
     }
     void arrange(ComponentLayout& c) const override {
-        auto semantic = *c.ui.describe(c.control.id);
+        auto semantic = *c.ui.describe(c.component.id);
         int line = c.measure.lineHeight(c.placement.textSize);
         bool material = AppearanceCalls(c.appearance, c.ui).name() == "Material-inspired";
         int padding = material ? 32 : 16;

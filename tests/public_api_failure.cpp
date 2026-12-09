@@ -1994,7 +1994,7 @@ enum class PagesCondition { ready, behindDialog, changing };
 struct PagedRequest {
     const char* what;
     Verb verb;
-    const char* page;  // null: the control itself
+    const char* page;  // null: the component itself
     PagesCondition condition;
     Status typed, semantic;
     bool diagnosed = false;  // the typed handle reports an unknown page

@@ -23,7 +23,7 @@
 //     engine finds it, and, if it can join a confirmation group, ConfirmField in include/isoduo/core.hpp;
 //   - a Role in include/isoduo/semantics.hpp and its UIA and AT-SPI mappings, only if no existing Role fits.
 // Instance state needs nothing more: UiState holds it, ends its subscriptions and destroys it.
-// A type that is created as data (UiState constructor, TestProbe::seedTestControls) needs none of this but its ComponentKind
+// A type that is created as data (UiState constructor, TestProbe::seedTestComponents) needs none of this but its ComponentKind
 // value (a test type takes one no built-in has), named in each detail::Component it is given: the class and its
 // registration are enough. createState() makes the state the component's instance record keeps (the type object is
 // shared by every UI and holds none itself); adopt() refuses data its type cannot hold.
@@ -41,7 +41,7 @@
 namespace isoduo::detail {
 struct ComponentLayout {
     UiState& ui;
-    const Component& control;
+    const Component& component;
     const Appearance& appearance;
     LayoutMeasure& measure;
     Placement& placement;
@@ -139,10 +139,10 @@ enum class Admission { focus, activate, select, copy, edit, cut, paste, undo, re
 // What a type needs to say which verbs one semantic node offers; the component and item are enabled, not hidden and not behind a modal.
 struct VerbContext {
     const UiState& ui;
-    const Component& control;
+    const Component& component;
     const ComponentSnapshot& semantics;
     const std::vector<Admission>& admissions;
-    bool item;                                             // the node is one item of the control
+    bool item;                                             // the node is one item of the component
     bool admits(Admission admission) const;
 };
 // One semantic verb arriving at a type. invalidArgument() is the common answer for a verb whose argument does not fit.
@@ -165,7 +165,7 @@ public:
     // The role of the node, and of its items when it has items.
     virtual Role role() const { return Role::label; }
     virtual std::optional<Role> itemRole() const { return std::nullopt; }
-    // A control of this type cannot be supplied as data: it is created through its typed handle.
+    // A component of this type cannot be supplied as data: it is created through its typed handle.
     virtual bool requiresTypedCreation() const { return false; }
     // Alignment, justification and spacing; distribute is for labels only (a field respread at every key would be unusable).
     virtual bool supportsTextFlow() const { return false; }
@@ -173,35 +173,35 @@ public:
     // Component::rich is for multi-line fields of such a type, Component::writingMode vertical for labels.
     virtual bool supportsRichText() const { return false; }
     virtual bool supportsVerticalWriting() const { return false; }
-    // Ui::setError is refused for a type that reports no errors of its own; a focusable control of such a type needs a name.
+    // Ui::setError is refused for a type that reports no errors of its own; a focusable component of such a type needs a name.
     virtual bool acceptsError() const { return true; }
     virtual bool needsName() const { return true; }
     // ---- Input.
-    // Whether the focused control takes this key itself (keyDown runs) or leaves it to the application's shortcuts.
+    // Whether the focused component takes this key itself (keyDown runs) or leaves it to the application's shortcuts.
     virtual bool handlesKey(const UiState&, const Component&, KeyPress key) const { return !key.ctrl || !key.letter; }
     virtual Result keyDown(UiState&, KeyPress) const { return {}; }
-    // A press on this row of the control is ignored altogether (no focus change either).
+    // A press on this row of the component is ignored altogether (no focus change either).
     virtual bool ignoresPress(const UiState&, const Component&, std::optional<std::size_t> /*option*/) const { return false; }
     virtual void pointerDown(UiState&, const Component&, std::optional<std::size_t> /*option*/) const {}
     // The release over the armed component; the default invokes the component's action.
     virtual Result pointerUp(UiState&, const PointerRelease&) const;
     // ---- ComponentSnapshot.
-    // Fills the type's part of the control's description (values, options, conflicts) and, afterwards, its internal admission categories.
+    // Fills the type's part of the component's description (values, options, conflicts) and, afterwards, its internal admission categories.
     virtual void describe(const UiState&, const Component&, ComponentSnapshot&) const {}
     virtual void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot&, std::vector<Admission>&) const {}
-    // The text the control shows when it is not the control's own value (nullopt: control.value).
+    // The text the component shows when it is not the component's own value (nullopt: component.value).
     virtual std::optional<std::u16string> displayText(const UiState&, const Component&) const { return std::nullopt; }
     // The type's own node properties (accelerators, selection, writing mode, text selection...).
     virtual void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot&) const {}
-    // The verbs of the node, in order. The default offers focus and the context menu where the control admits them.
+    // The verbs of the node, in order. The default offers focus and the context menu where the component admits them.
     virtual void verbs(const VerbContext&, std::vector<Verb>&) const;
-    // A verb arriving at the control or one of its items; nullopt: not this type's verb.
+    // A verb arriving at the component or one of its items; nullopt: not this type's verb.
     virtual std::optional<Result> perform(const PerformContext&) const { return std::nullopt; }
-    // The control has a confirmed write waiting for its confirm verb: the node lists Verb::confirm and performs it through the
+    // The component has a confirmed write waiting for its confirm verb: the node lists Verb::confirm and performs it through the
     // typed handle's confirm(). A type whose operations run on the executor performs the verb itself, on the semantic channel.
     virtual bool confirmPending(const UiState&, const Component&) const { return false; }
     // ---- What the layout, the host and the context menu ask a type.
-    // Refuses (it throws) a control supplied as data (the UiState constructor, the test seam) that the type cannot hold.
+    // Refuses (it throws) a component supplied as data (the UiState constructor, the test seam) that the type cannot hold.
     virtual void adopt(UiState&, const Component&) const {}
     // The state a new component of this type keeps in its instance record (null: none). Called once per component at
     // creation; UiState::instanceState<State>(id) reads it back. At the removal safe point UiState ends its subscriptions
@@ -215,12 +215,12 @@ public:
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a
     // press does not move the row under the pointer, and the keyboard menu hangs from the current row.
     virtual bool hasRowCursor() const { return false; }
-    // The control has just taken the focus, before anything is told about it (a list places its entry cursor). A failed
+    // The component has just taken the focus, before anything is told about it (a list places its entry cursor). A failed
     // result is the answer of the focus move.
     virtual Result focusArrived(UiState&, const Id&) const { return {}; }
     // Associated labels (name, description, error) are drawn inside the placement and share its semantic bounds.
     virtual bool labelsInPlacement() const { return false; }
-    // The type's focus indicator shows while the control is focused even without keyboard cues (an editable text field).
+    // The type's focus indicator shows while the component is focused even without keyboard cues (an editable text field).
     virtual bool focusAlwaysVisible(const ComponentSnapshot&) const { return false; }
     // Where a keyboard-opened context menu hangs; nullopt: from the component's visible box.
     virtual std::optional<Rect> keyboardAnchor(UiState&, const Placement&, const std::optional<OptionValue>&, int /*rowInset*/) const { return std::nullopt; }
@@ -272,10 +272,10 @@ int focusRingWidth(const UiState& ui, const Appearance& appearance, float scale)
 // times the line spacing (never less than the line height). The paragraph gap is the extra space after
 // a paragraph ended by an LF, scaled from DIP, never rounded up to a pixel when it is 0.
 int textRow(int lineHeight, double lineSpacing);
-int paragraphGap(const ComponentConfig& control, float scale);
-// The alignment to draw now (#84): the control's own, except that the user's "justified text as left"
+int paragraphGap(const ComponentConfig& component, float scale);
+// The alignment to draw now (#84): the component's own, except that the user's "justified text as left"
 // setting turns justify and distribute into left. Reads of the property itself stay unchanged.
-TextAlign drawnTextAlign(const Component& control, const PresentationSettings& settings);
+TextAlign drawnTextAlign(const Component& component, const PresentationSettings& settings);
 // The same rule for an alignment value alone (what UIA reports from a semantic node): the one place that knows it.
 TextAlign drawnTextAlign(TextAlign align, const PresentationSettings& settings);
 

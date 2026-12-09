@@ -74,9 +74,9 @@ template <> struct UiState::TypeModule<RadioGroupHandle> {
             return ui.performDeclared(radio.id_, confirm(radio));
         return std::nullopt;
     }
-    static RadioGroupHandle create(UiState& ui, Component control, std::vector<OptionItem> items) {
+    static RadioGroupHandle create(UiState& ui, Component component, std::vector<OptionItem> items) {
         OperationScope scope(&ui);
-        const Id id = ui.addInstance(std::move(control));
+        const Id id = ui.addInstance(std::move(component));
         ui.fieldAt<RadioGroupHandle>(id).options = std::move(items);
         return RadioGroupHandle(&ui, ui.componentLifetime(id), id);
     }
@@ -122,7 +122,7 @@ public:
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<RadioGroupHandle>(c); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        auto semantics = *c.ui.describe(c.control.id);
+        auto semantics = *c.ui.describe(c.component.id);
         // The ring frames one option row: the row is tall enough for the label and the circle plus a ring above and below,
         // and both keep a ring's thickness from the row's edges.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale), size = scaled(c.scale, c.presentation().indicator);

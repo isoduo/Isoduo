@@ -47,8 +47,8 @@ bool validText(std::u16string_view text, std::size_t maxLength, bool allowLineFe
     return true;
 }
 // The value rule for one field: its kind decides whether a line feed is content.
-bool validValue(const ComponentConfig& control, std::u16string_view text) { return validText(text, control.maxLength, control.multiline); }
-bool validVisibleLines(const ComponentConfig& control) { return !control.multiline || (control.visibleLines >= 1 && control.visibleLines <= detail::maxVisibleLines); }
+bool validValue(const ComponentConfig& component, std::u16string_view text) { return validText(text, component.maxLength, component.multiline); }
+bool validVisibleLines(const ComponentConfig& component) { return !component.multiline || (component.visibleLines >= 1 && component.visibleLines <= detail::maxVisibleLines); }
 // What a type says about itself; a ComponentKind no type is registered for says nothing.
 bool supportsTextFlow(ComponentKind kind) { const auto* type = detail::findComponentType(kind); return type && type->supportsTextFlow(); }
 bool validTextAlign(TextAlign align) {
@@ -60,15 +60,15 @@ bool admitsTextAlign(ComponentKind kind, TextAlign align) {
     const auto* type = detail::findComponentType(kind);
     return align != TextAlign::distribute || (type && type->admitsDistribute());
 }
-bool validTextFlow(const detail::Component& control) {
-    if (!validTextAlign(control.textAlign) || !validJustifyMethod(control.justifyMethod) || !validLineSpacing(control.lineSpacing) || !validParagraphSpacing(control.paragraphSpacing)) return false;
-    if (!admitsTextAlign(control.kind, control.textAlign)) return false;
-    return supportsTextFlow(control.kind) || (control.textAlign == TextAlign::left && control.justifyMethod == JustifyMethod::automatic && control.lineSpacing == 1.0 && control.paragraphSpacing == 0);
+bool validTextFlow(const detail::Component& component) {
+    if (!validTextAlign(component.textAlign) || !validJustifyMethod(component.justifyMethod) || !validLineSpacing(component.lineSpacing) || !validParagraphSpacing(component.paragraphSpacing)) return false;
+    if (!admitsTextAlign(component.kind, component.textAlign)) return false;
+    return supportsTextFlow(component.kind) || (component.textAlign == TextAlign::left && component.justifyMethod == JustifyMethod::automatic && component.lineSpacing == 1.0 && component.paragraphSpacing == 0);
 }
-// A rich field is a multi-line text field; the option exists for no other control.
-bool validRichOption(const detail::Component& control) {
-    const auto* type = detail::findComponentType(control.kind);
-    return !control.rich || (type && type->supportsRichText() && control.multiline);
+// A rich field is a multi-line text field; the rich flag exists for no other component.
+bool validRichText(const detail::Component& component) {
+    const auto* type = detail::findComponentType(component.kind);
+    return !component.rich || (type && type->supportsRichText() && component.multiline);
 }
 }
 bool detail::validOptionIds(const std::vector<OptionItem>& items) {
@@ -78,9 +78,9 @@ bool detail::validOptionIds(const std::vector<OptionItem>& items) {
     });
 }
 using detail::validOptionIds;
-bool detail::validTextValue(const ComponentConfig& control, std::u16string_view text) { return validValue(control, text); }
-bool detail::validTextControl(const Component& control) {
-    return validValue(control, control.value) && validVisibleLines(control) && validRichOption(control);
+bool detail::validTextValue(const ComponentConfig& component, std::u16string_view text) { return validValue(component, text); }
+bool detail::validTextField(const Component& component) {
+    return validValue(component, component.value) && validVisibleLines(component) && validRichText(component);
 }
 bool validSingleLine(std::u16string_view text, std::size_t maxLength) { return validText(text, maxLength, false); }
 bool validMultiLine(std::u16string_view text, std::size_t maxLength) { return validText(text, maxLength, true); }
@@ -274,12 +274,12 @@ void detail::UiState::commitRemovals() {
     if (!stopped() && invalidate_) invalidate_();
     if (!stopped() && !pendingRemovals_.empty() && operationDepth_ == 0) commitRemovals();
 }
-Id detail::UiState::addInstance(Component control) {
-    Id id = control.id;
+Id detail::UiState::addInstance(Component component) {
+    Id id = component.id;
     ComponentInstance instance;
-    instance.state = componentType(control.kind).createState(control);
+    instance.state = componentType(component.kind).createState(component);
     instances_.insert_or_assign(id, std::move(instance));
-    controls_.push_back(std::move(control));
+    controls_.push_back(std::move(component));
     return id;
 }
 // The generic end of a type's state at the removal safe point: subscriptions first, then the state itself.
@@ -402,21 +402,21 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
 detail::UiState::UiState(std::vector<Component> controls) : controls_(std::move(controls)) {
     OperationScope operation(this);
     std::map<Id, bool> ids;
-    for (const auto& control : controls_) {
-        (void)detail::componentType(control.kind);
-        if (detail::componentType(control.kind).requiresTypedCreation()) throw std::invalid_argument("Component requires typed creation");
-        if (control.id.empty() || !ids.emplace(control.id, true).second)
+    for (const auto& component : controls_) {
+        (void)detail::componentType(component.kind);
+        if (detail::componentType(component.kind).requiresTypedCreation()) throw std::invalid_argument("Component requires typed creation");
+        if (component.id.empty() || !ids.emplace(component.id, true).second)
             throw std::invalid_argument("Control IDs must be nonempty and unique");
-        if (!validTextFlow(control)) throw std::invalid_argument("Invalid text alignment or spacing");
-        instances_.try_emplace(control.id);
-        detail::componentType(control.kind).adopt(*this, control);
+        if (!validTextFlow(component)) throw std::invalid_argument("Invalid text alignment or spacing");
+        instances_.try_emplace(component.id);
+        detail::componentType(component.kind).adopt(*this, component);
     }
-    for (const auto& control : controls_)
-        if (!control.target.empty() && (!detail::componentType(control.kind).canTarget() || !ids.contains(control.target)))
+    for (const auto& component : controls_)
+        if (!component.target.empty() && (!detail::componentType(component.kind).canTarget() || !ids.contains(component.target)))
             throw std::invalid_argument("Only labels may target, and only known controls");
-    // Only after every control is accepted: a refused construction leaves no subscription behind.
-    for (const auto& control : controls_)
-        instances_.at(control.id).state = detail::componentType(control.kind).createState(control);
+    // Only after every component is accepted: a refused construction leaves no subscription behind.
+    for (const auto& component : controls_)
+        instances_.at(component.id).state = detail::componentType(component.kind).createState(component);
 }
 bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) const {
     if (presentation_.focusIndicator == FocusIndicatorMode::never) return false;
@@ -429,8 +429,8 @@ detail::UiState::~UiState() {
     for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
 }
 std::optional<detail::PopupParts> detail::UiState::popupParts(std::string_view id) {
-    const auto* control = find(id);
-    return control ? componentType(control->kind).popup(*this, id) : std::nullopt;
+    const auto* component = find(id);
+    return component ? componentType(component->kind).popup(*this, id) : std::nullopt;
 }
 detail::PopupParts detail::UiState::popupAt(std::string_view id) {
     auto popup = popupParts(id);
@@ -1008,10 +1008,10 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
 // Text flow (#80): owner configuration of labels and text fields. textFlowOperation (components/module.hpp) is the one
 // declaration; these say which values a component takes and keep an accepted one.
 Result detail::UiState::checkTextFlow(std::string_view id, TextAlign align, const UsageError& usage) const {
-    const auto* control = find(id);
-    if (!supportsTextFlow(control->kind)) return {Status::notSupported, u"Only labels and text fields align their text"};
+    const auto* component = find(id);
+    if (!supportsTextFlow(component->kind)) return {Status::notSupported, u"Only labels and text fields align their text"};
     if (!validTextAlign(align)) return usage(u"Unknown text alignment");
-    if (!admitsTextAlign(control->kind, align)) return usage(u"Only a label can distribute its text");
+    if (!admitsTextAlign(component->kind, align)) return usage(u"Only a label can distribute its text");
     return {};
 }
 Result detail::UiState::checkTextFlow(std::string_view id, JustifyMethod method, const UsageError& usage) const {
@@ -1420,9 +1420,9 @@ Result detail::UiState::moveFocus(Id next) {
     }
     auto previous = std::exchange(focus_, std::move(next));
     refreshTooltips();
-    if (const auto* control = find(focus_)) {
-        const Id arrived = control->id;  // the type may run application code that adds components
-        if (auto result = componentType(control->kind).focusArrived(*this, arrived); !result) return result;
+    if (const auto* component = find(focus_)) {
+        const Id arrived = component->id;  // the type may run application code that adds components
+        if (auto result = componentType(component->kind).focusArrived(*this, arrived); !result) return result;
     }
     if (!focusMoved_ && blurCallbacks_.empty()) return {};
     pendingFocus_.emplace_back(std::move(previous), focus_);

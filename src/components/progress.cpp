@@ -31,9 +31,9 @@ template <> struct UiState::TypeModule<ProgressHandle> {
                 return {};
             }};
     }
-    static ProgressHandle create(UiState& ui, Component control) {
+    static ProgressHandle create(UiState& ui, Component component) {
         OperationScope scope(&ui);
-        const Id id = ui.addInstance(std::move(control));
+        const Id id = ui.addInstance(std::move(component));
         return ProgressHandle(&ui, ui.componentLifetime(id), id);
     }
 };
@@ -64,7 +64,7 @@ public:
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<ProgressHandle>(c); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        auto semantic = *c.ui.describe(c.control.id);
+        auto semantic = *c.ui.describe(c.component.id);
         auto title = semantic.name + (semantic.value.empty() ? u"" : u": " + semantic.value);
         p.lines = block(c.measure, title, p.textSize, c.width);
         int y = heightOf(p.lines) + scaled(c.scale, c.presentation().gapSmall);

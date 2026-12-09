@@ -71,9 +71,9 @@ template <> struct UiState::TypeModule<ButtonHandle> {
         }
         return text;
     }
-    static ButtonHandle create(UiState& ui, Component control) {
+    static ButtonHandle create(UiState& ui, Component component) {
         OperationScope scope(&ui);
-        const Id id = ui.addInstance(std::move(control));
+        const Id id = ui.addInstance(std::move(component));
         return ButtonHandle(&ui, ui.componentLifetime(id), id);
     }
 };
@@ -90,7 +90,7 @@ public:
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         ComponentType::verbs(c, out);
-        if (!c.item && c.ui.hasAction(c.control.id) && c.admits(Admission::activate)) out.push_back(Verb::invoke);
+        if (!c.item && c.ui.hasAction(c.component.id) && c.admits(Admission::activate)) out.push_back(Verb::invoke);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         if (!c.ref.item) return Module::perform(c.ui, c.ref.id, c.verb);

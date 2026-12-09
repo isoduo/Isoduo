@@ -199,9 +199,9 @@ template <> struct UiState::TypeModule<DropdownHandle> {
                 return ui.notify();
             }};
     }
-    static DropdownHandle create(UiState& ui, Component control, std::vector<OptionItem> items) {
+    static DropdownHandle create(UiState& ui, Component component, std::vector<OptionItem> items) {
         OperationScope scope(&ui);
-        const auto id = ui.addInstance(std::move(control));
+        const auto id = ui.addInstance(std::move(component));
         at(ui, id).connection.policy.options = std::move(items);
         return DropdownHandle(&ui, ui.componentLifetime(id), id);
     }
@@ -252,7 +252,7 @@ public:
     bool requiresTypedCreation() const override { return true; }
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<DropdownHandle>(c); }
     void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement; auto s = *c.ui.describe(c.control.id);
+        auto& p = c.placement; auto s = *c.ui.describe(c.component.id);
         // The box (and its ring) frames the name, the value row and any error text: all of it keeps a ring's thickness
         // from the edge, focused or not.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);

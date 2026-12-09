@@ -3,7 +3,7 @@
 //   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
 //      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
 //      derived from it when the type keeps more (dropdown.cpp).
-//      The module needs no map in UiState and no removal code; adopt() only if it refuses a control supplied as data.
+//      The module needs no map in UiState and no removal code; adopt() only if it refuses a component supplied as data.
 //   2. detail::UiState::TypeModule<XxxHandle>: the type's operations and creation. Each operation is declared once
 //      (detail::Operation) and both channels run that declaration.
 //   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation

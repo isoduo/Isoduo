@@ -79,9 +79,9 @@ template <> struct UiState::TypeModule<SliderHandle> {
             return c.ui.performDeclared(slider.id_, confirm(slider));
         return std::nullopt;
     }
-    static SliderHandle create(UiState& ui, Component control, SliderRange range) {
+    static SliderHandle create(UiState& ui, Component component, SliderRange range) {
         OperationScope scope(&ui);
-        const Id id = ui.addInstance(std::move(control));
+        const Id id = ui.addInstance(std::move(component));
         auto& slider = ui.fieldAt<SliderHandle>(id);
         slider.policy.range = range;
         slider.value = slider.sourceValue = slider.origin = range.minimum;
@@ -236,7 +236,7 @@ public:
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<SliderHandle>(c); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        auto semantics = *c.ui.describe(c.control.id);
+        auto semantics = *c.ui.describe(c.component.id);
         // The ring frames the title and the track, so both keep a ring's thickness from its edge; the track also leaves room
         // for the enlarged thumb at its ends. All of it is reserved whether or not the slider is focused.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);

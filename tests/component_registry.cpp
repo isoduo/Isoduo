@@ -256,7 +256,7 @@ void aRegisteredTypeTakesPartInKeysPointerAndSemantics() {
     Stepper stepper;
     detail::ScopedComponentType registration(stepperKind, stepper);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
-    detail::TestProbe::seedTestControls(host, {{stepperKind, {.id = "stepper", .label = u"Stepper"}}});
+    detail::TestProbe::seedTestComponents(host, {{stepperKind, {.id = "stepper", .label = u"Stepper"}}});
     check(detail::componentType(stepperKind).name() == "stepper", "the type names itself");
     // ComponentSnapshot: its role, its description, the verbs it offers.
     auto node = ui.semantics().get({"stepper"});

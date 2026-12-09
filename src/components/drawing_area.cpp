@@ -146,18 +146,18 @@ template <> struct UiState::TypeModule<DrawingAreaHandle> {
         return {Status::ok, {}, state(ui, id).content};
     }
     // The fields of ComponentConfig a drawing area has no use for.
-    static Result supported(const Component& control) {
+    static Result supported(const Component& component) {
         const ComponentConfig defaults{};
-        if (!control.value.empty() || control.readOnly || control.checked || !control.target.empty() ||
-            control.labelKind != defaults.labelKind || control.maxLength != defaults.maxLength || control.multiline ||
-            control.visibleLines != defaults.visibleLines || control.writingMode != defaults.writingMode ||
-            control.verticalDigits != defaults.verticalDigits || control.rich)
+        if (!component.value.empty() || component.readOnly || component.checked || !component.target.empty() ||
+            component.labelKind != defaults.labelKind || component.maxLength != defaults.maxLength || component.multiline ||
+            component.visibleLines != defaults.visibleLines || component.writingMode != defaults.writingMode ||
+            component.verticalDigits != defaults.verticalDigits || component.rich)
             return {Status::invalidValue, u"config contains fields a drawing area does not support"};
         return {};
     }
-    static DrawingAreaHandle create(UiState& ui, Component control) {
+    static DrawingAreaHandle create(UiState& ui, Component component) {
         OperationScope scope(&ui);
-        const Id id = ui.addInstance(std::move(control));
+        const Id id = ui.addInstance(std::move(component));
         return DrawingAreaHandle(&ui, ui.componentLifetime(id), id);
     }
 };

@@ -189,9 +189,9 @@ template <> struct UiState::TypeModule<ListHandle> {
         (void)selectByUser(ListHandle(&ui, ui.componentLifetime(id), id), value);
         if (auto* field = ui.fieldOf<ListHandle>(id)) field->cursor = value;
     }
-    static ListHandle create(UiState& ui, Component control, std::vector<OptionItem> items) {
+    static ListHandle create(UiState& ui, Component component, std::vector<OptionItem> items) {
         OperationScope scope(&ui);
-        const Id id = ui.addInstance(std::move(control));
+        const Id id = ui.addInstance(std::move(component));
         ui.fieldAt<ListHandle>(id).items = std::move(items);
         return ListHandle(&ui, ui.componentLifetime(id), id);
     }
@@ -265,7 +265,7 @@ public:
         if (!c.item) { ComponentType::verbs(c, out); return; }
         if (c.admits(Admission::select)) out.push_back(Verb::select);
         if (c.admits(Admission::focus)) out.push_back(Verb::focus);
-        if (c.ui.hasMenu(c.control) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);
+        if (c.ui.hasMenu(c.component) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         return Module::perform(c.ui, c.ref.id, c.ref.item, c.verb);
@@ -276,7 +276,7 @@ public:
     bool requiresTypedCreation() const override { return true; }
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<ListHandle>(c); }
     void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement; auto s = *c.ui.describe(c.control.id);
+        auto& p = c.placement; auto s = *c.ui.describe(c.component.id);
         // A row is tall enough for its ring, and its text starts a ring's thickness from the edge, focused or not.
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gap), ring);
         int line = c.measure.lineHeight(p.textSize), row = std::max(line + scaled(c.scale, c.presentation().rowPadding), line + 2 * ring);

@@ -120,15 +120,15 @@ template <> struct FieldPolicy<TextFieldHandle> {
     static constexpr std::string_view richSourceConnection = "TextFieldHandle::connectRichSource";
     static constexpr std::u16string_view richSourceRefusal = u"A rich text source requires read and subscribe";
 };
-// Whether a text control's initial value, visible lines and rich option are admissible (the rule of Ui::addTextField and of a field supplied as data).
-bool validTextControl(const Component& control);
+// Whether a text field's initial value, visible lines and rich flag are admissible (the rule of Ui::addTextField and of a field supplied as data).
+bool validTextField(const Component& component);
 // A multi-line box is at least one line tall; the upper bound only keeps layout arithmetic sane.
 inline constexpr unsigned maxVisibleLines = 1000;
 // The checks every component creation makes, in order, then the type's own `extra` (the slider's range). A refusal is
 // diagnosed under `operation`, except where the UI environment itself admits no creation.
 Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
 // Whether a text field of this configuration can hold this text.
-bool validTextValue(const ComponentConfig& control, std::u16string_view text);
+bool validTextValue(const ComponentConfig& component, std::u16string_view text);
 // Whether items have distinct nonempty IDs, as every list of options needs.
 bool validOptionIds(const std::vector<OptionItem>& items);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
@@ -364,9 +364,9 @@ public:
     bool retiredComponent(const ComponentHandle& handle) const;
     // What registered component types (src/components/) use to act on the state around them.
     // The typed handle of a component of the given handle type; a type's own handle() returns it.
-    template <class Handle> ComponentHandle typedHandle(const Component& control) {
+    template <class Handle> ComponentHandle typedHandle(const Component& component) {
         OperationScope operation(this);
-        return Handle(this, componentLifetime(control.id), control.id);
+        return Handle(this, componentLifetime(component.id), component.id);
     }
     // The state a component's type keeps for it; null when the component has none of this class.
     template <class State> State* instanceState(std::string_view id) {
@@ -1043,8 +1043,8 @@ private:
         return entry->second.lifetime;
     }
     // The one registration of a component created at run time: its record, with the state its type keeps, and
-    // its place among the controls. Returns the component's id.
-    Id addInstance(Component control);
+    // its place among the components. Returns the component's id.
+    Id addInstance(Component component);
     void releaseInstanceState(const Id& id);
     std::map<Id, std::vector<Id>, std::less<>> confirmationMembers_;
     std::vector<Id> pendingRemovals_;

@@ -635,12 +635,12 @@ class FeedType final : public detail::ComponentType {
 public:
     explicit FeedType(Feed& source) : feed(source) {}
     Feed& feed;
-    ComponentHandle handle(detail::UiState& ui, const detail::Component& control) const override { return ui.typedHandle<ButtonHandle>(control); }
-    std::unique_ptr<detail::InstanceState> createState(const detail::Component& control) const override {
-        return std::make_unique<FeedState>(feed, control.id);
+    ComponentHandle handle(detail::UiState& ui, const detail::Component& component) const override { return ui.typedHandle<ButtonHandle>(component); }
+    std::unique_ptr<detail::InstanceState> createState(const detail::Component& component) const override {
+        return std::make_unique<FeedState>(feed, component.id);
     }
-    void describe(const detail::UiState& ui, const detail::Component& control, ComponentSnapshot& snapshot) const override {
-        if (const auto* state = ui.instanceState<FeedState>(control.id)) snapshot.numericValue = state->seen;
+    void describe(const detail::UiState& ui, const detail::Component& component, ComponentSnapshot& snapshot) const override {
+        if (const auto* state = ui.instanceState<FeedState>(component.id)) snapshot.numericValue = state->seen;
     }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint&) const override {}
@@ -651,7 +651,7 @@ void registeredTypeStateEndsWithItsComponent() {
     FeedType type(feed);
     detail::ScopedComponentType registration(feedKind, type);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
-    detail::TestProbe::seedTestControls(host, {{feedKind, {.id = "removed", .label = u"Removed"}}, {feedKind, {.id = "kept", .label = u"Kept"}}});
+    detail::TestProbe::seedTestComponents(host, {{feedKind, {.id = "removed", .label = u"Removed"}}, {feedKind, {.id = "kept", .label = u"Kept"}}});
     auto seen = [&](const char* id) { return test::requireValue(ui.semantics().get({id})).numericValue; };
     check(feed.alive == 2 && feed.listeners.size() == 2, "Creating a component creates its type's state");
     feed.publish();
@@ -667,7 +667,7 @@ void registeredTypeStateEndsWithItsComponent() {
     check(feed.listeners.size() == 1 && feed.listeners.contains("kept"), "Removal ends the component's subscription only");
     feed.publish();
     check(feed.received["removed"] == 1 && feed.received["kept"] == 2, "A removed component is no longer notified");
-    detail::TestProbe::seedTestControls(host, {{feedKind, {.id = "removed", .label = u"Replacement"}}});
+    detail::TestProbe::seedTestComponents(host, {{feedKind, {.id = "removed", .label = u"Replacement"}}});
     check(feed.alive == 2 && seen("removed") == 0 && seen("kept") == 2, "A reused id starts with a new state");
 }
 void destroyingTheUiEndsRegisteredTypeSubscriptions() {
@@ -675,7 +675,7 @@ void destroyingTheUiEndsRegisteredTypeSubscriptions() {
     FeedType type(feed);
     detail::ScopedComponentType registration(feedKind, type);
     auto uiOwner = test::createUi();
-    detail::TestProbe::seedTestControls(detail::access(*uiOwner), {{feedKind, {.id = "seeded", .label = u"Seeded"}}});
+    detail::TestProbe::seedTestComponents(detail::access(*uiOwner), {{feedKind, {.id = "seeded", .label = u"Seeded"}}});
     auto direct = std::make_unique<detail::UiState>(std::vector<detail::Component>{{feedKind, {.id = "constructed", .label = u"Constructed"}}});
     check(feed.alive == 2 && feed.listeners.size() == 2, "Both ways of supplying components create state");
     uiOwner.reset();
@@ -690,7 +690,7 @@ void failedUnsubscribeAtRemovalStopsTheUi() {
     FeedType type(feed);
     detail::ScopedComponentType registration(feedKind, type);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
-    detail::TestProbe::seedTestControls(host, {{feedKind, {.id = "removed", .label = u"Removed"}}});
+    detail::TestProbe::seedTestComponents(host, {{feedKind, {.id = "removed", .label = u"Removed"}}});
     feed.unsubscribeThrows = true;
     std::get<ButtonHandle>(host.layoutHandle("removed")).remove();
     check(ui.stopReason() && ui.stopReason()->kind == StopReasonKind::applicationException &&

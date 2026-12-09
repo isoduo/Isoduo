@@ -24,8 +24,8 @@ ComponentPresentation ComponentLayout::presentation() const { return AppearanceC
 int textRow(int lineHeight, double lineSpacing) {
     return std::max(lineHeight, static_cast<int>(std::lround(lineHeight * lineSpacing)));
 }
-int paragraphGap(const ComponentConfig& control, float scale) {
-    return control.paragraphSpacing > 0 ? static_cast<int>(std::lround(control.paragraphSpacing * scale)) : 0;
+int paragraphGap(const ComponentConfig& component, float scale) {
+    return component.paragraphSpacing > 0 ? static_cast<int>(std::lround(component.paragraphSpacing * scale)) : 0;
 }
 bool ComponentPaint::hovered() const { return ui.hoverDrawn(placement.id, nullptr); }
 bool ComponentPaint::hovered(const OptionValue& item) const { return ui.hoverDrawn(placement.id, &item); }
@@ -46,7 +46,7 @@ TextAlign drawnTextAlign(TextAlign align, const PresentationSettings& settings) 
     const bool stretched = align == TextAlign::justify || align == TextAlign::distribute;
     return stretched && settings.justifyAsLeft ? TextAlign::left : align;
 }
-TextAlign drawnTextAlign(const Component& control, const PresentationSettings& settings) { return drawnTextAlign(control.textAlign, settings); }
+TextAlign drawnTextAlign(const Component& component, const PresentationSettings& settings) { return drawnTextAlign(component.textAlign, settings); }
 ComponentPaint::ComponentPaint(UiState& state, const Placement& item, const ComponentSnapshot& semantic,
                                const Appearance& look, float renderScale, bool activeWindow)
     : ui(state), placement(item), semantics(semantic), appearance(look), scale(renderScale), windowFocused(activeWindow),
@@ -66,8 +66,8 @@ int heightOf(const std::vector<Line>& lines) {
     return lines.empty() ? 0 : lines.back().bounds.y + lines.back().bounds.h - lines.front().bounds.y;
 }
 std::u16string commandTitle(const ComponentLayout& c) {
-    auto title = c.control.label;
-    auto semantic = c.ui.describe(c.control.id);
+    auto title = c.component.label;
+    auto semantic = c.ui.describe(c.component.id);
     if (semantic && !semantic->enabled) title += c.presentation().disabledSuffix;
     if (semantic && semantic->executing) title += c.presentation().executingSuffix;
     return title;
@@ -219,7 +219,7 @@ bool VerbContext::admits(Admission admission) const {
 Result ComponentType::pointerUp(UiState& ui, const PointerRelease& release) const { return ui.invoke(release.id); }
 void ComponentType::verbs(const VerbContext& c, std::vector<Verb>& out) const {
     if (c.item) return;
-    if (c.ui.hasMenu(c.control) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);
+    if (c.ui.hasMenu(c.component) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);
     if (c.admits(Admission::focus)) out.push_back(Verb::focus);
 }
 const ComponentType* findComponentType(ComponentKind kind) {

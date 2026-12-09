@@ -196,9 +196,9 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
         if (const auto* value = std::get_if<RichText>(&c.argument)) return ui.setRichValue(id, *value);
         return c.invalidArgument();
     }
-    static TextFieldHandle create(UiState& ui, Component control) {
+    static TextFieldHandle create(UiState& ui, Component component) {
         OperationScope scope(&ui);
-        const Id id = ui.addInstance(std::move(control));
+        const Id id = ui.addInstance(std::move(component));
         return TextFieldHandle(&ui, ui.componentLifetime(id), id);
     }
 };
@@ -245,10 +245,10 @@ Result UiState::submitField(std::string_view id, Field& field, const TextWrite& 
 }
 void UiState::replaceRich(std::string_view id, RichText rich) {
     OperationScope operation(this);
-    auto* control = const_cast<Component*>(find(id));
+    auto* component = const_cast<Component*>(find(id));
     auto* state = textState(id);
-    if (!control || !state || !validTextValue(*control, rich.text)) throw std::invalid_argument("Invalid owner refresh");
-    if (composing_ == control->id) compositionCancel();
+    if (!component || !state || !validTextValue(*component, rich.text)) throw std::invalid_argument("Invalid owner refresh");
+    if (composing_ == component->id) compositionCancel();
     auto& field = *state;
     field.session.cancelComposition();
     if (field.session.text != rich.text || field.spans != rich.spans) ++field.session.revision;
@@ -294,8 +294,8 @@ void keepRingRoom(TextFieldLayout& f, int ring) {
 }
 // A text field the user can change now: not read only, not composing, with a source and a write timing. The edit operations
 // and the editing items of the context menu both follow this one rule.
-template <class Field> bool textEditable(const Component& control, const Field& field) {
-    return !control.readOnly && !field.session.composing && field.writable();
+template <class Field> bool textEditable(const Component& component, const Field& field) {
+    return !component.readOnly && !field.session.composing && field.writable();
 }
 class TextField final : public ComponentType {
 public:
@@ -306,7 +306,7 @@ public:
     }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::readOnly, S::error, S::conflict}); }
     void adopt(UiState&, const Component& c) const override {
-        if (!validTextControl(c)) throw std::invalid_argument("Invalid initial text");
+        if (!validTextField(c)) throw std::invalid_argument("Invalid initial text");
     }
     bool focusAlwaysVisible(const ComponentSnapshot& s) const override { return !s.readOnly && s.enabled; }
     bool labelsInPlacement() const override { return true; }
@@ -461,12 +461,12 @@ public:
     ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<TextFieldHandle>(c); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        const auto& control = c.control;
+        const auto& component = c.component;
         int line = c.measure.lineHeight(p.textSize);
-        auto semantics = *c.ui.describe(control.id);
+        auto semantics = *c.ui.describe(component.id);
         auto name = semantics.name;
-        if (control.readOnly) name += c.presentation().readOnlySuffix;
-        if (!control.enabled) name += c.presentation().disabledSuffix;
+        if (component.readOnly) name += c.presentation().readOnlySuffix;
+        if (!component.enabled) name += c.presentation().disabledSuffix;
         int caption = p.captionSize = std::max(1, p.textSize * 7 / 8);
         const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
         auto probe = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {line, line, line, line}, c.scale, c.ui.presentation().density);
@@ -479,40 +479,40 @@ public:
         }
         auto description = block(c.measure, descriptionText, caption, probe.description.w);
         auto error = block(c.measure, semantics.error, caption, probe.error.w);
-        const int row = textRow(line, control.lineSpacing);
+        const int row = textRow(line, component.lineSpacing);
         // A fixed number of lines: every row, plus room for a paragraph gap between each pair of them.
-        const int editorHeight = control.multiline ? row * static_cast<int>(control.visibleLines) + paragraphGap(control, c.scale) * static_cast<int>(control.visibleLines - 1) : row;
+        const int editorHeight = component.multiline ? row * static_cast<int>(component.visibleLines) + paragraphGap(component, c.scale) * static_cast<int>(component.visibleLines - 1) : row;
         p.textField = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, c.ui.presentation().density);
         keepRingRoom(p.textField, ring);
         auto anchor = [](std::vector<Line>& lines, Rect at) { for (auto& l : lines) { l.bounds.x += at.x; l.bounds.y += at.y; } };
         anchor(label, p.textField.label); anchor(description, p.textField.description); anchor(error, p.textField.error);
         p.labelLines = std::move(label); p.descriptionLines = std::move(description); p.errorLines = std::move(error);
         p.bounds = {0, 0, c.width, p.textField.height};
-        const auto* session = c.ui.edit(control.id);
-        if (control.multiline) { arrangeLines(c, line, row); return; }
+        const auto* session = c.ui.edit(component.id);
+        if (component.multiline) { arrangeLines(c, line, row); return; }
         p.run = c.measure.measure(compositionText(*session), p.textSize);
         p.textTop = (row - line) / 2;
-        float offset = c.ui.textOffset(control.id) * c.scale;
-        if (c.ui.focused() != control.id) {
-            auto textAnchor = c.ui.textAnchor(control.id, p.textSize);
+        float offset = c.ui.textOffset(component.id) * c.scale;
+        if (c.ui.focused() != component.id) {
+            auto textAnchor = c.ui.textAnchor(component.id, p.textSize);
             if (textAnchor) offset = p.run.x(textAnchor);
         }
         float room = static_cast<float>(p.textField.editor.w - static_cast<int>(std::lround(c.presentation().inset * c.scale)));
-        if (c.ui.focused() == control.id) {
+        if (c.ui.focused() == component.id) {
             float caret = p.run.x(session->visibleCaret());
             if (caret - offset > room) offset = caret - room;
             if (caret < offset) offset = caret;
         }
         offset = std::clamp(offset, 0.f, std::max(0.f, p.run.width - room));
         if (c.settle) {
-            c.ui.setTextOffset(control.id, offset / c.scale);
+            c.ui.setTextOffset(component.id, offset / c.scale);
             auto stop = std::find_if(p.run.stops.begin(), p.run.stops.end(), [offset](const auto& item) { return item.second >= offset - 0.01f; });
-            c.ui.setTextAnchor(control.id, p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
+            c.ui.setTextAnchor(component.id, p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
         }
         p.offset = offset;
         // Text that fits is placed by its alignment; text that does not fit scrolls from its start as before.
         // A single line is the last line of its paragraph, so justify leaves it left-aligned (#84).
-        const auto align = drawnTextAlign(control, c.ui.presentation());
+        const auto align = drawnTextAlign(component, c.ui.presentation());
         if (p.run.width <= room && (align == TextAlign::center || align == TextAlign::right))
             p.shift = align == TextAlign::center ? std::max(0.f, (static_cast<float>(p.textField.editor.w) - p.run.width) / 2) : room - p.run.width;
     }
@@ -522,7 +522,7 @@ public:
         auto& p = c.placement;
         auto& view = p.view;
         p.multiline = true;
-        view.visible = c.control.visibleLines; view.lineHeight = line; view.rowHeight = row;
+        view.visible = c.component.visibleLines; view.lineHeight = line; view.rowHeight = row;
         const int bar = scaled(c.scale, 10), gap = scaled(c.scale, 4);
         const Rect editor = p.textField.editor;
         view.text = {editor.x, editor.y, std::max(0, editor.w - bar - gap), editor.h};
@@ -530,15 +530,15 @@ public:
         if (!c.settle) return;  // a measurement probe only needs the fixed height
         const int slack = scaled(c.scale, c.presentation().inset);  // room for a caret at a line end
         const int wrapWidth = std::max(1, view.text.w - slack);
-        const auto visibleText = compositionText(*c.ui.edit(c.control.id));
-        if (c.control.rich) {  // wrap and measure every run in its own face
-            const auto styles = c.ui.visibleStyleSpans(c.control.id);
+        const auto visibleText = compositionText(*c.ui.edit(c.component.id));
+        if (c.component.rich) {  // wrap and measure every run in its own face
+            const auto styles = c.ui.visibleStyleSpans(c.component.id);
             view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, &styles);
         } else view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth);
-        const auto align = drawnTextAlign(c.control, c.ui.presentation());
+        const auto align = drawnTextAlign(c.component, c.ui.presentation());
         // Rows: one per line, a paragraph gap after each hard line. Alignment: centered in the text area,
         // right-aligned to the wrap edge (which keeps the caret's slack free at the right).
-        const int paragraph = paragraphGap(c.control, c.scale);
+        const int paragraph = paragraphGap(c.component, c.scale);
         int top = 0;
         for (std::size_t i = 0; i < view.lines.size(); ++i) {
             auto& item = view.lines[i];
@@ -551,7 +551,7 @@ public:
                 // added width, so the caret, hits, selection and the input method follow the drawn pieces. A rich
                 // line is also cut at every style boundary (no extra there), so each piece lies inside one style run.
                 if (auto stretched = justifyLine(c.measure, std::u16string_view(visibleText).substr(item.begin, item.end - item.begin), p.textSize, item.run,
-                                                  static_cast<float>(wrapWidth), c.control.justifyMethod, item.pieces.empty() ? nullptr : &item.pieces)) {
+                                                  static_cast<float>(wrapWidth), c.component.justifyMethod, item.pieces.empty() ? nullptr : &item.pieces)) {
                     item.run = std::move(stretched->run);
                     item.segments = std::move(stretched->segments);
                     for (auto& piece : item.pieces) {  // a style run is drawn where its first piece starts and reaches the end of its last one
@@ -564,7 +564,7 @@ public:
             }
             for (auto& piece : item.pieces) piece.x += item.shift;  // rich runs are drawn where the aligned line is (a justified line has no shift)
         }
-        c.ui.settleLines(c.control.id, view, p.textSize, wrapWidth);
+        c.ui.settleLines(c.component.id, view, p.textSize, wrapWidth);
         const int count = static_cast<int>(view.lines.size()), visible = static_cast<int>(view.visible);
         if (count > visible) {
             const int extent = count * row, maximum = (count - visible) * row;
@@ -582,7 +582,7 @@ public:
         const int inset = d(c.presentation().inset);
         if (view.thumb.h) {
             c.rounded(view.track, view.track.w / 2, p.panel);
-            c.rounded(view.thumb, view.thumb.w / 2, enabled ? p.outline : p.border);  // a control edge: outline when usable
+            c.rounded(view.thumb, view.thumb.w / 2, enabled ? p.outline : p.border);  // a component edge: outline when usable
         }
         c.clip(view.text);
         const auto text = compositionText(*session);
@@ -703,9 +703,9 @@ Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
     constexpr std::string_view operation = "Ui::addTextField";
     return detail::UiState::publicBoundary(state_.get(), [&]() -> Query<TextFieldHandle> {
         detail::Component component(ComponentKind::textField, std::move(config));
-        const Result validControl = detail::validTextControl(component)
+        const Result validComponent = detail::validTextField(component)
             ? Result{} : Result{Status::invalidValue, u"config.value, config.visibleLines, or config.rich is invalid for the text field"};
-        if (auto admitted = detail::admitCreation(*state_, component, operation, validControl); !admitted)
+        if (auto admitted = detail::admitCreation(*state_, component, operation, validComponent); !admitted)
             return {admitted.status, std::move(admitted.message), std::nullopt};
         return {Status::ok, {}, TextFieldModule::create(*state_, std::move(component))};
     }, operation);
@@ -984,9 +984,9 @@ Result TextFieldHandle::setVisibleLines(unsigned lines) const {
 Query<unsigned> TextFieldHandle::visibleLines() const {
     return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
         if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        const auto* control = ui_->find(id_);
-        if (!control->multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
-        return {Status::ok, {}, control->visibleLines};
+        const auto* component = ui_->find(id_);
+        if (!component->multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
+        return {Status::ok, {}, component->visibleLines};
     });
 }
 Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {

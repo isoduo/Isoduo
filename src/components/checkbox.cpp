@@ -45,9 +45,9 @@ template <> struct UiState::TypeModule<CheckboxHandle> {
             return ui.performDeclared(box.id_, confirm(box));
         return std::nullopt;
     }
-    static CheckboxHandle create(UiState& ui, Component control) {
+    static CheckboxHandle create(UiState& ui, Component component) {
         OperationScope scope(&ui);
-        Id id = ui.addInstance(std::move(control));  // not const: the bound action must move without copying
+        Id id = ui.addInstance(std::move(component));  // not const: the bound action must move without copying
         ui.bind(id, [&ui, id] { return ui.runOperation(id, CallChannel::semantic, toggle(id)); },
                 StopReasonKind::internalError);
         return CheckboxHandle(&ui, ui.componentLifetime(id), id);
@@ -95,7 +95,7 @@ public:
         int extra = scaled(c.scale, c.presentation().checkboxExtra);
         c.placement.bounds.w = std::min(c.width, c.placement.bounds.w + extra);
         for (auto& line : c.placement.lines) line.bounds.x += extra;
-        auto semantics = *c.ui.describe(c.control.id);
+        auto semantics = *c.ui.describe(c.component.id);
         c.placement.bounds.h = conflictLines(c, c.placement.bounds.h, semantics.sourceConflict);
         c.placement.bounds.h = errorLines(c, c.placement.bounds.h, semantics);
     }

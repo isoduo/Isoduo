@@ -4,12 +4,12 @@
 #include <utility>
 
 namespace isoduo::detail {
-void TestProbe::seedTestControls(UiState& ui, std::vector<Component> controls) {
+void TestProbe::seedTestComponents(UiState& ui, std::vector<Component> components) {
     UiState::OperationScope operation(&ui);
-    for (auto& control : controls) {
-        const auto& type = componentType(control.kind);
-        if (control.id.empty() || ui.find(control.id)) throw std::invalid_argument("Control IDs must be nonempty and unique");
-        ui.addInstance(std::move(control));
+    for (auto& component : components) {
+        const auto& type = componentType(component.kind);
+        if (component.id.empty() || ui.find(component.id)) throw std::invalid_argument("Control IDs must be nonempty and unique");
+        ui.addInstance(std::move(component));
         type.adopt(ui, ui.controls_.back());
     }
 }

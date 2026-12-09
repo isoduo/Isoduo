@@ -20,7 +20,7 @@ class LayoutMeasure;
 struct TextHit { unsigned offset = 0; bool upstream = false; };
 // A component as the framework keeps it: the application's configuration plus its component type (#96). The public
 // ComponentConfig names no type; Ui::add_x sets it, and a component created as data (the UiState constructor,
-// TestProbe::seedTestControls) names it here: `{ComponentKind::label, {.id = "intro", .value = u"..."}}`.
+// TestProbe::seedTestComponents) names it here: `{ComponentKind::label, {.id = "intro", .value = u"..."}}`.
 struct Component : ComponentConfig {
     ComponentKind kind;
     Component(ComponentKind type, ComponentConfig config) : ComponentConfig(std::move(config)), kind(type) {}
