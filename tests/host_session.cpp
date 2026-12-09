@@ -516,6 +516,26 @@ void focusMovedByInputIsScrolledIntoView() {
     check(visible(world, last), "The newly focused button is scrolled into view");
 }
 
+// Starts with the page unscrolled, the last button focused and a text field placed below it, off screen.
+void tabToAnOffScreenFieldScrollsItIntoView() {
+    World world;
+    fillPage(world);
+    const auto field = world.addField({.id = "name", .label = u"Name"});
+    check(bool(world.buttons.back().focus()), "The last button has focus");
+    world.session.arrange();
+    const auto fieldBounds = [&] { return placementOf(world, field); };
+    check(world.scroll.offset == 0, "The page starts unscrolled");
+    check(fieldBounds().y >= world.window.client.height, "The field starts below the window");
+    const auto before = world.claim.state().focused();
+    check(bool(world.claim.state().keyDown({.key = Key::tab})), "Tab moves focus on");
+    check(world.claim.state().focused() == "name", "Tab reaches the field");
+    world.session.afterInput(before);
+    world.session.arrange();
+    check(world.scroll.offset > 0, "The page scrolled");
+    check(fieldBounds().y >= 0 && fieldBounds().y + fieldBounds().h <= world.window.client.height,
+          "The field Tab focused is scrolled into view");
+}
+
 void inputThatKeepsFocusKeepsTheScroll() {
     World world;
     fillPage(world);
@@ -1110,6 +1130,7 @@ int main() {
         {"reveal_asked_for_during_layout_waits_for_the_next_one", revealAskedForDuringLayoutWaitsForTheNextOne},
         {"layout_keeps_its_own_copy_of_the_target", layoutKeepsItsOwnCopyOfTheTarget},
         {"focus_moved_by_input_is_scrolled_into_view", focusMovedByInputIsScrolledIntoView},
+        {"tab_to_an_off_screen_field_scrolls_it_into_view", tabToAnOffScreenFieldScrollsItIntoView},
         {"input_that_keeps_focus_keeps_the_scroll", inputThatKeepsFocusKeepsTheScroll},
         {"row_cursor_key_scrolls_its_row_into_view", rowCursorKeyScrollsItsRowIntoView},
         {"press_scrolls_the_pressed_component_into_view", pressScrollsThePressedComponentIntoView},
