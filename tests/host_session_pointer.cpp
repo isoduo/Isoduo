@@ -6,6 +6,7 @@
 #include "fake_window.hpp"
 #include "isoduo/appearance.hpp"
 #include "menu_ids.hpp"
+#include <algorithm>
 #include <memory>
 
 using namespace isoduo;
@@ -343,6 +344,43 @@ void canceledThumbDragLeavesTheScroll() {
     world.send(PointerAction::move, x, region.track.y + region.track.h + 100);
     check(world.scroll.offset == 0 && !world.window.captured, "A canceled thumb drag no longer scrolls the page");
 }
+
+void pressHitsTheFrameItsHoverLeaves() {
+    World world;
+    world.claim.state().windowActive(true);
+    // Like the Win32 host, which arranges as soon as the presentation changes.
+    world.claim.state().onPresentation([&] { world.session.arrange(); });
+    std::optional<OptionValue> selected;
+    bool grow = false;
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"},
+                                                    {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
+    check(bool(list.connectSource({[&] {
+              // Hovering a row reads the source; this read makes the text larger.
+              if (std::exchange(grow, false)) {
+                  auto settings = world.ui.presentation();
+                  settings.textSize = maxTextSize;
+                  check(bool(world.ui.setPresentation(settings)), "Make the text larger");
+              }
+              return selected;
+          }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; })),
+          "Connect the list");
+    world.page = [&] { return layout::column({layout::component(list)}, 0, 0); };
+    world.session.arrange();
+
+    const auto [x, y] = center(placed(world, list).options[2]);
+    grow = true;
+    world.click(x, y);
+    check(!grow && world.ui.presentation().textSize == maxTextSize, "The press's hover made the text larger");
+    const auto& rows = placed(world, list).options;
+    const auto under = std::find_if(rows.begin(), rows.end(), [&](const Rect& row) {
+        return x >= row.x && x < row.x + row.w && y >= row.y && y < row.y + row.h;
+    });
+    check(under != rows.end(), "A row of the larger list is under the pointer");
+    const std::string values[] = {"a", "b", "c"};
+    check(under != rows.end() && selected == OptionValue{values[under - rows.begin()]},
+          "The click selects the row under the pointer in the frame drawn after the hover");
+}
 }
 
 int main() {
@@ -359,6 +397,7 @@ int main() {
         {"held_second_press_drags_by_words", heldSecondPressDragsByWords},
         {"canceled_text_drag_stops_repeating_and_selecting", canceledTextDragStopsRepeatingAndSelecting},
         {"canceled_thumb_drag_leaves_the_scroll", canceledThumbDragLeavesTheScroll},
+        {"press_hits_the_frame_its_hover_leaves", pressHitsTheFrameItsHoverLeaves},
     };
     return test::run("host_session_pointer", cases);
 }

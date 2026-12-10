@@ -265,12 +265,13 @@ bool HostSession::routePointer(const PointerInput& input) {
         if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
         return false;
     }
+    // Hovering reads application sources, which can arrange a new frame: the hit test comes after it.
+    if (input.action == PointerAction::move || input.action == PointerAction::press)
+        state.pointerOver(frame_, input.x, input.y, input.touch);
     const auto* hit = hitPlacement(frame_, input.x, input.y);
     const auto option = hit ? frame_.optionAt(*hit, input.x, input.y) : std::nullopt;
     const Id id = hit ? hit->id : Id{};
     const bool selectsText = hit && componentType(hit->kind).selectsText();
-    if (input.action == PointerAction::move || input.action == PointerAction::press)
-        state.pointerOver(frame_, input.x, input.y, input.touch);
     if (input.action == PointerAction::rightRelease) {
         if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
             const bool onRow = componentType(target->kind).hasRowCursor(); // read before the frame can change
