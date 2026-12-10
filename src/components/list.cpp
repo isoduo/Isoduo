@@ -190,7 +190,7 @@ template <> struct UiState::TypeModule<ListHandle> {
         if (auto* field = ui.fieldOf<ListHandle>(id)) field->cursor = value;
     }
     static ListHandle create(UiState& ui, Component component, std::vector<OptionItem> items) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         ui.fieldAt<ListHandle>(id).items = std::move(items);
         return ListHandle(&ui, ui.componentLifetime(id), id);

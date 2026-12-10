@@ -75,7 +75,7 @@ template <> struct UiState::TypeModule<RadioGroupHandle> {
         return std::nullopt;
     }
     static RadioGroupHandle create(UiState& ui, Component component, std::vector<OptionItem> items) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         ui.fieldAt<RadioGroupHandle>(id).options = std::move(items);
         return RadioGroupHandle(&ui, ui.componentLifetime(id), id);

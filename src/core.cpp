@@ -1812,9 +1812,12 @@ Result detail::UiState::validateCreationId(std::string_view id) const {
     if (id.empty()) return {Status::invalidValue, u"id must not be empty"};
     const auto* existing = find(id);
     auto overlay = overlayIds.find(id);
-    if (!existing && overlay == overlayIds.end()) return {};
-    const auto* registered = existing ? findComponentType(existing->kind) : nullptr;
-    const auto type = existing ? std::string_view(registered ? registered->name() : "custom") : std::string_view(overlay->second);
+    const auto reserved = std::find_if(creating_.begin(), creating_.end(), [&](const auto& entry) { return entry.first == id; });
+    if (!existing && overlay == overlayIds.end() && reserved == creating_.end()) return {};
+    const auto* registered = existing ? findComponentType(existing->kind)
+                                      : reserved != creating_.end() ? findComponentType(reserved->second) : nullptr;
+    const auto type = existing || reserved != creating_.end() ? std::string_view(registered ? registered->name() : "custom")
+                                                              : std::string_view(overlay->second);
     // Component IDs are opaque bytes. Escape nonprinting bytes for the diagnostic.
     std::u16string displayId;
     constexpr std::u16string_view hex = u"0123456789abcdef";

@@ -196,6 +196,24 @@ public:
         int uncaught_;
         bool active_ = false;
     };
+    // The operation of one component creation (a type module's create), with its id reserved from before the semantic
+    // capture until the component exists. Snapshot readers are application code: validateCreationId refuses a creation
+    // one of them makes under the reserved id, so addInstance never replaces an instance and the subscriptions it holds.
+    class CreationScope {
+    public:
+        CreationScope(UiState& state, const Component& component) : reservation_(state, component), operation_(&state) {}
+    private:
+        struct Reservation {
+            UiState& state;
+            Reservation(UiState& owner, const Component& component) : state(owner) {
+                state.creating_.emplace_back(component.id, component.kind);
+            }
+            Reservation(const Reservation&) = delete;
+            Reservation& operator=(const Reservation&) = delete;
+            ~Reservation() { state.creating_.pop_back(); }  // creations nest, so the last reserved ends first
+        } reservation_;
+        OperationScope operation_;
+    };
     // The notFound texts of a handle whose lifetime has ended. Each operation keeps the text it has always given (#94
     // decision 7): component handles, context menus and most others say componentGone, dialogs and tooltips uiGone,
     // and ListHandle::focus(OptionValue) answers without text (goneWithoutText).
@@ -1029,6 +1047,7 @@ private:
         std::unique_ptr<InstanceState> state;
     };
     std::map<Id, ComponentInstance, std::less<>> instances_;
+    std::vector<std::pair<Id, ComponentKind>> creating_;  // the ids CreationScope reserves, innermost last
     const std::shared_ptr<void>& componentLifetime(std::string_view id) const {
         const auto entry = instances_.find(id);
         if (entry == instances_.end()) throw std::logic_error("Component has no instance record");

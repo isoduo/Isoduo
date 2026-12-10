@@ -121,7 +121,7 @@ template <> struct UiState::TypeModule<LabelHandle> {
         return flow("setParagraphSpacing", std::get_if<int>(&c.argument));
     }
     static LabelHandle create(UiState& ui, Component component) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         return LabelHandle(&ui, ui.componentLifetime(id), id);
     }

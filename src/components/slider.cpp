@@ -85,7 +85,7 @@ template <> struct UiState::TypeModule<SliderHandle> {
         return std::nullopt;
     }
     static SliderHandle create(UiState& ui, Component component, SliderRange range) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         auto& slider = ui.fieldAt<SliderHandle>(id);
         slider.policy.range = range;

@@ -40,7 +40,7 @@ template <> struct UiState::TypeModule<TabsHandle> {
         return {};
     }
     static TabsHandle create(UiState& ui, Component component, std::vector<TabPage> pages) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         Id id = PageModule::add(ui, std::move(component), std::move(pages), 0);  // not const: the bound action must move without copying
         ui.bind(id, [&ui, id] {
             const auto& t = ui.pagesAt(id);

@@ -46,7 +46,7 @@ template <> struct UiState::TypeModule<CheckboxHandle> {
         return std::nullopt;
     }
     static CheckboxHandle create(UiState& ui, Component component) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         Id id = ui.addInstance(std::move(component));  // not const: the bound action must move without copying
         ui.bind(id, [&ui, id] { return ui.runOperation(id, CallChannel::semantic, toggle(id)); },
                 StopReasonKind::internalError);

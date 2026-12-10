@@ -32,7 +32,7 @@ template <> struct UiState::TypeModule<ProgressHandle> {
             }};
     }
     static ProgressHandle create(UiState& ui, Component component) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         return ProgressHandle(&ui, ui.componentLifetime(id), id);
     }

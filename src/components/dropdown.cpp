@@ -200,7 +200,7 @@ template <> struct UiState::TypeModule<DropdownHandle> {
             }};
     }
     static DropdownHandle create(UiState& ui, Component component, std::vector<OptionItem> items) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const auto id = ui.addInstance(std::move(component));
         at(ui, id).connection.policy.options = std::move(items);
         return DropdownHandle(&ui, ui.componentLifetime(id), id);

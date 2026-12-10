@@ -59,7 +59,7 @@ template <> struct UiState::TypeModule<NavigationListHandle> {
     }
     static NavigationListHandle create(UiState& ui, Component component, std::vector<NavigationPage> pages,
                                        std::size_t initial) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = PageModule::add(ui, std::move(component), std::move(pages), initial);
         return NavigationListHandle(&ui, ui.componentLifetime(id), id);
     }

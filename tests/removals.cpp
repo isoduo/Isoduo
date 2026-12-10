@@ -605,6 +605,34 @@ void listSubscribeRequestingRemovalSkipsTheRead() {
     check(bool(connected) && reads == 0, "A list whose subscribe asked for removal is not read");
     check(cancellations == 1 && list.describe().status == Status::notFound, "The list is removed and disconnected");
 }
+// An operation's semantic capture runs snapshot readers, which are application code. A creation one of them makes
+// under the id of a creation already in progress is refused, so no instance, and none of its subscriptions, is lost.
+void creationDuringTheCaptureCannotTakeTheIdInProgress() {
+    int subscriptions = 0, cancellations = 0;
+    bool armed = false;
+    Status outer = Status::failed, inner = Status::ok;
+    {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        const auto reader = test::requireValue(ui.addList({.id = "reader", .label = u"Reader"}, choices));
+        check(bool(reader.connectSource({[&] {
+            if (std::exchange(armed, false)) {
+                auto created = ui.addCheckbox({.id = "field", .label = u"Inner"});
+                inner = created.status;
+                if (created) (void)created.get()->connectSource({[] { return true; }, [&](std::function<void()>) {
+                    ++subscriptions;
+                    return std::function<void()>([&] { ++cancellations; });
+                }});
+            }
+            return std::optional<OptionValue>{{"a"}};
+        }, test::ignoreNotifications})), "Connect a snapshot reader that creates a component");
+        auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+        armed = true;
+        outer = ui.addCheckbox({.id = "field", .label = u"Outer"}).status;
+    }
+    check(cancellations == subscriptions, "The end of the Ui cancels every subscription the application made");
+    check(outer == Status::ok && inner == Status::invalidValue,
+          "The creation in progress keeps its id and the one made during its capture is refused");
+}
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {
     std::map<std::string, std::function<void()>> listeners;
@@ -705,6 +733,7 @@ int main() {
         {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
         {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
+        {"creation during the capture of another", creationDuringTheCaptureCannotTakeTheIdInProgress},
         {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},

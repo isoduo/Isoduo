@@ -201,7 +201,7 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
         return c.invalidArgument();
     }
     static TextFieldHandle create(UiState& ui, Component component) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         return TextFieldHandle(&ui, ui.componentLifetime(id), id);
     }

@@ -156,7 +156,7 @@ template <> struct UiState::TypeModule<DrawingAreaHandle> {
         return {};
     }
     static DrawingAreaHandle create(UiState& ui, Component component) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         return DrawingAreaHandle(&ui, ui.componentLifetime(id), id);
     }

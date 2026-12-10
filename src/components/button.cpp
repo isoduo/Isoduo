@@ -72,7 +72,7 @@ template <> struct UiState::TypeModule<ButtonHandle> {
         return text;
     }
     static ButtonHandle create(UiState& ui, Component component) {
-        OperationScope scope(&ui);
+        CreationScope scope(ui, component);
         const Id id = ui.addInstance(std::move(component));
         return ButtonHandle(&ui, ui.componentLifetime(id), id);
     }
