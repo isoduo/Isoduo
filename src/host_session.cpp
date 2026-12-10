@@ -289,8 +289,13 @@ bool HostSession::routePointer(const PointerInput& input) {
         if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
         if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;
-        capture();
         const bool onRow = type.hasRowCursor();
+        // The application ran: it may have canceled the press (a modal window on blur).
+        if (!leftPressed_) {
+            state.cancelPointer();
+            return onRow;
+        }
+        capture();
         // The press may have arranged the frame again, which replaces what hit points into.
         const auto* placed = findPlacement(frame_, id);
         if (!placed) return onRow;

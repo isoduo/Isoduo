@@ -381,6 +381,29 @@ void pressHitsTheFrameItsHoverLeaves() {
     check(under != rows.end() && selected == OptionValue{values[under - rows.begin()]},
           "The click selects the row under the pointer in the frame drawn after the hover");
 }
+
+void pressCanceledWhileFocusMovesEndsWithoutActing() {
+    World world;
+    auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+    auto button = test::requireValue(world.ui.addButton({.id = "go", .label = u"Go"}));
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    // Like a modal window opened on blur: the Win32 host gets WM_CANCELMODE before the press returns.
+    check(bool(field.onBlur([&] { world.session.cancelPointer(); })), "Cancel the press on blur");
+    world.page = [&] { return layout::column({layout::component(field), layout::component(button)}, 0, 0); };
+    world.session.arrange();
+    check(bool(field.focus()), "Focus the field");
+
+    const auto [x, y] = center(placed(world, button).bounds);
+    world.click(x, y);
+    check(!world.window.captured, "The canceled press does not hold the pointer");
+    check(runs == 0, "The canceled press runs nothing");
+    // A later release over the button belongs to a press that armed nothing.
+    const auto& area = placed(world, button).bounds;
+    world.send(PointerAction::press, area.x + area.w / 2, area.y + area.h + 40);
+    world.send(PointerAction::release, x, y);
+    check(runs == 0 && !world.window.captured, "The canceled press leaves the button disarmed");
+}
 }
 
 int main() {
@@ -398,6 +421,7 @@ int main() {
         {"canceled_text_drag_stops_repeating_and_selecting", canceledTextDragStopsRepeatingAndSelecting},
         {"canceled_thumb_drag_leaves_the_scroll", canceledThumbDragLeavesTheScroll},
         {"press_hits_the_frame_its_hover_leaves", pressHitsTheFrameItsHoverLeaves},
+        {"press_canceled_while_focus_moves_ends_without_acting", pressCanceledWhileFocusMovesEndsWithoutActing},
     };
     return test::run("host_session_pointer", cases);
 }
