@@ -270,10 +270,17 @@ bool HostSession::routePointer(const PointerInput& input) {
     if (input.action == PointerAction::move || input.action == PointerAction::press)
         state.pointerOver(frame_, input.x, input.y, input.touch);
     if (!claimed()) return false;
-    const auto* hit = hitPlacement(frame_, input.x, input.y);
-    const auto option = hit ? frame_.optionAt(*hit, input.x, input.y) : std::nullopt;
-    const Id id = hit ? hit->id : Id{};
-    const bool selectsText = hit && componentType(hit->kind).selectsText();
+    const Placement* hit = nullptr;
+    std::optional<std::size_t> option;
+    Id id;
+    bool selectsText = false;
+    const auto hitTest = [&] {
+        hit = hitPlacement(frame_, input.x, input.y);
+        option = hit ? frame_.optionAt(*hit, input.x, input.y) : std::nullopt;
+        id = hit ? hit->id : Id{};
+        selectsText = hit && componentType(hit->kind).selectsText();
+    };
+    hitTest();
     if (input.action == PointerAction::rightRelease) {
         if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
             const bool onRow = componentType(target->kind).hasRowCursor(); // read before the frame can change
@@ -287,7 +294,13 @@ bool HostSession::routePointer(const PointerInput& input) {
         else if (!sliderDrag_.empty()) state.sliderPointer(Id(sliderDrag_), input.x);
         else if (thumbDrag_ && dragThumb(ui_, frame_, *thumbDrag_, input.x, input.y)) invalidate();
     } else if (input.action == PointerAction::press) {
-        if (!hit || !hit->dropdownPanel) state.closePopup();
+        if (!hit || !hit->dropdownPanel) {
+            // Closing captures the semantic tree for its subscribers. The sources that capture reads can close the
+            // host or arrange a new frame, which replaces what hit points into.
+            state.closePopup();
+            if (!claimed()) return false;
+            hitTest();
+        }
         if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
         if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;

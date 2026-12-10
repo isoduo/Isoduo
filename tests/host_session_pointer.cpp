@@ -382,6 +382,102 @@ void pressHitsTheFrameItsHoverLeaves() {
           "The click selects the row under the pointer in the frame drawn after the hover");
 }
 
+// A dropdown whose panel is open, so that a press anywhere else closes it. While a semantic subscriber listens, closing
+// it captures the semantic tree, which reads every source.
+struct OpenPopup {
+    DropdownHandle dropdown;
+    Subscription subscription;
+    // True once the press has closed the panel: a source read then belongs to the capture that closing runs.
+    bool closed() const { return !test::requireValue(dropdown.describe()).expanded; }
+};
+OpenPopup addOpenPopup(World& world) {
+    auto dropdown = test::requireValue(world.ui.addDropdown({.id = "dropdown", .label = u"Font"},
+                                                            {{{"0"}, u"Zero"}, {{"1"}, u"One"}}));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{OptionValue{"0"}}; },
+                                       test::ignoreNotifications})) &&
+          bool(dropdown.connectImmediate([](const Change<DropdownHandle>&) { return Result{}; })),
+          "Connect the dropdown");
+    return {dropdown, test::requireValue(world.ui.semantics().subscribe([](const SemanticEvent&) {}))};
+}
+
+void pressHitsTheFrameItsPopupCloseLeaves() {
+    World world;
+    world.claim.state().windowActive(true);
+    // Like the Win32 host, which arranges as soon as the presentation changes.
+    world.claim.state().onPresentation([&] { world.session.arrange(); });
+    std::optional<OptionValue> selected;
+    bool grow = false;
+    auto popup = addOpenPopup(world);
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"},
+                                                    {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
+    check(bool(list.connectSource({[&] {
+              // Closing the panel reads the source; this read makes the text larger.
+              if (grow && popup.closed()) {
+                  grow = false;
+                  auto settings = world.ui.presentation();
+                  settings.textSize = maxTextSize;
+                  check(bool(world.ui.setPresentation(settings)), "Make the text larger");
+              }
+              return selected;
+          }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; })),
+          "Connect the list");
+    world.page = [&] { return layout::column({layout::component(list), layout::component(popup.dropdown)}, 0, 0); };
+    world.session.arrange();
+    check(bool(popup.dropdown.open()), "Open the dropdown");
+    world.session.arrange();
+
+    const auto [x, y] = center(placed(world, list).options[2]);
+    check(!popup.closed(), "The panel is open before the click");
+    grow = true;
+    world.click(x, y);
+    check(!grow && world.ui.presentation().textSize == maxTextSize, "Closing the panel made the text larger");
+    const auto& rows = placed(world, list).options;
+    const auto under = std::find_if(rows.begin(), rows.end(), [&](const Rect& row) {
+        return x >= row.x && x < row.x + row.w && y >= row.y && y < row.y + row.h;
+    });
+    check(under != rows.end(), "A row of the larger list is under the pointer");
+    const std::string values[] = {"a", "b", "c"};
+    check(under != rows.end() && selected == OptionValue{values[under - rows.begin()]},
+          "The click selects the row under the pointer in the frame drawn after the panel closed");
+}
+
+void popupCloseThatClosesTheHostEndsThePress() {
+    // Like the Win32 host, which closes during a nested message loop when the renderer fails unhandled.
+    World world;
+    bool close = false;
+    auto popup = addOpenPopup(world);
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"}, {{{"a"}, u"A"}}));
+    check(bool(list.connectSource({[&] {
+              // Closing the panel reads the source; this read closes the host.
+              if (close && popup.closed()) {
+                  close = false;
+                  world.claim.release();
+              }
+              return std::optional<OptionValue>{};
+          }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "Connect the list");
+    std::vector<ButtonHandle> buttons;
+    for (int i = 0; i < 40; ++i)
+        buttons.push_back(test::requireValue(world.ui.addButton({.id = "row" + std::to_string(i), .label = u"Go"})));
+    world.page = [&] {
+        std::vector<layout::Node> nodes{layout::component(popup.dropdown), layout::component(list)};
+        for (const auto& button : buttons) nodes.push_back(layout::component(button));
+        return layout::scroll(layout::column(std::move(nodes), 0, 0));
+    };
+    world.session.arrange();
+    check(bool(popup.dropdown.open()), "Open the dropdown");
+    world.session.arrange();
+
+    // A press on the page's scrollbar thumb, which would start a drag.
+    const auto [x, y] = center(world.session.frame().regions.front().thumb);
+    check(!popup.closed(), "The panel is open before the press");
+    close = true;
+    world.session.pointer({PointerAction::press, x, y});
+    check(!close && world.claim.status() == Status::busy, "Closing the panel closed the host");
+    check(!world.window.captured, "The closed host does not hold the pointer");
+}
+
 void pressCanceledWhileFocusMovesEndsWithoutActing() {
     World world;
     auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
@@ -441,6 +537,8 @@ int main() {
         {"canceled_text_drag_stops_repeating_and_selecting", canceledTextDragStopsRepeatingAndSelecting},
         {"canceled_thumb_drag_leaves_the_scroll", canceledThumbDragLeavesTheScroll},
         {"press_hits_the_frame_its_hover_leaves", pressHitsTheFrameItsHoverLeaves},
+        {"press_hits_the_frame_its_popup_close_leaves", pressHitsTheFrameItsPopupCloseLeaves},
+        {"popup_close_that_closes_the_host_ends_the_press", popupCloseThatClosesTheHostEndsThePress},
         {"press_canceled_while_focus_moves_ends_without_acting", pressCanceledWhileFocusMovesEndsWithoutActing},
         {"action_that_closes_the_host_ends_the_pointer_event", actionThatClosesTheHostEndsThePointerEvent},
     };
