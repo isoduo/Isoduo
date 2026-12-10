@@ -614,17 +614,22 @@ void creationDuringTheCaptureCannotTakeTheIdInProgress() {
     {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         const auto reader = test::requireValue(ui.addList({.id = "reader", .label = u"Reader"}, choices));
-        check(bool(reader.connectSource({[&] {
+        // Named rather than nested: MSVC 14.44 fails with an internal compiler error on the nested form.
+        const auto cancel = [&] { ++cancellations; };
+        const auto subscribe = [&](std::function<void()>) {
+            ++subscriptions;
+            return std::function<void()>(cancel);
+        };
+        const auto read = [&] {
             if (std::exchange(armed, false)) {
                 auto created = ui.addCheckbox({.id = "field", .label = u"Inner"});
                 inner = created.status;
-                if (created) (void)created.get()->connectSource({[] { return true; }, [&](std::function<void()>) {
-                    ++subscriptions;
-                    return std::function<void()>([&] { ++cancellations; });
-                }});
+                if (created) (void)created.get()->connectSource({[] { return true; }, subscribe});
             }
             return std::optional<OptionValue>{{"a"}};
-        }, test::ignoreNotifications})), "Connect a snapshot reader that creates a component");
+        };
+        check(bool(reader.connectSource({read, test::ignoreNotifications})),
+              "Connect a snapshot reader that creates a component");
         auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
         armed = true;
         outer = ui.addCheckbox({.id = "field", .label = u"Outer"}).status;
