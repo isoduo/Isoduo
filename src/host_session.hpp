@@ -167,6 +167,8 @@ private:
     Frame buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal);
     // The UI environment behind the claim: everything the session asks of it goes through this panel.
     HostInput hostInput() const { return claim_.state(); }
+    // False once the host has let go of the UI, which application code run by an event can make it do.
+    bool claimed() const { return claim_.status() == Status::ok; }
     bool wantsFrame() const;
     // Input and IME may already have arranged the state that is about to be used.
     void arrangeIfNeeded();

@@ -793,7 +793,8 @@ void DesktopHost::openPointerMenu(int x, int y) {
 }
 // Scrolling moves a composing caret's line; the input method's window must move with it.
 void DesktopHost::followComposition() {
-    if (!hostSession_.composing()) return;
+    // A command run by the input may have closed the host, which gave up its claim.
+    if (claim_.status() != Status::ok || !hostSession_.composing()) return;
     relayout();
     syncIme();
 }
@@ -806,7 +807,7 @@ void DesktopHost::afterInput(const Id& focusBefore) {
     settleInput();
 }
 void DesktopHost::settleInput() {
-    if (stopReason()) return;
+    if (stopReason() || claim_.status() != Status::ok) return;
     // The input method anchors at the caret's wrapped line, so settle the lines this input changed first.
     if (const auto* focused = detail::access(ui_).find(detail::access(ui_).focused()); focused && focused->multiline) relayout();
     syncIme();

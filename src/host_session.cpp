@@ -77,7 +77,7 @@ void HostSession::revealRowCursor(Key key) {
 }
 
 bool HostSession::afterInput(std::string_view focusBefore) {
-    if (ui_.stopReason()) return false;
+    if (ui_.stopReason() || !claimed()) return false;
     const auto& focused = hostInput().focused();
     if (focused == focusBefore) return false;
     followedFocus_ = focused;
@@ -265,12 +265,14 @@ bool HostSession::routePointer(const PointerInput& input) {
         if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
         return false;
     }
+    // Hovering reads application sources, which can arrange a new frame: the hit test comes after it.
+    if (input.action == PointerAction::move || input.action == PointerAction::press)
+        state.pointerOver(frame_, input.x, input.y, input.touch);
+    if (!claimed()) return false;
     const auto* hit = hitPlacement(frame_, input.x, input.y);
     const auto option = hit ? frame_.optionAt(*hit, input.x, input.y) : std::nullopt;
     const Id id = hit ? hit->id : Id{};
     const bool selectsText = hit && componentType(hit->kind).selectsText();
-    if (input.action == PointerAction::move || input.action == PointerAction::press)
-        state.pointerOver(frame_, input.x, input.y, input.touch);
     if (input.action == PointerAction::rightRelease) {
         if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
             const bool onRow = componentType(target->kind).hasRowCursor(); // read before the frame can change
@@ -288,8 +290,14 @@ bool HostSession::routePointer(const PointerInput& input) {
         if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
         if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;
-        capture();
         const bool onRow = type.hasRowCursor();
+        // The application ran: it may have closed the host, or canceled the press (a modal window on blur).
+        if (!claimed()) return false;
+        if (!leftPressed_) {
+            state.cancelPointer();
+            return onRow;
+        }
+        capture();
         // The press may have arranged the frame again, which replaces what hit points into.
         const auto* placed = findPlacement(frame_, id);
         if (!placed) return onRow;
@@ -310,9 +318,14 @@ bool HostSession::routePointer(const PointerInput& input) {
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
         if (const Id held = sliderDrag_; !held.empty()) {
             state.sliderPointer(held, input.x);
-            state.pointerUp(held);
+            if (claimed()) state.pointerUp(held);
         } else if (!textDrag_ && !thumbDrag_ && !id.empty()) {
             state.pointerUp(id, option);
+        }
+        // An action that closed the host still lets go of the pointer.
+        if (!claimed()) {
+            clearDrag();
+            return false;
         }
         state.cancelPointer();
         clearDrag();

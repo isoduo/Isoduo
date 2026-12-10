@@ -6,6 +6,7 @@
 #include "fake_window.hpp"
 #include "isoduo/appearance.hpp"
 #include "menu_ids.hpp"
+#include <algorithm>
 #include <memory>
 
 using namespace isoduo;
@@ -343,6 +344,86 @@ void canceledThumbDragLeavesTheScroll() {
     world.send(PointerAction::move, x, region.track.y + region.track.h + 100);
     check(world.scroll.offset == 0 && !world.window.captured, "A canceled thumb drag no longer scrolls the page");
 }
+
+void pressHitsTheFrameItsHoverLeaves() {
+    World world;
+    world.claim.state().windowActive(true);
+    // Like the Win32 host, which arranges as soon as the presentation changes.
+    world.claim.state().onPresentation([&] { world.session.arrange(); });
+    std::optional<OptionValue> selected;
+    bool grow = false;
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"},
+                                                    {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
+    check(bool(list.connectSource({[&] {
+              // Hovering a row reads the source; this read makes the text larger.
+              if (std::exchange(grow, false)) {
+                  auto settings = world.ui.presentation();
+                  settings.textSize = maxTextSize;
+                  check(bool(world.ui.setPresentation(settings)), "Make the text larger");
+              }
+              return selected;
+          }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; })),
+          "Connect the list");
+    world.page = [&] { return layout::column({layout::component(list)}, 0, 0); };
+    world.session.arrange();
+
+    const auto [x, y] = center(placed(world, list).options[2]);
+    grow = true;
+    world.click(x, y);
+    check(!grow && world.ui.presentation().textSize == maxTextSize, "The press's hover made the text larger");
+    const auto& rows = placed(world, list).options;
+    const auto under = std::find_if(rows.begin(), rows.end(), [&](const Rect& row) {
+        return x >= row.x && x < row.x + row.w && y >= row.y && y < row.y + row.h;
+    });
+    check(under != rows.end(), "A row of the larger list is under the pointer");
+    const std::string values[] = {"a", "b", "c"};
+    check(under != rows.end() && selected == OptionValue{values[under - rows.begin()]},
+          "The click selects the row under the pointer in the frame drawn after the hover");
+}
+
+void pressCanceledWhileFocusMovesEndsWithoutActing() {
+    World world;
+    auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+    auto button = test::requireValue(world.ui.addButton({.id = "go", .label = u"Go"}));
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    // Like a modal window opened on blur: the Win32 host gets WM_CANCELMODE before the press returns.
+    check(bool(field.onBlur([&] { world.session.cancelPointer(); })), "Cancel the press on blur");
+    world.page = [&] { return layout::column({layout::component(field), layout::component(button)}, 0, 0); };
+    world.session.arrange();
+    check(bool(field.focus()), "Focus the field");
+
+    const auto [x, y] = center(placed(world, button).bounds);
+    world.click(x, y);
+    check(!world.window.captured, "The canceled press does not hold the pointer");
+    check(runs == 0, "The canceled press runs nothing");
+    // A later release over the button belongs to a press that armed nothing.
+    const auto& area = placed(world, button).bounds;
+    world.send(PointerAction::press, area.x + area.w / 2, area.y + area.h + 40);
+    world.send(PointerAction::release, x, y);
+    check(runs == 0 && !world.window.captured, "The canceled press leaves the button disarmed");
+}
+
+void actionThatClosesTheHostEndsThePointerEvent() {
+    // Like the Win32 host, which closes during a nested message loop when the renderer fails unhandled.
+    for (const bool onPress : {false, true}) {
+        World world;
+        auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+        auto button = test::requireValue(world.ui.addButton({.id = "go", .label = u"Go"}));
+        check(bool(button.bind([&] { world.claim.release(); return Result{}; })), "Close the host on click");
+        if (onPress) check(bool(field.onBlur([&] { world.claim.release(); })), "Close the host on blur");
+        world.page = [&] { return layout::column({layout::component(field), layout::component(button)}, 0, 0); };
+        world.session.arrange();
+        check(bool(field.focus()), "Focus the field");
+        const auto [x, y] = center(placed(world, button).bounds);
+        // No arrange between the events: the session has nothing to lay out once the host is closed.
+        world.session.pointer({PointerAction::press, x, y});
+        if (!onPress) world.session.pointer({PointerAction::release, x, y});
+        check(world.claim.status() == Status::busy, onPress ? "The blur closed the host" : "The click closed the host");
+        check(!world.window.captured, "The closed host does not hold the pointer");
+    }
+}
 }
 
 int main() {
@@ -359,6 +440,9 @@ int main() {
         {"held_second_press_drags_by_words", heldSecondPressDragsByWords},
         {"canceled_text_drag_stops_repeating_and_selecting", canceledTextDragStopsRepeatingAndSelecting},
         {"canceled_thumb_drag_leaves_the_scroll", canceledThumbDragLeavesTheScroll},
+        {"press_hits_the_frame_its_hover_leaves", pressHitsTheFrameItsHoverLeaves},
+        {"press_canceled_while_focus_moves_ends_without_acting", pressCanceledWhileFocusMovesEndsWithoutActing},
+        {"action_that_closes_the_host_ends_the_pointer_event", actionThatClosesTheHostEndsThePointerEvent},
     };
     return test::run("host_session_pointer", cases);
 }
