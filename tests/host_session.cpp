@@ -637,6 +637,29 @@ void rowCursorKeyScrollsItsRowIntoView() {
     check(row.y >= 0 && row.y + row.h <= world.window.client.height, "The row the cursor moved to is scrolled into view");
 }
 
+// The keyboard twin of action_that_closes_the_host_ends_the_pointer_event in host_session_pointer.cpp.
+void keyThatClosesTheHostEndsTheKeyEvent() {
+    // Like the Win32 host, which closes during a nested message loop when the renderer fails unhandled.
+    for (const Key key : {Key::enter, Key::tab}) {
+        World world;
+        const auto field = world.addField({.id = "name", .label = u"Name"});
+        auto button = world.add("go");
+        check(bool(button.bind([&] { world.claim.release(); return Result{}; })), "Close the host on Enter");
+        check(bool(field.onBlur([&] { world.claim.release(); })), "Close the host on blur");
+        world.session.arrange();
+        check(key == Key::enter ? bool(button.focus()) : bool(field.focus()), "Focus what the key acts on");
+        // Taken first: the closed host no longer holds the UI.
+        auto& state = world.claim.state();
+        const auto before = state.focused();
+        // What the Win32 host does with a key press.
+        state.keyDown({.key = key});
+        world.session.revealRowCursor(key);
+        world.session.afterInput(before);
+        check(world.claim.status() == Status::busy, key == Key::enter ? "Enter closed the host" : "Tab closed the host");
+        check(world.session.revealTarget().empty(), "The closed host reveals nothing");
+    }
+}
+
 void pressOnAListRowDropsThePendingReveal() {
     World world;
     const auto name = world.addField({.id = "name", .label = u"Name"});
@@ -1133,6 +1156,7 @@ int main() {
         {"tab_to_an_off_screen_field_scrolls_it_into_view", tabToAnOffScreenFieldScrollsItIntoView},
         {"input_that_keeps_focus_keeps_the_scroll", inputThatKeepsFocusKeepsTheScroll},
         {"row_cursor_key_scrolls_its_row_into_view", rowCursorKeyScrollsItsRowIntoView},
+        {"key_that_closes_the_host_ends_the_key_event", keyThatClosesTheHostEndsTheKeyEvent},
         {"press_scrolls_the_pressed_component_into_view", pressScrollsThePressedComponentIntoView},
         {"focus_moved_by_a_click_handler_is_scrolled_into_view", focusMovedByAClickHandlerIsScrolledIntoView},
         {"focus_moved_by_code_is_scrolled_into_view_once", focusMovedByCodeIsScrolledIntoViewOnce},

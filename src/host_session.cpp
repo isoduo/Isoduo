@@ -70,7 +70,8 @@ void HostSession::reveal(Id target) {
 }
 
 void HostSession::revealRowCursor(Key key) {
-    if (ui_.stopReason()) return;
+    // The key may have run a command that closed the host.
+    if (ui_.stopReason() || !claimed()) return;
     const auto state = hostInput();
     if (const auto* focused = state.find(state.focused()); focused && revealsRowCursor(focused->kind, key))
         reveal(focused->id);
