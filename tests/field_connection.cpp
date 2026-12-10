@@ -59,6 +59,7 @@ struct RichFieldHandle {
     Query<ComponentSnapshot> describe() const { return field.describe(); }
     Result confirm() const { return field.confirm(); }
     Result useLatest() const { return field.useLatest(); }
+    Result remove() const { return field.remove(); }
 };
 // The state shows the text only; draft() is where the styles are read back.
 struct ShownText {
@@ -880,6 +881,30 @@ void textFieldRefusesTheOtherKindOfConnection() {
           "A plain field refuses rich connections");
     check(ui->diagnostics().empty() && !ui->stopReason(), "No diagnostic and no stop");
 }
+
+// A source notification starts an operation, whose semantic capture runs snapshot readers. They are application code
+// and may remove the notified field; the notification then leaves it alone.
+template <class Kind> void notifiedFieldRemovedDuringTheCaptureIsLeftAlone() {
+    bool armed = false, removed = false;
+    int readsAfterRemoval = 0;  // declared first: the field's reader counts here until the Ui ends
+    Fixture<Kind> f;
+    auto source = f.model.source();
+    source.read = [&removed, &readsAfterRemoval, read = std::move(source.read)] {
+        if (removed) ++readsAfterRemoval;
+        return read();
+    };
+    check(bool(f.field.connectSource(std::move(source))), "The source connects");
+    const auto reader = test::requireValue(f.ui->addList({.id = "reader", .label = u"Reader"}, {{{"a"}, u"A"}}));
+    check(bool(reader.connectSource({[&] {
+        if (std::exchange(armed, false)) removed = bool(f.field.remove());
+        return std::optional<OptionValue>{{"a"}};
+    }, test::ignoreNotifications})), "Connect a snapshot reader that removes the field");
+    auto subscription = test::requireValue(f.ui->semantics().subscribe([](const SemanticEvent&) {}));
+    armed = true;
+    f.publish(Kind::second);
+    check(removed && readsAfterRemoval == 0, "The notification does not read the removed field's source");
+    check(!f.ui->stopReason() && f.field.describe().status == Status::notFound, "The field is gone and the UI runs");
+}
 }
 
 int main() {
@@ -1000,6 +1025,13 @@ int main() {
         {"list: refused immediate write", refusedImmediateWriteLeavesTheSourceValue<List>},
         {"list: running immediate write", listRefusesChangesWhileItsWriteRuns},
         {"list: throwing immediate write", immediateWriteThrows<List>},
+        {"checkbox: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Checkbox>},
+        {"text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<PlainText>},
+        {"rich text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RichTextKind>},
+        {"radio group: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RadioGroup>},
+        {"slider: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>},
+        {"dropdown: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>},
+        {"list: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>},
     };
     return test::run("field_connection", cases);
 }

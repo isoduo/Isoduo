@@ -57,7 +57,6 @@ Result detail::UiState::replaceSource(Installed& installed, std::function<void()
 // connect reads the new source once it is installed (replaceSource). The other *_source_changed do the same.
 template <class Value, class Handle, class Write>
 void detail::UiState::FieldConnection<Value, Handle, Write>::sourceChanged(UiState& ui, const Id& id) {
-    OperationScope operation(&ui);
     if (!source.read) return;
     const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
     std::string_view site = FieldPolicy<Handle>::readSite;

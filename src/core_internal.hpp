@@ -742,8 +742,8 @@ private:
                                       std::string_view operationName);
         // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
         Result connect(UiState& ui, const Id& id, Source<Read> next);
-        // Reads the source and reconciles. A read that removed the component, or asked to, changes nothing; a refused
-        // value changes only the field's error, which the next accepted value restores.
+        // Reads the source and reconciles, inside the caller's operation. A read that removed the component, or asked
+        // to, changes nothing; a refused value changes only the field's error, which the next accepted value restores.
         void sourceChanged(UiState& ui, const Id& id);
         // The handle's connectSource(): admits the source, validates the initial value where the policy refuses
         // values, and connects. A text field declares its own (components/text_field.cpp).
@@ -805,8 +805,13 @@ private:
         Connection connection;
         void unsubscribe() override { if (connection.disconnect) connection.disconnect(); }
     };
-    // The source notification of a field the engine connects.
-    template <class Handle> void fieldSourceChanged(const Id& id) { fieldAt<Handle>(id).sourceChanged(*this, id); }
+    // The source notification of a field the engine connects. The field is looked up only after the operation's
+    // semantic capture, whose snapshot readers are application code that may remove it.
+    template <class Handle> void fieldSourceChanged(const Id& id) {
+        const std::weak_ptr<void> lifetime = componentLifetime(id);
+        OperationScope operation(this);
+        if (!lifetime.expired() && !removalPending(id)) fieldAt<Handle>(id).sourceChanged(*this, id);
+    }
     // The draft is the edit session's text. A rich field adds its styles.
     struct Field : TextConnection {
         EditSession session;
