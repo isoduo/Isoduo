@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
     auto* display = static_cast<wl_display*>(desktop.nativeWindow()->display);
     int frames = 0;
     auto previous = std::chrono::steady_clock::now();
-    LinuxDesktopTest::observeFrames(desktop, [&](const Frame&, const LinuxClientGeometry&) {
+    LinuxDesktopTest::observeFrames(desktop, [&](const Frame&, const ClientGeometry&) {
         if (recovery && frames == 0) {
             hooks.startupResultOnce = {"vkCreateSwapchainKHR", -3};
             LinuxDesktopTest::measureFrames(desktop, {}, [](const LinuxFrameMeasurement&) {}, {});

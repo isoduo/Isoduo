@@ -1,0 +1,80 @@
+#pragma once
+// The small types and lookups that readers of the UI environment need without seeing inside it. UiState is only a
+// name here; core_internal.hpp defines it, and a reader that must not see its members includes this header only.
+#include "isoduo/core.hpp"
+#include "isoduo/layout.hpp"
+#include "isoduo/semantics.hpp"
+#include <cstddef>
+#include <exception>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace isoduo {
+using Id = std::string;
+namespace detail {
+class UiState;
+class LayoutMeasure;
+struct TextHit { unsigned offset = 0; bool upstream = false; };
+// A component as the framework keeps it: the application's configuration plus its component type (#96). The public
+// ComponentConfig names no type; Ui::add_x sets it, and a component created as data (the UiState constructor,
+// TestProbe::seedTestComponents) names it here: `{ComponentKind::label, {.id = "intro", .value = u"..."}}`.
+struct Component : ComponentConfig {
+    ComponentKind kind;
+    Component(ComponentKind type, ComponentConfig config) : ComponentConfig(std::move(config)), kind(type) {}
+};
+// What one component instance keeps for its type, type-erased. The type creates it with the component
+// (ComponentType::createState); it is destroyed at the component's removal safe point or with the UiState.
+class InstanceState {
+public:
+    InstanceState() = default;
+    InstanceState(const InstanceState&) = delete;
+    InstanceState& operator=(const InstanceState&) = delete;
+    virtual ~InstanceState() = default;
+    // Ends the state's source subscriptions. Called once, before destruction.
+    virtual void unsubscribe() {}
+};
+// What the generic popup code (closing, layout, painting, semantic bounds) uses of a component whose type opens a popup
+// (ComponentType::popup). It refers into the component's instance state.
+struct PopupParts {
+    ScrollState& scroll;
+    bool& reveal;                          // the next layout scrolls the candidate into view, once
+    std::optional<OptionValue>& candidate;  // dropped when the popup closes
+    std::size_t items;
+};
+// One row of a context menu and the open menu as layout and painting see it (UiState::MenuEntry, UiState::MenuView).
+struct MenuEntry { std::string id; std::u16string label, hint; bool enabled = true, separator = false; char16_t accessKey = 0; };
+struct MenuView {
+    Id target;
+    std::optional<OptionValue> item;      // list row the menu was opened for
+    std::optional<OptionValue> anchorItem;  // row a keyboard-opened menu hangs from
+    std::optional<MenuPosition> at;       // none: the keyboard position of the target
+    std::vector<MenuEntry> entries;
+    std::string highlighted;
+};
+// Exclusive access to host bindings for one attachment. Moving transfers the rollback obligation.
+class HostClaim {
+public:
+    explicit HostClaim(Ui& ui);
+    HostClaim(HostClaim&& other) noexcept : state_(std::exchange(other.state_, nullptr)) {}
+    ~HostClaim();
+    Status status() const { return state_ ? Status::ok : Status::busy; }
+    UiState& state() const { return *state_; }
+    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
+    void release();
+private:
+    UiState* state_;
+};
+const Placement* findPlacement(const Frame& frame, std::string_view id) noexcept;
+const Placement* hitPlacement(const Frame& frame, int x, int y);
+unsigned placementTextOffset(const Frame& frame, std::string_view id, int x);
+// The caret position a pointer at (x, y) means; y only matters for multi-line fields.
+TextHit placementTextHit(const Frame& frame, std::string_view id, int x, int y);
+// The character under a pointer rather than the nearest caret stop: what a double or triple click means.
+unsigned placementTextCell(const Frame& frame, std::string_view id, int x, int y);
+UiState& access(Ui& ui);
+const UiState& access(const Ui& ui);
+}
+}

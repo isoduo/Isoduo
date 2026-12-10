@@ -14,6 +14,13 @@
 using namespace isoduo;
 using test::check;
 namespace {
+// The hover simulation is reachable through Ui and SemanticTree only, never through the internal interface.
+template <class State>
+concept SimulatesHover = requires(State& state, std::optional<OptionValue> item) { state.simulateHover("save", item); };
+template <class State>
+concept ClearsSimulatedHover = requires(State& state) { state.clearSimulatedHover(); };
+static_assert(!SimulatesHover<detail::UiState>, "simulateHover is part of the internal interface");
+static_assert(!ClearsSimulatedHover<detail::UiState>, "clearSimulatedHover is part of the internal interface");
 const Appearance* const builtins[] = {&webAppearance(), &materialAppearance()};
 const ThemeVariant variants[] = {ThemeVariant::light(), ThemeVariant::dark()};
 std::string nameOf(const Appearance& a) { return std::string(test::requireValue(a.name())); }

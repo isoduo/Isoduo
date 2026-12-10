@@ -5,6 +5,7 @@
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "test_probe.hpp"
 #include "fake_measure.hpp"
 #include "check.hpp"
 #include <algorithm>
@@ -255,7 +256,7 @@ void aRegisteredTypeTakesPartInKeysPointerAndSemantics() {
     Stepper stepper;
     detail::ScopedComponentType registration(stepperKind, stepper);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
-    host.seedTestControls({{stepperKind, {.id = "stepper", .label = u"Stepper"}}});
+    detail::TestProbe::seedTestComponents(host, {{stepperKind, {.id = "stepper", .label = u"Stepper"}}});
     check(detail::componentType(stepperKind).name() == "stepper", "the type names itself");
     // ComponentSnapshot: its role, its description, the verbs it offers.
     auto node = ui.semantics().get({"stepper"});

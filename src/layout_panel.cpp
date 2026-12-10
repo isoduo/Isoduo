@@ -1,0 +1,37 @@
+#include "layout_panel.hpp"
+#include "core_internal.hpp"
+
+namespace isoduo::detail {
+const std::vector<Component>& LayoutPanel::components() const { return ui_.components(); }
+const Component* LayoutPanel::find(std::string_view id) const { return ui_.find(id); }
+std::optional<Id> LayoutPanel::layoutId(const ComponentHandle& handle) const { return ui_.layoutId(handle); }
+ComponentHandle LayoutPanel::layoutHandle(std::string_view id) { return ui_.layoutHandle(id); }
+bool LayoutPanel::retiredComponent(const ComponentHandle& handle) const { return ui_.retiredComponent(handle); }
+Result LayoutPanel::available(std::string_view id, bool ignoreRendererFailure) const {
+    return ui_.available(id, ignoreRendererFailure);
+}
+std::optional<ComponentSnapshot> LayoutPanel::describe(std::string_view id) const { return ui_.describe(id); }
+const PresentationSettings& LayoutPanel::presentation() const { return ui_.presentation(); }
+const Id& LayoutPanel::focused() const { return ui_.focused(); }
+const std::u16string* LayoutPanel::tooltipText(std::string_view id) const { return ui_.tooltipText(id); }
+std::optional<MenuView> LayoutPanel::menuView() const { return ui_.menuView(); }
+
+ScrollState* LayoutPanel::menuScroll() { return ui_.menuScroll(); }
+bool LayoutPanel::menuReveal() { return ui_.menuReveal(); }
+PopupParts LayoutPanel::popupAt(std::string_view id) { return ui_.popupAt(id); }
+void LayoutPanel::closePopup() { ui_.closePopup(); }
+ScrollState& LayoutPanel::lineScroll(const Id& id) { return ui_.lineScroll(id); }
+ScrollState* LayoutPanel::sidewaysScroll(std::string_view id) { return ui_.sidewaysScroll(id); }
+void LayoutPanel::setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight) {
+    ui_.setScrollableText(std::move(id), state, maximum, lineHeight);
+}
+
+void LayoutPanel::bindFrameOwner(Frame& frame) noexcept { ui_.bindFrameOwner(frame); }
+void LayoutPanel::frameVisibility(std::map<Id, bool, std::less<>> visibility) { ui_.frameVisibility(std::move(visibility)); }
+void LayoutPanel::semanticFrame(const Frame& frame) { ui_.semanticFrame(frame); }
+void LayoutPanel::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
+    ui_.arrangeDrawing(placement, appearance, scale, measure);
+}
+void LayoutPanel::hoverRefresh(const Frame& frame) { ui_.hoverRefresh(frame); }
+void LayoutPanel::sliderTrackRefresh(const Frame& frame) { ui_.sliderTrackRefresh(frame); }
+}

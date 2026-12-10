@@ -52,9 +52,7 @@ void DiagnosticQueue::deliver(const RenderDiagnostic& event) {
     };
     dispatching_ = true;
     const ResetDispatch reset{dispatching_};
-    try {
-        callback_(event);
-    } catch (...) {
+    if (!UiState::callApplication(Contain{}, std::array<bool*, 0>{}, [&] { callback_(event); })) {
         callback_ = {};
         constexpr auto message = L"Isoduo: onDiagnostic threw and was disabled\n";
         if (output_) output_(message);

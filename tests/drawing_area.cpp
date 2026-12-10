@@ -628,10 +628,31 @@ void applicationFrames() {
     test::check(!test::requireValue(ui.animating()) && ui.simulateFrame(-1ms).status == Status::invalidValue, "cancel and negative advance");
 }
 
+// After a renderer failure the operations that configure the area are refused; frame and redraw requests and the
+// content query still answer. Neither channel reports a usage error for it.
+void rendererFailureRefusesConfiguration() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area", .label = u"Chart"}));
+    area.onDraw([](const DrawingEnvironment&) { return Result{}; });
+    area.onFrame([](const FrameInfo&) { return Result{}; });
+    detail::access(ui).rendererFailed(true);
+    const auto content = test::requireValue(area.content());
+    const auto diagnostics = ui.diagnostics().size();
+    test::check(area.onDraw({}).status == Status::rendererFailed && area.onFrame({}).status == Status::rendererFailed &&
+                area.enable(false).status == Status::rendererFailed &&
+                ui.semantics().perform({"area"}, Verb::focus).status == Status::rendererFailed,
+                "configuration is refused");
+    test::check(test::requireValue(area.describe()).enabled && test::requireValue(area.content()) == content,
+                "a refused request changes nothing");
+    test::check(area.requestFrame() && area.cancelFrame() && area.requestRedraw(), "requests are still accepted");
+    test::check(ui.diagnostics().size() == diagnostics, "no usage diagnostic");
+}
+
 int main() {
     const test::Case cases[] = {{"retained frame during draw", retainedFrameDuringDraw}, {"drawing config", drawingConfig}, {"frame mutations", frameMutations}, {"application frames", applicationFrames}, {"motion changes", motionChanges}, {"drawing text", drawingText}, {"nested clips", nestedClips}, {"invisible drawings", invisibleDrawings}, {"localized failure", localizedFailure},
         {"callback access", callbackAccess}, {"presentation redraw", presentationRedraw}, {"retained rectangle", retainedRectangle}, {"redraw lifecycle", redrawLifecycle},
         {"restored window requests hidden redraw", restoredWindowRequestsHiddenRedraw}, {"restored window without pending redraw", restoredWindowWithoutPendingRedraw},
-        {"invalid rectangles and height", invalidRectanglesAndHeight}, {"image semantics", imageSemantics}, {"page and dialog", pageAndDialog}};
+        {"invalid rectangles and height", invalidRectanglesAndHeight}, {"image semantics", imageSemantics}, {"page and dialog", pageAndDialog},
+        {"renderer failure refuses configuration", rendererFailureRefusesConfiguration}};
     return test::run("drawing area", cases);
 }

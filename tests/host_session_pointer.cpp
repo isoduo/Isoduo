@@ -1,0 +1,546 @@
+// Pointer and drag behavior as every desktop host gets it: a HostSession on a fake window. The real-window tests keep
+// only the translation of native messages into these calls.
+#include "check.hpp"
+#include "core_internal.hpp"
+#include "fake_measure.hpp"
+#include "fake_window.hpp"
+#include "isoduo/appearance.hpp"
+#include "menu_ids.hpp"
+#include <algorithm>
+#include <memory>
+
+using namespace isoduo;
+using test::check;
+using detail::PointerAction;
+
+namespace {
+// A HostSession on a fake window; each case supplies its page.
+struct World {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    detail::HostClaim claim{ui};
+    test::FakeMeasure measure;
+    test::FakeWindow window;
+    ScrollState scroll;
+    std::function<layout::Node()> page;
+    detail::HostSession session{window, claim, ui, webAppearance(), measure, [this] { return page(); }, scroll};
+
+    // One native event, then the layout the host paints before the next one.
+    void send(PointerAction action, int x, int y, std::uint64_t now = 0) {
+        session.pointer({action, x, y, false, now});
+        session.arrange();
+    }
+    void click(int x, int y) {
+        send(PointerAction::press, x, y);
+        send(PointerAction::release, x, y);
+    }
+    void rightClick(int x, int y) {
+        send(PointerAction::rightPress, x, y);
+        send(PointerAction::rightRelease, x, y);
+    }
+    Selection selection(std::string_view id) { return claim.state().edit(id)->selection; }
+};
+
+template <class Handle> const Placement& placed(const World& world, const Handle& handle) {
+    const auto* item = world.session.frame().find(handle);
+    check(item != nullptr, "The component is placed");
+    static const Placement none;
+    return item ? *item : none;
+}
+std::pair<int, int> center(Rect area) { return {area.x + area.w / 2, area.y + area.h / 2}; }
+
+// A text field backed by a model.
+TextFieldHandle addField(World& world, ComponentConfig config) {
+    auto model = std::make_shared<std::u16string>(config.value);
+    auto field = test::requireValue(world.ui.addTextField(std::move(config)));
+    check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})) &&
+          bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect the field");
+    return field;
+}
+
+void outsideClickClosesTheDropdownAndReachesWhatIsUnderIt() {
+    World world;
+    std::optional<OptionValue> value = OptionValue{"0"};
+    auto dropdown = test::requireValue(world.ui.addDropdown({.id = "dropdown", .label = u"Font"},
+                                                            {{{"0"}, u"Zero"}, {{"1"}, u"One"}}));
+    check(bool(dropdown.connectSource({[&] { return value; }, test::ignoreNotifications})) &&
+          bool(dropdown.connectImmediate([&](const Change<DropdownHandle>& change) { value = change.value; return Result{}; })),
+          "Connect the dropdown");
+    auto other = test::requireValue(world.ui.addButton({.id = "other", .label = u"Other"}));
+    int runs = 0;
+    check(bool(other.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    world.page = [&] { return layout::row({layout::component(dropdown), layout::component(other)}, 8); };
+    world.session.arrange();
+    check(bool(dropdown.open()), "Open the dropdown");
+    world.session.arrange();
+
+    const auto [x, y] = center(placed(world, other).bounds);
+    world.click(x, y);
+    check(!test::requireValue(dropdown.describe()).expanded && value == OptionValue{"0"},
+          "A click outside the panel closes it and chooses nothing");
+    check(runs == 1, "The same click runs the button under it");
+}
+
+void disabledComponentsTakeNoClick() {
+    World world;
+    auto button = test::requireValue(world.ui.addButton({.id = "button", .label = u"Go"}));
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })) && bool(button.enable(false)), "A disabled button");
+    auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+    check(bool(field.enable(false)), "A disabled field");
+    std::optional<OptionValue> selected;
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"},
+                                                    {{{"a"}, u"A"}, {{"b"}, u"B", false}}));
+    check(bool(list.connectSource({[&] { return selected; }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; })),
+          "Connect the list");
+    world.page = [&] {
+        return layout::column({layout::component(button), layout::component(field), layout::component(list)}, 0, 0);
+    };
+    world.session.arrange();
+
+    const auto [buttonX, buttonY] = center(placed(world, button).bounds);
+    world.click(buttonX, buttonY);
+    check(runs == 0, "A click runs no disabled button");
+    const auto [fieldX, fieldY] = center(placed(world, field).bounds);
+    world.click(fieldX, fieldY);
+    check(world.claim.state().focused() != "name", "A click does not focus a disabled field");
+    const auto [rowX, rowY] = center(placed(world, list).options[0]);
+    world.click(rowX, rowY);
+    check(selected == OptionValue{"a"}, "A click selects an enabled row");
+    const auto [offX, offY] = center(placed(world, list).options[1]);
+    world.click(offX, offY);
+    check(selected == OptionValue{"a"}, "A click on a disabled row selects nothing");
+}
+
+void dragKeepsItsHoverUntilTheRelease() {
+    World world;
+    world.claim.state().windowActive(true);
+    auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+    int volume = 50;
+    auto slider = test::requireValue(world.ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 1}));
+    check(bool(slider.connectSource({[&] { return volume; }, test::ignoreNotifications})) &&
+          bool(slider.connectImmediate([&](const Change<SliderHandle>& change) { volume = change.value; return Result{}; })),
+          "Connect the slider");
+    auto other = test::requireValue(world.ui.addButton({.id = "other", .label = u"Other"}));
+    world.page = [&] {
+        return layout::column({layout::component(field), layout::component(slider), layout::component(other)}, 0, 0);
+    };
+    world.session.arrange();
+    const auto hovered = [&](std::string_view id) {
+        const auto target = world.claim.state().hoverTarget();
+        return target && target->id == id;
+    };
+    const auto [toX, toY] = center(placed(world, other).bounds);
+    for (const auto& [id, from] : {std::pair<std::string, Rect>{"name", placed(world, field).textField.editor},
+                                   std::pair<std::string, Rect>{"volume", placed(world, slider).sliderTrack}}) {
+        const auto [x, y] = center(from);
+        world.send(PointerAction::move, x, y);
+        world.send(PointerAction::press, x, y);
+        world.send(PointerAction::move, toX, toY);
+        check(hovered(id), "A drag keeps the hover on the component it started on");
+        world.send(PointerAction::release, toX, toY);
+        check(hovered("other"), "The release hands the hover to what is under the pointer");
+    }
+}
+
+// A field with its default menu, in a window tall enough for the whole menu below the field.
+struct MenuField {
+    World world;
+    TextFieldHandle field;
+    int y = 0;
+    MenuField() {
+        field = addField(world, {.id = "name", .label = u"Name", .value = u"Alpha beta"});
+        world.page = [this] { return layout::column({layout::component(field)}, 0, 0); };
+        world.window.client = {600, 600, 1.f};
+        world.session.arrange();
+        y = center(placed(world, field).textField.editor).second;
+    }
+    int xOf(unsigned offset) { return placed(world, field).caretX(offset); }
+    bool open() { return test::requireValue(world.ui.contextMenuOpen()); }
+};
+
+void rightReleaseOpensTheMenuAtThePointer() {
+    MenuField menu;
+    auto& world = menu.world;
+    const int x = menu.xOf(5);
+    world.send(PointerAction::rightPress, x, menu.y);
+    check(!menu.open(), "The press opens nothing");
+    world.send(PointerAction::rightRelease, x, menu.y);
+    const auto* panel = world.session.frame().menuPanel();
+    check(menu.open() && panel && panel->bounds.x == x && panel->bounds.y == menu.y, "The release opens the menu at the pointer");
+    check(world.claim.state().focused() == "name" && world.selection("name").anchor == 5 && world.selection("name").caret == 5,
+          "The field takes focus with its caret under the pointer");
+}
+
+void rightClickKeepsASelectionItLandsIn() {
+    MenuField menu;
+    auto& world = menu.world;
+    check(bool(menu.field.focus()), "Focus the field");
+    check(bool(world.claim.state().select("name", 1, 4)), "Select part of the text");
+    world.session.arrange();
+    world.rightClick(menu.xOf(2), menu.y);
+    check(menu.open() && world.selection("name").anchor == 1 && world.selection("name").caret == 4,
+          "A right click inside the selection keeps it");
+    check(bool(world.ui.closeContextMenu()), "Close the menu");
+    world.session.arrange();
+    world.rightClick(menu.xOf(7), menu.y);
+    check(world.selection("name").anchor == 7 && world.selection("name").caret == 7, "One outside it moves the caret there");
+}
+
+void disabledMenuRowsAndSeparatorsKeepTheMenuOpen() {
+    MenuField menu;
+    auto& world = menu.world;
+    world.rightClick(menu.xOf(5), menu.y);
+    const auto row = [&](std::string_view id) {
+        const auto* panel = world.session.frame().menuPanel();
+        if (panel) for (const auto& item : panel->menuRows) if (item.id == id) return center(item.bounds);
+        check(false, "The menu row is placed");
+        return std::pair<int, int>{-1, -1};
+    };
+    const auto item = [&](std::string_view id) {
+        for (const auto& entry : test::requireValue(world.ui.contextMenu()).items)
+            if (entry.id == id) return entry;
+        check(false, "The menu has the item");
+        return MenuItemSnapshot{};
+    };
+    const auto [cutX, cutY] = row(menuCut);
+    world.send(PointerAction::move, cutX, cutY);
+    check(item(menuCut).highlighted && !item(menuCut).enabled, "A move highlights the row under it, here a disabled one");
+    world.click(cutX, cutY);
+    check(menu.open(), "A click on a disabled row keeps the menu open");
+    const auto [lineX, lineY] = row("separator:2");
+    world.click(lineX, lineY);
+    check(menu.open(), "So does a click on a separator");
+}
+
+void menuClicksLeaveFocusWhereItBelongs() {
+    MenuField menu;
+    auto& world = menu.world;
+    auto button = test::requireValue(world.ui.addButton({.id = "button", .label = u"Go"}));
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    world.page = [&] { return layout::column({layout::component(menu.field), layout::component(button)}, 0, 0); };
+    world.session.arrange();
+
+    world.rightClick(menu.xOf(5), menu.y);
+    const auto* panel = world.session.frame().menuPanel();
+    check(panel != nullptr, "The menu is placed");
+    if (!panel) return;
+    for (const auto& row : panel->menuRows)
+        if (row.id == menuSelectAll) {
+            const auto [x, y] = center(row.bounds);
+            world.click(x, y);
+            break;
+        }
+    check(!menu.open() && world.selection("name").anchor == 0 && world.selection("name").caret == 10 &&
+          world.claim.state().focused() == "name", "A click on a row runs it and focus stays on the field");
+
+    world.rightClick(menu.xOf(5), menu.y);
+    const auto under = placed(world, button).bounds;
+    const int x = under.x + under.w - 3, y = center(under).second; // on the button, clear of the menu
+    panel = world.session.frame().menuPanel();
+    check(panel && !panel->bounds.contains(x, y), "The point is outside the menu");
+    world.click(x, y);
+    check(!menu.open() && world.claim.state().focused() == "name" && runs == 0,
+          "The click that closes the menu neither focuses nor runs the button under it");
+    world.click(x, y);
+    check(world.claim.state().focused() == "button" && runs == 1, "The next click does both");
+}
+
+// A three line view of six lines.
+struct Lines {
+    World world;
+    TextFieldHandle note;
+    Lines() {
+        note = addField(world, {.id = "note", .label = u"Note", .value = u"1\n2\n3\n4\n5\n6", .multiline = true,
+                                .visibleLines = 3});
+        world.page = [this] { return layout::column({layout::component(note)}, 12, 12); };
+        world.session.arrange();
+    }
+    std::pair<int, int> row(unsigned index) {
+        const auto& view = placed(world, note).view;
+        return {view.text.x + 2, view.rowY(index) + view.rowHeight / 2};
+    }
+    unsigned line() { return test::requireValue(note.scrollLine()); }
+};
+
+void clickAndDragWorkAcrossLines() {
+    Lines lines;
+    auto& world = lines.world;
+    const auto [secondX, secondY] = lines.row(1);
+    world.click(secondX, secondY);
+    check(world.selection("note").anchor == 2 && world.selection("note").caret == 2, "A click puts the caret on its line");
+    const auto [firstX, firstY] = lines.row(0);
+    const auto [thirdX, thirdY] = lines.row(2);
+    world.send(PointerAction::press, firstX, firstY);
+    world.send(PointerAction::move, thirdX, thirdY);
+    check(world.selection("note").anchor == 0 && world.selection("note").caret == 4, "A drag selects across lines");
+    const auto view = placed(world, lines.note).view;
+    world.send(PointerAction::move, thirdX, view.text.y + view.text.h + 8);
+    check(lines.line() >= 1, "Dragging below the field scrolls it");
+}
+
+void heldSecondPressDragsByWords() {
+    World world;
+    auto field = addField(world, {.id = "name", .label = u"Name", .value = u"alpha beta,gamma"});
+    check(bool(field.setWordSegmentation(WordSegmentation::perCharacter)), "Words without a system dictionary");
+    world.page = [&] { return layout::column({layout::component(field)}, 12, 12); };
+    world.claim.state().setClickClock([] { return std::uint64_t{1000}; }); // the second press follows at once
+    world.session.arrange();
+    // The middle of the character that starts at `offset`.
+    const auto atChar = [&](unsigned offset) {
+        const auto& item = placed(world, field);
+        return std::pair{(item.caretX(offset) + item.caretX(offset + 1)) / 2, center(item.textField.editor).second};
+    };
+    const auto selected = [&](unsigned begin, unsigned end) {
+        const auto s = world.selection("name");
+        return std::min(s.anchor, s.caret) == begin && std::max(s.anchor, s.caret) == end;
+    };
+    const auto [x, y] = atChar(2);
+    const auto [farX, farY] = atChar(12);
+    world.click(x, y);
+    world.send(PointerAction::press, x, y);
+    check(selected(0, 6), "The second press selects the word");
+    world.send(PointerAction::move, farX, farY);
+    check(selected(0, 16), "Dragging grows the selection by words");
+    world.send(PointerAction::move, x, y);
+    check(selected(0, 6), "Dragging back keeps the first word");
+}
+
+void canceledTextDragStopsRepeatingAndSelecting() {
+    Lines lines;
+    auto& world = lines.world;
+    const auto [x, y] = lines.row(0);
+    const auto view = placed(world, lines.note).view;
+    const int below = view.text.y + view.text.h + 4;
+    world.send(PointerAction::press, x, y, 1000);
+    world.send(PointerAction::move, x, below, 1000);
+    check(world.session.dragDeadline().has_value() && world.window.captured, "The held drag repeats");
+    const auto before = world.selection("note");
+    world.session.cancelPointer(); // focus or capture is lost
+    check(!world.session.dragDeadline() && !world.window.captured, "Cancel ends the repeat and frees the pointer");
+    world.session.continueDrag(2000);
+    world.send(PointerAction::move, x, below, 2000);
+    check(world.selection("note").caret == before.caret && !world.session.dragDeadline(),
+          "Neither the old deadline nor a later move extends the selection");
+}
+
+void canceledThumbDragLeavesTheScroll() {
+    World world;
+    std::vector<ButtonHandle> buttons;
+    for (int i = 0; i < 40; ++i)
+        buttons.push_back(test::requireValue(world.ui.addButton({.id = "row" + std::to_string(i), .label = u"Go"})));
+    world.page = [&] {
+        std::vector<layout::Node> nodes;
+        for (const auto& button : buttons) nodes.push_back(layout::component(button));
+        return layout::scroll(layout::column(std::move(nodes), 0, 0));
+    };
+    world.session.arrange();
+    const auto region = world.session.frame().regions.front();
+    const auto [x, y] = center(region.thumb);
+    world.send(PointerAction::press, x, y);
+    world.session.cancelPointer();
+    world.send(PointerAction::move, x, region.track.y + region.track.h + 100);
+    check(world.scroll.offset == 0 && !world.window.captured, "A canceled thumb drag no longer scrolls the page");
+}
+
+void pressHitsTheFrameItsHoverLeaves() {
+    World world;
+    world.claim.state().windowActive(true);
+    // Like the Win32 host, which arranges as soon as the presentation changes.
+    world.claim.state().onPresentation([&] { world.session.arrange(); });
+    std::optional<OptionValue> selected;
+    bool grow = false;
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"},
+                                                    {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
+    check(bool(list.connectSource({[&] {
+              // Hovering a row reads the source; this read makes the text larger.
+              if (std::exchange(grow, false)) {
+                  auto settings = world.ui.presentation();
+                  settings.textSize = maxTextSize;
+                  check(bool(world.ui.setPresentation(settings)), "Make the text larger");
+              }
+              return selected;
+          }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; })),
+          "Connect the list");
+    world.page = [&] { return layout::column({layout::component(list)}, 0, 0); };
+    world.session.arrange();
+
+    const auto [x, y] = center(placed(world, list).options[2]);
+    grow = true;
+    world.click(x, y);
+    check(!grow && world.ui.presentation().textSize == maxTextSize, "The press's hover made the text larger");
+    const auto& rows = placed(world, list).options;
+    const auto under = std::find_if(rows.begin(), rows.end(), [&](const Rect& row) {
+        return x >= row.x && x < row.x + row.w && y >= row.y && y < row.y + row.h;
+    });
+    check(under != rows.end(), "A row of the larger list is under the pointer");
+    const std::string values[] = {"a", "b", "c"};
+    check(under != rows.end() && selected == OptionValue{values[under - rows.begin()]},
+          "The click selects the row under the pointer in the frame drawn after the hover");
+}
+
+// A dropdown whose panel is open, so that a press anywhere else closes it. While a semantic subscriber listens, closing
+// it captures the semantic tree, which reads every source.
+struct OpenPopup {
+    DropdownHandle dropdown;
+    Subscription subscription;
+    // True once the press has closed the panel: a source read then belongs to the capture that closing runs.
+    bool closed() const { return !test::requireValue(dropdown.describe()).expanded; }
+};
+OpenPopup addOpenPopup(World& world) {
+    auto dropdown = test::requireValue(world.ui.addDropdown({.id = "dropdown", .label = u"Font"},
+                                                            {{{"0"}, u"Zero"}, {{"1"}, u"One"}}));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{OptionValue{"0"}}; },
+                                       test::ignoreNotifications})) &&
+          bool(dropdown.connectImmediate([](const Change<DropdownHandle>&) { return Result{}; })),
+          "Connect the dropdown");
+    return {dropdown, test::requireValue(world.ui.semantics().subscribe([](const SemanticEvent&) {}))};
+}
+
+void pressHitsTheFrameItsPopupCloseLeaves() {
+    World world;
+    world.claim.state().windowActive(true);
+    // Like the Win32 host, which arranges as soon as the presentation changes.
+    world.claim.state().onPresentation([&] { world.session.arrange(); });
+    std::optional<OptionValue> selected;
+    bool grow = false;
+    auto popup = addOpenPopup(world);
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"},
+                                                    {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
+    check(bool(list.connectSource({[&] {
+              // Closing the panel reads the source; this read makes the text larger.
+              if (grow && popup.closed()) {
+                  grow = false;
+                  auto settings = world.ui.presentation();
+                  settings.textSize = maxTextSize;
+                  check(bool(world.ui.setPresentation(settings)), "Make the text larger");
+              }
+              return selected;
+          }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([&](const Change<ListHandle>& change) { selected = change.value; return Result{}; })),
+          "Connect the list");
+    world.page = [&] { return layout::column({layout::component(list), layout::component(popup.dropdown)}, 0, 0); };
+    world.session.arrange();
+    check(bool(popup.dropdown.open()), "Open the dropdown");
+    world.session.arrange();
+
+    const auto [x, y] = center(placed(world, list).options[2]);
+    check(!popup.closed(), "The panel is open before the click");
+    grow = true;
+    world.click(x, y);
+    check(!grow && world.ui.presentation().textSize == maxTextSize, "Closing the panel made the text larger");
+    const auto& rows = placed(world, list).options;
+    const auto under = std::find_if(rows.begin(), rows.end(), [&](const Rect& row) {
+        return x >= row.x && x < row.x + row.w && y >= row.y && y < row.y + row.h;
+    });
+    check(under != rows.end(), "A row of the larger list is under the pointer");
+    const std::string values[] = {"a", "b", "c"};
+    check(under != rows.end() && selected == OptionValue{values[under - rows.begin()]},
+          "The click selects the row under the pointer in the frame drawn after the panel closed");
+}
+
+void popupCloseThatClosesTheHostEndsThePress() {
+    // Like the Win32 host, which closes during a nested message loop when the renderer fails unhandled.
+    World world;
+    bool close = false;
+    auto popup = addOpenPopup(world);
+    auto list = test::requireValue(world.ui.addList({.id = "list", .label = u"List"}, {{{"a"}, u"A"}}));
+    check(bool(list.connectSource({[&] {
+              // Closing the panel reads the source; this read closes the host.
+              if (close && popup.closed()) {
+                  close = false;
+                  world.claim.release();
+              }
+              return std::optional<OptionValue>{};
+          }, test::ignoreNotifications})) &&
+          bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "Connect the list");
+    std::vector<ButtonHandle> buttons;
+    for (int i = 0; i < 40; ++i)
+        buttons.push_back(test::requireValue(world.ui.addButton({.id = "row" + std::to_string(i), .label = u"Go"})));
+    world.page = [&] {
+        std::vector<layout::Node> nodes{layout::component(popup.dropdown), layout::component(list)};
+        for (const auto& button : buttons) nodes.push_back(layout::component(button));
+        return layout::scroll(layout::column(std::move(nodes), 0, 0));
+    };
+    world.session.arrange();
+    check(bool(popup.dropdown.open()), "Open the dropdown");
+    world.session.arrange();
+
+    // A press on the page's scrollbar thumb, which would start a drag.
+    const auto [x, y] = center(world.session.frame().regions.front().thumb);
+    check(!popup.closed(), "The panel is open before the press");
+    close = true;
+    world.session.pointer({PointerAction::press, x, y});
+    check(!close && world.claim.status() == Status::busy, "Closing the panel closed the host");
+    check(!world.window.captured, "The closed host does not hold the pointer");
+}
+
+void pressCanceledWhileFocusMovesEndsWithoutActing() {
+    World world;
+    auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+    auto button = test::requireValue(world.ui.addButton({.id = "go", .label = u"Go"}));
+    int runs = 0;
+    check(bool(button.bind([&] { ++runs; return Result{}; })), "Connect the command");
+    // Like a modal window opened on blur: the Win32 host gets WM_CANCELMODE before the press returns.
+    check(bool(field.onBlur([&] { world.session.cancelPointer(); })), "Cancel the press on blur");
+    world.page = [&] { return layout::column({layout::component(field), layout::component(button)}, 0, 0); };
+    world.session.arrange();
+    check(bool(field.focus()), "Focus the field");
+
+    const auto [x, y] = center(placed(world, button).bounds);
+    world.click(x, y);
+    check(!world.window.captured, "The canceled press does not hold the pointer");
+    check(runs == 0, "The canceled press runs nothing");
+    // A later release over the button belongs to a press that armed nothing.
+    const auto& area = placed(world, button).bounds;
+    world.send(PointerAction::press, area.x + area.w / 2, area.y + area.h + 40);
+    world.send(PointerAction::release, x, y);
+    check(runs == 0 && !world.window.captured, "The canceled press leaves the button disarmed");
+}
+
+void actionThatClosesTheHostEndsThePointerEvent() {
+    // Like the Win32 host, which closes during a nested message loop when the renderer fails unhandled.
+    for (const bool onPress : {false, true}) {
+        World world;
+        auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+        auto button = test::requireValue(world.ui.addButton({.id = "go", .label = u"Go"}));
+        check(bool(button.bind([&] { world.claim.release(); return Result{}; })), "Close the host on click");
+        if (onPress) check(bool(field.onBlur([&] { world.claim.release(); })), "Close the host on blur");
+        world.page = [&] { return layout::column({layout::component(field), layout::component(button)}, 0, 0); };
+        world.session.arrange();
+        check(bool(field.focus()), "Focus the field");
+        const auto [x, y] = center(placed(world, button).bounds);
+        // No arrange between the events: the session has nothing to lay out once the host is closed.
+        world.session.pointer({PointerAction::press, x, y});
+        if (!onPress) world.session.pointer({PointerAction::release, x, y});
+        check(world.claim.status() == Status::busy, onPress ? "The blur closed the host" : "The click closed the host");
+        check(!world.window.captured, "The closed host does not hold the pointer");
+    }
+}
+}
+
+int main() {
+    const test::Case cases[] = {
+        {"outside_click_closes_the_dropdown_and_reaches_what_is_under_it",
+         outsideClickClosesTheDropdownAndReachesWhatIsUnderIt},
+        {"disabled_components_take_no_click", disabledComponentsTakeNoClick},
+        {"drag_keeps_its_hover_until_the_release", dragKeepsItsHoverUntilTheRelease},
+        {"right_release_opens_the_menu_at_the_pointer", rightReleaseOpensTheMenuAtThePointer},
+        {"right_click_keeps_a_selection_it_lands_in", rightClickKeepsASelectionItLandsIn},
+        {"disabled_menu_rows_and_separators_keep_the_menu_open", disabledMenuRowsAndSeparatorsKeepTheMenuOpen},
+        {"menu_clicks_leave_focus_where_it_belongs", menuClicksLeaveFocusWhereItBelongs},
+        {"click_and_drag_work_across_lines", clickAndDragWorkAcrossLines},
+        {"held_second_press_drags_by_words", heldSecondPressDragsByWords},
+        {"canceled_text_drag_stops_repeating_and_selecting", canceledTextDragStopsRepeatingAndSelecting},
+        {"canceled_thumb_drag_leaves_the_scroll", canceledThumbDragLeavesTheScroll},
+        {"press_hits_the_frame_its_hover_leaves", pressHitsTheFrameItsHoverLeaves},
+        {"press_hits_the_frame_its_popup_close_leaves", pressHitsTheFrameItsPopupCloseLeaves},
+        {"popup_close_that_closes_the_host_ends_the_press", popupCloseThatClosesTheHostEndsThePress},
+        {"press_canceled_while_focus_moves_ends_without_acting", pressCanceledWhileFocusMovesEndsWithoutActing},
+        {"action_that_closes_the_host_ends_the_pointer_event", actionThatClosesTheHostEndsThePointerEvent},
+    };
+    return test::run("host_session_pointer", cases);
+}

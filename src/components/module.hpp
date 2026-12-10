@@ -1,0 +1,125 @@
+#pragma once
+// What a component type module is made of. A module is one file, src/components/<type>.cpp, holding all one type owns:
+//   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
+//      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
+//      derived from it when the type keeps more (dropdown.cpp).
+//      The module needs no map in UiState and no removal code; adopt() only if it refuses a component supplied as data.
+//   2. detail::UiState::TypeModule<XxxHandle>: the type's operations and creation. Each operation is declared once
+//      (detail::Operation) and both channels run that declaration.
+//   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation
+//      starts with detail::admitCreation and names itself with a literal.
+//   4. The ComponentType class, handed to the registry by a function declared below.
+// UiState keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the reference.
+// What two types do alike is a header beside their modules (pages.hpp: tabs and the navigation list).
+// This header holds what modules share with each other; what it only declares is defined in component_type.cpp.
+#include "../component_type.hpp"
+#include "../core_internal.hpp"
+#include <algorithm>
+#include <initializer_list>
+
+namespace isoduo::detail {
+// ---- The type objects of the modules, for types() in component_type.cpp.
+const ComponentType& buttonType();
+const ComponentType& checkboxType();
+const ComponentType& drawingAreaType();
+const ComponentType& progressType();
+const ComponentType& radioGroupType();
+const ComponentType& dropdownType();
+const ComponentType& listType();
+const ComponentType& sliderType();
+const ComponentType& labelType();
+const ComponentType& navigationListType();
+const ComponentType& tabsType();
+const ComponentType& textFieldType();
+
+// ---- The removal every handle's remove() runs.
+inline auto UiState::removeOperation(const Id& id) {
+    return Operation{"removeComponent",
+        [&id](UiState& ui, const UsageError& usage) -> Result {
+            if (auto r = ui.configurationAccess(id); !r) return r;
+            if (ui.dialogMember(id) || std::any_of(ui.dialogs_.begin(), ui.dialogs_.end(), [&](const auto& entry) {
+                return entry.second.initial == id || entry.second.fallback == id || entry.second.nameLabel == id;
+            })) return usage(u"Dialog references must remain alive");
+            return {};
+        },
+        [&id](UiState& ui) -> Result {
+            ui.pendingRemovals_.push_back(id);
+            return {};
+        }};
+}
+
+// ---- The text flow operations of labels and text fields, each declared once; `name` is the public setter's.
+template <class Value> auto UiState::textFlowOperation(std::string_view name, const Id& id, Value value) {
+    return Operation{name,
+        [&id, value](UiState& ui, const UsageError& usage) -> Result {
+            if (auto r = ui.configurationAccess(id); !r) return r;
+            return ui.checkTextFlow(id, value, usage);
+        },
+        [&id, value](UiState& ui) -> Result {
+            ui.storeTextFlow(id, value);
+            return {};
+        }};
+}
+inline bool isFlowVerb(Verb verb) { return verb == Verb::setTextAlign || verb == Verb::setJustifyMethod || verb == Verb::setLineSpacing || verb == Verb::setParagraphSpacing; }
+inline void flowVerbs(const VerbContext& c, std::vector<Verb>& out) {
+    if (c.ui.rendererFailed()) return;
+    for (auto flow : {Verb::setTextAlign, Verb::setJustifyMethod, Verb::setLineSpacing, Verb::setParagraphSpacing}) out.push_back(flow);
+}
+
+// ---- Presentation and input shared between types; defined in component_type.cpp.
+inline bool supports(ComponentState state, std::initializer_list<ComponentState> states) {
+    return std::find(states.begin(), states.end(), state) != states.end();
+}
+// A draft that the source has moved away from.
+template <class T> bool diverged(bool connected, const T& origin, const T& source, const T& value) {
+    return connected && origin != source && value != source;
+}
+bool plainKey(KeyPress key);
+// The arrows, Home and End.
+inline bool arrowKey(Key key) {
+    return key == Key::left || key == Key::right || key == Key::up || key == Key::down || key == Key::home || key == Key::end;
+}
+// The width a line of text keeps when it starts at `textX` instead of at its natural `gap` (a ring pushes text inward) and `trailing`
+// pixels stay free on the right.
+inline int roomAfter(int width, int trailing, int textX, int gap) { return std::max(0, width - trailing - (textX - gap)); }
+template <class F> void marked(ComponentPaint& c, PaintRole role, F&& paint) { c.role(role); paint(); c.role(PaintRole::content); }
+int scaled(float scale, int value);
+inline std::u16string numberText(int value) { auto digits = std::to_string(value); return {digits.begin(), digits.end()}; }
+// Plain text wrapped to a width, one row per line, and the height of such rows.
+std::vector<Line> block(LayoutMeasure& measure, std::u16string_view text, int size, int width);
+int heightOf(const std::vector<Line>& lines);
+// The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
+Rect commandBox(const ComponentPaint& c, int indicator);
+// The source-conflict note and the error message under a component; each returns the row below its last line.
+int conflictLines(ComponentLayout& c, int y, bool conflict, int inset = 0);
+int errorLines(ComponentLayout& c, int y, const ComponentSnapshot& semantics, int inset = 0);
+void paintLines(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color);
+void paintErrors(ComponentPaint& c, const std::vector<Line>& lines, int pixels, Color color);
+// A justified line is drawn piece by piece, every piece at its own x, so nothing (a ligature, kerning) spans the added width.
+// Calls draw(text of the piece, x of the piece from the line's start) for each segment lying inside [from, to) of the line;
+// the caller turns x into a pixel the way its component rounds it. Offsets are relative to the line text's start.
+template<class Draw> void drawSegments(const std::vector<TextSegment>& segments, std::u16string_view lineText, unsigned from, unsigned to, Draw&& draw) {
+    for (const auto& piece : segments)
+        if (piece.begin >= from && piece.end <= to) draw(lineText.substr(piece.begin, piece.end - piece.begin), piece.x);
+}
+// The button presentation, which the button and the checkbox share; it has no activation behavior of its own.
+class Command : public ComponentType {
+public:
+    bool supportsState(ComponentState state) const override;
+    ComponentHandle handle(UiState& ui, const Component& c) const override;
+    void arrange(ComponentLayout& c) const override;
+    void paint(ComponentPaint& c) const override;
+    int naturalWidth(const ComponentLayout& c) const override;
+protected:
+    // What the box must hold besides its title: the checkbox's square.
+    virtual int indicatorPx(const UiState&, const Appearance&, float) const { return 0; }
+};
+}
+
+namespace isoduo {
+// A handle query that reads one member of the handle's own description: the description's failure, or the member.
+template <class Value, class Owner> Query<Value> semanticProperty(Query<ComponentSnapshot> semantics, Value Owner::*member) {
+    if (!semantics) return {semantics.status, std::move(semantics.message), std::nullopt};
+    return {Status::ok, {}, std::move(*semantics.value).*member};
+}
+}

@@ -6,7 +6,7 @@
 #include <utility>
 
 namespace isoduo::detail {
-WaylandIme::WaylandIme(std::function<void(LinuxImeEdit)> deliver) : deliver_(std::move(deliver)) {}
+WaylandIme::WaylandIme(std::function<void(ImeEdit)> deliver) : deliver_(std::move(deliver)) {}
 WaylandIme::~WaylandIme() {
     if (input_) zwp_text_input_v3_destroy(input_);
     if (manager_) zwp_text_input_manager_v3_destroy(manager_);
@@ -35,7 +35,7 @@ bool WaylandIme::refreshCaret() {
     caret_.reset();
     return true;
 }
-void WaylandIme::update(const std::optional<LinuxImeState>& state, Rect surfaceCaret, bool externalChange) {
+void WaylandIme::update(const std::optional<ImeState>& state, Rect surfaceCaret, bool externalChange) {
     if (!entered_) return;
     const auto next = state ? state->target : 0;
     const bool changed = target_ != next;

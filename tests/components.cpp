@@ -536,7 +536,7 @@ void ownerHearsFocusMovesAndSemanticsListActions() {
     check(detail::access(ui).describe("apply")->verbs.empty() &&
           has(detail::access(ui).describe("note")->verbs, Verb::setTextAlign), "Disabled buttons offer nothing; labels offer their configuration verbs");
     int count = 0;
-    detail::access(ui).bindText("note", [&] { return u"套用 " + std::u16string(1, char16_t(u'0' + count)) + u" 次"; });
+    std::get<LabelHandle>(detail::access(ui).layoutHandle("note")).connectSource([&] { return u"套用 " + std::u16string(1, char16_t(u'0' + count)) + u" 次"; });
     count = 2;
     check(detail::access(ui).text("note") == u"套用 2 次" && detail::access(ui).describe("note")->value == u"套用 2 次", "Bound label reads the owner's data on demand");
 }
@@ -905,6 +905,19 @@ void checkboxInputAndDisabledStateAgree() {
     box.enable(false);
     check(box.toggle().status == Status::disabled && model && test::requireValue(box.describe()).checked == true,
           "A disabled checkbox keeps its value and check mark");
+}
+
+// The user's own input is not a typed handle call: a refused press is the application's silent no-op (ADR 0022).
+void keyPressOnAnUnwiredCheckboxReportsNoUsageError() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto box = ui.addCheckbox({.id = "notice", .label = u"Notices"}).value.value();
+    auto& host = detail::access(ui);
+    check(bool(box.focus()), "Focus the unwired checkbox");
+    host.keyDown({.key = Key::space});
+    check(host.keyUp(Key::space).status == Status::invalidValue && ui.diagnostics().empty(),
+          "The refused press reports no usage diagnostic");
+    check(box.toggle().status == Status::invalidValue && ui.diagnostics().size() == 1,
+          "The same refusal through the handle reports one");
 }
 
 void radioCanStartEmptyAndSkipDisabledOptions() {
@@ -1585,6 +1598,26 @@ void labelReadFunctionIsReadOnDemandAndReplaced() {
     check(label.connectSource(std::function<std::u16string()>{}).status == Status::invalidValue, "An empty function is refused");
 }
 
+// After the renderer failed, an application can still show an error on a text field and read it; every other basic and
+// data connection operation is refused.
+void textFieldOperationsAfterARendererFailure() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto field = test::requireValue(ui.addTextField({.id = "field"}));
+    check(bool(field.connectSource({[] { return std::u16string(u"Old"); }, [](auto) { return [] {}; }})), "Connect first");
+    detail::access(ui).rendererFailed(true);
+    check(bool(field.setError(u"Wrong")) && test::requireValue(field.describe()).error == u"Wrong", "The error is shown");
+    const Result refused[] = {
+        field.remove(), field.focus(), field.enable(false), field.readOnly(true), field.onBlur([] {}),
+        field.setValue(u"New"), field.resetToSource(), field.useLatest(), field.confirm(),
+        field.paste(u"New"), field.undo(), field.redo(), field.select(0, 1), field.copy(), field.cut(),
+        field.connectSource({[] { return std::u16string(); }, [](auto) { return [] {}; }}),
+        field.connectImmediate([](const auto&) { return Result{}; }),
+    };
+    for (const auto& result : refused) check(result.status == Status::rendererFailed, "A change is refused");
+    const auto after = test::requireValue(field.describe());
+    check(after.value == u"Old" && after.enabled && !after.readOnly, "Refused changes leave the field alone");
+}
+
 void pointerDispatchRechecksARemovedFocusTarget() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto button = ui.addButton({.id = "button"}).value.value();
@@ -1839,6 +1872,7 @@ int main() {
         {"#103 throwing subscribe keeps the connection", throwingSubscribeKeepsThePreviousConnection},
         {"#103 synchronous notification during subscribe", synchronousNotificationDuringSubscribeIsSafe},
         {"X04 registered component state applicability", componentTypeReportsStateApplicability},
+        {"Text field operations after a renderer failure", textFieldOperationsAfterARendererFailure},
         {"G07 revalidate after focus callback", pointerDispatchRechecksARemovedFocusTarget},
         {"G07 removal releases confirmation connection", removingConfirmationButtonReleasesItsFields},
         {"G07 bounded removal storage", repeatedRemovalReclaimsComponentStorage},
@@ -1884,6 +1918,7 @@ int main() {
         {"G11 mixed confirmation batch", mixedConfirmationSubmitsOneBatch},
         {"C05 empty selection and disabled options", radioCanStartEmptyAndSkipDisabledOptions},
         {"C04 keyboard and disabled semantics", checkboxInputAndDisabledStateAgree},
+        {"C04 key press on an unwired checkbox", keyPressOnAnUnwiredCheckboxReportsNoUsageError},
         {"C04 connected checkbox toggles", checkboxTogglesAConnectedBoolean},
         {"Standalone confirmation shares command guard", confirmedFieldRespectsSharedCommandGuard},
         {"Public text operations obey restrictions", publicTextOperationsObeyRestrictions},

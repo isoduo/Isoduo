@@ -1,6 +1,7 @@
 #include "drawing_frame_checks.hpp"
 #include "isoduo/desktop.hpp"
 #include "desktop_linux_test.hpp"
+#include "client_geometry.hpp"
 #include "desktop_paint.hpp"
 #include "renderer.hpp"
 #include "check.hpp"
@@ -182,7 +183,8 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     test::checkStop(ui, result, stops.front(), diagnosticsBefore, kind, message, where);
     return 0;
 }
-// Failure reporting spec, cases 2-3 and 2-4.
+// Failure reporting spec, cases 2-3 and 2-4: what the running host paints and reports. Hit testing on the blank,
+// retained and corrected layouts is checked in tests/host_session_scrolling.cpp.
 int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
@@ -192,15 +194,8 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
     const OptionItem firstItem{.value = {"first"}, .label = u"First"};
     const OptionItem survivingItem{.value = {"second"}, .label = u"Second"};
     const auto list = ui.addList({.id = "items", .label = u"Items"}, {firstItem, survivingItem}).value.value();
-    std::optional<OptionValue> selected;
-    check(bool(list.connectSource({[&] { return selected; }, [](auto) { return [] {}; }})), "Connect the list selection");
-    check(bool(list.connectImmediate([&](const auto& change) { selected = change.value; return Result{}; })),
-          "Record clicks on list items");
     const auto originalPage = layout::column({layout::component(removed), layout::component(original), layout::component(list)});
     if (initiallyInvalid) check(bool(removed.remove()), "Remove a component before the first layout");
-    int originalClicks = 0, replacementClicks = 0;
-    check(bool(original.bind([&] { ++originalClicks; return Result{}; })), "Bind the original button");
-    check(bool(replacement.bind([&] { ++replacementClicks; return Result{}; })), "Bind the replacement button");
 
     enum class Page { original, invalid, replacement };
     auto page = initiallyInvalid ? Page::invalid : Page::original;
@@ -227,7 +222,7 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
               << "\nRenderer " << utf8FromUtf16(caps.renderer)
               << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
 
-    Rect originalBounds{}, firstItemBounds{};
+    Rect originalBounds{};
     bool checkedInvalid = false, invalidPresentation = false, checkedRecovery = false, workQueued = false;
     LinuxDesktopTest::observePaint(host, [&](const Frame& frame, const DrawList& drawing) {
         if (workQueued) return;
@@ -240,9 +235,6 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
                   painted == std::vector<std::string_view>{"removed", "original", "items"},
                   "Present the original page");
             originalBounds = placed->bounds;
-            const auto* placedList = frame.find(list);
-            check(placedList && placedList->options.size() == 2, "Place both original list items");
-            firstItemBounds = placedList->options.front();
         } else if (page == Page::invalid) {
             invalidPresentation = initiallyInvalid ? frame.items.empty() && frame.overlays.empty() && painted.empty()
                                                   : placed && placed->bounds == originalBounds &&
@@ -254,18 +246,12 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
             checkedRecovery = true;
         }
 
-        const auto clickBounds = page == Page::invalid && !initiallyInvalid ? originalBounds :
-                                 placed ? placed->bounds : Rect{0, 0, 40, 40};
         workQueued = true;
-        check(bool(host.post([&, clickBounds] {
+        check(bool(host.post([&] {
             workQueued = false;
-            if (page != Page::original) {
-                LinuxDesktopTest::click(host, clickBounds.x + clickBounds.w / 2, clickBounds.y + clickBounds.h / 2);
-                if (page == Page::replacement || initiallyInvalid) {
-                    host.close();
-                    return;
-                }
-                LinuxDesktopTest::click(host, firstItemBounds.x + firstItemBounds.w / 2, firstItemBounds.y + firstItemBounds.h / 2);
+            if (page == Page::replacement || (page == Page::invalid && initiallyInvalid)) {
+                host.close();
+                return;
             }
             if (page == Page::original) {
                 page = Page::invalid;
@@ -277,15 +263,12 @@ int layoutUsageError(DesktopConfig config, bool initiallyInvalid) {
                 settings.focusIndicator = FocusIndicatorMode::always;
                 check(bool(ui.setPresentation(settings)), "Invalidate layout for the corrected page");
             }
-        })), "Post click or page change after presentation");
+        })), "Post page change or close after presentation");
     });
     const auto result = host.run();
     check(checkedInvalid && (initiallyInvalid || checkedRecovery), "Present every expected page state");
     check(invalidPresentation, initiallyInvalid ? "Present a blank page after the first layout fails" :
                                                   "Present the last successful layout for the surviving button");
-    check(originalClicks == (initiallyInvalid ? 0 : 1) && replacementClicks == (initiallyInvalid ? 0 : 1),
-          "Hit testing follows the blank, retained and corrected layouts");
-    check(initiallyInvalid ? !selected : selected == survivingItem.value, "The surviving list item remains clickable");
     check(layoutDiagnostics > 0, "Deliver an arrange usage diagnostic");
     check(result.status == Status::ok && !ui.stopReason() && !result.stop && !result.failure,
           "Layout usage errors leave the UI and renderer running");
@@ -342,6 +325,48 @@ void retainedItemPainting() {
     for (const auto* owner : {"list", "dropdown"})
         check(drawsRow(moved, owner, second.label) && !drawsRow(moved, owner, first.label),
               "Paint the current item in its retained row bounds");
+}
+
+// Focus moved by application code, with no input event, is scrolled into view by the running host.
+int focusReveal(DesktopConfig config) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    ScrollState scroll;
+    std::vector<ButtonHandle> buttons;
+    for (int i = 0; i < 40; ++i)
+        buttons.push_back(ui.addButton({.id = "row" + std::to_string(i), .label = u"Go"}).value.value());
+    auto created = LinuxDesktopTest::create(ui, webAppearance(), [&] {
+        std::vector<layout::Node> nodes;
+        for (const auto& button : buttons) nodes.push_back(layout::component(button));
+        return layout::scroll(layout::column(std::move(nodes), 0, 0));
+    }, scroll, config, nullptr);
+    if (config.renderBackend == RenderBackendKind::vulkan && created.failure &&
+        (created.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         created.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(created);
+    auto& host = *created.desktop;
+    auto last = buttons.back();
+    bool asked = false, shown = false;
+    LinuxDesktopTest::observeFrames(host, [&](const Frame& frame, const ClientGeometry& geometry) {
+        if (!std::exchange(asked, true)) {
+            check(bool(host.post([&] { check(bool(last.focus()), "Application code moves focus off screen"); })),
+                  "Post the focus change");
+            return;
+        }
+        const auto* placed = frame.find(last);
+        if (placed && placed->bounds.y >= 0 && placed->bounds.y + placed->bounds.h <= geometry.height) {
+            shown = true;
+            host.close();
+        }
+    });
+    std::jthread fallback([&](std::stop_token stop) {
+        std::condition_variable_any wake;
+        std::mutex mutex;
+        std::unique_lock lock(mutex);
+        wake.wait_for(lock, stop, std::chrono::seconds(10), [] { return false; });
+        if (!stop.stop_requested()) host.post([&] { host.close(); });
+    });
+    check(host.run().status == Status::ok && shown, "The newly focused button is presented inside the window");
+    return 0;
 }
 
 void applicationFrames(DesktopConfig config) {
@@ -426,7 +451,7 @@ void applicationFrames(DesktopConfig config) {
     });
     area.onDraw([](const DrawingEnvironment&) { return Result{}; });
     area.requestFrame();
-    LinuxDesktopTest::observeFrames(host, [&](const Frame& frame, const LinuxClientGeometry&) {
+    LinuxDesktopTest::observeFrames(host, [&](const Frame& frame, const ClientGeometry&) {
         ++presents;
         if (scrollFrame && calls == scrollFrame && !clipped) {
             clipped = test::drawingFramesPaused(ui);
@@ -515,7 +540,7 @@ void checkFaults(DesktopConfig config) {
     checkStartup(next);
     check(!next.desktop->rendererFailed() && bool(button.focus()), "Replacement host accepts focus");
     bool painted = false;
-    LinuxDesktopTest::observeFrames(*next.desktop, [&](const Frame&, const LinuxClientGeometry&) {
+    LinuxDesktopTest::observeFrames(*next.desktop, [&](const Frame&, const ClientGeometry&) {
         painted = true;
         next.desktop->close();
     });
@@ -633,7 +658,7 @@ int main(int argc, char** argv) {
                      "<faults|close|program|wrapper|low-version|locale|configured-locale|retained-item-painting"
                      "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
                      "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error"
-                     "|layout-retained|layout-initially-invalid} --render-backend {opengl|vulkan}>\n";
+                     "|layout-retained|layout-initially-invalid|focus-reveal} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -660,6 +685,7 @@ int main(int argc, char** argv) {
             if (mode == "event-dispatch-error") return uiStop(config, StopScenario::eventDispatch);
             if (mode == "layout-retained") return layoutUsageError(config, false);
             if (mode == "layout-initially-invalid") return layoutUsageError(config, true);
+            if (mode == "focus-reveal") return focusReveal(config);
             if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
                 return uiStop(config, StopScenario::openGLDebug);
             check(mode == "frames", "Unknown renderer verification mode");

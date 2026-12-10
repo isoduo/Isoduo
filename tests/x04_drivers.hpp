@@ -33,10 +33,10 @@ inline std::vector<Entry> inventory(isoduo::Ui& ui) {
     visit(visit, {});
     // Drivers compare independently constructed fixtures by index; keep that order stable
     // even when the semantic tree's reading order changes with the arranged page.
-    const auto& controls = state.controls();
+    const auto& components = state.components();
     auto ordinal = [&](const Entry& entry) {
         auto id = state.layoutId(entry.handle);
-        return std::find_if(controls.begin(), controls.end(), [&](const auto& c) { return id && c.id == *id; }) - controls.begin();
+        return std::find_if(components.begin(), components.end(), [&](const auto& c) { return id && c.id == *id; }) - components.begin();
     };
     std::stable_sort(result.begin(), result.end(), [&](const auto& a, const auto& b) { return ordinal(a) < ordinal(b); });
     return result;

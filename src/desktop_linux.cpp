@@ -6,7 +6,9 @@
 #include "desktop_linux_test.hpp"
 #include "desktop_paint.hpp"
 #include "diagnostic_queue.hpp"
-#include "pointer_routing.hpp"
+#include "core_internal.hpp"
+#include "host_boundary.hpp"
+#include "host_session.hpp"
 #include "renderer_recovery.hpp"
 #include "utf.hpp"
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -107,13 +109,11 @@ std::unique_ptr<LinuxWindow> openWindow(const DesktopConfig& config) {
 }
 }
 
-struct Desktop::Impl : RendererRecovery::Host {
+struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     HostClaim claim;
     Ui& ui;
     const std::shared_ptr<const std::atomic<bool>> stopAdmission = access(ui).stopAdmission();
     const Appearance& appearance;
-    std::function<layout::Node()> page;
-    ScrollState& scroll;
     DesktopConfig config;  // config.backend holds the selected backend
     RendererTestHooks* hooks;
     std::thread::id owner = std::this_thread::get_id();
@@ -124,18 +124,9 @@ struct Desktop::Impl : RendererRecovery::Host {
     std::optional<LinuxPreferenceMonitor> preferences;
     std::unique_ptr<LinuxWindow> window;
     std::shared_ptr<VulkanSession> vulkanSession;
-    RendererRecovery recovery{*this, claim, diagnostics, hooks};
-    Frame frame;
+    HostSession hostSession;
+    RendererRecovery recovery{*this, hostSession, claim, diagnostics, hooks};
     std::optional<LinuxAccessibility> accessibility;
-    Id imeField;
-    std::uint64_t imeTarget = 0;
-    bool imeComposing = false;
-    std::string reveal;
-    std::optional<TextFieldHandle> textDrag;
-    std::optional<std::uint64_t> textScrollDeadline;
-    std::pair<int, int> textDragPoint{};
-    Id sliderDrag;
-    std::optional<ThumbGrab> thumbDrag;
     // Work posted from any thread; it runs on the owner thread inside run(). Guarded by postMutex.
     std::mutex postMutex;
     std::vector<std::function<void()>> posted;
@@ -145,20 +136,16 @@ struct Desktop::Impl : RendererRecovery::Host {
     Id spaceTextTarget;
     bool focused = false, attached = false, dirty = true, closing = false, running = false;
     bool reportingStop = false;
-    bool layoutDirty = true;
-    bool leftPressed = false, rightPressed = false, hidden = false;
+    bool hidden = false;
     std::uint64_t retryAt = 0;
-    bool animationScheduled = false;
-    std::uint64_t nextAnimationAt = 0;
-    bool painting = false, arranging = false;
+    bool painting = false;
     struct WorkScope {
         bool& flag;
         explicit WorkScope(bool& active) : flag(active) { flag = true; }
         ~WorkScope() { flag = false; }
     };
     float atlasScale = 0;
-    LinuxClientGeometry layoutGeometry;
-    std::function<void(const Frame&, const LinuxClientGeometry&)> observeFrame;
+    std::function<void(const Frame&, const ClientGeometry&)> observeFrame;
     std::function<void(const Frame&, const DrawList&)> observePaint;
     std::function<void(const LinuxFrameMeasurement&)> measureFrame;
     std::function<void()> observeRedraw;
@@ -170,8 +157,18 @@ struct Desktop::Impl : RendererRecovery::Host {
 
     Impl(HostClaim ownerClaim, Ui& ui, const Appearance& appearance, std::function<layout::Node()> page, ScrollState& scroll,
          DesktopConfig config, RendererTestHooks* hooks)
-        : claim(std::move(ownerClaim)), ui(ui), appearance(appearance), page(std::move(page)), scroll(scroll), config(std::move(config)), hooks(hooks) {}
+        : claim(std::move(ownerClaim)), ui(ui), appearance(appearance), config(std::move(config)), hooks(hooks),
+          hostSession(*this, claim, ui, appearance, measure, std::move(page), scroll) {}
     ~Impl() override { release(); }
+    ClientGeometry geometry() const override { return window->geometry(); }
+    void requestRedraw() override { dirty = true; }
+    void arrangeFrame(HostSession&) override { arrange(); }
+    bool pacesFrames() const override { return config.backend == DesktopBackendKind::wayland; }
+    void updateIme(const std::optional<ImeState>& state, bool externalChange) override {
+        window->updateIme(state, externalChange);
+    }
+    void stopTimers() override { retryAt = 0; } // the pending X11 frame retry
+    void discardFrame() override { window->discardFrame(); }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
             const auto size = window->geometry();
@@ -197,7 +194,7 @@ struct Desktop::Impl : RendererRecovery::Host {
         configureFont();
         attached = true;
         state.setAsyncClipboard(&window->clipboard());
-        state.beforeFocus([this] { finishIme(); });
+        state.beforeFocus([this] { hostSession.finishComposition(); });
         state.bindAppearance(&appearance);
         {
             std::lock_guard lock(postMutex);
@@ -205,16 +202,14 @@ struct Desktop::Impl : RendererRecovery::Host {
         }
         window->observePreferences(*preferences);
         refreshPreferences();
-        state.animationTime(std::chrono::steady_clock::now);
-        state.tooltipClock(nowMs);
+        hostSession.startClocks();
         state.setClickClock(nowMs);
         state.onInvalidate([this] { invalidateFrame(); });
-        state.onRelayout([this] { if (!arranging && !painting && !closing) arrange(); });
-        state.onReveal([this](const Id& id) { reveal = id; invalidateFrame(); });
+        state.onRelayout([this] { if (!hostSession.arranging() && !painting && !closing) arrange(); });
+        state.onReveal([this](const Id& id) { hostSession.reveal(id); });
         state.onPresentation([this] {
             configureFont();
-            reveal = access(ui).focused();
-            invalidateFrame();
+            hostSession.reveal(access(ui).focused());
         });
         state.onUsageDiagnostic([this](RenderDiagnostic event) { diagnostics.notifyCore(std::move(event)); });
     }
@@ -224,15 +219,10 @@ struct Desktop::Impl : RendererRecovery::Host {
     void release() {
         checkPostFailure(true);
         reportStop();
-        try { recovery.prepareTeardown(); }
-        catch (...) {
-            if (ui.stopReason()) std::terminate();
-            access(ui).stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
-            reportStop();
-        }
+        if (!recovery.prepareTeardownOrStop()) reportStop();
         accessibility.reset();
         if (attached) {
-            stopIme();
+            hostSession.stopIme();
             attached = false;
         }
         claim.release();
@@ -264,7 +254,7 @@ struct Desktop::Impl : RendererRecovery::Host {
                 lock.unlock();
                 if (onOwner && !closed && !closing) {
                     auto& state = access(ui);
-                    return UiState::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
+                    return detail::publicOperation(&state, [&] { return state.rejectUsage("Desktop::post", emptyPostMessage); });
                 }
                 writeDesktopUsageDiagnostic(emptyPostDiagnostic);
                 return rejected;
@@ -298,19 +288,19 @@ struct Desktop::Impl : RendererRecovery::Host {
         std::lock_guard lock(postMutex);
         return postFailure || !posted.empty() || rejectedPosts != 0;
     }
-    void reportStop() noexcept try {
-        if (!window || reportingStop) return;
-        const auto& stop = ui.stopReason();
-        if (!stop) return;
-        reportingStop = true;
-        closing = true;
-        diagnostics.notifyStop(*stop);
-        if (hooks && hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
-            hooks->internalErrorOnce.reset();
-            throw std::runtime_error("Injected stop cleanup failure");
-        }
-    } catch (...) {
-        std::terminate();
+    void reportStop() noexcept {
+        terminateIfThrows([&] {
+            if (!window || reportingStop) return;
+            const auto& stop = ui.stopReason();
+            if (!stop) return;
+            reportingStop = true;
+            closing = true;
+            diagnostics.notifyStop(*stop);
+            if (hooks && hooks->internalErrorOnce == RendererTestHooks::InternalErrorSite::stopCleanup) {
+                hooks->internalErrorOnce.reset();
+                throw std::runtime_error("Injected stop cleanup failure");
+            }
+        });
     }
     void runPosted() {
         std::vector<std::function<void()>> work;
@@ -329,11 +319,7 @@ struct Desktop::Impl : RendererRecovery::Host {
         for (auto& item : work) {
             checkPostFailure();
             if (closing || ui.stopReason()) break;
-            try {
-                item();
-            } catch (...) {
-                claim.stop("post", std::current_exception());
-            }
+            claim.state().callApplication(Stop{"post"}, std::array<bool*, 0>{}, item);
         }
     }
     void configureFont() {
@@ -354,118 +340,20 @@ struct Desktop::Impl : RendererRecovery::Host {
         if (atlasScale && atlasScale != scale) text.clearAtlas();
         atlasScale = scale;
     }
-    void invalidateFrame() {
-        dirty = layoutDirty = true;
-    }
+    void invalidateFrame() { hostSession.invalidate(); }
     void arrangeIfNeeded() {
         // Input and IME may already have arranged the state we are about to paint.
-        if (layoutDirty || layoutGeometry != window->geometry()) arrange();
-    }
-    Frame arrangePage(int width, int height, float scale, std::string_view target) {
-        if (ui.stopReason()) return {};
-        std::optional<layout::Node> root;
-        try {
-            root.emplace(page());
-        } catch (...) {
-            claim.stop("page", std::current_exception());
-            return {};
-        }
-        if (ui.stopReason()) return {};
-        return isoduo::arrange(*root, ui, appearance, measure, width, height, scale, scroll, target);
+        if (hostSession.layoutNeeded()) arrange();
     }
     void arrange() {
         if (ui.stopReason()) return;
         const auto start = measureFrame ? PerfClock::now() : PerfClock::time_point{};
-        WorkScope work(arranging);
-        layoutDirty = false;
-        layoutGeometry = window->geometry();
-        const auto target = std::exchange(reveal, {});
-        auto next = arrangePage(layoutGeometry.width, layoutGeometry.height, layoutGeometry.scale, target);
+        hostSession.arrange();
         if (ui.stopReason()) return;
-        if (next.result) {
-            frame = std::move(next);
-        } else if (next.result.status == Status::invalidValue) {
-            // Keep the previous geometry. Retired instances can no longer be painted or hit.
-            const auto retired = [this](const auto& entry) {
-                return claim.state().retiredComponent(entry.component);
-            };
-            std::erase_if(frame.items, retired);
-            std::erase_if(frame.overlays, retired);
-            std::erase_if(frame.regions, retired);
-        }
         if (measureFrame) pendingLayoutMs += elapsedMs(start, PerfClock::now());
     }
-    void stopIme() {
-        if (imeField.empty()) return;
-        imeField.clear();
-        imeComposing = false;
-        window->updateIme(std::nullopt, false);
-    }
-    void finishIme() {
-        if (ui.stopReason()) return;
-        auto& state = access(ui);
-        const auto* session = state.edit(state.focused());
-        if (!session || !session->composing) return;
-        auto text = session->preedit;
-        stopIme();
-        state.compositionCommit(text);
-        invalidateFrame();
-    }
     void syncIme(bool externalChange = true) {
-        if (recovery.failed() || closing || !focused) {
-            stopIme();
-            return;
-        }
-        auto& state = access(ui);
-        const auto& id = state.focused();
-        const auto* field = state.find(id);
-        const auto* session = state.edit(id);
-        const auto* placement = findPlacement(frame, id);
-        if (!field || !field->enabled || field->readOnly || !session || !placement || state.menuOpen()) {
-            if (session && session->composing) {
-                state.compositionCancel();
-                invalidateFrame();
-            }
-            stopIme();
-            return;
-        }
-        if (imeField != id || (imeComposing && !session->composing)) {
-            stopIme();
-            imeField = id;
-            ++imeTarget;
-        }
-        imeComposing = session->composing;
-        window->updateIme(LinuxImeState{imeTarget, placement->caretRect(session->visibleCaret()),
-            session->text, session->selection.anchor, session->selection.caret, field->multiline}, externalChange);
-    }
-    void editIme(LinuxImeEdit& edit) {
-        auto& state = access(ui);
-        if (imeField.empty() || imeField != state.focused() || edit.target != imeTarget) return;
-        const auto* session = state.edit(imeField);
-        if (!session || (imeComposing && !session->composing)) return;
-        if (!edit.commit.empty() || edit.deleteBefore || edit.deleteAfter) {
-            unsigned before = 0, after = 0;
-            if (edit.deleteBefore || edit.deleteAfter) {
-                const std::u16string_view text = session->text;
-                const auto left = utf8FromUtf16(text.substr(0, session->begin()));
-                const auto right = utf8FromUtf16(text.substr(session->end()));
-                if (edit.deleteBefore > left.size() || edit.deleteAfter > right.size()) return;
-                const auto start = left.size() - edit.deleteBefore;
-                const auto boundary = [](char byte) { return (static_cast<unsigned char>(byte) & 0xc0) != 0x80; };
-                if (!boundary(left[start]) || !boundary(right[edit.deleteAfter])) return;
-                before = static_cast<unsigned>(utf16FromUtf8(std::string_view(left).substr(start)).size());
-                after = static_cast<unsigned>(utf16FromUtf8(std::string_view(right).substr(0, edit.deleteAfter)).size());
-            }
-            state.compositionCommit(edit.commit, before, after);
-        }
-        if (edit.replacePreedit && state.focused() == imeField) {
-            if (edit.preedit.empty()) state.compositionCancel();
-            else state.compositionUpdate(std::move(edit.preedit), edit.cursor);
-        }
-        // A native cancel or commit is already reflected by the input method.
-        session = state.edit(imeField);
-        imeComposing = session && session->composing;
-        invalidateFrame();
+        hostSession.syncIme(focused && !closing && !recovery.failed(), externalChange);
     }
     void paint() {
         retryAt = 0;
@@ -477,9 +365,7 @@ struct Desktop::Impl : RendererRecovery::Host {
             if (ui.stopReason()) return;
             state.dispatchFrames();
             if (closing || hidden || recovery.failed() || ui.stopReason()) return;
-            const bool transitionFrame = animationScheduled || state.animationRunning();
-            animationScheduled = state.animationRunning();
-            nextAnimationAt = nowMs() + 16;
+            const bool transitionFrame = hostSession.beginAnimationFrame();
             if (!dirty && !transitionFrame) {
                 if (state.framesReady() && config.backend == DesktopBackendKind::wayland) {
                     window->requestFrame();
@@ -488,17 +374,16 @@ struct Desktop::Impl : RendererRecovery::Host {
                 return;
             }
             dirty = false;
-            if (transitionFrame) layoutDirty = true;
             arrangeIfNeeded();
             if (ui.stopReason()) return;
             const auto listStart = measureFrame ? PerfClock::now() : PerfClock::time_point{};
-            const auto [width, height, scale] = layoutGeometry;
+            const auto [width, height, scale] = hostSession.geometry();
             prepareAtlas(scale);
             RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::displayList);
             std::optional<RecordingCanvas> recording;
             try {
                 recording.emplace(width, height, state.effectivePalette(appearance).background);
-                paintDesktop(*recording, frame, scale, focused, ui, appearance, text, measure);
+                paintDesktop(*recording, hostSession.frame(), scale, focused, ui, appearance, text, measure);
             } catch (...) {
                 // A failed application callback has already recorded the first stop reason.
                 claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
@@ -515,14 +400,14 @@ struct Desktop::Impl : RendererRecovery::Host {
                 PerfClock::time_point presented;
                 const auto gpuMs = recovery.renderer()->draw(canvas.list, width, height, true, false, &submissionMs, &presented);
                 if (ui.stopReason()) return;
-                measureFrame({frame, layoutGeometry, presented, std::exchange(pendingLayoutMs, 0),
+                measureFrame({hostSession.frame(), hostSession.geometry(), presented, std::exchange(pendingLayoutMs, 0),
                     elapsedMs(listStart, beforeDelay), submissionMs, gpuMs, delayMs, focused,
                     access(ui).animationRunning()});
             } else {
                 recovery.renderer()->draw(canvas.list, width, height);
             }
-            if (!ui.stopReason() && observeFrame) observeFrame(frame, layoutGeometry);
-            if (!ui.stopReason() && observePaint) observePaint(frame, canvas.list);
+            if (!ui.stopReason() && observeFrame) observeFrame(hostSession.frame(), hostSession.geometry());
+            if (!ui.stopReason() && observePaint) observePaint(hostSession.frame(), canvas.list);
         } catch (const DeferredFrame&) {
             if (ui.stopReason()) return;
             dirty = true;
@@ -533,131 +418,25 @@ struct Desktop::Impl : RendererRecovery::Host {
             recovery.fail(error);
         }
     }
-    void cancelRendererIme() override {
-        stopIme();
-        access(ui).compositionCancel();
-    }
-    void stopRendererAnimations() override {
-        animationScheduled = false;
-        access(ui).finishAnimations();
-    }
-    void stopRendererTimers() override {
-        retryAt = nextAnimationAt = 0;
-        textScrollDeadline.reset();
-    }
-    void cancelRendererPointerDrag() override { cancelPointer(); }
-    void discardRendererFrame() override { window->discardFrame(); }
-    void clearDrag() {
-        textDrag.reset();
-        textScrollDeadline.reset();
-        sliderDrag.clear();
-        thumbDrag.reset();
-    }
-    void cancelPointer() {
-        auto& state = access(ui);
-        clearDrag();
-        leftPressed = rightPressed = false;
-        state.cancelPointer();
-        state.pointerLeft();
-    }
-    bool beginThumbDrag(const Placement* hit, int x, int y) {
-        thumbDrag = pressThumb(ui, frame, hit, x, y);
-        if (!thumbDrag) return false;
-        access(ui).hoverCapture({});  // the thumb is not a component: keep what is hovered
-        invalidateFrame();
-        return true;
-    }
-    void dragText(int x, int y) {
-        textDragPoint = {x, y};
-        arrangeIfNeeded();
-        if (ui.stopReason()) return;
-        const auto* field = textDrag ? frame.find(*textDrag) : nullptr;
-        if (!field || access(ui).focused() != field->id) { textScrollDeadline.reset(); return; }
-        const auto& view = field->view;
-        const bool scrollAbove = y < view.text.y && view.first > 0;
-        const bool scrollBelow = y >= view.text.y + view.text.h && view.first + view.visible < view.lines.size();
-        if (field->multiline && (scrollAbove || scrollBelow)) textScrollDeadline = nowMs() + 60;
-        else textScrollDeadline.reset();
-        const auto selected = frame.selectTo(ui, *textDrag, x, y);
-        if (selected && *selected.get()) invalidateFrame();
-    }
+    // Translates a native pointer event, in client pixels, into HostSession calls.
     void pointer(const NativeEvent& event) {
         using Kind = NativeEvent::Kind;
-        auto& state = access(ui);
-        if (event.kind == Kind::leave) {
-            if (!textDrag && !thumbDrag && sliderDrag.empty()) state.pointerLeft();
-            return;
-        }
-        if (event.kind == Kind::press || event.kind == Kind::rightPress) finishIme();
-        arrangeIfNeeded();
-        if (ui.stopReason()) return;
-        if (event.kind == Kind::wheel || event.kind == Kind::horizontalWheel) {
-            if (event.kind == Kind::horizontalWheel && state.menuOpen()) return;
-            const auto scrolled = event.kind == Kind::wheel
-                ? frame.wheel(ui, event.x, event.y, event.amount, event.shift)
-                : frame.hwheel(ui, event.x, event.y, event.amount);
-            if (scrolled && *scrolled.get()) invalidateFrame();
-            return;
-        }
-        if (event.kind == Kind::rightPress) {
-            state.pointerPressed();
-            // A press outside the open menu only closes it; its release is swallowed with it.
-            rightPressed = !(state.menuOpen() && routeMenuPointer(state, frame, PointerAction::rightPress, event.x, event.y));
-            return;
-        }
-        if (event.kind == Kind::rightRelease && !std::exchange(rightPressed, false)) return;
-        if (event.kind == Kind::press) {
-            leftPressed = true;
-            state.pointerPressed();
-        }
-        if (event.kind == Kind::release && !std::exchange(leftPressed, false)) return;
-        if (state.menuOpen()) {
-            const auto action = event.kind == Kind::press ? PointerAction::press
-                              : event.kind == Kind::release ? PointerAction::release
-                              : event.kind == Kind::rightRelease ? PointerAction::rightRelease : PointerAction::move;
-            if (routeMenuPointer(state, frame, action, event.x, event.y)) leftPressed = false;
-            return;
-        }
-        const auto* hit = hitPlacement(frame, event.x, event.y);
-        const auto option = hit ? frame.optionAt(*hit, event.x, event.y) : std::nullopt;
-        const Id id = hit ? hit->id : Id{};
-        const bool selectsText = hit && componentType(hit->kind).selectsText();
-        if (event.kind == Kind::motion || event.kind == Kind::press)
-            state.pointerOver(frame, event.x, event.y);
-        if (event.kind == Kind::rightRelease) {
-            if (const auto target = pointerMenuTarget(state, frame, event.x, event.y))
-                openPointerMenu(state, frame, *target, event.x, event.y);
-        } else if (event.kind == Kind::motion) {
-            if (textDrag) dragText(event.x, event.y);
-            else if (!sliderDrag.empty()) state.sliderPointer(sliderDrag, event.x);
-            else if (thumbDrag && dragThumb(ui, frame, *thumbDrag, event.x, event.y)) invalidateFrame();
-        } else if (event.kind == Kind::press) {
-            if (!hit || !hit->dropdownPanel) state.closePopup();
-            if (beginThumbDrag(hit, event.x, event.y) || !hit) return;
-            const auto& type = componentType(hit->kind);
-            if (!type.acceptsPointer() || !state.pointerDown(id, option)) return;
-            if (type.hasRowCursor()) reveal.clear(); // the pressed row is already visible
-            const auto* placed = findPlacement(frame, id);
-            if (!placed) return;
-            if (selectsText) {
-                auto handle = state.layoutHandle(id);
-                auto* field = std::get_if<TextFieldHandle>(&handle);
-                auto caret = placementTextHit(frame, id, event.x, event.y);
-                auto cell = placementTextCell(frame, id, event.x, event.y);
-                if (field && state.textPointerDown(id, caret, cell, event.x, event.y, event.shift)) {
-                    textDrag = *field;
-                    state.hoverCapture(id);
-                }
-            } else if (type.beginValueDrag(state, *placed, event.x, layoutGeometry.scale)) sliderDrag = id;
-        } else if (event.kind == Kind::release) {
-            if (!sliderDrag.empty()) {
-                state.sliderPointer(sliderDrag, event.x);
-                state.pointerUp(sliderDrag);
-            } else if (!textDrag && !thumbDrag && !id.empty()) state.pointerUp(id, option);
-            state.cancelPointer();
-            clearDrag();
-            state.hoverRelease();
-            state.pointerOver(frame, event.x, event.y);
+        const auto button = [&](PointerAction action) {
+            hostSession.pointer({action, event.x, event.y, event.shift, nowMs()});
+        };
+        const auto wheel = [&](bool horizontal) {
+            hostSession.wheel({event.x, event.y, event.amount, horizontal, event.shift});
+        };
+        switch (event.kind) {
+        case Kind::leave: hostSession.pointerLeft(); return;
+        case Kind::motion: button(PointerAction::move); return;
+        case Kind::press: button(PointerAction::press); return;
+        case Kind::release: button(PointerAction::release); return;
+        case Kind::rightPress: button(PointerAction::rightPress); return;
+        case Kind::rightRelease: button(PointerAction::rightRelease); return;
+        case Kind::wheel: wheel(false); return;
+        case Kind::horizontalWheel: wheel(true); return;
+        default: return;
         }
     }
     void dispatch(NativeEvent& event, Desktop& desktop) {
@@ -670,18 +449,17 @@ struct Desktop::Impl : RendererRecovery::Host {
             return;
         case Kind::destroyed: closing = true; return;
         case Kind::close:
-            finishIme();
+            hostSession.finishComposition();
             if (ui.stopReason()) return;
-            try {
-                if (!config.onCloseRequested || config.onCloseRequested(desktop) == CloseDecision::close) closing = true;
-            } catch (...) {
-                claim.stop("onCloseRequested", std::current_exception());
-            }
+            if (!config.onCloseRequested ||
+                claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
+                                              [&] { return config.onCloseRequested(desktop); }) == CloseDecision::close)
+                closing = true;
             return;
         case Kind::focus:
             if (!event.focused) {
-                finishIme();
-                stopIme();
+                hostSession.finishComposition();
+                hostSession.stopIme();
             }
             focused = event.focused;
             claim.state().windowActive(focused && !hidden);
@@ -690,18 +468,18 @@ struct Desktop::Impl : RendererRecovery::Host {
                 if (!recovery.failed()) state.closePopup();
                 state.cancelInput();
                 spaceTextTarget.clear();
-                cancelPointer();
+                hostSession.cancelPointer();
             }
             invalidateFrame();
             return;
         case Kind::captureLost:
-            cancelPointer();
+            hostSession.cancelPointer();
             return;
         case Kind::visibility:
             hidden = !event.visible;
             claim.state().setWindowHidden(hidden);
             claim.state().windowActive(focused && !hidden);
-            if (hidden) cancelPointer();
+            if (hidden) hostSession.cancelPointer();
             invalidateFrame();
             return;
         case Kind::leftOutputs:
@@ -721,7 +499,7 @@ struct Desktop::Impl : RendererRecovery::Host {
         }
         if (recovery.failed()) return;
         if (event.kind == Kind::imeEdit) {
-            editIme(*event.ime);
+            hostSession.editIme(std::move(*event.ime));
             return;
         }
         if (event.inputSerial) window->clipboardSerial(*event.inputSerial);
@@ -730,14 +508,8 @@ struct Desktop::Impl : RendererRecovery::Host {
             pointer(event);
             return;
         }
-        if (event.kind == Kind::keyDown && event.key.key == Key::escape) {
-            if (const auto* session = state.edit(state.focused()); session && session->composing) {
-                stopIme();
-                state.compositionCancel();
-                invalidateFrame();
-                return;
-            }
-        }
+        // Escape cancels a composition and does nothing else.
+        if (event.kind == Kind::keyDown && event.key.key == Key::escape && hostSession.cancelComposition()) return;
         if (event.kind == Kind::keyDown) arrangeIfNeeded();
         if (ui.stopReason()) return;
         const auto previous = state.focused();
@@ -751,8 +523,7 @@ struct Desktop::Impl : RendererRecovery::Host {
             // Keyboard navigation can change retained viewport offsets or the
             // selection without an invalidation from the component.
             invalidateFrame();
-            if (const auto* component = state.find(state.focused());
-                component && revealsRowCursor(component->kind, event.key.key)) reveal = component->id;
+            hostSession.revealRowCursor(event.key.key);
             const bool typingSpace = event.key.key != Key::space || (!spaceTextTarget.empty() && spaceTextTarget == previous);
             if (!closing && typingSpace && previous == state.focused() && !event.text.empty() && event.text.front() >= u' ' &&
                 event.text.front() != u'\x7f') state.textInput(event.text);
@@ -760,32 +531,24 @@ struct Desktop::Impl : RendererRecovery::Host {
             if (event.key.key == Key::space) spaceTextTarget.clear();
             state.keyUp(event.key.key);
         }
-        if (previous != state.focused()) {
-            reveal = state.focused();
-            invalidateFrame();
-        }
+        hostSession.afterInput(previous);
     }
     bool frameReady() {
         if (hidden || recovery.failed() || nowMs() < retryAt) return false;
-        const bool wantsFrame = animationScheduled || access(ui).animationRunning() || access(ui).framesReady();
-        const bool due = config.backend == DesktopBackendKind::wayland || nowMs() >= nextAnimationAt;
-        return (dirty || (wantsFrame && due)) && window->prepareFrame();
+        return (dirty || hostSession.animationDue()) && window->prepareFrame();
     }
     int delay() {
         if (recovery.failed()) return -1;
-        int timeout = -1;
         const auto now = nowMs();
-        if (!hidden && config.backend == DesktopBackendKind::x11 &&
-            (animationScheduled || access(ui).animationRunning() || access(ui).framesReady()))
-            timeout = nextAnimationAt > now ? static_cast<int>(nextAnimationAt - now) : 0;
-        if (dirty && !hidden && retryAt) {
-            const auto wait = retryAt > now ? static_cast<int>(retryAt - now) : 0;
+        int timeout = -1;
+        const auto waitUntil = [&](std::uint64_t deadline) {
+            const int wait = deadline <= now ? 0 : static_cast<int>(std::min<std::uint64_t>(deadline - now, INT_MAX));
             timeout = timeout < 0 ? wait : std::min(timeout, wait);
-        }
-        for (auto deadline : {access(ui).tooltipDeadline(), textScrollDeadline}) if (deadline) {
-            int wait = *deadline <= now ? 0 : static_cast<int>(std::min<std::uint64_t>(*deadline - now, INT_MAX));
-            timeout = timeout < 0 ? wait : std::min(timeout, wait);
-        }
+        };
+        if (const auto next = hostSession.nextDeadline(hidden))
+            waitUntil(std::chrono::floor<std::chrono::milliseconds>(next->time_since_epoch()).count());
+        if (dirty && !hidden && retryAt) waitUntil(retryAt);
+        if (const auto drag = hostSession.dragDeadline()) waitUntil(*drag);
         return timeout;
     }
 };
@@ -804,7 +567,7 @@ CreateResult Desktop::create(Ui& ui, const Appearance& appearance, std::function
 }
 CreateResult LinuxDesktopTest::create(Ui& ui, const Appearance& appearance, std::function<layout::Node()> page,
                                       ScrollState& scroll, DesktopConfig config, RendererTestHooks* hooks) {
-    return UiState::publicOperation(&access(ui), [&]() -> CreateResult {
+    return detail::publicOperation(&access(ui), [&]() -> CreateResult {
         HostClaim claim(ui);
         if (claim.status() == Status::busy) return {Status::busy, {}, {}};
         const auto backend = config.backend = selectedBackend(config.backend);
@@ -835,8 +598,8 @@ GpuComparison LinuxDesktopTest::compareDrawList(Desktop& desktop, const DrawList
 }
 Frame LinuxDesktopTest::layoutFrame(Desktop& desktop, int width, int height, float scale, std::string_view reveal) {
     auto& host = *desktop.impl_;
-    Desktop::Impl::WorkScope work(host.arranging);
-    return host.arrangePage(width, height, scale, reveal.empty() ? std::string_view(host.reveal) : reveal);
+    return host.hostSession.arrangePage({width, height, scale},
+                                        reveal.empty() ? std::string_view(host.hostSession.revealTarget()) : reveal);
 }
 GpuComparison LinuxDesktopTest::compareFrame(Desktop& desktop, int width, int height, float scale, Frame& frame,
                                              int fault, std::string_view reveal) {
@@ -859,17 +622,7 @@ void LinuxDesktopTest::setVisible(Desktop& desktop, bool visible) {
 void LinuxDesktopTest::queueCloseRequest(Desktop& desktop) {
     desktop.impl_->window->events.emplace_back(NativeEvent::Kind::close);
 }
-void LinuxDesktopTest::click(Desktop& desktop, int x, int y) {
-    auto& host = *desktop.impl_;
-    for (auto kind : {NativeEvent::Kind::press, NativeEvent::Kind::release}) {
-        NativeEvent event(kind);
-        event.x = x;
-        event.y = y;
-        host.pointer(event);
-        if (host.ui.stopReason()) return;
-    }
-}
-void LinuxDesktopTest::observeFrames(Desktop& desktop, std::function<void(const Frame&, const LinuxClientGeometry&)> observer) {
+void LinuxDesktopTest::observeFrames(Desktop& desktop, std::function<void(const Frame&, const ClientGeometry&)> observer) {
     desktop.impl_->observeFrame = std::move(observer);
 }
 void LinuxDesktopTest::observePaint(Desktop& desktop, std::function<void(const Frame&, const DrawList&)> observer) {
@@ -908,11 +661,12 @@ RunResult Desktop::run() {
     try {
         host.checkPostFailure();
         if (!host.closing && !host.ui.stopReason() && host.config.platformAccessibilityEnabled)
-            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.frame, host.config.title,
+            host.accessibility.emplace(host.preferences->context(), host.ui, *host.window, host.hostSession.frame(), host.config.title,
                                        host.closing, host.hooks);
         while (!host.closing && !host.ui.stopReason()) {
             host.checkPostFailure();
             if (host.ui.stopReason()) break;
+            host.hostSession.followFocus(); // posted work, accessibility calls and timers
             if (host.frameReady()) {
                 host.paint();
                 if (host.ui.stopReason()) break;
@@ -925,6 +679,7 @@ RunResult Desktop::run() {
             if (host.ui.stopReason()) break;
             if (host.accessibility) host.accessibility->flushLayout();
             if (host.closing) break;
+            host.hostSession.followFocus(); // frame callbacks and semantic subscribers
             host.syncIme();
             // Dispatching the shared GLib context can consume a wake from work
             // queued after the last batch. Check the queues before blocking.
@@ -932,7 +687,7 @@ RunResult Desktop::run() {
             host.checkPostFailure();
             if (host.ui.stopReason()) break;
             if (!polled) { pollFailed = true; break; }
-            if (host.layoutGeometry != host.window->geometry()) {
+            if (host.hostSession.geometry() != host.window->geometry()) {
                 if (auto* renderer = host.recovery.renderer()) renderer->resized();
                 host.invalidateFrame();
             }
@@ -963,11 +718,8 @@ RunResult Desktop::run() {
             }
             if (host.ui.stopReason()) break;
             if (!host.recovery.failed() && !host.closing) {
-                auto& state = access(host.ui);
-                const auto deadline = state.tooltipDeadline();
-                if (deadline && *deadline <= nowMs()) state.refreshTooltips();
-                if (!host.ui.stopReason() && host.textScrollDeadline && *host.textScrollDeadline <= nowMs())
-                    host.dragText(host.textDragPoint.first, host.textDragPoint.second);
+                host.hostSession.runDueTimers();
+                host.hostSession.continueDrag(nowMs());
             }
         }
         host.checkPostFailure();
@@ -984,18 +736,14 @@ RunResult Desktop::run() {
         access(host.ui).stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
     }
     if (const auto& stop = host.ui.stopReason()) {
-        try {
-            host.release();
-        } catch (...) {
-            std::terminate();
-        }
+        terminateIfThrows([&] { host.release(); });
         return {Status::failed, {}, {}, stop};
     }
     return result;
 }
 Result Desktop::setTitle(std::u16string title) {
     if (impl_->stopAdmission->load(std::memory_order_acquire)) return {Status::failed, {}};
-    return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
+    return detail::publicOperation(&access(impl_->ui), [&]() -> Result {
         if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
         if (!impl_->window) return {Status::notFound, u"Desktop window is closed"};
         if (!validSingleLine(title, title.size())) {
@@ -1012,9 +760,9 @@ Result Desktop::setTitle(std::u16string title) {
 }
 Result Desktop::post(std::function<void()> work) { return impl_->post(std::move(work)); }
 Result Desktop::close() {
-    return UiState::publicOperation(&access(impl_->ui), [&]() -> Result {
+    return detail::publicOperation(&access(impl_->ui), [&]() -> Result {
         if (impl_->owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
-        if (impl_->attached && !impl_->recovery.failed()) impl_->finishIme();
+        if (impl_->attached && !impl_->recovery.failed()) impl_->hostSession.finishComposition();
         impl_->closing = true;
         return {};
     });
@@ -1024,7 +772,7 @@ const RendererCapabilities& Desktop::capabilities() const noexcept { return impl
 bool Desktop::rendererFailed() const { return impl_->recovery.failed(); }
 Result Desktop::rebuildRenderer() {
     auto& host = *impl_;
-    return UiState::publicOperation(&access(host.ui), [&]() -> Result {
+    return detail::publicOperation(&access(host.ui), [&]() -> Result {
         if (host.owner != std::this_thread::get_id()) return {Status::wrongThread, wrongThread};
         if (!host.window) return {Status::notFound, u"Desktop window is closed"};
         return host.recovery.rebuild(host.painting);

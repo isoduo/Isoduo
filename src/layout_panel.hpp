@@ -1,0 +1,56 @@
+#pragma once
+// The layout interface: what the layout engine (layout.cpp) may ask of the UI environment. It is a panel over a UiState
+// that holds nothing else and forwards each call once (layout_panel.cpp), so code that includes only this header reaches
+// no other member. Layout writes as well as reads: scroll positions, popup and menu state, visibility and the semantic
+// frame are written back once a frame is placed. Each function is documented where UiState declares it
+// (core_internal.hpp).
+#include "core_types.hpp"
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace isoduo::detail {
+class LayoutPanel {
+public:
+    LayoutPanel(UiState& ui) : ui_(ui) {}
+
+    // Lookups.
+    const std::vector<Component>& components() const;
+    const Component* find(std::string_view id) const;
+    std::optional<Id> layoutId(const ComponentHandle& handle) const;
+    ComponentHandle layoutHandle(std::string_view id);
+    bool retiredComponent(const ComponentHandle& handle) const;
+    Result available(std::string_view id, bool ignoreRendererFailure = false) const;
+    std::optional<ComponentSnapshot> describe(std::string_view id) const;
+    const PresentationSettings& presentation() const;
+    const Id& focused() const;
+    const std::u16string* tooltipText(std::string_view id) const;
+    std::optional<MenuView> menuView() const;
+
+    // Scroll and popup state that layout reads and keeps in step with the frame.
+    ScrollState* menuScroll();
+    bool menuReveal();
+    PopupParts popupAt(std::string_view id);
+    void closePopup();
+    ScrollState& lineScroll(const Id& id);
+    ScrollState* sidewaysScroll(std::string_view id);
+    void setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight);
+
+    // What layout writes back once the frame is placed.
+    void bindFrameOwner(Frame& frame) noexcept;
+    void frameVisibility(std::map<Id, bool, std::less<>> visibility);
+    void semanticFrame(const Frame& frame);
+    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
+    void hoverRefresh(const Frame& frame);
+    void sliderTrackRefresh(const Frame& frame);
+
+private:
+    UiState& ui_;
+};
+
+// The arrangement itself, which layout.cpp implements and the public arrange (arrange.cpp) calls inside its operation.
+Frame arrangeFrame(const layout::Node& root, UiState& ui, const Appearance& appearance, LayoutMeasure& measure,
+                   int width, int height, float scale, ScrollState& scroll, std::string_view reveal);
+}

@@ -2,11 +2,16 @@
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
+#include "component_type.hpp"
+#include "test_probe.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include <algorithm>
 #include <functional>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <stdexcept>
 #include <type_traits>
 
 using namespace isoduo;
@@ -167,6 +172,155 @@ void allEightKindsCanBeRemoved() {
             check(empty.items.empty() && empty.extent == 0, "A layout with every original instance removed has no residual gaps");
         }
     }
+}
+// Every built-in type, in ComponentKind order.
+std::vector<RemovableKind> builtInKinds() {
+    std::vector<RemovableKind> kinds(std::begin(removableKinds), std::end(removableKinds));
+    static const std::vector<TabPage> pages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
+    kinds.push_back({ComponentKind::drawingArea, [](Ui& ui, ComponentConfig c) -> ComponentHandle {
+        return test::requireValue(ui.addDrawingArea({.id = std::move(c.id), .label = std::move(c.label)}));
+    }});
+    kinds.push_back({ComponentKind::tabs, [](Ui& ui, ComponentConfig c) -> ComponentHandle {
+        return test::requireValue(ui.addTabs({.id = std::move(c.id)}, pages));
+    }});
+    kinds.push_back({ComponentKind::navigationList, [](Ui& ui, ComponentConfig c) -> ComponentHandle {
+        return test::requireValue(ui.addNavigationList({.id = std::move(c.id)}, pages, {"one"}));
+    }});
+    std::sort(kinds.begin(), kinds.end(), [](const auto& a, const auto& b) { return a.kind < b.kind; });
+    return kinds;
+}
+// Hands the component what its type holds for the application: a source subscription, else a callback. Whatever it
+// holds keeps `token` alive. True when it was a source.
+bool attach(const ComponentHandle& handle, std::shared_ptr<int> token, int& reads, const Subscribe& subscribe) {
+    bool changed = false;
+    const auto connected = std::visit([&](const auto& h) -> Result {
+        if constexpr (requires { h.bind(std::function<Result()>{}); })
+            return h.bind([token] { return Result{}; });
+        else if constexpr (requires { h.onDraw(std::function<Result(const DrawingEnvironment&)>{}); })
+            return h.onDraw([token](const DrawingEnvironment&) { return Result{}; });
+        else if constexpr (requires { h.onPageChange(std::function<void(OptionValue, OptionValue)>{}); })
+            return h.onPageChange([token](OptionValue, OptionValue) {});
+        else return {Status::notSupported, {}};
+    }, handle);
+    if (connected) return false;
+    check(bool(connect(handle, changed, reads, [token, subscribe](std::function<void()> callback) {
+        return std::function<void()>([token, cancel = subscribe(std::move(callback))] { cancel(); });
+    })), "A type without a callback connects a source");
+    return true;
+}
+// The release rules every built-in type keeps (spec isoduo/Isoduo-issues#242): what the application hands a component is
+// released once, at its removal or with the Ui. Tabs and navigation lists have no remove(), so only the Ui ends them.
+void everyBuiltInTypeReleasesWhatItHoldsOnce() {
+    const auto kinds = builtInKinds();
+    check(kinds.size() == 12, "The table lists the twelve built-in types");
+    for (std::size_t i = 0; i < kinds.size(); ++i)
+        check(static_cast<std::size_t>(kinds[i].kind) == i, "The table lists every ComponentKind once");
+    for (const auto& kind : kinds) {
+        std::cout << "ComponentKind " << static_cast<int>(kind.kind) << '\n';
+        int reads = 0, cancellations = 0;
+        bool throwing = false;
+        std::function<void()> notification;
+        const Subscribe subscribe = [&](std::function<void()> callback) {
+            notification = std::move(callback);
+            return std::function<void()>([&] {
+                ++cancellations;
+                if (throwing) throw std::runtime_error("unsubscribe failed");
+            });
+        };
+        std::unique_ptr<Ui> uiOwner;
+        ComponentHandle handle;
+        std::weak_ptr<int> held;
+        bool hasSource = false;
+        const auto start = [&] {
+            cancellations = 0;
+            uiOwner = test::createUi();
+            handle = make(*uiOwner, kind);
+            auto token = std::make_shared<int>(0);
+            held = token;
+            hasSource = attach(handle, std::move(token), reads, subscribe);
+            check(!held.expired(), "A live component keeps what it was handed");
+        };
+        // Kept: the end of the Ui releases it.
+        start();
+        const int expected = hasSource ? 1 : 0;
+        uiOwner.reset();
+        check(held.expired() && cancellations == expected && describe(handle).status == Status::notFound,
+              "The end of the Ui releases everything once");
+        start();
+        if (kind.kind == ComponentKind::tabs || kind.kind == ComponentKind::navigationList) {
+            check(remove(handle).status == Status::notSupported, "A paged component cannot be removed");
+            continue;
+        }
+        // Removed: released at once, and neither a late notification nor the Ui's end reaches it again.
+        check(bool(remove(handle)) && held.expired() && cancellations == expected &&
+              describe(handle).status == Status::notFound, "Removal releases everything once");
+        const int readsBefore = reads;
+        if (notification) notification();
+        check(reads == readsBefore, "A removed component is no longer read");
+        uiOwner.reset();
+        check(cancellations == expected, "The end of the Ui does not cancel a removed source again");
+        if (!hasSource) continue;
+        // A cancellation that throws stops the Ui.
+        start();
+        throwing = true;
+        remove(handle);
+        const std::string_view site = "releaseInstanceState: unsubscribe";
+        const auto& stop = uiOwner->stopReason();
+        check(stop && stop->kind == StopReasonKind::applicationException && stop->message == "unsubscribe failed",
+              "A failing cancellation stops the Ui");
+        if (stop && stop->where != site)
+            throw std::runtime_error("Stopped at \"" + stop->where + "\" instead of " + std::string(site));
+        throwing = false;
+    }
+}
+// A drawing area has no source; what the application hands it are its draw and frame callbacks. The generic release
+// drops them with the component, or with the Ui.
+void drawingAreaCallbacksAreReleasedWithTheComponent() {
+    for (const bool removed : {true, false}) {
+        auto uiOwner = test::createUi();
+        auto area = test::requireValue(uiOwner->addDrawingArea({.id = "removed", .label = u"Fallback"}));
+        auto capture = std::make_shared<int>(0);
+        std::weak_ptr<int> captured = capture;
+        check(bool(area.onDraw([capture](const DrawingEnvironment&) { return Result{}; })), "Register a draw callback");
+        check(bool(area.onFrame([capture](const FrameInfo&) { return Result{}; })), "Register a frame callback");
+        check(bool(area.requestFrame()), "Leave a frame request behind");
+        capture.reset();
+        check(!captured.expired(), "The component keeps its callbacks");
+        if (removed) {
+            check(bool(area.remove()) && captured.expired(), "Removal releases the callbacks");
+            check(!test::requireValue(uiOwner->animating()), "Removal withdraws the frame request");
+        }
+        uiOwner.reset();
+        check(captured.expired(), "The end of the Ui releases the callbacks");
+    }
+}
+// Tabs and navigation lists have no remove(): the generic flow ends their state with the Ui, and takes a removed member
+// out of its page.
+void pagedStateEndsWithItsUiAndForgetsRemovedMembers() {
+    const std::vector<TabPage> twoPages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
+    const auto exercise = [](auto create) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto member = test::requireValue(ui.addButton({.id = "member", .label = u"Member"}));
+        check(bool(member.bind([] { return Result{}; })), "The member has an action");
+        auto pages = create(ui);
+        check(bool(pages.addMember({"two"}, member)), "A page takes the member");
+        auto capture = std::make_shared<int>(0);
+        std::weak_ptr<int> captured = capture;
+        check(bool(pages.onPageChange([capture](OptionValue, OptionValue) {})), "The page change callback is held");
+        capture.reset();
+        check(member.invoke().status == Status::hidden, "A member of an inactive page is hidden");
+        check(bool(member.remove()), "A page member can be removed");
+        auto replacement = test::requireValue(ui.addButton({.id = "member", .label = u"Replacement"}));
+        check(bool(replacement.bind([] { return Result{}; })) && bool(replacement.invoke()),
+              "A replacement with the same id belongs to no page");
+        check(bool(pages.addMember({"two"}, replacement)) && replacement.invoke().status == Status::hidden,
+              "The page accepts the replacement");
+        check(!captured.expired(), "Live pages keep their callback");
+        uiOwner.reset();
+        check(captured.expired() && pages.describe().status == Status::notFound, "The end of the Ui releases the pages");
+    };
+    exercise([&](Ui& ui) { return test::requireValue(ui.addTabs({.id = "pages"}, twoPages)); });
+    exercise([&](Ui& ui) { return test::requireValue(ui.addNavigationList({.id = "pages"}, twoPages, {"one"})); });
 }
 void confirmationLosesRemovedDraftsAndDissolves() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -381,15 +535,219 @@ void retainedFramesRejectRemovedScrollRegions() {
         }
     }
 }
+// A removed component keeps no state to inspect, so what shows that a read was not applied is the host's repaint
+// request: none may arrive before the removal safe point, where the source is cancelled.
+template <class Handle, class Value> Result connectReadSource(const Handle& field, Source<Value> source) {
+    if constexpr (std::is_same_v<Value, RichText>) return field.connectRichSource(std::move(source));
+    else return field.connectSource(std::move(source));
+}
+template <class Value, class Add> void expectReadRequestingRemovalChangesNothing(Add add, Value read) {
+    for (bool whileConnecting : {true, false}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto field = add(ui);
+        bool removeOnRead = false;
+        int repaints = 0, repaintsAtCancel = -1;
+        std::function<void()> changed;
+        detail::access(ui).onInvalidate([&] { ++repaints; });
+        const std::function<void()> cancel = [&] { repaintsAtCancel = repaints; };
+        // Armed by subscribe: the slider also reads before it, to validate the initial value.
+        const auto connected = connectReadSource(field, Source<Value>{[&] {
+            if (removeOnRead) check(bool(field.remove()), "Removal is accepted inside read");
+            return read;
+        }, [&](std::function<void()> notify) {
+            changed = std::move(notify);
+            removeOnRead = whileConnecting;
+            return cancel;
+        }});
+        check(bool(connected), "The source connects");
+        if (!whileConnecting) {
+            repaints = 0;
+            removeOnRead = true;
+            changed();
+        }
+        check(repaintsAtCancel == 0, "A read that asked for removal changes nothing before the safe point");
+        check(field.describe().status == Status::notFound && ui.semantics().get({"field"}).status == Status::notFound,
+              "The component is removed");
+    }
+}
+void sourceReadRequestingRemovalLeavesTheFieldAlone() {
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addCheckbox({.id = "field", .label = u"Field"})); }, true);
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addRadioGroup({.id = "field", .label = u"Field"}, choices)); },
+        std::optional<OptionValue>{{"a"}});
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addSlider({.id = "field", .label = u"Field"}, {0, 10, 1})); }, 5);
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addTextField({.id = "field", .label = u"Field"})); },
+        std::u16string(u"value"));
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addDropdown({.id = "field", .label = u"Field"}, choices)); },
+        std::optional<OptionValue>{{"a"}});
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) { return test::requireValue(ui.addList({.id = "field", .label = u"Field"}, choices)); },
+        std::optional<OptionValue>{{"a"}});
+    expectReadRequestingRemovalChangesNothing(
+        [](Ui& ui) {
+            return test::requireValue(ui.addTextField({.id = "field", .label = u"Field", .multiline = true, .rich = true}));
+        },
+        RichText{u"value", {{.start = 0, .length = 5, .bold = true, .color = {}}}});
+}
+void listSubscribeRequestingRemovalSkipsTheRead() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto list = test::requireValue(ui.addList({.id = "field", .label = u"Field"}, choices));
+    int reads = 0, cancellations = 0;
+    const auto connected = list.connectSource({[&] { ++reads; return std::optional<OptionValue>{{"a"}}; },
+        [&](std::function<void()>) {
+            check(bool(list.remove()), "Removal is accepted inside subscribe");
+            return std::function<void()>([&] { ++cancellations; });
+        }});
+    check(bool(connected) && reads == 0, "A list whose subscribe asked for removal is not read");
+    check(cancellations == 1 && list.describe().status == Status::notFound, "The list is removed and disconnected");
+}
+// An operation's semantic capture runs snapshot readers, which are application code. A creation one of them makes
+// under the id of a creation already in progress is refused, so no instance, and none of its subscriptions, is lost.
+void creationDuringTheCaptureCannotTakeTheIdInProgress() {
+    int subscriptions = 0, cancellations = 0;
+    bool armed = false;
+    Status outer = Status::failed, inner = Status::ok;
+    {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        const auto reader = test::requireValue(ui.addList({.id = "reader", .label = u"Reader"}, choices));
+        // Named rather than nested: MSVC 14.44 fails with an internal compiler error on the nested form.
+        const auto cancel = [&] { ++cancellations; };
+        const auto subscribe = [&](std::function<void()>) {
+            ++subscriptions;
+            return std::function<void()>(cancel);
+        };
+        const auto read = [&] {
+            if (std::exchange(armed, false)) {
+                auto created = ui.addCheckbox({.id = "field", .label = u"Inner"});
+                inner = created.status;
+                if (created) (void)created.get()->connectSource({[] { return true; }, subscribe});
+            }
+            return std::optional<OptionValue>{{"a"}};
+        };
+        check(bool(reader.connectSource({read, test::ignoreNotifications})),
+              "Connect a snapshot reader that creates a component");
+        auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+        armed = true;
+        outer = ui.addCheckbox({.id = "field", .label = u"Outer"}).status;
+    }
+    check(cancellations == subscriptions, "The end of the Ui cancels every subscription the application made");
+    check(outer == Status::ok && inner == Status::invalidValue,
+          "The creation in progress keeps its id and the one made during its capture is refused");
+}
+// The application side of a test type's subscriptions: who is listening, and how many states are alive.
+struct Feed {
+    std::map<std::string, std::function<void()>> listeners;
+    std::map<std::string, int> received;
+    int alive = 0;
+    bool unsubscribeThrows = false;
+    void publish() {
+        const auto current = listeners;
+        for (const auto& [id, listener] : current) listener();
+    }
+};
+struct FeedState final : detail::InstanceState {
+    Feed& feed;
+    std::string id;
+    int seen = 0;
+    FeedState(Feed& source, std::string component) : feed(source), id(std::move(component)) {
+        ++feed.alive;
+        feed.listeners.emplace(id, [this] { ++seen; ++feed.received[id]; });
+    }
+    ~FeedState() override { --feed.alive; }
+    void unsubscribe() override {
+        feed.listeners.erase(id);
+        if (feed.unsubscribeThrows) throw std::runtime_error("unsubscribe failed");
+    }
+};
+// A test-only component type with per-instance state, registered like any other type.
+class FeedType final : public detail::ComponentType {
+public:
+    explicit FeedType(Feed& source) : feed(source) {}
+    Feed& feed;
+    ComponentHandle handle(detail::UiState& ui, const detail::Component& component) const override { return ui.typedHandle<ButtonHandle>(component); }
+    std::unique_ptr<detail::InstanceState> createState(const detail::Component& component) const override {
+        return std::make_unique<FeedState>(feed, component.id);
+    }
+    void describe(const detail::UiState& ui, const detail::Component& component, ComponentSnapshot& snapshot) const override {
+        if (const auto* state = ui.instanceState<FeedState>(component.id)) snapshot.numericValue = state->seen;
+    }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint&) const override {}
+};
+constexpr auto feedKind = static_cast<ComponentKind>(102);
+void registeredTypeStateEndsWithItsComponent() {
+    Feed feed;
+    FeedType type(feed);
+    detail::ScopedComponentType registration(feedKind, type);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{feedKind, {.id = "removed", .label = u"Removed"}}, {feedKind, {.id = "kept", .label = u"Kept"}}});
+    auto seen = [&](const char* id) { return test::requireValue(ui.semantics().get({id})).numericValue; };
+    check(feed.alive == 2 && feed.listeners.size() == 2, "Creating a component creates its type's state");
+    feed.publish();
+    check(seen("removed") == 1 && seen("kept") == 1, "Each component reads its own state");
+    auto handle = std::get<ButtonHandle>(host.layoutHandle("removed"));
+    auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
+    trigger.bind([&] {
+        check(bool(handle.remove()) && feed.alive == 2 && feed.listeners.size() == 2, "The state lasts until the removal safe point");
+        return Result{};
+    });
+    check(bool(trigger.invoke()), "The callback returns safely");
+    check(feed.alive == 1, "Removal releases the component's state");
+    check(feed.listeners.size() == 1 && feed.listeners.contains("kept"), "Removal ends the component's subscription only");
+    feed.publish();
+    check(feed.received["removed"] == 1 && feed.received["kept"] == 2, "A removed component is no longer notified");
+    detail::TestProbe::seedTestComponents(host, {{feedKind, {.id = "removed", .label = u"Replacement"}}});
+    check(feed.alive == 2 && seen("removed") == 0 && seen("kept") == 2, "A reused id starts with a new state");
+}
+void destroyingTheUiEndsRegisteredTypeSubscriptions() {
+    Feed feed;
+    FeedType type(feed);
+    detail::ScopedComponentType registration(feedKind, type);
+    auto uiOwner = test::createUi();
+    detail::TestProbe::seedTestComponents(detail::access(*uiOwner), {{feedKind, {.id = "seeded", .label = u"Seeded"}}});
+    auto direct = std::make_unique<detail::UiState>(std::vector<detail::Component>{{feedKind, {.id = "constructed", .label = u"Constructed"}}});
+    check(feed.alive == 2 && feed.listeners.size() == 2, "Both ways of supplying components create state");
+    uiOwner.reset();
+    direct.reset();
+    check(feed.listeners.empty(), "Destroying the UI ends every subscription");
+    check(feed.alive == 0, "Destroying the UI releases every state");
+    feed.publish();
+    check(feed.received.empty(), "Nothing is notified after destruction");
+}
+void failedUnsubscribeAtRemovalStopsTheUi() {
+    Feed feed;
+    FeedType type(feed);
+    detail::ScopedComponentType registration(feedKind, type);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{feedKind, {.id = "removed", .label = u"Removed"}}});
+    feed.unsubscribeThrows = true;
+    std::get<ButtonHandle>(host.layoutHandle("removed")).remove();
+    check(ui.stopReason() && ui.stopReason()->kind == StopReasonKind::applicationException &&
+          ui.stopReason()->message == "unsubscribe failed", "A failing unsubscribe stops the UI environment");
+    check(feed.alive == 0, "The failed state is still released");
+}
 }
 int main() {
     const test::Case cases[] = {
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
+        {"every built-in type releases what it holds once", everyBuiltInTypeReleasesWhatItHoldsOnce},
+        {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
+        {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
+        {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
+        {"creation during the capture of another", creationDuringTheCaptureCannotTakeTheIdInProgress},
+        {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},
         {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},
         {"#104 retained frame removal", retainedFramesRejectRemovedScrollRegions},
+        {"registered type state ends with its component", registeredTypeStateEndsWithItsComponent},
+        {"destroying the UI ends registered type subscriptions", destroyingTheUiEndsRegisteredTypeSubscriptions},
+        {"failed unsubscribe at removal stops the UI", failedUnsubscribeAtRemovalStopsTheUi},
     };
     return test::run("removals", cases);
 }

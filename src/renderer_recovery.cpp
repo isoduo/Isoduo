@@ -1,6 +1,7 @@
 #include "renderer_recovery.hpp"
 #include "core_internal.hpp"
 #include "diagnostic_queue.hpp"
+#include "host_session.hpp"
 
 namespace isoduo::detail {
 void RendererRecovery::initialize() {
@@ -10,6 +11,18 @@ void RendererRecovery::initialize() {
 
 void RendererRecovery::prepareTeardown() {
     if (renderer_) renderer_->prepareTeardown();
+}
+
+bool RendererRecovery::prepareTeardownOrStop() {
+    try {
+        prepareTeardown();
+        return true;
+    } catch (...) {
+        auto& state = claim_.state();
+        if (state.stopped()) std::terminate();
+        claim_.stop(StopReasonKind::internalError, "renderer teardown", std::current_exception());
+        return false;
+    }
 }
 
 void RendererRecovery::releaseRenderer() {
@@ -46,11 +59,7 @@ void RendererRecovery::fail(const FrameError& error) {
     if (failure_) return;
     failure_ = error.failure;
     claim_.state().rendererFailed(true);
-    host_.cancelRendererIme();
-    host_.stopRendererAnimations();
-    host_.stopRendererTimers();
-    host_.cancelRendererPointerDrag();
-    host_.discardRendererFrame();
+    session_.rendererFailed();
     for (auto code : error.codes) diagnostics_.push(frameDiagnostic(code));
     notificationPending_ = true;
 }
@@ -64,10 +73,6 @@ void RendererRecovery::notifyAfterPaint(bool painting) {
     }
     // An inline rebuild clears the stored failure while the handler is using it.
     const auto failure = *failure_;
-    try {
-        callback_(failure);
-    } catch (...) {
-        claim_.stop("onRendererFailed", std::current_exception());
-    }
+    claim_.state().callApplication(Stop{"onRendererFailed"}, std::array<bool*, 0>{}, [&] { callback_(failure); });
 }
 }

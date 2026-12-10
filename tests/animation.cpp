@@ -13,6 +13,13 @@ using namespace isoduo;
 using test::check;
 
 namespace {
+// The simulated frame and motion preference are reachable through Ui only, never through the internal interface.
+template <class State>
+concept SimulatesFrame = requires(State& state, std::chrono::steady_clock::duration advance) { state.simulateFrame(advance); };
+template <class State>
+concept SimulatesSystemMotion = requires(State& state) { state.simulateSystemMotion(MotionPreference::reduce); };
+static_assert(!SimulatesFrame<detail::UiState>, "simulateFrame is part of the internal interface");
+static_assert(!SimulatesSystemMotion<detail::UiState>, "simulateSystemMotion is part of the internal interface");
 // What the slider paints at the fake clock's current time.
 struct ThumbProbe : detail::ComponentPaint {
     using ComponentPaint::ComponentPaint;
@@ -377,6 +384,15 @@ void animatingQueryAgreesBetweenEntries() {
     std::thread([&] { typed = v.ui.animating().status; semantic = v.ui.semantics().animating().status; }).join();
     check(typed == Status::wrongThread && semantic == Status::wrongThread, "the same wrong_thread admission from both");
 }
+void removalEndsTheSlide() {
+    Volume v;
+    check(bool(v.press(Key::right)) && v.ui.animating().value.value(), "a slide is running");
+    check(bool(v.slider.remove()) && !v.ui.animating().value.value(), "nothing slides after the removal");
+    const auto again = test::requireValue(v.ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}));
+    v.slider = again;
+    check(!v.ui.animating().value.value(), "a new slider under the same id starts without a slide");
+    check(nearPx(v.paint().center(), v.tick(0)), "its thumb is on its own value");
+}
 void clockEaseOutAndRetarget() {
     detail::AnimationClock clock; std::int64_t now = 0;
     clock.timeSource([&] { return std::chrono::steady_clock::time_point{std::chrono::milliseconds(now)}; });
@@ -411,6 +427,7 @@ int main() {
         {"switching off asks for a final frame", switchingOffAsksForAFinalFrame},
         {"hidden window ends and prevents slides", hiddenWindowEndsAndPreventsSlides},
         {"no time source means instant", withoutATimeSourceChangesAreInstant},
+        {"removal ends the slide", removalEndsTheSlide},
         {"animating query agrees between entries", animatingQueryAgreesBetweenEntries},
         {"clock ease-out and retarget", clockEaseOutAndRetarget},
     };

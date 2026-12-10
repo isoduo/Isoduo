@@ -1,0 +1,1062 @@
+// The data connection rules every field shares (ADR 0004, ADR 0022), run once per field kind and observed only through
+// the public handle and the semantic tree.
+#include "check.hpp"
+#include "isoduo/semantics.hpp"
+#include "core_internal.hpp"
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace isoduo;
+using test::check;
+
+// What the suite needs to know about a field kind: two values it can hold, how a user changes the one shown into the
+// other, where the UI says it stopped when the immediate write throws, and how often connecting reads the source
+// before subscribing. A kind that runs the third-value case also names a third.
+struct Checkbox {
+    using Handle = CheckboxHandle;
+    using Value = bool;
+    static constexpr Value first = true, second = false;  // neither connect nor a draft may rest on the unconnected false
+    static Handle add(Ui& ui) { return test::requireValue(ui.addCheckbox({.id = "field", .label = u"Field"})); }
+    static Result tryEdit(const Handle& field) { return field.toggle(); }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    static std::optional<Value> shown(const CommonState& state) { return state.checked; }
+    static constexpr int readsBeforeSubscribe = 0;
+    static constexpr std::string_view immediateWriteSite = "writeImmediately";
+};
+
+struct PlainText {
+    using Handle = TextFieldHandle;
+    using Value = std::u16string;
+    static inline const Value first = u"alpha", second = u"beta";
+    static Handle add(Ui& ui) { return test::requireValue(ui.addTextField({.id = "field", .label = u"Field"})); }
+    static Result tryEdit(const Handle& field) {
+        return field.setValue(test::requireValue(field.draft()) == first ? second : first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    static std::optional<Value> shown(const CommonState& state) { return state.value; }
+    static constexpr std::string_view immediateWriteSite = "submitField: write";
+    static constexpr int readsBeforeSubscribe = 0;
+};
+
+// A rich text field under the names the suite uses: its value is the text with its styles.
+struct RichFieldHandle {
+    TextFieldHandle field;
+    Result connectSource(Source<RichText> source) const { return field.connectRichSource(std::move(source)); }
+    Result connectImmediate(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
+        return field.connectRichImmediate(std::move(write));
+    }
+    Result connectConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
+        return field.connectRichConfirmed(std::move(write));
+    }
+    operator ConfirmField() const { return field; }
+    Query<RichText> draft() const { return field.richValue(); }
+    Query<ComponentSnapshot> describe() const { return field.describe(); }
+    Result confirm() const { return field.confirm(); }
+    Result useLatest() const { return field.useLatest(); }
+    Result remove() const { return field.remove(); }
+};
+// The state shows the text only; draft() is where the styles are read back.
+struct ShownText {
+    std::u16string text;
+    bool operator==(const RichText& value) const { return text == value.text; }
+};
+
+struct RichTextKind {
+    using Handle = RichFieldHandle;
+    using Value = RichText;
+    static inline const Value first{u"alpha", {{.start = 0, .length = 5, .bold = true, .color = {}}}};
+    static inline const Value second{u"beta", {{.start = 0, .length = 2, .italic = true, .color = {}}}};
+    static inline const Value third{u"alpha", {{.start = 0, .length = 5, .underline = true, .color = {}}}};  // styles only
+    static Handle add(Ui& ui) {
+        return {test::requireValue(ui.addTextField({.id = "field", .label = u"Field", .multiline = true, .rich = true}))};
+    }
+    static Result tryEdit(const Handle& handle) {
+        return handle.field.setRichValue(test::requireValue(handle.draft()) == first ? second : first);
+    }
+    static void edit(const Handle& handle) { check(bool(tryEdit(handle)), "The user changes the value"); }
+    static ShownText shown(const CommonState& state) { return {state.value}; }
+    static constexpr std::string_view immediateWriteSite = "submitField: write";
+    static constexpr int readsBeforeSubscribe = 0;
+};
+
+// The change record a kind's writes are handed.
+template <class Kind> struct RecordOf { using Type = Change<typename Kind::Handle>; };
+template <> struct RecordOf<RichTextKind> { using Type = Change<TextFieldHandle, RichText>; };
+template <class Kind> using Record = typename RecordOf<Kind>::Type;
+
+struct Slider {
+    using Handle = SliderHandle;
+    using Value = int;
+    static constexpr Value first = 3, second = 7;  // neither is the unconnected minimum
+    static Handle add(Ui& ui) { return test::requireValue(ui.addSlider({.id = "field", .label = u"Field"}, {0, 10, 1})); }
+    static Result tryEdit(const Handle& field) {
+        return field.setValue(test::requireValue(field.draft()) == first ? second : first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    static std::optional<Value> shown(const CommonState& state) { return state.numericValue; }
+    static constexpr int readsBeforeSubscribe = 1;  // connecting validates the initial value
+    static constexpr std::string_view immediateWriteSite = "writeImmediately";
+};
+
+struct RadioGroup {
+    using Handle = RadioGroupHandle;
+    using Value = std::optional<OptionValue>;
+    static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"}, third = OptionValue{"c"};
+    static Handle add(Ui& ui) {
+        return test::requireValue(ui.addRadioGroup({.id = "field", .label = u"Field"},
+                                                   {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
+    }
+    static Result tryEdit(const Handle& field) {
+        return field.select(test::requireValue(field.draft()) == first ? *second : *first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    // The state names the selected option by its label.
+    static Value shown(const CommonState& state) {
+        if (state.value == u"A") return first;
+        if (state.value == u"B") return second;
+        if (state.value == u"C") return third;
+        return std::nullopt;
+    }
+    static constexpr int readsBeforeSubscribe = 0;
+    static constexpr std::string_view immediateWriteSite = "writeImmediately";
+};
+
+struct Dropdown {
+    using Handle = DropdownHandle;
+    using Value = std::optional<OptionValue>;
+    static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"}, third = OptionValue{"c"};
+    static Handle add(Ui& ui) {
+        return test::requireValue(ui.addDropdown({.id = "field", .label = u"Field"},
+                                                 {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}, {{"off"}, u"Off", false}}));
+    }
+    static Result tryEdit(const Handle& field) {
+        return field.select(test::requireValue(field.draft()) == first ? *second : *first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    // The state names the selected option by its label.
+    static Value shown(const CommonState& state) { return RadioGroup::shown(state); }
+    static constexpr int readsBeforeSubscribe = 0;
+    static constexpr std::string_view immediateWriteSite = "writeImmediately";
+};
+
+// A list keeps no draft (ADR 0004): it shows its source's selection and only writes immediately.
+struct List {
+    using Handle = ListHandle;
+    using Value = std::optional<OptionValue>;
+    static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"};
+    static constexpr std::string_view immediateWriteSite = "ListHandle::select: write";
+    static constexpr int readsBeforeSubscribe = 0;
+    static Handle add(Ui& ui) {
+        return test::requireValue(ui.addList({.id = "field", .label = u"Field"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}));
+    }
+    static Result tryEdit(const Handle& field) {
+        return field.select(shown(test::requireValue(field.describe())) == first ? *second : *first);
+    }
+    static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
+    // The state names the selected item by its label.
+    static Value shown(const CommonState& state) { return RadioGroup::shown(state); }
+};
+
+template <class Kind> constexpr bool keepsDraft = requires(const typename Kind::Handle& field) { field.draft(); };
+
+// The application's side of a read source.
+template <class Value> struct Model {
+    Value value;
+    std::function<void()> changed;
+    int cancellations = 0;
+    Source<Value> source() {
+        return {[this] { return value; }, [this](std::function<void()> notify) {
+                    changed = std::move(notify);
+                    return std::function<void()>([this] { ++cancellations; });
+                }};
+    }
+};
+
+template <class Kind> struct Fixture {
+    // A source's owner outlives the Ui, which cancels its subscription when it is destroyed.
+    Model<typename Kind::Value> model{Kind::first, {}, 0};
+    std::unique_ptr<Ui> ui = test::createUi();
+    typename Kind::Handle field = Kind::add(*ui);
+
+    bool shows(typename Kind::Value expected) {
+        if constexpr (keepsDraft<Kind>) {
+            if (test::requireValue(field.draft()) != expected) return false;
+        }
+        const auto node = test::requireValue(ui->semantics().get({"field"}));
+        return Kind::shown(test::requireValue(field.describe())) == expected && Kind::shown(node) == expected;
+    }
+    bool conflicted() { return test::requireValue(field.describe()).sourceConflict; }
+    void publish(typename Kind::Value value) {
+        model.value = value;
+        model.changed();
+    }
+};
+
+template <class Kind> void fieldWithoutDraftFollowsSource() {
+    Fixture<Kind> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(f.shows(Kind::first) && !f.conflicted(), "Connecting shows the source value");
+    f.publish(Kind::second);
+    check(f.shows(Kind::second) && !f.conflicted(), "A change of the source is shown");
+}
+
+template <class Kind> void draftIsKeptAndMarked() {
+    Fixture<Kind> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    std::optional<Record<Kind>> written;
+    check(bool(f.field.connectConfirmed([&](const auto& change) {
+        written = change;
+        return Result{};
+    })), "Connect a write the model does not follow");
+    Kind::edit(f.field);
+    check(f.shows(Kind::second), "The edit is a draft");
+    f.publish(Kind::first);
+    check(f.shows(Kind::second) && !f.conflicted(), "A source notification keeps the draft");
+    check(bool(f.field.confirm()) && written && written->value == Kind::second && written->origin == Kind::first,
+          "The draft starts from the value it was edited from");
+    check(f.shows(Kind::second) && f.conflicted(), "A kept draft the source disagrees with is marked");
+    f.publish(Kind::first);
+    check(f.shows(Kind::second) && f.conflicted(), "A later notification keeps the draft and the mark");
+    f.publish(Kind::second);
+    check(f.shows(Kind::second) && !f.conflicted(), "The mark clears once the source agrees");
+    f.publish(Kind::first);
+    check(f.shows(Kind::first) && !f.conflicted(), "No draft is left: the field follows its source again");
+}
+
+// Only for a kind with a third value: the source can then move away from both the draft and the draft's origin.
+template <class Kind> void draftIsMarkedWhenTheSourceMovesToAThirdValue() {
+    Fixture<Kind> f;
+    std::optional<Record<Kind>> written;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([&](const auto& change) {
+        written = change;
+        return Result{};
+    })), "Connect a write the model does not follow");
+    Kind::edit(f.field);
+    f.publish(Kind::third);
+    check(f.shows(Kind::second) && f.conflicted(), "The draft is kept and marked");
+    check(bool(f.field.confirm()) && written && written->value == Kind::second && written->origin == Kind::first,
+          "The draft still starts from the value it was edited from");
+    check(bool(f.field.useLatest()) && f.shows(Kind::third) && !f.conflicted(), "Using the latest value shows it");
+}
+
+template <class Kind> void replacementStartsFromTheNewSource() {
+    Model<typename Kind::Value> next{Kind::first, {}, 0};  // declared first so that it outlives the Ui
+    Fixture<Kind> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    if constexpr (keepsDraft<Kind>) {
+        check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
+        Kind::edit(f.field);
+    } else {
+        f.publish(Kind::second);
+    }
+    check(bool(f.field.connectSource(next.source())), "A second source connects");
+    check(f.shows(Kind::first) && !f.conflicted(), "The new source replaces what was shown");
+    check(f.model.cancellations == 1 && next.cancellations == 0, "Only the old subscription is cancelled");
+}
+
+// A write a model refuses, or accepts and stores; it records every change record it is handed.
+template <class Kind> struct Write {
+    Fixture<Kind>& f;
+    std::optional<Record<Kind>> last{};
+    int calls = 0;
+    Result answer{};
+    std::function<void()> during{};  // runs inside the next write only
+    auto callback() {
+        return [this](const Record<Kind>& change) {
+            ++calls;
+            last = change;
+            // Taken out before it runs: a hook that edits the field again must not run twice or destroy itself.
+            if (during) std::exchange(during, {})();
+            if (answer) f.publish(change.value);
+            return answer;
+        };
+    }
+    bool handed(typename Kind::Value value, typename Kind::Value origin) const {
+        return last && last->value == value && last->origin == origin;
+    }
+};
+
+template <class Kind> bool showsError(Fixture<Kind>& f, std::u16string_view message) {
+    const auto state = test::requireValue(f.field.describe());
+    return state.error == message && state.invalid == !message.empty();
+}
+
+template <class Kind> void immediateWriteSucceeds() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    if constexpr (keepsDraft<Kind>)
+        check(f.field.connectConfirmed(write.callback()).status == Status::invalidValue, "A field has one write timing");
+    Kind::edit(f.field);
+    check(write.calls == 1 && write.handed(Kind::second, Kind::first), "The edit is written once, with its origin");
+    check(f.shows(Kind::second) && f.model.value == Kind::second && !f.conflicted() && showsError(f, u""),
+          "The written value is the source value");
+    Kind::edit(f.field);
+    check(write.calls == 2 && write.handed(Kind::first, Kind::second), "The next edit starts from the written value");
+}
+
+template <class Kind> void immediateWriteIsRefused() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    const auto refused = Kind::tryEdit(f.field);
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "The edit answers with the refusal");
+    check(f.shows(Kind::second) && f.model.value == Kind::first && showsError(f, u"Rejected"),
+          "The draft is kept and shows why it was refused");
+    write.answer = {};
+    Kind::edit(f.field);
+    check(write.handed(Kind::first, Kind::first), "The draft keeps its origin until a write succeeds");
+    check(f.shows(Kind::first) && !f.conflicted() && showsError(f, u""), "An accepted write clears the error");
+}
+
+template <class Kind> void runningImmediateWriteIsNotReentered() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    bool kept = false;
+    write.during = [&] {
+        Kind::edit(f.field);
+        f.publish(Kind::second);
+        kept = f.shows(Kind::first);
+    };
+    Kind::edit(f.field);
+    check(write.calls == 1, "An edit made while the write runs does not start another write");
+    check(kept, "A source change during the write does not replace the draft");
+    Kind::edit(f.field);
+    check(write.calls == 2, "The field writes again once the write returned");
+}
+
+// Without a draft a refusal leaves nothing behind: the field keeps showing its source and marks no error.
+template <class Kind> void refusedImmediateWriteLeavesTheSourceValue() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    const auto refused = Kind::tryEdit(f.field);
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "The edit answers with the refusal");
+    check(write.calls == 1 && write.handed(Kind::second, Kind::first), "The edit is written once, with its origin");
+    check(f.shows(Kind::first) && f.model.value == Kind::first && showsError(f, u""), "The source value stays shown");
+    write.answer = {};
+    Kind::edit(f.field);
+    check(write.handed(Kind::second, Kind::first), "The next edit starts from the source value again");
+    check(f.shows(Kind::second) && f.model.value == Kind::second, "An accepted write is shown through the source");
+}
+
+// Without a draft there is nothing to hold an edit made while the write runs, so it is refused as busy.
+void listRefusesChangesWhileItsWriteRuns() {
+    Fixture<List> f;
+    Write<List> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    Status nestedSelect = Status::ok, nestedItems = Status::ok;
+    bool followed = false;
+    write.during = [&] {
+        nestedSelect = List::tryEdit(f.field).status;
+        nestedItems = f.field.setItems({{{"a"}, u"A"}, {{"b"}, u"B"}}).status;
+        f.publish(List::second);
+        followed = f.shows(List::second);
+    };
+    List::edit(f.field);
+    check(write.calls == 1 && nestedSelect == Status::busy && nestedItems == Status::busy,
+          "Selecting or replacing items while the write runs is refused");
+    check(followed, "A source change during the write is shown");
+    List::edit(f.field);
+    check(write.calls == 2, "The list writes again once the write returned");
+}
+
+template <class Kind> void immediateWriteThrows() {
+    Fixture<Kind> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate([](const auto&) -> Result { throw std::runtime_error("write failed"); })),
+          "Connect an immediate write");
+    const auto failed = Kind::tryEdit(f.field);
+    check(failed.status == Status::failed && failed.message == u"Modification failed", "The edit reports the failure");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == Kind::immediateWriteSite && stop->message == "write failed", "The UI stops");
+}
+
+template <class Kind> void confirmedWriteTakesTheDraft() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(f.field.confirm().status == Status::invalidValue, "Confirm needs a confirmed write");
+    check(bool(f.field.connectConfirmed(write.callback())), "Connect a confirmed write");
+    check(f.field.connectImmediate(write.callback()).status == Status::invalidValue, "A field has one write timing");
+    Kind::edit(f.field);
+    check(write.calls == 0 && f.shows(Kind::second) && f.model.value == Kind::first, "An edit stays a draft");
+    write.answer = {Status::invalidValue, u"Rejected"};
+    Status nested = Status::ok;
+    write.during = [&] { nested = f.field.confirm().status; };
+    const auto refused = f.field.confirm();
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "Confirm answers with the refusal");
+    check(nested == Status::busy && write.calls == 1, "A running confirmed write cannot be confirmed again");
+    check(f.shows(Kind::second) && showsError(f, u"Rejected") && test::requireValue(f.field.describe()).focused,
+          "The refused draft is kept, marked and focused");
+    write.answer = {};
+    check(bool(f.field.confirm()) && write.handed(Kind::second, Kind::first), "The draft is handed over again");
+    check(f.shows(Kind::second) && f.model.value == Kind::second && !f.conflicted() && showsError(f, u""),
+          "An accepted write clears the error");
+}
+
+template <class Kind> void draftTheSourceDidNotFollowKeepsItsOrigin() {
+    Fixture<Kind> f;
+    std::optional<Record<Kind>> written;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([&](const auto& change) {
+        written = change;
+        return Result{};
+    })), "Connect a write the model does not follow");
+    Kind::edit(f.field);
+    check(bool(f.field.confirm()), "The write is accepted and the source stays behind");
+    Kind::edit(f.field);
+    check(bool(f.field.confirm()) && written && written->value == Kind::first && written->origin == Kind::second,
+          "The next change record starts from the accepted value, not from the lagging source");
+}
+
+template <class Kind> void useLatestDiscardsTheDraft() {
+    Fixture<Kind> f;
+    Write<Kind> write{f};
+    check(f.field.useLatest().status == Status::invalidValue, "There is no latest value without a source");
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectConfirmed(write.callback())), "Connect a confirmed write");
+    Kind::edit(f.field);
+    check(!f.field.confirm(), "The draft is refused");
+    check(bool(f.field.useLatest()), "Use the latest source value");
+    check(f.shows(Kind::first) && !f.conflicted() && showsError(f, u"") && write.calls == 1,
+          "The draft and its error are discarded without a write");
+    f.publish(Kind::second);
+    check(f.shows(Kind::second), "The field follows its source again");
+}
+
+// A confirmation group of one field: the same kind of write model as Write, behind the group's single entry.
+template <class Kind> struct Group {
+    Fixture<Kind>& f;
+    ButtonHandle apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    std::optional<Record<Kind>> last{};
+    ConfirmationResult answer{};
+
+    void connect() {
+        check(bool(f.ui->connectConfirmation(apply, {f.field}, [this](const std::vector<ConfirmFieldChange>& changes) {
+            check(changes.size() == 1, "The group hands over one record per field");
+            last = std::get<Record<Kind>>(changes.front());
+            return answer;
+        })), "Connect the group");
+    }
+    bool handed(typename Kind::Value value, typename Kind::Value origin) const {
+        return last && last->value == value && last->origin == origin;
+    }
+};
+
+template <class Kind> void groupAcceptsTheDraft() {
+    Fixture<Kind> f;
+    Group<Kind> group{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    group.connect();
+    Kind::edit(f.field);
+    group.answer = {{Status::invalidValue, u"Rejected"}, {{f.field, u"Rejected"}}};
+    check(group.apply.invoke().status == Status::invalidValue, "The group is refused first");
+    group.answer = {};
+    check(bool(group.apply.invoke()) && group.handed(Kind::second, Kind::first), "The draft and its origin are submitted");
+    check(f.shows(Kind::second) && f.conflicted() && showsError(f, u""),
+          "The accepted draft stays over the lagging source, without the earlier error");
+    check(bool(group.apply.invoke()) && group.handed(Kind::second, Kind::second),
+          "The accepted value is the next record's origin");
+}
+
+template <class Kind> void groupRefusesTheField() {
+    Fixture<Kind> f;
+    Group<Kind> group{f};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    group.connect();
+    Kind::edit(f.field);
+    group.answer = {{Status::invalidValue, u"Rejected"}, {{f.field, u"Field rejected"}}};
+    const auto refused = group.apply.invoke();
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected", "The button answers with the refusal");
+    check(f.shows(Kind::second) && showsError(f, u"Field rejected") && test::requireValue(f.field.describe()).focused,
+          "The refused draft is kept, marked and focused");
+    check(!group.apply.invoke() && group.handed(Kind::second, Kind::first), "The draft keeps its origin");
+}
+
+template <class Kind> void groupSubmitThrows() {
+    Fixture<Kind> f;
+    auto apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.ui->connectConfirmation(apply, {f.field}, [](const std::vector<ConfirmFieldChange>&) -> ConfirmationResult {
+        throw std::runtime_error("submit failed");
+    })), "Connect the group");
+    Kind::edit(f.field);
+    const auto failed = apply.invoke();
+    check(failed.status == Status::failed && failed.message.empty(), "The button reports the failed submit");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == "connectConfirmation: submit" && stop->message == "submit failed", "The UI stops");
+}
+
+// One batch of every kind a group takes: one entry receives them in group order, and answers for all of them or names
+// the fields it refuses.
+void groupSubmitsEveryKindAsOneBatch() {
+    const std::vector<OptionItem> options{{{"a"}, u"A"}, {{"b"}, u"B"}};
+    auto ui = test::createUi();
+    auto text = test::requireValue(ui->addTextField({.id = "text"}));
+    auto rich = test::requireValue(ui->addTextField({.id = "rich", .multiline = true, .rich = true}));
+    auto box = test::requireValue(ui->addCheckbox({.id = "box"}));
+    auto radio = test::requireValue(ui->addRadioGroup({.id = "radio"}, options));
+    auto slider = test::requireValue(ui->addSlider({.id = "slider"}, {0, 10, 1}));
+    auto dropdown = test::requireValue(ui->addDropdown({.id = "dropdown"}, options));
+    auto apply = test::requireValue(ui->addButton({.id = "apply"}));
+    const RichText before{u"old", {{.start = 0, .length = 3, .bold = true, .color = {}}}};
+    const RichText after{u"new", {{.start = 0, .length = 3, .italic = true, .color = {}}}};
+    check(bool(text.connectSource({[] { return std::u16string(u"old"); }, test::ignoreNotifications})) &&
+              bool(rich.connectRichSource({[&] { return before; }, test::ignoreNotifications})) &&
+              bool(box.connectSource({[] { return false; }, test::ignoreNotifications})) &&
+              bool(radio.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})) &&
+              bool(slider.connectSource({[] { return 3; }, test::ignoreNotifications})) &&
+              bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})),
+          "The sources connect");
+    int calls = 0;
+    std::vector<ConfirmFieldChange> batch;
+    ConfirmationResult answer{{Status::invalidValue, u"Rejected"}, {{dropdown, u"Dropdown rejected"}, {box, u"Box rejected"}}};
+    check(bool(ui->connectConfirmation(apply, {text, rich, box, radio, slider, dropdown},
+        [&](const std::vector<ConfirmFieldChange>& changes) {
+            ++calls;
+            batch = changes;
+            return answer;
+        })), "Connect the group");
+    check(bool(text.setValue(u"new")) && bool(rich.setRichValue(after)) && bool(box.toggle()) &&
+              bool(radio.select({"b"})) && bool(slider.setValue(7)) && bool(dropdown.select({"b"})),
+          "Every field takes a draft");
+    // Whether the batch carries every draft, with the origins the last call should have left.
+    const auto handed = [&](bool accepted) {
+        if (batch.size() != 6) return false;
+        const auto& t = std::get<Change<TextFieldHandle>>(batch[0]);
+        const auto& r = std::get<Change<TextFieldHandle, RichText>>(batch[1]);
+        const auto& c = std::get<Change<CheckboxHandle>>(batch[2]);
+        const auto& g = std::get<Change<RadioGroupHandle>>(batch[3]);
+        const auto& s = std::get<Change<SliderHandle>>(batch[4]);
+        const auto& d = std::get<Change<DropdownHandle>>(batch[5]);
+        const std::optional<OptionValue> a{{"a"}}, b{{"b"}};
+        return t.field == text && t.value == u"new" && t.origin == (accepted ? u"new" : u"old") &&
+               r.field == rich && r.value == after && r.origin == (accepted ? after : before) &&
+               c.field == box && c.value && c.origin == accepted &&
+               g.field == radio && g.value == b && g.origin == (accepted ? b : a) &&
+               s.field == slider && s.value == 7 && s.origin == (accepted ? 7 : 3) &&
+               d.field == dropdown && d.value == b && d.origin == (accepted ? b : a);
+    };
+    const auto error = [](const auto& field) { return test::requireValue(field.describe()).error; };
+    check(!apply.invoke() && calls == 1 && handed(false), "One call receives every draft with its origin");
+    check(error(box) == u"Box rejected" && error(dropdown) == u"Dropdown rejected" && error(text).empty() &&
+              error(rich).empty() && error(radio).empty() && error(slider).empty(),
+          "Only the refused fields are marked");
+    check(test::requireValue(box.describe()).focused, "The first refused field in group order has the focus");
+    answer = {};
+    check(bool(apply.invoke()) && calls == 2 && handed(false), "A refused batch adopts no draft");
+    check(error(box).empty() && error(dropdown).empty(), "Accepting the batch clears the errors");
+    check(bool(apply.invoke()) && handed(true), "An accepted batch makes every submitted value an origin");
+}
+
+template <class Kind> void failedSubscribeLeavesTheUiRunning() {
+    Fixture<Kind> f;
+    int reads = 0;
+    const Source<typename Kind::Value> failing{
+        [&] {
+            ++reads;
+            return Kind::second;
+        },
+        [](std::function<void()>) -> std::function<void()> { throw std::runtime_error("subscribe failed"); }};
+    const auto refused = f.field.connectSource(failing);
+    check(refused.status == Status::failed && refused.message == u"Subscription failed", "Connecting reports the failure");
+    check(!f.ui->stopReason() && reads == Kind::readsBeforeSubscribe,
+          "The UI keeps running and the failed source is not read again");
+    check(bool(f.field.connectSource(f.model.source())) && f.shows(Kind::first), "The field connects afterwards");
+    check(f.field.connectSource(failing).status == Status::failed && !f.ui->stopReason(),
+          "A failed replacement keeps the UI running");
+    f.publish(Kind::second);
+    check(f.shows(Kind::second) && f.model.cancellations == 0 && reads == 2 * Kind::readsBeforeSubscribe,
+          "The previous source stays connected");
+}
+
+// The slider's policy: a source value outside its range or off its steps is refused with an error.
+constexpr std::u16string_view invalidSliderValue = u"Source value is outside the slider's valid values";
+
+void sliderValidatesTheInitialValue() {
+    Fixture<Slider> f;
+    int reads = 0, subscriptions = 0;
+    const auto subscribe = [&](std::function<void()>) {
+        ++subscriptions;
+        return std::function<void()>([] {});
+    };
+    const auto diagnostics = f.ui->diagnostics().size();
+    const auto refused = f.field.connectSource({[&] { return ++reads, 11; }, subscribe});
+    check(refused.status == Status::invalidValue && refused.message == invalidSliderValue,
+          "An out-of-range initial value is a usage error");
+    check(reads == 1 && subscriptions == 0 && showsError(f, u""), "The refused source changes nothing");
+    check(f.ui->diagnostics().size() == diagnostics + 1 &&
+              f.ui->diagnostics().back().find("SliderHandle::connectSource") != std::string::npos,
+          "The usage error is reported once");
+    const auto removed = f.field.connectSource({[&] {
+        check(bool(f.field.remove()), "Removal is accepted inside read");
+        return 3;
+    }, subscribe});
+    check(removed.status == Status::notFound && subscriptions == 0,
+          "A component removed by the initial read is not subscribed for");
+}
+
+void sliderReadsAgainAfterSubscribing() {
+    Fixture<Slider> f;
+    const auto changesWhileSubscribing = [&](int next) {
+        auto source = f.model.source();
+        source.subscribe = [subscribe = source.subscribe, &f, next](std::function<void()> notify) {
+            f.model.value = next;
+            return subscribe(std::move(notify));
+        };
+        return source;
+    };
+    check(bool(f.field.connectSource(changesWhileSubscribing(Slider::second))) && f.shows(Slider::second),
+          "A change made between the two reads is shown");
+    f.model.value = Slider::first;
+    check(bool(f.field.connectSource(changesWhileSubscribing(11))) && showsError(f, invalidSliderValue),
+          "A value that became invalid before the second read is shown as an error");
+    check(f.field.useLatest().status == Status::invalidValue, "A refused value does not connect the field");
+}
+
+void sliderKeepsItsValueOnAnInvalidChange() {
+    Fixture<Slider> f;
+    Write<Slider> write{f};
+    write.answer = {Status::invalidValue, u"Rejected"};
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectImmediate(write.callback())), "Connect an immediate write");
+    check(!Slider::tryEdit(f.field) && showsError(f, u"Rejected"), "The field already shows an error");
+    f.publish(11);
+    check(f.shows(Slider::second) && showsError(f, invalidSliderValue), "The value is kept and the refusal is shown");
+    f.publish(-1);
+    check(f.shows(Slider::second) && showsError(f, invalidSliderValue), "A second invalid value changes nothing more");
+    f.publish(Slider::first);
+    check(f.shows(Slider::second) && showsError(f, u"Rejected"), "A valid value restores the earlier error");
+}
+
+// A single-line text field takes only valid single-line text from its source; anything else is passed over.
+void textSourceValueTheFieldCannotHoldIsPassedOver() {
+    Fixture<PlainText> f;
+    f.model.value = u"two\nlines";
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(f.shows(u"") && f.field.useLatest().status == Status::invalidValue, "The field has no source value yet");
+    f.publish(PlainText::first);
+    check(f.shows(PlainText::first), "A valid value is shown");
+    f.publish(u"two\nlines");
+    check(f.shows(PlainText::first) && !f.conflicted() && showsError(f, u"") && !f.ui->stopReason(),
+          "The field keeps the last valid value without an error or a mark");
+}
+
+// Text being composed is a draft too: the source does not replace it, and it cannot be confirmed.
+void textCompositionHoldsOffTheSource() {
+    Fixture<PlainText> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
+    check(bool(f.field.focus()), "The field takes focus");
+    detail::access(*f.ui).compositionUpdate(u"x", 1);
+    f.publish(PlainText::second);
+    check(test::requireValue(f.field.draft()) == PlainText::first, "The source does not replace text under composition");
+    check(f.field.confirm().status == Status::busy, "Text under composition cannot be confirmed");
+}
+
+// A rich field takes only a value that has a normal form, and takes that form.
+void richSourceValueIsNormalizedOrPassedOver() {
+    Fixture<RichTextKind> f;
+    const RichText pastTheText{u"ab", {{.start = 0, .length = 3, .bold = true, .color = {}}}};
+    f.model.value = pastTheText;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(f.shows(RichText{}) && f.field.useLatest().status == Status::invalidValue, "The field has no source value yet");
+    f.publish({u"alpha", {{.start = 0, .length = 2, .bold = true, .color = {}},
+                          {.start = 2, .length = 3, .bold = true, .color = {}}}});
+    check(f.shows(RichTextKind::first) && !f.conflicted(), "A valid value is shown in its normal form");
+    f.publish(pastTheText);
+    check(f.shows(RichTextKind::first) && !f.conflicted() && showsError(f, u"") && !f.ui->stopReason(),
+          "The field keeps the last valid value without an error or a mark");
+}
+
+void richCompositionHoldsOffTheSource() {
+    Fixture<RichTextKind> f;
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
+    check(bool(f.field.field.focus()), "The field takes focus");
+    detail::access(*f.ui).compositionUpdate(u"x", 1);
+    f.publish(RichTextKind::second);
+    check(test::requireValue(f.field.draft()) == RichTextKind::first, "The source does not replace text under composition");
+    check(f.field.confirm().status == Status::busy, "Text under composition cannot be confirmed");
+}
+
+void richSourceThrowingOnReadStopsTheUi() {
+    Fixture<RichTextKind> f;
+    const auto failed = f.field.connectSource({[]() -> RichText { throw std::runtime_error("read failed"); },
+                                               [](std::function<void()>) { return std::function<void()>([] {}); }});
+    check(failed.status == Status::failed && failed.message == u"Source read failed", "Connecting reports the failure");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == "sourceChanged: rich read" && stop->message == "read failed", "The UI stops");
+}
+
+void textSourceThrowingOnReadStopsTheUi() {
+    Fixture<PlainText> f;
+    const auto failed = f.field.connectSource({[]() -> std::u16string { throw std::runtime_error("read failed"); },
+                                               [](std::function<void()>) { return std::function<void()>([] {}); }});
+    check(failed.status == Status::failed && failed.message == u"Source read failed", "Connecting reports the failure");
+    const auto& stop = f.ui->stopReason();
+    check(stop && stop->where == "sourceChanged: text read" && stop->message == "read failed", "The UI stops");
+}
+
+// The dropdown's policy: a source value that is not an enabled option is accepted but shown as no selection, and the
+// field remembers it as the value a draft starts from. These are the values it cannot show: unknown and disabled.
+const OptionValue unshowableValues[] = {{"missing"}, {"off"}};
+
+void dropdownShowsNoSelectionForAValueItCannotShow() {
+    for (const auto& unshowable : unshowableValues) {
+        Fixture<Dropdown> f;
+        std::optional<Change<DropdownHandle>> written;
+        f.model.value = unshowable;
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(f.shows(std::nullopt) && !f.conflicted() && showsError(f, u""), "No option is selected, without an error");
+        check(bool(f.field.connectConfirmed([&](const auto& change) {
+            written = change;
+            return Result{};
+        })), "The value still connects the field");
+        check(bool(f.field.confirm()) && written && !written->value && written->origin == unshowable,
+              "The field remembers the value it does not show");
+    }
+}
+
+void dropdownDraftStartsFromTheValueItCannotShow() {
+    for (const auto& unshowable : unshowableValues) {
+        Fixture<Dropdown> f;
+        std::optional<Change<DropdownHandle>> written;
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(bool(f.field.connectConfirmed([&](const auto& change) {
+            written = change;
+            return Result{};
+        })), "Connect a write");
+        f.publish(unshowable);
+        check(f.shows(std::nullopt) && !f.conflicted() && showsError(f, u""), "A field without a draft shows no selection");
+        Dropdown::edit(f.field);
+        check(bool(f.field.confirm()) && written && written->value == Dropdown::first && written->origin == unshowable,
+              "A draft made over no selection starts from the source value");
+    }
+}
+
+void dropdownUsesALatestValueItCannotShow() {
+    for (const auto& unshowable : unshowableValues) {
+        Fixture<Dropdown> f;
+        std::optional<Change<DropdownHandle>> written;
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(bool(f.field.connectConfirmed([&](const auto& change) {
+            written = change;
+            return Result{};
+        })), "Connect a write");
+        Dropdown::edit(f.field);
+        f.publish(unshowable);
+        check(f.shows(Dropdown::second) && f.conflicted(), "The draft is kept and marked");
+        check(bool(f.field.useLatest()) && f.shows(std::nullopt) && !f.conflicted(), "Using it selects nothing");
+        check(bool(f.field.confirm()) && written && !written->value && written->origin == unshowable,
+              "The latest value is remembered");
+    }
+}
+
+// No selection differs from the remembered value, so the field counts it as a draft until the application accepts one.
+void dropdownKeepsNoSelectionWhenTheSourceMovesOn() {
+    Fixture<Dropdown> f;
+    f.model.value = unshowableValues[0];
+    check(bool(f.field.connectSource(f.model.source())), "The source connects");
+    f.publish(Dropdown::first);
+    check(f.shows(std::nullopt) && f.conflicted(), "No selection is kept and marked");
+    check(bool(f.field.useLatest()) && f.shows(Dropdown::first) && !f.conflicted(), "Using the latest value shows it");
+}
+
+// The usage errors of a kind's source connection, and what useLatest says before there is a source.
+template <class Kind> struct Refusals;
+struct OptionRefusals {
+    static constexpr std::string_view source = "An option source requires read and subscribe";
+    static constexpr std::string_view latest = "Source is not connected";
+};
+template <> struct Refusals<Checkbox> {
+    static constexpr std::string_view handle = "CheckboxHandle", connect = "connectSource";
+    static constexpr std::string_view source = "A boolean source requires read and subscribe";
+    static constexpr std::string_view latest = "Source is not connected";
+};
+template <> struct Refusals<PlainText> {
+    static constexpr std::string_view handle = "TextFieldHandle", connect = "connectSource";
+    static constexpr std::string_view source = "A text source requires read and subscribe";
+    static constexpr std::string_view latest = "Text source is not connected";
+};
+template <> struct Refusals<RichTextKind> : Refusals<PlainText> {
+    static constexpr std::string_view connect = "connectRichSource";
+    static constexpr std::string_view source = "A rich text source requires read and subscribe";
+};
+template <> struct Refusals<RadioGroup> : OptionRefusals {
+    static constexpr std::string_view handle = "RadioGroupHandle", connect = "connectSource";
+};
+template <> struct Refusals<Slider> {
+    static constexpr std::string_view handle = "SliderHandle", connect = "connectSource";
+    static constexpr std::string_view source = "A numeric source requires read and subscribe";
+    static constexpr std::string_view latest = "Source is not connected";
+};
+template <> struct Refusals<Dropdown> : OptionRefusals {
+    static constexpr std::string_view handle = "DropdownHandle", connect = "connectSource";
+};
+template <> struct Refusals<List> : OptionRefusals {
+    static constexpr std::string_view handle = "ListHandle", connect = "connectSource";
+};
+
+// Whether a call was refused as a usage error, diagnosed under this operation with this message.
+template <class Kind>
+bool diagnosed(Fixture<Kind>& f, const Result& result, std::string_view operation, std::string_view message) {
+    const auto expected = "Isoduo usageError " + std::string(operation) + ": " + std::string(message);
+    return result.status == Status::invalidValue && !f.ui->diagnostics().empty() &&
+        f.ui->diagnostics().back() == expected;
+}
+
+template <class Kind> void refusesWhatItCannotConnectOrWrite() {
+    using Expected = Refusals<Kind>;
+    Fixture<Kind> f;
+    const auto member = [](std::string_view name) { return std::string(Expected::handle) + "::" + std::string(name); };
+    const auto accept = [](const auto&) { return Result{}; };
+    check(diagnosed(f, f.field.connectSource({{}, test::ignoreNotifications}), member(Expected::connect), Expected::source),
+          "A source without read is refused");
+    check(diagnosed(f, f.field.connectSource({[] { return Kind::first; }, {}}), member(Expected::connect), Expected::source),
+          "A source without subscribe is refused");
+    if constexpr (keepsDraft<Kind>) {
+        constexpr std::string_view write = "Provide a write callback for an ungrouped connected source";
+        check(diagnosed(f, f.field.connectImmediate(accept), "connectImmediate", write) &&
+                  diagnosed(f, f.field.connectConfirmed(accept), "connectConfirmed", write),
+              "A write needs a source first");
+        check(diagnosed(f, f.field.confirm(), member("confirm"), "No confirmed write is connected"),
+              "Nothing to confirm without a confirmed write");
+        check(diagnosed(f, f.field.useLatest(), member("useLatest"), Expected::latest), "No latest value without a source");
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        if constexpr (std::is_same_v<Kind, RichTextKind>) {
+            constexpr std::string_view missing = "A write callback is required";
+            check(diagnosed(f, f.field.connectImmediate({}), member("connectRichImmediate"), missing) &&
+                      diagnosed(f, f.field.connectConfirmed({}), member("connectRichConfirmed"), missing),
+                  "An empty write is refused");
+        } else {
+            check(diagnosed(f, f.field.connectImmediate({}), "connectImmediate", write) &&
+                      diagnosed(f, f.field.connectConfirmed({}), "connectConfirmed", write),
+                  "An empty write is refused");
+        }
+    } else {
+        constexpr std::string_view write = "A connected source and a write callback are required";
+        check(diagnosed(f, f.field.connectImmediate(accept), member("connectImmediate"), write), "A write needs a source first");
+        check(bool(f.field.connectSource(f.model.source())), "The source connects");
+        check(diagnosed(f, f.field.connectImmediate({}), member("connectImmediate"), write), "An empty write is refused");
+    }
+    check(f.shows(Kind::first) && !f.ui->stopReason(), "The refusals changed nothing");
+}
+
+// A plain and a rich text field each take only their own connections, and say so without a diagnostic.
+void textFieldRefusesTheOtherKindOfConnection() {
+    auto ui = test::createUi();
+    const auto plain = test::requireValue(ui->addTextField({.id = "plain"}));
+    const auto rich = test::requireValue(ui->addTextField({.id = "rich", .multiline = true, .rich = true}));
+    const auto refused = [](const Result& result, std::u16string_view message) {
+        return result.status == Status::notSupported && result.message == message;
+    };
+    const Source<std::u16string> text{[] { return std::u16string(); }, test::ignoreNotifications};
+    const Source<RichText> styled{[] { return RichText{}; }, test::ignoreNotifications};
+    const auto accept = [](const auto&) { return Result{}; };
+    check(refused(rich.connectSource(text), u"A rich field connects with connect_rich_source") &&
+              refused(rich.connectImmediate(accept), u"A rich field connects with connect_rich_immediate") &&
+              refused(rich.connectConfirmed(accept), u"A rich field connects with connect_rich_confirmed"),
+          "A rich field refuses plain connections");
+    check(refused(plain.connectRichSource(styled), u"Not a rich text field") &&
+              refused(plain.connectRichImmediate(accept), u"Not a rich text field") &&
+              refused(plain.connectRichConfirmed(accept), u"Not a rich text field"),
+          "A plain field refuses rich connections");
+    check(ui->diagnostics().empty() && !ui->stopReason(), "No diagnostic and no stop");
+}
+
+// A source notification starts an operation, whose semantic capture runs snapshot readers. They are application code
+// and may remove the notified field; the notification then leaves it alone.
+template <class Kind> void notifiedFieldRemovedDuringTheCaptureIsLeftAlone() {
+    bool armed = false, removed = false;
+    int readsAfterRemoval = 0;  // declared first: the field's reader counts here until the Ui ends
+    Fixture<Kind> f;
+    auto source = f.model.source();
+    source.read = [&removed, &readsAfterRemoval, read = std::move(source.read)] {
+        if (removed) ++readsAfterRemoval;
+        return read();
+    };
+    check(bool(f.field.connectSource(std::move(source))), "The source connects");
+    const auto reader = test::requireValue(f.ui->addList({.id = "reader", .label = u"Reader"}, {{{"a"}, u"A"}}));
+    check(bool(reader.connectSource({[&] {
+        if (std::exchange(armed, false)) removed = bool(f.field.remove());
+        return std::optional<OptionValue>{{"a"}};
+    }, test::ignoreNotifications})), "Connect a snapshot reader that removes the field");
+    auto subscription = test::requireValue(f.ui->semantics().subscribe([](const SemanticEvent&) {}));
+    armed = true;
+    f.publish(Kind::second);
+    check(removed && readsAfterRemoval == 0, "The notification does not read the removed field's source");
+    check(!f.ui->stopReason() && f.field.describe().status == Status::notFound, "The field is gone and the UI runs");
+}
+
+// The field calls the reader it was handed, not a copy: what a stateful reader keeps lasts from one read to the next.
+template <class Kind> void statefulReaderKeepsItsStateBetweenReads() {
+    std::vector<int> seen;
+    Fixture<Kind> f;
+    auto source = f.model.source();
+    source.read = [&seen, calls = 0, read = std::move(source.read)]() mutable {
+        seen.push_back(++calls);
+        return read();
+    };
+    check(bool(f.field.connectSource(std::move(source))), "The source connects");
+    f.publish(Kind::second);
+    f.publish(Kind::first);
+    bool counted = seen.size() >= 3;
+    for (std::size_t i = 0; i < seen.size(); ++i) counted = counted && seen[i] == static_cast<int>(i) + 1;
+    check(counted, "Each read finds the count the read before it left");
+}
+}
+
+int main() {
+    const test::Case cases[] = {
+        {"confirmation group: every kind in one batch", groupSubmitsEveryKindAsOneBatch},
+        {"checkbox: refused connections", refusesWhatItCannotConnectOrWrite<Checkbox>},
+        {"checkbox: follows its source", fieldWithoutDraftFollowsSource<Checkbox>},
+        {"checkbox: keeps and marks a draft", draftIsKeptAndMarked<Checkbox>},
+        {"checkbox: a new source replaces the draft", replacementStartsFromTheNewSource<Checkbox>},
+        {"checkbox: failed subscribe", failedSubscribeLeavesTheUiRunning<Checkbox>},
+        {"checkbox: immediate write", immediateWriteSucceeds<Checkbox>},
+        {"checkbox: refused immediate write", immediateWriteIsRefused<Checkbox>},
+        {"checkbox: running immediate write", runningImmediateWriteIsNotReentered<Checkbox>},
+        {"checkbox: throwing immediate write", immediateWriteThrows<Checkbox>},
+        {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
+        {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
+        {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
+        {"checkbox: group accepts the draft", groupAcceptsTheDraft<Checkbox>},
+        {"checkbox: group refuses the field", groupRefusesTheField<Checkbox>},
+        {"checkbox: group submit throws", groupSubmitThrows<Checkbox>},
+        {"text: refused connections", refusesWhatItCannotConnectOrWrite<PlainText>},
+        {"text: follows its source", fieldWithoutDraftFollowsSource<PlainText>},
+        {"text: keeps and marks a draft", draftIsKeptAndMarked<PlainText>},
+        {"text: a new source replaces the draft", replacementStartsFromTheNewSource<PlainText>},
+        {"text: failed subscribe", failedSubscribeLeavesTheUiRunning<PlainText>},
+        {"text: immediate write", immediateWriteSucceeds<PlainText>},
+        {"text: refused immediate write", immediateWriteIsRefused<PlainText>},
+        {"text: running immediate write", runningImmediateWriteIsNotReentered<PlainText>},
+        {"text: throwing immediate write", immediateWriteThrows<PlainText>},
+        {"text: confirmed write", confirmedWriteTakesTheDraft<PlainText>},
+        {"text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<PlainText>},
+        {"text: use latest", useLatestDiscardsTheDraft<PlainText>},
+        {"text: group accepts the draft", groupAcceptsTheDraft<PlainText>},
+        {"text: group refuses the field", groupRefusesTheField<PlainText>},
+        {"text: group submit throws", groupSubmitThrows<PlainText>},
+        {"text: the other kind of connection", textFieldRefusesTheOtherKindOfConnection},
+        {"text: unusable source value", textSourceValueTheFieldCannotHoldIsPassedOver},
+        {"text: composition", textCompositionHoldsOffTheSource},
+        {"text: throwing read", textSourceThrowingOnReadStopsTheUi},
+        {"rich text: refused connections", refusesWhatItCannotConnectOrWrite<RichTextKind>},
+        {"rich text: follows its source", fieldWithoutDraftFollowsSource<RichTextKind>},
+        {"rich text: keeps and marks a draft", draftIsKeptAndMarked<RichTextKind>},
+        {"rich text: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RichTextKind>},
+        {"rich text: a new source replaces the draft", replacementStartsFromTheNewSource<RichTextKind>},
+        {"rich text: failed subscribe", failedSubscribeLeavesTheUiRunning<RichTextKind>},
+        {"rich text: immediate write", immediateWriteSucceeds<RichTextKind>},
+        {"rich text: refused immediate write", immediateWriteIsRefused<RichTextKind>},
+        {"rich text: running immediate write", runningImmediateWriteIsNotReentered<RichTextKind>},
+        {"rich text: throwing immediate write", immediateWriteThrows<RichTextKind>},
+        {"rich text: confirmed write", confirmedWriteTakesTheDraft<RichTextKind>},
+        {"rich text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RichTextKind>},
+        {"rich text: use latest", useLatestDiscardsTheDraft<RichTextKind>},
+        {"rich text: group accepts the draft", groupAcceptsTheDraft<RichTextKind>},
+        {"rich text: group refuses the field", groupRefusesTheField<RichTextKind>},
+        {"rich text: group submit throws", groupSubmitThrows<RichTextKind>},
+        {"rich text: unusable source value", richSourceValueIsNormalizedOrPassedOver},
+        {"rich text: composition", richCompositionHoldsOffTheSource},
+        {"rich text: throwing read", richSourceThrowingOnReadStopsTheUi},
+        {"radio group: refused connections", refusesWhatItCannotConnectOrWrite<RadioGroup>},
+        {"radio group: follows its source", fieldWithoutDraftFollowsSource<RadioGroup>},
+        {"radio group: keeps and marks a draft", draftIsKeptAndMarked<RadioGroup>},
+        {"radio group: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>},
+        {"radio group: a new source replaces the draft", replacementStartsFromTheNewSource<RadioGroup>},
+        {"radio group: failed subscribe", failedSubscribeLeavesTheUiRunning<RadioGroup>},
+        {"radio group: immediate write", immediateWriteSucceeds<RadioGroup>},
+        {"radio group: refused immediate write", immediateWriteIsRefused<RadioGroup>},
+        {"radio group: running immediate write", runningImmediateWriteIsNotReentered<RadioGroup>},
+        {"radio group: throwing immediate write", immediateWriteThrows<RadioGroup>},
+        {"radio group: confirmed write", confirmedWriteTakesTheDraft<RadioGroup>},
+        {"radio group: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RadioGroup>},
+        {"radio group: use latest", useLatestDiscardsTheDraft<RadioGroup>},
+        {"radio group: group accepts the draft", groupAcceptsTheDraft<RadioGroup>},
+        {"radio group: group refuses the field", groupRefusesTheField<RadioGroup>},
+        {"radio group: group submit throws", groupSubmitThrows<RadioGroup>},
+        {"slider: refused connections", refusesWhatItCannotConnectOrWrite<Slider>},
+        {"slider: follows its source", fieldWithoutDraftFollowsSource<Slider>},
+        {"slider: keeps and marks a draft", draftIsKeptAndMarked<Slider>},
+        {"slider: a new source replaces the draft", replacementStartsFromTheNewSource<Slider>},
+        {"slider: failed subscribe", failedSubscribeLeavesTheUiRunning<Slider>},
+        {"slider: immediate write", immediateWriteSucceeds<Slider>},
+        {"slider: refused immediate write", immediateWriteIsRefused<Slider>},
+        {"slider: running immediate write", runningImmediateWriteIsNotReentered<Slider>},
+        {"slider: throwing immediate write", immediateWriteThrows<Slider>},
+        {"slider: confirmed write", confirmedWriteTakesTheDraft<Slider>},
+        {"slider: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Slider>},
+        {"slider: use latest", useLatestDiscardsTheDraft<Slider>},
+        {"slider: group accepts the draft", groupAcceptsTheDraft<Slider>},
+        {"slider: group refuses the field", groupRefusesTheField<Slider>},
+        {"slider: group submit throws", groupSubmitThrows<Slider>},
+        {"slider: validates the initial value", sliderValidatesTheInitialValue},
+        {"slider: reads again after subscribing", sliderReadsAgainAfterSubscribing},
+        {"slider: invalid source change", sliderKeepsItsValueOnAnInvalidChange},
+        {"dropdown: refused connections", refusesWhatItCannotConnectOrWrite<Dropdown>},
+        {"dropdown: follows its source", fieldWithoutDraftFollowsSource<Dropdown>},
+        {"dropdown: keeps and marks a draft", draftIsKeptAndMarked<Dropdown>},
+        {"dropdown: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<Dropdown>},
+        {"dropdown: a new source replaces the draft", replacementStartsFromTheNewSource<Dropdown>},
+        {"dropdown: failed subscribe", failedSubscribeLeavesTheUiRunning<Dropdown>},
+        {"dropdown: immediate write", immediateWriteSucceeds<Dropdown>},
+        {"dropdown: refused immediate write", immediateWriteIsRefused<Dropdown>},
+        {"dropdown: running immediate write", runningImmediateWriteIsNotReentered<Dropdown>},
+        {"dropdown: throwing immediate write", immediateWriteThrows<Dropdown>},
+        {"dropdown: confirmed write", confirmedWriteTakesTheDraft<Dropdown>},
+        {"dropdown: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Dropdown>},
+        {"dropdown: use latest", useLatestDiscardsTheDraft<Dropdown>},
+        {"dropdown: group accepts the draft", groupAcceptsTheDraft<Dropdown>},
+        {"dropdown: group refuses the field", groupRefusesTheField<Dropdown>},
+        {"dropdown: group submit throws", groupSubmitThrows<Dropdown>},
+        {"dropdown: no selection for a value it cannot show", dropdownShowsNoSelectionForAValueItCannotShow},
+        {"dropdown: draft over a value it cannot show", dropdownDraftStartsFromTheValueItCannotShow},
+        {"dropdown: use a latest value it cannot show", dropdownUsesALatestValueItCannotShow},
+        {"dropdown: keeps no selection when the source moves on", dropdownKeepsNoSelectionWhenTheSourceMovesOn},
+        {"list: refused connections", refusesWhatItCannotConnectOrWrite<List>},
+        {"list: follows its source", fieldWithoutDraftFollowsSource<List>},
+        {"list: a new source replaces the old one", replacementStartsFromTheNewSource<List>},
+        {"list: failed subscribe", failedSubscribeLeavesTheUiRunning<List>},
+        {"list: immediate write", immediateWriteSucceeds<List>},
+        {"list: refused immediate write", refusedImmediateWriteLeavesTheSourceValue<List>},
+        {"list: running immediate write", listRefusesChangesWhileItsWriteRuns},
+        {"list: throwing immediate write", immediateWriteThrows<List>},
+        {"checkbox: stateful reader", statefulReaderKeepsItsStateBetweenReads<Checkbox>},
+        {"text: stateful reader", statefulReaderKeepsItsStateBetweenReads<PlainText>},
+        {"rich text: stateful reader", statefulReaderKeepsItsStateBetweenReads<RichTextKind>},
+        {"radio group: stateful reader", statefulReaderKeepsItsStateBetweenReads<RadioGroup>},
+        {"slider: stateful reader", statefulReaderKeepsItsStateBetweenReads<Slider>},
+        {"dropdown: stateful reader", statefulReaderKeepsItsStateBetweenReads<Dropdown>},
+        {"list: stateful reader", statefulReaderKeepsItsStateBetweenReads<List>},
+        {"checkbox: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Checkbox>},
+        {"text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<PlainText>},
+        {"rich text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RichTextKind>},
+        {"radio group: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RadioGroup>},
+        {"slider: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>},
+        {"dropdown: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>},
+        {"list: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>},
+    };
+    return test::run("field_connection", cases);
+}

@@ -1,7 +1,8 @@
 #pragma once
 #include "async_clipboard.hpp"
+#include "client_geometry.hpp"
 #include "isoduo/desktop.hpp"
-#include "linux_ime.hpp"
+#include "ime.hpp"
 #include "linux_preferences.hpp"
 #include <memory>
 #include <string>
@@ -10,11 +11,6 @@
 
 namespace isoduo::detail {
 class EglWindow;
-struct LinuxClientGeometry {
-    int width = 0, height = 0; // drawable pixels
-    float scale = 1.f;
-    bool operator==(const LinuxClientGeometry&) const = default;
-};
 struct NativeEvent {
     enum class Kind {
         redraw, close, destroyed, focus, keyDown, keyUp, motion, leave, press, release,
@@ -27,7 +23,7 @@ struct NativeEvent {
     std::u16string text;
     std::optional<std::uint32_t> inputSerial;
     std::optional<ClipboardDelivery> clipboard;
-    std::optional<LinuxImeEdit> ime;
+    std::optional<ImeEdit> ime;
     explicit NativeEvent(Kind value) : kind(value) {}
 };
 class LinuxWindow {
@@ -42,7 +38,7 @@ public:
     virtual AsyncClipboard& clipboard() = 0;
     virtual void clipboardSerial(std::uint32_t) {}
     virtual void handoffClipboard() {}
-    virtual void updateIme(const std::optional<LinuxImeState>&, bool) {}
+    virtual void updateIme(const std::optional<ImeState>&, bool) {}
     virtual bool prepareFrame() { return true; }
     virtual void requestFrame() {}
     virtual void discardFrame() {}
@@ -50,19 +46,19 @@ public:
     virtual bool x11InputMethodOpen() const { return false; }
     virtual void fullscreenForTest() {}
     virtual void pointerToClient(NativeEvent&) const {}
-    LinuxClientGeometry geometry() const { return geometry_; }
+    ClientGeometry geometry() const { return geometry_; }
     void observePreferences(LinuxPreferenceMonitor& monitor) { preferences_ = &monitor; }
     std::vector<NativeEvent> events;
 
 protected:
     int pollFileDescriptors(std::span<pollfd> descriptors, int timeout);
-    void imeEdited(LinuxImeEdit edit) {
+    void imeEdited(ImeEdit edit) {
         events.emplace_back(NativeEvent::Kind::imeEdit).ime = std::move(edit);
     }
     void clipboardDelivered(ClipboardDelivery delivery) {
         events.emplace_back(NativeEvent::Kind::clipboard).clipboard = std::move(delivery);
     }
-    LinuxClientGeometry geometry_;
+    ClientGeometry geometry_;
 
 private:
     LinuxPreferenceMonitor* preferences_ = nullptr;

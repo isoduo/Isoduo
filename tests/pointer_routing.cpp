@@ -3,6 +3,7 @@
 // worked out by hand from the fixtures' geometry.
 #include "pointer_routing.hpp"
 #include "check.hpp"
+#include "core_internal.hpp"
 #include "fake_measure.hpp"
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"

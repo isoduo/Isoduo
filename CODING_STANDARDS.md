@@ -28,7 +28,7 @@ the words public names use are these.
 - Existing patterns. Types are PascalCase; functions, fields, enumerators and constants are camelCase
   (`addRadioGroup`, `readOnly`, `Status::notFound`, `defaultMaxTextLength`, `menuUndo`). Single-word names stay as they
   are (`focus`). Acronyms are ordinary words (`componentId`, `apiMisuse`, `uiEnvironment`). Private members keep their
-  trailing underscore (`componentLifetimes_`). One component type is one word everywhere: its `ComponentKind`
+  trailing underscore (`instances_`). One component type is one word everywhere: its `ComponentKind`
   enumerator, the suffix of its `Ui::addX` function and the prefix of its handle
   (`ComponentKind::radioGroup`, `Ui::addRadioGroup`, `RadioGroupHandle`). A typed reference to one thing is
   `XxxHandle`; what an operation hands back, when it is more than a `Result`, is `XxxResult` (`ConfirmationResult`,
@@ -99,6 +99,10 @@ Catch exceptions at these three boundaries on both Windows and Linux.
 3. **Public functions called by the application.** Catch exceptions inside the function. Convert environmental failures
    to the existing failure result and usage errors to `invalidValue` with a diagnostic. For an internal framework
    error, return `failed` and stop the affected UI environment.
+
+Call application code through `detail::UiState::callApplication`, naming what its exception does: `Contain`, `Stop` or
+`StopAndRethrow`. `tests/catch_sites.cmake` counts the handlers each product source may have, and CTest `empty_catch`
+rejects any other.
 
 Use `catch (...)` only at these boundaries or to clean up and rethrow. Prefer RAII for cleanup. A boundary catch
 must return a failure result, stop the UI environment or emit a diagnostic. Empty catches are prohibited.

@@ -1,14 +1,14 @@
 #pragma once
-#include "linux_ime.hpp"
+#include "ime.hpp"
 #include <X11/Xlib.h>
 #include <functional>
 
 namespace isoduo::detail {
 class X11Ime {
 public:
-    X11Ime(Display*, Window, long eventMask, std::function<void(LinuxImeEdit)> deliver);
+    X11Ime(Display*, Window, long eventMask, std::function<void(ImeEdit)> deliver);
     ~X11Ime();
-    void update(const std::optional<LinuxImeState>&);
+    void update(const std::optional<ImeState>&);
     bool lookup(XKeyEvent&, std::u16string& text);
     void moved();
     bool open() const { return method_ != nullptr; }
@@ -27,11 +27,11 @@ private:
     Display* display_;
     Window window_;
     long eventMask_;
-    std::function<void(LinuxImeEdit)> deliver_;
+    std::function<void(ImeEdit)> deliver_;
     XIM method_ = nullptr;
     XIC context_ = nullptr;
     XIMStyle style_ = 0;
-    std::uint64_t target_ = 0;
+    std::uint64_t target_ = 0;  // the tag of the XIC alive now, which HostSession checks every edit against
     std::u32string preedit_;
     int cursor_ = 0;
     std::optional<Rect> caret_;

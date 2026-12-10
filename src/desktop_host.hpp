@@ -4,6 +4,7 @@
 #include "renderer_recovery.hpp"
 #include "core_internal.hpp"
 #include "desktop_paint.hpp"
+#include "host_session.hpp"
 #include "text.hpp"
 #include "diagnostic_queue.hpp"
 #include "perf.hpp"
@@ -30,7 +31,7 @@ private:
     HWND window_;
 };
 
-class DesktopHost : private RendererRecovery::Host {
+class DesktopHost : private RendererRecovery::Host, private HostSession::Window {
     friend class isoduo::Desktop;
 public:
     static CreateResult createForTest(Ui&, const Appearance&, std::function<layout::Node()>, ScrollState&, DesktopConfig, RendererTestHooks*);
@@ -62,7 +63,7 @@ public:
     std::string rendererName() const;
     // Arrange only, with the host's real text measurement and an independent scroll state.
     Frame layout(int width, int height, float scale, ScrollState& scroll, std::string_view reveal);
-    const Frame& frame() const { return frame_; }
+    const Frame& frame() const { return hostSession_.frame(); }
     // Verification observer: records only the most recently painted actual frame.
     void observePaint(bool enabled) { observePaint_ = enabled; paintObservations_.clear(); }
     const std::vector<PaintObservation>& paintObservations() const { return paintObservations_; }
@@ -94,8 +95,8 @@ public:
     // desktop cannot decide the outcome; with no reader the real window state is used.
     void hiddenSource(std::function<bool()> reader) { hiddenReader_ = std::move(reader); refreshVisibility(); }
     void coveredSource(std::function<bool()> reader) { coveredReader_ = std::move(reader); refreshVisibility(); }
-    UINT scheduledFrameInterval() const { return frameInterval_; }
-    void deliverFrameTimerForTest();
+    UINT scheduledTimerDelay() const { return timerDelay_; }  // 0 while HostSession reports no time
+    void deliverTimerForTest();
     bool windowHidden() const { return hidden_; }
     void close();
     void requestQuit() { quit_ = true; }
@@ -116,11 +117,14 @@ private:
     const std::shared_ptr<const std::atomic<bool>> stopAdmission_ = access(ui_).stopAdmission();
     std::unique_ptr<UiaBridge> uia_;
     const Appearance& appearance_;
-    std::function<layout::Node()> page_;
-    ScrollState& scroll_;
     HWND window_ = nullptr;
     HIMC inputContext_ = nullptr;
+    // Native state only. imeAssociated_ mirrors whether the window's IMM context is attached (ImmAssociateContext has
+    // no getter). imeTarget_ is the tag the IMM context was last bound to: HostSession owns the current target and
+    // refuses an edit whose tag is not it, so this copy must be the native context's own. Reading the session's
+    // instead would stamp a late edit from the old context with the new target.
     bool imeAssociated_ = true;
+    std::optional<std::uint64_t> imeTarget_;
     DiagnosticQueue diagnostics_;
     Text text_;
     std::u16string requestedFont_;
@@ -128,7 +132,7 @@ private:
     ShapedMeasure measure_{text_};
     std::shared_ptr<VulkanSession> vulkanSession_;
     std::unique_ptr<WindowsClipboard> clipboard_;
-    Frame frame_;
+    HostSession hostSession_;  // the current frame, page layout and input method target
     float forcedScale_ = 0;
     float atlasScale_ = 0;
     int atlasTextSize_ = 0;
@@ -151,20 +155,12 @@ private:
     std::thread::id owner_ = std::this_thread::get_id();
     RendererTestHooks* hooks_ = nullptr;
     RenderBackendKind renderBackend_ = RenderBackendKind::openGL;
-    RendererRecovery recovery_{*this, claim_, diagnostics_, hooks_};
+    RendererRecovery recovery_{*this, hostSession_, claim_, diagnostics_, hooks_};
     std::unique_ptr<Renderer> createRenderer() override;
     std::vector<const AtlasPage*> rendererAtlasPages() const override;
-    void cancelRendererIme() override;
-    void stopRendererAnimations() override;
-    void stopRendererTimers() override;
-    void cancelRendererPointerDrag() override;
-    void discardRendererFrame() override;
     void closeAfterRendererFailure() override;
     void resumeAfterRendererRebuild() override;
     DebugContext debugContext_ = DebugContext::buildDefault;
-    std::string reveal_;                        // focus target to scroll into view on the next arrange
-    enum class Drag { none, text, thumb, slider } drag_ = Drag::none;
-    std::optional<ThumbGrab> thumbGrab_;
     static constexpr UINT postedWorkMessage_ = WM_APP + 47;  // Desktop::post wakes the window thread
     std::mutex postMutex_;                      // guards admission, work and failure handoff
     HWND postWindow_ = nullptr;                 // cleared before destroying the native window
@@ -176,7 +172,6 @@ private:
     void reportRejectedPosts();
     void runPosted();
     char16_t pendingHigh_ = 0;
-    bool swallowLeft_ = false, swallowRight_ = false;  // a press that only closed a menu: its release is dropped too
     bool menuSysSwallow_ = false, dropSpaceChar_ = false;
     void openPointerMenu(int x, int y);
     std::vector<std::wstring> imeLog_, trace_;
@@ -184,9 +179,20 @@ private:
     bool observePaint_ = false;
     std::vector<PaintObservation> paintObservations_;
 
-    Frame arrange(int width, int height, float scale);
-    void updateLayout(int width, int height, float scale);
-    Frame arrangePage(int width, int height, float scale, ScrollState&, std::string_view reveal);
+    ClientGeometry geometry() const override;  // the client area and the scale it is drawn at
+    void requestRedraw() override;
+    void arrangeFrame(HostSession&) override { relayout(); }
+    void capturePointer() override { SetCapture(window_); }
+    void releasePointer() override;
+    bool releasingCapture_ = false;    // our own release also reports WM_CAPTURECHANGED
+    // Hands a native button or move message to the session; x and y are client pixels.
+    void sendPointer(PointerAction action, int x, int y, WPARAM keys);
+    void sendWheel(WPARAM w, LPARAM l, bool horizontal);
+    void cancelPointer();              // the held press ends without acting
+    void scheduleDragScroll();         // the native timer follows the session's drag deadline
+    void prepareAtlas(float scale);
+    void updateLayout();               // make the current frame match the client area, if it has one
+    Frame arrangeAt(int width, int height, float scale);  // offscreen: the current frame is left alone
     void configureFont(std::u16string_view family);
     void release();
     bool finishStop();
@@ -194,11 +200,17 @@ private:
     LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
     template<class Target> void draw(Target& canvas, const Frame& frame, float scale, bool windowFocused);
     void finishComposition();         // ask the IME to commit before focus moves
-    void syncIme();
-    void dragText(int x, int y);       // pointer drag over the focused text field
+    void syncIme();                   // let HostSession follow the focused field
+    void updateIme(const std::optional<ImeState>& state, bool externalChange) override;
+    void associateIme(bool associated);
     void followComposition();          // re-anchor the input method after a scroll
     void relayout();                    // arrange again now, outside a paint
-    void scheduleTooltip();
+    bool covered() const override { return covered_; }
+    void stopTimers() override;        // the renderer failed
+    void discardFrame() override;
+    void scheduleTimer();              // set the native timer for the next time HostSession reports
+    void cancelTimer();
+    void runTimer();                   // the native timer fired
     void updateHover(int x, int y, bool touch = false);  // pointer position in client pixels; touch/pen messages are ignored
     bool synthesizedByTouch() const;  // the message being handled came from touch or pen
     std::function<bool()> touchSource_;
@@ -206,14 +218,15 @@ private:
     std::string syncedFocus_;
     std::function<bool()> animationReader_, hiddenReader_;
     std::function<bool()> coveredReader_;
-    bool hidden_ = false, covered_ = false, transitionScheduled_ = false;
+    bool hidden_ = false, covered_ = false;
     std::uint64_t layoutRevision_ = 0;
     std::optional<std::chrono::steady_clock::time_point> pendingPaintTime_;
-    UINT frameInterval_ = 0;
+    std::optional<std::chrono::steady_clock::time_point> timerDue_;  // what the native timer is set for
+    UINT timerDelay_ = 0;
     void refreshSystemAnimations();
     void refreshVisibility();         // minimized / not shown / cloaked / fully covered: motion ends at once
-    void scheduleAnimation();         // next frame while a transition runs, nothing otherwise
-    void afterInput(const std::string& focusBefore);
+    void afterInput(const std::string& focusBefore);  // input the session did not route: reveal, then settle
+    void settleInput();               // follow up on input the session has already applied
     void logIme(const wchar_t* event, std::u16string_view detail = {});
 };
 }

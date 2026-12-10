@@ -228,11 +228,10 @@ Result detail::UiState::menuExecute(std::string_view itemId) {
     if (builtin) return menuRunBuiltin(target, itemId);
     if (!action) return {};
     MenuContext context{layoutHandle(target), std::move(item)};
-    try { return action(context); }
-    catch (...) {
-        stop("menuExecute: item action", std::current_exception());
-        return {Status::failed, u"Menu item invocation failed and the UI stopped"};
-    }
+    auto result = callApplication(Stop{"menuExecute: item action"}, std::array<bool*, 0>{},
+                                  [&] { return action(context); });
+    if (!result) return {Status::failed, u"Menu item invocation failed and the UI stopped"};
+    return std::move(*result);
 }
 Result detail::UiState::menuRunBuiltin(const Id& target, std::string_view command) {
     const auto* control = find(target);
@@ -389,27 +388,25 @@ Result ContextMenuHandle::setMode(MenuMode mode) const {
     });
 }
 Result ContextMenuHandle::setItems(std::vector<MenuItem> items) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        detail::UiState::MenuAttachment* menu = nullptr;
-        if (auto result = operation.beginValidated(id_, [&]() -> Result {
-            if (auto r = ui_->menuAttachment(id_, menu); !r) return r;
-            if (auto r = ui_->validateMenuItems(items); !r)
-                return ui_->rejectUsage("ContextMenuHandle::setItems", std::move(r.message), id_);
+    detail::UiState::MenuAttachment* menu = nullptr;
+    return detail::UiState::execute(*this, detail::Operation{"ContextMenuHandle::setItems",
+        [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
+            if (auto r = ui.menuAttachment(id_, menu); !r) return r;
+            if (auto r = ui.validateMenuItems(items); !r) return usage(std::move(r.message));
             return {};
-        }); !result) return result;
-        menu->items = std::move(items);
-        ui_->menuItemsChanged(id_);
-        return {};
-    });
+        },
+        [&](detail::UiState& ui) -> Result {
+            menu->items = std::move(items);
+            ui.menuItemsChanged(id_);
+            return {};
+        }});
 }
 Result ContextMenuHandle::addItem(MenuItem item, std::string before) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        detail::UiState::MenuAttachment* menu = nullptr;
-        std::vector<MenuItem>::iterator position;
-        if (auto result = operation.beginValidated(id_, [&]() -> Result {
-            if (auto r = ui_->menuAttachment(id_, menu); !r) return r;
+    detail::UiState::MenuAttachment* menu = nullptr;
+    std::vector<MenuItem>::iterator position;
+    return detail::UiState::execute(*this, detail::Operation{"ContextMenuHandle::addItem",
+        [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
+            if (auto r = ui.menuAttachment(id_, menu); !r) return r;
             auto& items = menu->items;
             position = items.end();
             if (!before.empty()) {
@@ -418,13 +415,14 @@ Result ContextMenuHandle::addItem(MenuItem item, std::string before) const {
             }
             if (!item.separator && (!validItemId(item.id) ||
                 std::any_of(items.begin(), items.end(), [&](const auto& i) { return !i.separator && i.id == item.id; })))
-                return ui_->rejectUsage("ContextMenuHandle::addItem", invalidMenuIds, id_);
+                return usage(invalidMenuIds);
             return {};
-        }); !result) return result;
-        menu->items.insert(position, std::move(item));
-        ui_->menuItemsChanged(id_);
-        return {};
-    });
+        },
+        [&](detail::UiState& ui) -> Result {
+            menu->items.insert(position, std::move(item));
+            ui.menuItemsChanged(id_);
+            return {};
+        }});
 }
 Result ContextMenuHandle::removeItem(std::string id) const {
     return detail::UiState::operate(*this, [&]() -> Result {
@@ -439,24 +437,23 @@ Result ContextMenuHandle::removeItem(std::string id) const {
     });
 }
 Result ContextMenuHandle::updateItem(MenuItem item) const {
-    return detail::UiState::operateUnscoped(*this, [&]() -> Result {
-        detail::UiState::OperationScope operation(ui_, true);
-        MenuItem* entry = nullptr;
-        if (auto result = operation.beginValidated(id_, [&]() -> Result {
+    MenuItem* entry = nullptr;
+    return detail::UiState::execute(*this, detail::Operation{"ContextMenuHandle::updateItem",
+        [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
             detail::UiState::MenuAttachment* menu = nullptr;
-            if (auto r = ui_->menuAttachment(id_, menu); !r) return r;
-            if (item.separator)
-                return ui_->rejectUsage("ContextMenuHandle::updateItem", u"Separators have no ID and cannot be updated", id_);
+            if (auto r = ui.menuAttachment(id_, menu); !r) return r;
+            if (item.separator) return usage(u"Separators have no ID and cannot be updated");
             auto& items = menu->items;
             auto found = std::find_if(items.begin(), items.end(), [&](const auto& i) { return !i.separator && i.id == item.id; });
             if (found == items.end()) return {Status::notFound, u"Menu item not found"};
             entry = &*found;
             return {};
-        }); !result) return result;
-        *entry = std::move(item);
-        ui_->menuItemsChanged(id_);
-        return {};
-    });
+        },
+        [&](detail::UiState& ui) -> Result {
+            *entry = std::move(item);
+            ui.menuItemsChanged(id_);
+            return {};
+        }});
 }
 Result ContextMenuHandle::enableItem(std::string id, bool enabled) const {
     return detail::UiState::operate(*this, [&]() -> Result {
@@ -482,7 +479,7 @@ Query<std::vector<MenuItemSnapshot>> ContextMenuHandle::items() const {
 }
 
 Query<ContextMenuHandle> Ui::addContextMenu(ComponentHandle target, std::vector<MenuItem> items, MenuMode mode) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<ContextMenuHandle> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<ContextMenuHandle> {
         if (auto access = state_->mutationAccess(); !access) return {access.status, access.message, {}};
         auto id = state_->layoutId(target);
         if (!id) return {Status::notFound, u"Component no longer exists", std::nullopt};
@@ -490,7 +487,7 @@ Query<ContextMenuHandle> Ui::addContextMenu(ComponentHandle target, std::vector<
     });
 }
 Result Ui::openContextMenu(ComponentHandle target, std::optional<MenuPosition> at, std::optional<OptionValue> item) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         if (auto access = state_->mutationAccess(); !access) return access;
         detail::UiState::OperationScope operation(state_.get());
         auto id = state_->layoutId(target);
@@ -499,7 +496,7 @@ Result Ui::openContextMenu(ComponentHandle target, std::optional<MenuPosition> a
     });
 }
 Result Ui::closeContextMenu() {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         detail::UiState::OperationScope operation(state_.get());
         if (auto r = state_->creationAccess(); !r && r.status != Status::rendererFailed) return r;
         return state_->closeMenu();
@@ -511,17 +508,17 @@ Query<bool> detail::UiState::menuOpenQuery() const {
     return {Status::ok, {}, menu_.has_value()};
 }
 Query<bool> Ui::contextMenuOpen() const {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<bool> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<bool> {
         return state_->menuOpenQuery();
     });
 }
 Query<MenuSnapshot> Ui::contextMenu() const {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Query<MenuSnapshot> {
+    return detail::publicOperation(state_.get(), [&]() -> Query<MenuSnapshot> {
         return state_->menuInfo();
     });
 }
 Result Ui::invokeMenuItem(std::string id) {
-    return detail::UiState::publicOperation(state_.get(), [&]() -> Result {
+    return detail::publicOperation(state_.get(), [&]() -> Result {
         detail::UiState::OperationScope operation(state_.get());
         if (auto r = state_->creationAccess(); !r) return r;
         return state_->menuExecute(id);
