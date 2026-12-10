@@ -85,7 +85,7 @@ const Placement& placed(const World& world, const TextFieldHandle& field) {
     return item ? *item : none;
 }
 
-// Core-seam twin of IMT02, which tests/host_verify.cpp no longer repeats.
+// A field the page does not lay out gets no input-method target.
 void fieldThePageDoesNotLayOutGetsNoTarget() {
     World world;
     const auto shown = addField(world, {.id = "placed", .label = u"Name"});
