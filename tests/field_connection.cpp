@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace isoduo;
@@ -905,6 +906,23 @@ template <class Kind> void notifiedFieldRemovedDuringTheCaptureIsLeftAlone() {
     check(removed && readsAfterRemoval == 0, "The notification does not read the removed field's source");
     check(!f.ui->stopReason() && f.field.describe().status == Status::notFound, "The field is gone and the UI runs");
 }
+
+// The field calls the reader it was handed, not a copy: what a stateful reader keeps lasts from one read to the next.
+template <class Kind> void statefulReaderKeepsItsStateBetweenReads() {
+    std::vector<int> seen;
+    Fixture<Kind> f;
+    auto source = f.model.source();
+    source.read = [&seen, calls = 0, read = std::move(source.read)]() mutable {
+        seen.push_back(++calls);
+        return read();
+    };
+    check(bool(f.field.connectSource(std::move(source))), "The source connects");
+    f.publish(Kind::second);
+    f.publish(Kind::first);
+    bool counted = seen.size() >= 3;
+    for (std::size_t i = 0; i < seen.size(); ++i) counted = counted && seen[i] == static_cast<int>(i) + 1;
+    check(counted, "Each read finds the count the read before it left");
+}
 }
 
 int main() {
@@ -1025,6 +1043,13 @@ int main() {
         {"list: refused immediate write", refusedImmediateWriteLeavesTheSourceValue<List>},
         {"list: running immediate write", listRefusesChangesWhileItsWriteRuns},
         {"list: throwing immediate write", immediateWriteThrows<List>},
+        {"checkbox: stateful reader", statefulReaderKeepsItsStateBetweenReads<Checkbox>},
+        {"text: stateful reader", statefulReaderKeepsItsStateBetweenReads<PlainText>},
+        {"rich text: stateful reader", statefulReaderKeepsItsStateBetweenReads<RichTextKind>},
+        {"radio group: stateful reader", statefulReaderKeepsItsStateBetweenReads<RadioGroup>},
+        {"slider: stateful reader", statefulReaderKeepsItsStateBetweenReads<Slider>},
+        {"dropdown: stateful reader", statefulReaderKeepsItsStateBetweenReads<Dropdown>},
+        {"list: stateful reader", statefulReaderKeepsItsStateBetweenReads<List>},
         {"checkbox: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Checkbox>},
         {"text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<PlainText>},
         {"rich text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RichTextKind>},

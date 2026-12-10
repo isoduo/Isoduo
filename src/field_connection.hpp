@@ -62,7 +62,7 @@ void detail::UiState::FieldConnection<Value, Handle, Write>::sourceChanged(UiSta
     std::string_view site = FieldPolicy<Handle>::readSite;
     if constexpr (std::is_same_v<Handle, TextFieldHandle>)
         if (static_cast<const Field&>(*this).rich) site = FieldPolicy<Handle>::richReadSite;
-    const auto read = source.read;  // a copy: read may connect another source
+    const auto read = source.read;  // shares the reader (connect): read may connect another source
     auto latest = ui.readSource(read, site);
     // Checked before this record is touched again: read is application code.
     if (!latest || lifetime.expired() || ui.removalPending(id)) return;
@@ -170,6 +170,9 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::validateInitial(U
 }
 template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::connect(UiState& ui, const Id& id, Source<Read> next) {
+    // Installed shared, so a copy taken for one read calls the same reader: its state lasts, and a read that connects
+    // another source does not destroy the reader that is running.
+    if (next.read) next.read = [read = std::make_shared<decltype(next.read)>(std::move(next.read))] { return (*read)(); };
     auto changed = ui.sourceNotification(ui.componentLifetime(id), id, &UiState::fieldSourceChanged<Handle>);
     if (auto result = ui.replaceSource(source, this->disconnect, std::move(next),
                                        [&](const auto& s) { return s.subscribe(changed); }); !result)
