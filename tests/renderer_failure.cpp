@@ -569,6 +569,31 @@ static void inFlightAtFailure(const Appearance& appearance) {
     check(GetCapture() != host.window(), "renderer failure releases the capture");
     check(host.paintObservations().empty(), "renderer failure drops the failed frame");
 }
+// A command runs a modal loop, in which an unhandled renderer failure closes the host. The click it came from then
+// ends without asking anything of the claim the host gave up (HostSession's part is in host_session_pointer.cpp).
+static void commandClosesTheHost(const Appearance& appearance) {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto button = ui.addButton({.id = "go", .label = u"Go"}).value.value();
+    ScrollState scroll; RendererTestHooks hooks;
+    DesktopHost host(ui, appearance, [&] { return layout::component(button); }, scroll, {}, false, true, &hooks);
+    host.paint();
+    check(!host.rendererFailed(), "command-close first frame");
+    const auto window = host.window();
+    bool closed = false;
+    check(bool(button.bind([&] {
+        hooks.contextLostAtFrame = 1;
+        host.paint(); // in a modal loop of the command
+        host.pump();  // which then delivers the failure
+        closed = !host.window();
+        return Result{};
+    })), "command-close binding");
+    const auto bounds = host.frame().find(button)->bounds;
+    const auto point = MAKELPARAM(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2);
+    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(window, WM_LBUTTONUP, 0, point);
+    check(closed && !IsWindow(window), "the unhandled failure closes the host during the command");
+    check(!ui.stopReason() && GetCapture() == nullptr, "the click ends without a stop or a held capture");
+}
 static void presentationDuringFailure(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
     check(bool(form.handles.name.setValue(u"Station W")), "PS10 prepare Latin text");
@@ -855,7 +880,10 @@ int main(int argc, char** argv) {
         }
         // Last on purpose: its press calls SetFocus on a window that is not in the foreground, after which Windows can
         // refuse the SetForegroundWindow that the RF03 SendInput check needs.
-        for (auto appearance : {&webAppearance(), &materialAppearance()}) inFlightAtFailure(*appearance);
+        for (auto appearance : {&webAppearance(), &materialAppearance()}) {
+            inFlightAtFailure(*appearance);
+            commandClosesTheHost(*appearance);
+        }
         std::cout << "RF01-RF05, RF07 failure seam checks passed\n"; return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

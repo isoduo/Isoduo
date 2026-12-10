@@ -404,6 +404,26 @@ void pressCanceledWhileFocusMovesEndsWithoutActing() {
     world.send(PointerAction::release, x, y);
     check(runs == 0 && !world.window.captured, "The canceled press leaves the button disarmed");
 }
+
+void actionThatClosesTheHostEndsThePointerEvent() {
+    // Like the Win32 host, which closes during a nested message loop when the renderer fails unhandled.
+    for (const bool onPress : {false, true}) {
+        World world;
+        auto field = addField(world, {.id = "name", .label = u"Name", .value = u"hello"});
+        auto button = test::requireValue(world.ui.addButton({.id = "go", .label = u"Go"}));
+        check(bool(button.bind([&] { world.claim.release(); return Result{}; })), "Close the host on click");
+        if (onPress) check(bool(field.onBlur([&] { world.claim.release(); })), "Close the host on blur");
+        world.page = [&] { return layout::column({layout::component(field), layout::component(button)}, 0, 0); };
+        world.session.arrange();
+        check(bool(field.focus()), "Focus the field");
+        const auto [x, y] = center(placed(world, button).bounds);
+        // No arrange between the events: the session has nothing to lay out once the host is closed.
+        world.session.pointer({PointerAction::press, x, y});
+        if (!onPress) world.session.pointer({PointerAction::release, x, y});
+        check(world.claim.status() == Status::busy, onPress ? "The blur closed the host" : "The click closed the host");
+        check(!world.window.captured, "The closed host does not hold the pointer");
+    }
+}
 }
 
 int main() {
@@ -422,6 +442,7 @@ int main() {
         {"canceled_thumb_drag_leaves_the_scroll", canceledThumbDragLeavesTheScroll},
         {"press_hits_the_frame_its_hover_leaves", pressHitsTheFrameItsHoverLeaves},
         {"press_canceled_while_focus_moves_ends_without_acting", pressCanceledWhileFocusMovesEndsWithoutActing},
+        {"action_that_closes_the_host_ends_the_pointer_event", actionThatClosesTheHostEndsThePointerEvent},
     };
     return test::run("host_session_pointer", cases);
 }
