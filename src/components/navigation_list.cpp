@@ -15,8 +15,9 @@ template <> struct UiState::TypeModule<NavigationListHandle> {
     // Up, down, home and end select the next enabled page in that direction; nothing wraps.
     static Result selectByKey(UiState& ui, KeyPress key) {
         OperationScope scope(&ui);
-        if (auto r = ui.available(ui.focused()); !r) return r;
-        const auto& t = ui.pagesAt(ui.focused());
+        const Id id = ui.focused();  // activation moves focus, which ui.focused() refers to
+        if (auto r = ui.available(id); !r) return r;
+        const auto& t = ui.pagesAt(id);
         int index = static_cast<int>(t.candidate), last = static_cast<int>(t.pages.size()) - 1;
         if (key.key == Key::home) index = -1;
         else if (key.key == Key::end) index = last + 1;
@@ -24,7 +25,7 @@ template <> struct UiState::TypeModule<NavigationListHandle> {
         const int direction = key.key == Key::up || key.key == Key::end ? -1 : 1;
         for (index += direction; index >= 0 && index <= last; index += direction)
             if (t.pages[static_cast<std::size_t>(index)].enabled)
-                return PageModule::activateByInput(ui, ui.focused(), t.pages[static_cast<std::size_t>(index)].value);
+                return PageModule::activateByInput(ui, id, t.pages[static_cast<std::size_t>(index)].value);
         return {};
     }
     static bool refusesPress(const UiState& ui, const Id& id, std::optional<std::size_t> option) {

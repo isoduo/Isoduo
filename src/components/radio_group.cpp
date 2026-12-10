@@ -65,7 +65,8 @@ template <> struct UiState::TypeModule<RadioGroupHandle> {
     static std::optional<Result> perform(UiState& ui, const Id& id, const std::optional<OptionValue>& item, Verb verb) {
         const RadioGroupHandle radio(&ui, ui.componentLifetime(id), id);
         if (item) {
-            if (verb == Verb::select) return ui.performDeclared(radio.id_, select(radio.id_, *item));
+            const OptionValue choice = *item;  // a callback may change the caller's reference
+            if (verb == Verb::select) return ui.performDeclared(radio.id_, select(radio.id_, choice));
             return std::nullopt;
         }
         if (verb == Verb::focus) return ui.performDeclared(radio.id_, focus(radio.id_));

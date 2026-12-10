@@ -99,7 +99,7 @@ template <> struct UiState::TypeModule<LabelHandle> {
     static std::optional<Result> perform(const PerformContext& c) {
         if (c.ref.item) return std::nullopt;
         UiState& ui = c.ui;
-        const Id& id = c.ref.id;
+        const Id id = c.ref.id;  // a callback may change the caller's reference
         if (c.verb == Verb::setWritingMode || c.verb == Verb::setVerticalDigits) {
             // These act for a user: not on a hidden label, nor behind a modal dialog.
             if (auto access = ui.available(id); !access) return access;

@@ -917,7 +917,7 @@ struct UiState::TypeModule<TextFieldHandle>::View {
     // ---- A semantic verb, run from the declaration the typed handle uses; nullopt: not one of this section's.
     static std::optional<Result> perform(const PerformContext& c) {
         UiState& ui = c.ui;
-        const Id& id = c.ref.id;
+        const Id id = c.ref.id;  // a callback may change the caller's reference
         if (!c.ref.item && isFlowVerb(c.verb)) {
             const auto flow = [&](std::string_view name, const auto* value) -> Result {
                 if (!value) return c.invalidArgument();

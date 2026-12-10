@@ -120,8 +120,9 @@ template <> struct UiState::TypeModule<DropdownHandle> {
     static std::optional<Result> perform(UiState& ui, const NodeRef& ref, Verb verb) {
         const DropdownHandle drop(&ui, ui.componentLifetime(ref.id), ref.id);
         if (ref.item) {
-            if (verb == Verb::select) return ui.performDeclared(drop.id_, select(drop.id_, *ref.item));
-            if (verb == Verb::focus) return ui.performDeclared(drop.id_, focusItem(drop.id_, *ref.item));
+            const OptionValue item = *ref.item;  // a callback may change the caller's reference
+            if (verb == Verb::select) return ui.performDeclared(drop.id_, select(drop.id_, item));
+            if (verb == Verb::focus) return ui.performDeclared(drop.id_, focusItem(drop.id_, item));
             return std::nullopt;
         }
         if (verb == Verb::open) return ui.performDeclared(drop.id_, open(drop.id_));

@@ -172,15 +172,16 @@ template <> struct UiState::TypeModule<ListHandle> {
     // an item, focus a verb of an item and of the list.
     static std::optional<Result> perform(UiState& ui, const Id& id, const std::optional<OptionValue>& target, Verb verb) {
         const ListHandle list(&ui, ui.componentLifetime(id), id);
+        const std::optional<OptionValue> row = target;  // a callback may change the caller's reference
         if (verb == Verb::focus) {
-            if (target) return ui.performDeclared(list.id_, focusItem(list.id_, *target));
+            if (row) return ui.performDeclared(list.id_, focusItem(list.id_, *row));
             return ui.performDeclared(list.id_, focus(list.id_));
         }
-        if (!target || verb != Verb::select) return std::nullopt;
+        if (!row || verb != Verb::select) return std::nullopt;
         // A semantic selection does not move the entry cursor.
         OperationScope scope(&ui);
         const auto previous = ui.fieldAt<ListHandle>(list.id_).cursor;
-        auto result = selectByUser(list, *target);
+        auto result = selectByUser(list, *row);
         if (auto* field = ui.fieldOf<ListHandle>(list.id_)) field->cursor = previous;
         return result;
     }
