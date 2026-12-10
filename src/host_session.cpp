@@ -127,7 +127,8 @@ bool HostSession::beginThumbDrag(const Placement* hit, int x, int y, bool touch)
 
 void HostSession::wheel(const WheelInput& input) {
     arrangeIfNeeded();
-    if (ui_.stopReason()) return;
+    // The page may have closed the host.
+    if (ui_.stopReason() || !claimed()) return;
     if (input.horizontal && hostInput().menuOpen()) return;
     const auto scrolled = input.horizontal ? frame_.hwheel(ui_, input.x, input.y, input.amount)
                                            : frame_.wheel(ui_, input.x, input.y, input.amount, input.shift);
@@ -137,7 +138,8 @@ void HostSession::wheel(const WheelInput& input) {
 void HostSession::dragText(int x, int y, std::uint64_t now) {
     textDragPoint_ = {x, y};
     arrangeIfNeeded();
-    if (ui_.stopReason()) return;
+    // The page may have closed the host.
+    if (ui_.stopReason() || !claimed()) return;
     const auto* field = textDrag_ ? frame_.find(*textDrag_) : nullptr;
     if (!field || hostInput().focused() != field->id) { textScrollDeadline_.reset(); return; }
     const auto& view = field->view;

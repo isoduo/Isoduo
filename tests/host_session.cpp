@@ -660,6 +660,35 @@ void keyThatClosesTheHostEndsTheKeyEvent() {
     }
 }
 
+// The wheel and a held text drag lay the page out first when it is out of date. Like the Win32 host, which closes
+// during a nested message loop when the renderer fails unhandled, the page can close the host.
+void pageThatClosesTheHostEndsTheWheelAndTheDrag() {
+    {
+        World world;
+        world.add("go");
+        world.session.arrange();
+        world.duringPage = [&] { world.claim.release(); };
+        world.session.invalidateLayout();
+        world.session.wheel({.x = 10, .y = 10, .amount = -48, .horizontal = true});
+        check(world.claim.status() == Status::busy, "The page closed the host before the wheel turned");
+    }
+    {
+        World world;
+        const auto field = world.addField({.id = "lines", .label = u"Lines", .value = u"a\nb\nc\nd\ne\nf\ng\nh",
+                                           .multiline = true, .visibleLines = 3});
+        world.session.arrange();
+        const auto view = world.session.frame().find(field)->view;
+        send(world, detail::PointerAction::press, view.text.x, view.text.y + view.rowHeight / 2, 1000);
+        send(world, detail::PointerAction::move, view.text.x, view.text.y + view.text.h + 4, 1000);
+        const auto deadline = world.session.dragDeadline();
+        check(deadline.has_value(), "A drag below the field repeats");
+        world.duringPage = [&] { world.claim.release(); };
+        world.session.invalidateLayout();
+        world.session.continueDrag(deadline.value_or(0));
+        check(world.claim.status() == Status::busy, "The page closed the host before the drag scrolled");
+    }
+}
+
 void pressOnAListRowDropsThePendingReveal() {
     World world;
     const auto name = world.addField({.id = "name", .label = u"Name"});
@@ -1157,6 +1186,7 @@ int main() {
         {"input_that_keeps_focus_keeps_the_scroll", inputThatKeepsFocusKeepsTheScroll},
         {"row_cursor_key_scrolls_its_row_into_view", rowCursorKeyScrollsItsRowIntoView},
         {"key_that_closes_the_host_ends_the_key_event", keyThatClosesTheHostEndsTheKeyEvent},
+        {"page_that_closes_the_host_ends_the_wheel_and_the_drag", pageThatClosesTheHostEndsTheWheelAndTheDrag},
         {"press_scrolls_the_pressed_component_into_view", pressScrollsThePressedComponentIntoView},
         {"focus_moved_by_a_click_handler_is_scrolled_into_view", focusMovedByAClickHandlerIsScrolledIntoView},
         {"focus_moved_by_code_is_scrolled_into_view_once", focusMovedByCodeIsScrolledIntoViewOnce},
