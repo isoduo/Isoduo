@@ -850,9 +850,12 @@ int main(int argc, char** argv) {
             return 0;
         }
         for (auto appearance : {&webAppearance(), &materialAppearance()}) {
-            closeRequest(*appearance); titleUpdates(*appearance); startup(*appearance); frozenOverlays(*appearance); inFlightAtFailure(*appearance); failure(*appearance,false,true); failure(*appearance,false,true,true); failure(*appearance,true,true); failure(*appearance,false,false); contextLost(*appearance);
+            closeRequest(*appearance); titleUpdates(*appearance); startup(*appearance); frozenOverlays(*appearance); failure(*appearance,false,true); failure(*appearance,false,true,true); failure(*appearance,true,true); failure(*appearance,false,false); contextLost(*appearance);
             publicLifecycle(*appearance,true); publicLifecycle(*appearance,false);
         }
+        // Last on purpose: its press calls SetFocus on a window that is not in the foreground, after which Windows can
+        // refuse the SetForegroundWindow that the RF03 SendInput check needs.
+        for (auto appearance : {&webAppearance(), &materialAppearance()}) inFlightAtFailure(*appearance);
         std::cout << "RF01-RF05, RF07 failure seam checks passed\n"; return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }
