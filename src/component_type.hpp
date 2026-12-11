@@ -187,10 +187,10 @@ public:
     virtual Result pointerUp(UiState&, const PointerRelease&) const;
     // ---- ComponentSnapshot.
     // Fills the type's part of the component's description (values, options, conflicts) and, afterwards, its internal admission categories.
-    virtual void describe(const UiState&, const Component&, ComponentSnapshot&) const {}
+    virtual void describe(UiState&, const Component&, ComponentSnapshot&) const {}
     virtual void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot&, std::vector<Admission>&) const {}
     // The text the component shows when it is not the component's own value (nullopt: component.value).
-    virtual std::optional<std::u16string> displayText(const UiState&, const Component&) const { return std::nullopt; }
+    virtual std::optional<std::u16string> displayText(UiState&, const Component&) const { return std::nullopt; }
     // The type's own node properties (accelerators, selection, writing mode, text selection...).
     virtual void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot&) const {}
     // The verbs of the node, in order. The default offers focus and the context menu where the component admits them.
@@ -267,7 +267,7 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot);
 const ComponentType* findComponentType(ComponentKind kind);
 // The focus ring's thickness in physical pixels for these settings. Layout reserves at least this much room
 // around whatever a ring frames, whether or not the component is focused, so focus never moves anything.
-int focusRingWidth(const UiState& ui, const Appearance& appearance, float scale);
+int focusRingWidth(UiState& ui, const Appearance& appearance, float scale);
 // Text flow (#80), in physical pixels. A row is what one display line occupies: the font's line height
 // times the line spacing (never less than the line height). The paragraph gap is the extra space after
 // a paragraph ended by an LF, scaled from DIP, never rounded up to a pixel when it is 0.

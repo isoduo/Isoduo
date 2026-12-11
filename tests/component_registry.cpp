@@ -239,7 +239,7 @@ public:
     Result pointerUp(detail::UiState&, const detail::PointerRelease& release) const override {
         ++releases; releasedPressedOption = release.pressedOption; releasedOption = release.option; return {};
     }
-    void describe(const detail::UiState&, const detail::Component&, ComponentSnapshot& s) const override { s.numericValue = value; s.range = SliderRange{0, 10, 1}; }
+    void describe(detail::UiState&, const detail::Component&, ComponentSnapshot& s) const override { s.numericValue = value; s.range = SliderRange{0, 10, 1}; }
     void verbs(const detail::VerbContext& context, std::vector<Verb>& out) const override {
         ComponentType::verbs(context, out);
         if (!context.item) out.push_back(Verb::setValue);

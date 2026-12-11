@@ -172,7 +172,7 @@ public:
     Role role() const override { return Role::drawingArea; }
     bool acceptsContextMenu() const override { return false; }
     bool handlesKey(const UiState&, const Component&, KeyPress) const override { return false; }
-    void describe(const UiState&, const Component&, ComponentSnapshot& snapshot) const override {
+    void describe(UiState&, const Component&, ComponentSnapshot& snapshot) const override {
         snapshot.value.clear();
         snapshot.readOnly = false;
     }

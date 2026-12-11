@@ -239,7 +239,7 @@ public:
         if (!items[option].enabled) return Query<OptionValue>{Status::disabled, u"Item is disabled", std::nullopt};
         return Query<OptionValue>{Status::ok, {}, items[option].value};
     }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         const auto* field = Module::connection(ui, c.id);
         if (!field) return;
         std::optional<OptionValue> value;

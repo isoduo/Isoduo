@@ -289,7 +289,7 @@ public:
     bool drawingsPending() const;
     // Keeps the message in diagnostics() and sends it to the platform's debug output.
     void recordDiagnostic(const std::string& message);
-    Query<ComponentSnapshot> handleDescribe(std::string_view id) const;
+    Query<ComponentSnapshot> handleDescribe(std::string_view id);
     Result focusError(const Id& id);
     TooltipHandle addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs);
     void tooltipTime(std::uint64_t now);
@@ -309,9 +309,9 @@ public:
     // Re-evaluates the real pointer at its last position; arrange calls it after every layout.
     void hoverRefresh(const Frame& frame);
     // The admitted target (see Ui::hover) and whether the overlay is drawn for it.
-    std::optional<HoverTarget> hoverTarget() const;
-    bool hoverDrawn(std::string_view id, const OptionValue* item) const;
-    Query<std::optional<HoverTarget>> hoverQuery() const;
+    std::optional<HoverTarget> hoverTarget();
+    bool hoverDrawn(std::string_view id, const OptionValue* item);
+    Query<std::optional<HoverTarget>> hoverQuery();
     void refreshTooltips();
     void scrolled(); // input moved a viewport outside popup content
     // The popup of a component, if it has one; popupAt for a component known to have one.
@@ -408,6 +408,7 @@ public:
                 tooltips_.size(), instances_.size(),
                 confirmationMembers_.size(), pendingRemovals_.size()};
     }
+    Component* find(std::string_view id);
     const Component* find(std::string_view id) const;
     Result validateCreationId(std::string_view id) const;
     Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {},
@@ -416,7 +417,7 @@ public:
     std::map<Id, std::string, std::less<>> overlayIds;
     std::map<Id, Id, std::less<>> tooltipIds;
     std::vector<std::string> diagnosticMessages;
-    std::optional<ComponentSnapshot> describe(std::string_view id) const;
+    std::optional<ComponentSnapshot> describe(std::string_view id);
     std::vector<Verb> snapshotVerbs(const Component&, const ComponentSnapshot&, bool item = false) const;
     void semanticFrame(const Frame& frame);
     std::string semanticPage(std::string_view id) const;
@@ -427,14 +428,14 @@ public:
     }
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     // Current display text: field content, or label text (bound provider wins over static value).
-    std::u16string text(std::string_view id) const;
+    std::u16string text(std::string_view id);
     EditSession* edit(std::string_view id);
     Result setValue(std::string_view id, std::u16string value);  // an edit of a text field, for no typed handle
     // Whether invoke would run the component's action now; invoke asks the same.
     Result invocable(std::string_view id) const;
     Result invoke(std::string_view id);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
-    Result availableOption(std::string_view id, const OptionValue& value) const;
+    Result availableOption(std::string_view id, const OptionValue& value);
 
     void bind(Id id, Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
     void onChange(std::function<void()> callback) { changed_ = std::move(callback); }
@@ -459,9 +460,9 @@ public:
     const std::vector<PaletteOverride>& paletteOverrides() const { return paletteOverrides_; }
     // The single color entry for painting: built-in palette of this appearance for the current
     // theme variant (or an explicit one), with the override list applied.
-    Palette effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const;
+    Palette effectivePalette(const Appearance& appearance, const ThemeVariant& variant);
     Query<Palette> queryPalette(const Appearance& appearance, const ThemeVariant& variant);
-    Palette effectivePalette(const Appearance& appearance) const { return effectivePalette(appearance, presentation_.variant); }
+    Palette effectivePalette(const Appearance& appearance) { return effectivePalette(appearance, presentation_.variant); }
     void bindAppearance(const Appearance* appearance) { boundAppearance_ = appearance; }
     const Appearance* boundAppearance() const { return boundAppearance_; }
     void onInvalidate(std::function<void()> callback) { invalidate_ = std::move(callback); }
@@ -583,11 +584,11 @@ public:
     bool stopped() const noexcept { return bool(stopReason_); }
     std::shared_ptr<const std::atomic<bool>> stopAdmission() const noexcept { return stopAdmission_; }
     const std::shared_ptr<const StopReason>& stopReason() const noexcept { return stopReason_; }
+    // Not const: a read that throws stops the UI environment (ADR 0022).
     template <class T>
-    std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
+    std::optional<T> readSource(const std::function<T()>& read, std::string_view where) {
         if (stopped()) return std::nullopt;
-        // Read-only queries may detect a failure on the same, live UI-thread-owned state.
-        auto value = const_cast<UiState&>(*this).callApplication(Stop{where}, std::array<bool*, 0>{}, read);
+        auto value = callApplication(Stop{where}, std::array<bool*, 0>{}, read);
         if (stopped()) return std::nullopt;
         return value;
     }
@@ -651,7 +652,7 @@ public:
     bool hasMenu(const Component& control) const;
     bool menuOpen() const { return menu_.has_value(); }
     Query<bool> menuOpenQuery() const;
-    Query<MenuSnapshot> menuInfo() const;
+    Query<MenuSnapshot> menuInfo();
     Query<ContextMenuHandle> attachMenu(const Id& target, std::vector<MenuItem> items, MenuMode mode);
     std::optional<MenuView> menuView() const;
     ScrollState* menuScroll() { return menu_ ? &menu_->scroll : nullptr; }
@@ -931,7 +932,7 @@ private:
     bool hoverSimulated_ = false, hoverCapture_ = false;
     std::optional<std::pair<int, int>> hoverPosition_;  // last real pointer position
     bool hoverLocked() const;
-    bool hoverAdmitted(const HoverTarget& target) const;
+    bool hoverAdmitted(const HoverTarget& target);
     void hoverSet(std::optional<HoverTarget> target);
     void hoverFromFrame(const Frame& frame, int x, int y);
     void hoverClear();
@@ -1175,8 +1176,7 @@ template<class Body> std::invoke_result_t<Body&> LayoutMeasure::invoke(const cha
 }
 template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const char* where, Body&& body) const {
     if (isBuiltinAppearance(appearance_)) return body();
-    // A read that fails still has to record the stop on the live, UI-thread-owned state.
-    return *const_cast<UiState&>(ui_).callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
+    return *ui_.callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
 }
 void outputStandaloneUsage(const char* message) noexcept;
 }

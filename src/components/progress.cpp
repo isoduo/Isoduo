@@ -44,7 +44,7 @@ class Progress final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {ComponentState::normal}); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         const auto* state = ui.instanceState<Module::State>(c.id);
         if (!state) return;
         s.readOnly = true;

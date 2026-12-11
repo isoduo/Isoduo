@@ -349,7 +349,7 @@ Palette applyOverrides(Palette palette, const std::vector<PaletteOverride>& over
 }
 std::u16string ascii16(const std::string& text) { return std::u16string(text.begin(), text.end()); }
 }
-Palette detail::UiState::effectivePalette(const Appearance& appearance, const ThemeVariant& variant) const {
+Palette detail::UiState::effectivePalette(const Appearance& appearance, const ThemeVariant& variant) {
     const AppearanceCalls calls(appearance, *this);
     auto palette = calls.palette(variant);
     if (isBuiltinAppearance(appearance) && !paletteOverrides_.empty())
@@ -710,7 +710,7 @@ void detail::UiState::windowActive(bool active) {
 bool detail::UiState::hoverLocked() const {
     return hoverCapture_ || (sliderDrag_ && pointerArmed_ == sliderDrag_->id);
 }
-bool detail::UiState::hoverAdmitted(const HoverTarget& target) const {
+bool detail::UiState::hoverAdmitted(const HoverTarget& target) {
     if (menuOpen() || !available(target.id)) return false;  // an open context menu takes the pointer: its own row highlight is the hover
     if (!target.item) return true;
     auto semantics = describe(target.id);
@@ -768,16 +768,16 @@ void detail::UiState::hoverRefresh(const Frame& frame) {
     OperationScope operation(this);
     hoverFromFrame(frame, hoverPosition_->first, hoverPosition_->second);
 }
-std::optional<HoverTarget> detail::UiState::hoverTarget() const {
+std::optional<HoverTarget> detail::UiState::hoverTarget() {
     if (hover_ && hoverAdmitted(*hover_)) return hover_;
     return std::nullopt;
 }
-bool detail::UiState::hoverDrawn(std::string_view id, const OptionValue* item) const {
+bool detail::UiState::hoverDrawn(std::string_view id, const OptionValue* item) {
     if (presentation_.hover != Hover::on || !hover_ || hover_->id != id) return false;
     if (item ? !hover_->item || !(*hover_->item == *item) : hover_->item.has_value()) return false;
     return hoverAdmitted(*hover_);
 }
-Query<std::optional<HoverTarget>> detail::UiState::hoverQuery() const {
+Query<std::optional<HoverTarget>> detail::UiState::hoverQuery() {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
     if (stopped()) return {Status::failed, u"UI is stopped", std::nullopt};
     return {Status::ok, {}, hoverTarget()};
@@ -851,7 +851,7 @@ DialogHandle detail::UiState::addDialog(std::string id, std::vector<ComponentHan
     dialog.members.assign(unique.begin(), unique.end());
     dialog.initial = *first; dialog.fallback = *backup; dialog.result = std::move(result); dialog.configured = true;
     if (nameId) dialog.nameLabel = *nameId;
-    for (const auto& member : dialog.members) const_cast<Component*>(find(member))->page = "dialog";
+    for (const auto& member : dialog.members) find(member)->page = "dialog";
     dialogs_.emplace(id, std::move(dialog));
     return DialogHandle(this, lifetime_, std::move(id));
 }
@@ -1032,7 +1032,7 @@ Result detail::UiState::checkTextFlow(std::string_view id, int dip, const UsageE
     return {};
 }
 template <class Value> void detail::UiState::storeTextFlowValue(std::string_view id, Value ComponentConfig::*property, Value value) {
-    const_cast<Component*>(find(id))->*property = value;
+    find(id)->*property = value;
     ++layoutRevision_;
     if (invalidate_) invalidate_();
 }
@@ -1041,11 +1041,11 @@ void detail::UiState::storeTextFlow(std::string_view id, JustifyMethod method) {
 void detail::UiState::storeTextFlow(std::string_view id, double multiple) { storeTextFlowValue(id, &ComponentConfig::lineSpacing, multiple); }
 void detail::UiState::storeTextFlow(std::string_view id, int dip) { storeTextFlowValue(id, &ComponentConfig::paragraphSpacing, dip); }
 // What every component handle's describe() answers once its lifetime has been checked.
-Query<ComponentSnapshot> detail::UiState::handleDescribe(std::string_view id) const {
+Query<ComponentSnapshot> detail::UiState::handleDescribe(std::string_view id) {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
     return {Status::ok, {}, describe(id)};
 }
-std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view id) const {
+std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view id) {
     const auto* control = find(id);
     if (!control) return std::nullopt;
     ComponentSnapshot s;
@@ -1090,11 +1090,15 @@ std::vector<Verb> detail::UiState::snapshotVerbs(const Component& control, const
     if (!item && type.confirmPending(*this, control) && !s.readOnly) verbs.push_back(Verb::confirm);
     return verbs;
 }
-std::u16string detail::UiState::text(std::string_view id) const {
+std::u16string detail::UiState::text(std::string_view id) {
     const auto* control = find(id);
     if (!control) return {};
     if (auto shown = componentType(control->kind).displayText(*this, *control)) return *shown;
     return control->value;
+}
+detail::Component* detail::UiState::find(std::string_view id) {
+    auto it = std::find_if(components_.begin(), components_.end(), [&](const auto& control) { return control.id == id; });
+    return it == components_.end() ? nullptr : &*it;
 }
 const detail::Component* detail::UiState::find(std::string_view id) const {
     auto it = std::find_if(components_.begin(), components_.end(), [&](const auto& control) { return control.id == id; });
@@ -1117,7 +1121,7 @@ Result detail::UiState::available(std::string_view id, bool ignoreRendererFailur
     if (modal_ && control->page != "dialog") return {Status::blockedByModal, u"Close the dialog first"};
     return {};
 }
-Result detail::UiState::availableOption(std::string_view id, const OptionValue& value) const {
+Result detail::UiState::availableOption(std::string_view id, const OptionValue& value) {
     auto result = available(id);
     if (result.status == Status::blockedByModal) {
         auto snapshot = describe(id);
@@ -1779,7 +1783,7 @@ Result detail::UiState::setError(std::string_view id, std::u16string message) {
 }
 void detail::UiState::enable(std::string_view id, bool enabled) {
     OperationScope operation(this);
-    auto* control = const_cast<Component*>(find(id));
+    auto* control = find(id);
     if (!control) return;
     control->enabled = enabled;
     if (!enabled && pendingClipboard_ && pendingClipboard_->target == id) pendingClipboard_.reset();
@@ -1790,14 +1794,14 @@ void detail::UiState::enable(std::string_view id, bool enabled) {
 }
 void detail::UiState::setReadOnly(std::string_view id, bool readOnly) {
     OperationScope operation(this);
-    if (auto* control = const_cast<Component*>(find(id))) {
+    if (auto* control = find(id)) {
         if (readOnly && pendingClipboard_ && pendingClipboard_->target == id) pendingClipboard_.reset();
         control->readOnly = readOnly;
     }
 }
 void detail::UiState::check(std::string_view id, bool checked) {
     OperationScope operation(this);
-    if (auto* control = const_cast<Component*>(find(id))) control->checked = checked;
+    if (auto* control = find(id)) control->checked = checked;
 }
 Ui::Ui() : state_(std::make_unique<detail::UiState>(std::vector<detail::Component>{})), semantics_(new SemanticTree(*state_)) {}
 

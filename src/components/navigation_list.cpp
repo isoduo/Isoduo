@@ -74,7 +74,7 @@ class NavigationList final : public ComponentType {
 public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected}); }
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override { Pages::describe(ui, c.id, s); }
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override { Pages::describe(ui, c.id, s); }
     void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot& n) const override { n.selectionRequired = true; }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (!c.item) { ComponentType::verbs(c, out); return; }

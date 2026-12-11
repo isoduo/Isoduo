@@ -307,11 +307,11 @@ Result detail::UiState::deleteSelection(std::string_view id) {
     if (field->session.begin() == field->session.end()) return {};
     return replaceSelection(id, *field, u"");
 }
-Query<MenuSnapshot> detail::UiState::menuInfo() const {
+Query<MenuSnapshot> detail::UiState::menuInfo() {
     if (!menu_) return {Status::hidden, u"Context menu is closed", std::nullopt};
     if (auto r = configurationAccess(menu_->target, true); !r) return {r.status, r.message, std::nullopt};
     MenuSnapshot info;
-    info.target = const_cast<UiState*>(this)->layoutHandle(menu_->target);
+    info.target = layoutHandle(menu_->target);
     info.item = menu_->item;
     for (auto& entry : menuEntries(menu_->target))
         info.items.push_back({entry.id, entry.label, entry.enabled, entry.separator, entry.id == menu_->highlighted, entry.accessKey, entry.hint});

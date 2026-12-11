@@ -217,7 +217,7 @@ public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::candidate, S::error, S::conflict}); }
     bool opensPopup() const override { return true; }
     std::optional<PopupParts> popup(UiState& ui, std::string_view id) const override { return Module::popup(ui, id); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         const auto* state = Module::find(ui, c.id);
         if (!state) return;
         const auto& f = state->connection;

@@ -249,7 +249,7 @@ Result UiState::submitField(std::string_view id, Field& field, const TextWrite& 
 }
 void UiState::replaceRich(std::string_view id, RichText rich) {
     OperationScope operation(this);
-    auto* component = const_cast<Component*>(find(id));
+    auto* component = find(id);
     auto* state = textState(id);
     if (!component || !state || !validTextValue(*component, rich.text)) throw std::invalid_argument("Invalid owner refresh");
     if (composing_ == component->id) compositionCancel();
@@ -366,11 +366,11 @@ public:
         }
         return {Status::notFound, u"Menu item not found"};
     }
-    std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override {
+    std::optional<std::u16string> displayText(UiState& ui, const Component& c) const override {
         if (const auto* field = TextFieldModule::state(ui, c.id)) return field->session.text;
         return std::nullopt;
     }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         s.multiline = c.multiline;
         const auto* state = TextFieldModule::state(ui, c.id);
         if (!state) return;
@@ -798,7 +798,7 @@ struct UiState::TypeModule<TextFieldHandle>::View {
                 return {};
             },
             [&id, lines](UiState& ui) -> Result {
-                const_cast<Component*>(ui.find(id))->visibleLines = lines;
+                ui.find(id)->visibleLines = lines;
                 auto& m = ui.fieldAt<TextFieldHandle>(id).multi;
                 if (m.placed) {  // keep the position valid for the new page size until the next arrange settles it
                     m.view.visible = lines;

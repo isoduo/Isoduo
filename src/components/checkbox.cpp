@@ -61,11 +61,11 @@ class Checkbox final : public Command {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::error, S::conflict}); }
-    std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override {
+    std::optional<std::u16string> displayText(UiState& ui, const Component& c) const override {
         if (const auto* field = Module::connection(ui, c.id)) return std::u16string(field->value ? u"true" : u"false");
         return std::nullopt;
     }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         if (const auto* field = Module::connection(ui, c.id)) {
             s.checked = field->value;
             s.sourceConflict = diverged(field->connected, field->origin, field->sourceValue, field->value);
@@ -118,7 +118,7 @@ public:
     Result keyDown(UiState& ui, KeyPress key) const override { return key.key == Key::space ? commandKeyDown(ui, key) : Result{}; }
     void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
 protected:
-    int indicatorPx(const UiState& ui, const Appearance& appearance, float scale) const override {
+    int indicatorPx(UiState& ui, const Appearance& appearance, float scale) const override {
         return scaled(scale, AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density).indicator);
     }
 };

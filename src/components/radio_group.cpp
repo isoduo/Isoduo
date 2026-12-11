@@ -90,7 +90,7 @@ class RadioGroup final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::error, S::conflict}); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         const auto* field = Module::connection(ui, c.id);
         if (!field) return;
         s.sourceConflict = diverged(field->connected, field->origin, field->sourceValue, field->value);

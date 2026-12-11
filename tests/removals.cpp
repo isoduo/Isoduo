@@ -672,7 +672,7 @@ public:
     std::unique_ptr<detail::InstanceState> createState(const detail::Component& component) const override {
         return std::make_unique<FeedState>(feed, component.id);
     }
-    void describe(const detail::UiState& ui, const detail::Component& component, ComponentSnapshot& snapshot) const override {
+    void describe(detail::UiState& ui, const detail::Component& component, ComponentSnapshot& snapshot) const override {
         if (const auto* state = ui.instanceState<FeedState>(component.id)) snapshot.numericValue = state->seen;
     }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }

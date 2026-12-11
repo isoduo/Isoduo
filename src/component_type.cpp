@@ -82,7 +82,7 @@ int commandWidth(const ComponentLayout& c) {
 }
 // The height of a button-like box around `content` pixels of title and indicator: the appearance's height, never
 // less than the content plus a ring's thickness above and below it.
-int commandHeight(const UiState& ui, const Appearance& appearance, float scale, int textHeight, int content) {
+int commandHeight(UiState& ui, const Appearance& appearance, float scale, int textHeight, int content) {
     return std::max(AppearanceCalls(appearance, ui).buttonHeight(textHeight, scale, ui.presentation().density), content + 2 * focusRingWidth(ui, appearance, scale));
 }
 // The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
@@ -171,7 +171,7 @@ std::map<ComponentKind, const ComponentType*>& testTypes() {
     return registry;
 }
 }
-int focusRingWidth(const UiState& ui, const Appearance& appearance, float scale) {
+int focusRingWidth(UiState& ui, const Appearance& appearance, float scale) {
     const auto& settings = ui.presentation();
     return scaled(scale, settings.focusRingWidth.value_or(AppearanceCalls(appearance, ui).componentPresentation(settings.density).focus));
 }

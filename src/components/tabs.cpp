@@ -58,7 +58,7 @@ class Tabs final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::candidate, S::error}); }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override { Pages::describe(ui, c.id, s); }
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override { Pages::describe(ui, c.id, s); }
     void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
     void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot& n) const override { n.selectionRequired = true; }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {

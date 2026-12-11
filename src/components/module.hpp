@@ -112,7 +112,7 @@ public:
     int naturalWidth(const ComponentLayout& c) const override;
 protected:
     // What the box must hold besides its title: the checkbox's square.
-    virtual int indicatorPx(const UiState&, const Appearance&, float) const { return 0; }
+    virtual int indicatorPx(UiState&, const Appearance&, float) const { return 0; }
 };
 }
 

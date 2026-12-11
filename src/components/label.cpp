@@ -19,7 +19,7 @@ template <> struct UiState::TypeModule<LabelHandle> {
         void unsubscribe() override { if (disconnect) disconnect(); }
     };
     // The text the label shows instead of its own value; nullopt: the value.
-    static std::optional<std::u16string> shownText(const UiState& ui, const Component& c) {
+    static std::optional<std::u16string> shownText(UiState& ui, const Component& c) {
         if (c.labelKind == LabelKind::error) {
             const auto it = ui.errors_.find(c.target);
             return it == ui.errors_.end() ? std::u16string{} : it->second;
@@ -70,7 +70,7 @@ template <> struct UiState::TypeModule<LabelHandle> {
     }
     // A changed writing property asks the host for a new frame.
     template <class Value> static void write(UiState& ui, const Id& id, Value ComponentConfig::*property, Value value) {
-        auto* component = const_cast<Component*>(ui.find(id));
+        auto* component = ui.find(id);
         if (component->*property == value) return;
         component->*property = value;
         ui.invalidate();
@@ -231,11 +231,11 @@ void paintVertical(ComponentPaint& c, Color color) {
 class Label final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
-    void describe(const UiState&, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState&, const Component& c, ComponentSnapshot& s) const override {
         s.name = s.value; s.writingMode = c.writingMode; s.verticalDigits = c.verticalDigits;
     }
     bool supportsState(ComponentState state) const override { return supports(state, {ComponentState::normal}); }
-    std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override { return Module::shownText(ui, c); }
+    std::optional<std::u16string> displayText(UiState& ui, const Component& c) const override { return Module::shownText(ui, c); }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (!c.item) { out.push_back(Verb::setWritingMode); out.push_back(Verb::setVerticalDigits); }
         ComponentType::verbs(c, out);

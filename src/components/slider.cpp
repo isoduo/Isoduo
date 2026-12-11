@@ -207,11 +207,11 @@ class Slider final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::error, S::conflict}); }
-    std::optional<std::u16string> displayText(const UiState& ui, const Component& c) const override {
+    std::optional<std::u16string> displayText(UiState& ui, const Component& c) const override {
         if (const auto* slider = Module::field(ui, c.id)) return numberText(slider->value);
         return std::nullopt;
     }
-    void describe(const UiState& ui, const Component& c, ComponentSnapshot& s) const override {
+    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
         if (const auto* slider = Module::field(ui, c.id)) {
             s.sourceConflict = diverged(slider->connected, slider->origin, slider->sourceValue, slider->value);
             s.range = slider->policy.range;
