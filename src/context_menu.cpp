@@ -1,5 +1,6 @@
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "components/text_field_state.hpp"
 #include "menu_ids.hpp"
 #include <algorithm>
 #include <set>
@@ -303,7 +304,7 @@ Result detail::UiState::menuText(std::u16string_view text) {
 }
 Result detail::UiState::deleteSelection(std::string_view id) {
     OperationScope operation(this);
-    Field* field = nullptr;
+    TextFieldState* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
     if (field->session.begin() == field->session.end()) return {};
     return replaceSelection(id, *field, u"");

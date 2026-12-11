@@ -1,6 +1,7 @@
 #pragma once
 // The member definitions of the data connection engine (UiState::FieldConnection) and the operations every field
 // kind shares. Included by core.cpp and by the module of each field type (src/components/).
+#include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include "rich_text.hpp"
 
@@ -41,6 +42,19 @@ auto detail::UiState::fieldWriteOperation(const Handle& handle, Write write, boo
     return fieldWriteOperation(handle.id_, [&handle](UiState& ui) -> auto& { return ui.fieldAt<Handle>(handle.id_); },
                                std::move(write), immediate);
 }
+template <class Handle, class Write, class Check>
+auto detail::UiState::checkedWriteOperation(const Handle& handle, Write write, bool immediate, std::string_view name, Check check) {
+    const Id& id = handle.id_;
+    auto shared = fieldWriteOperation(handle, std::move(write), immediate);
+    return Operation{name.empty() ? shared.name : name,
+        [&id, check = std::move(check), validate = std::move(shared.validate)](UiState& ui, const UsageError& usage) -> Result {
+            // A component that is gone is the engine's to report.
+            if (const Component* component = ui.find(id))
+                if (auto result = check(ComponentRead(ui, *component), usage); !result) return result;
+            return validate(ui, usage);
+        },
+        std::move(shared.apply)};
+}
 template <class Installed, class Subscribe>
 Result detail::UiState::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
     // Reserve cleanup ownership before subscribe can synchronously stop the UI.
@@ -67,7 +81,7 @@ void detail::UiState::FieldConnection<Value, Handle, Write>::sourceChanged(UiSta
     const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
     std::string_view site = FieldPolicy<Handle>::readSite;
     if constexpr (std::is_same_v<Handle, TextFieldHandle>)
-        if (static_cast<const Field&>(*this).rich) site = FieldPolicy<Handle>::richReadSite;
+        if (static_cast<const TextFieldState&>(*this).rich) site = FieldPolicy<Handle>::richReadSite;
     const auto read = source.read;  // shares the reader (connect): read may connect another source
     auto latest = ui.readSource(read, site);
     // Checked before this record is touched again: read is application code.
@@ -98,7 +112,7 @@ template <class Value, class Handle, class Write>
 bool detail::UiState::FieldConnection<Value, Handle, Write>::admits(const UiState& ui, const Id& id, Read& latest) const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         const auto& component = *ui.find(id);
-        if (!static_cast<const Field&>(*this).rich) return validTextValue(component, latest.text);
+        if (!static_cast<const TextFieldState&>(*this).rich) return validTextValue(component, latest.text);
         auto normalized = normalizeRichValue(std::move(latest), component.maxLength);
         if (!normalized) return false;
         latest = std::move(*normalized.get());
@@ -106,14 +120,14 @@ bool detail::UiState::FieldConnection<Value, Handle, Write>::admits(const UiStat
     return true;
 }
 template <class Value, class Handle, class Write>
-bool detail::UiState::FieldConnection<Value, Handle, Write>::clean(const UiState& ui) const {
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) return ui.sourceMatches(static_cast<const Field&>(*this));
+bool detail::UiState::FieldConnection<Value, Handle, Write>::clean() const {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) return static_cast<const TextFieldState&>(*this).sourceMatches();
     else return this->value == sourceValue;
 }
 template <class Value, class Handle, class Write>
 void detail::UiState::FieldConnection<Value, Handle, Write>::follow(UiState& ui, const Id& id) {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        auto& field = static_cast<Field&>(*this);
+        auto& field = static_cast<TextFieldState&>(*this);
         if (field.session.composing) return;  // text being composed is a draft too
         origin = sourceValue;
         field.originSpans = field.sourceSpans;
@@ -125,11 +139,11 @@ void detail::UiState::FieldConnection<Value, Handle, Write>::follow(UiState& ui,
 }
 // A rich field's styles are part of the source value and of the origin.
 template <class Value, class Handle, class Write>
-void detail::UiState::FieldConnection<Value, Handle, Write>::startDraft(const UiState& ui) {
-    if (!this->connected || this->submitting || !clean(ui)) return;
+void detail::UiState::FieldConnection<Value, Handle, Write>::startDraft() {
+    if (!this->connected || this->submitting || !clean()) return;
     origin = sourceValue;
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        auto& field = static_cast<Field&>(*this);
+        auto& field = static_cast<TextFieldState&>(*this);
         field.originSpans = field.sourceSpans;
     }
 }
@@ -137,13 +151,37 @@ template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::writeDraft(UiState& ui, std::string_view id) {
     OperationScope operation(&ui);
     if (this->immediate && !this->submitting)
-        return ui.submitField(id, static_cast<Field&>(*this), this->immediate, false);
+        return ui.submitField(id, static_cast<TextFieldState&>(*this), this->immediate, false);
     return ui.notify();
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::writeDraft(ComponentWrite& component) {
+    // The write-back runs application code that may add components, which moves this one: keep its own copy of the id.
+    const Id target = component.id();
+    return writeDraft(component.ui_, target);
+}
+// Without a draft the field follows the source; a draft, or a write in progress, is kept. Answers whether the value this
+// connection shows changed; never for a text field, whose edit session holds it.
+template <class Value, class Handle, class Write>
+bool detail::UiState::FieldConnection<Value, Handle, Write>::reconcile(UiState& ui, const Id& id, Read latest) {
+    const bool untouched = !this->connected || clean();
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        static_cast<TextFieldState&>(*this).sourceSpans = std::move(latest.spans);
+        sourceValue = std::move(latest.text);
+    } else sourceValue = std::move(latest);
+    this->connected = true;
+    bool changed = false;
+    if constexpr (keepsDraft<Handle>) {
+        if (!untouched || this->submitting) return false;
+        if constexpr (!std::is_same_v<Handle, TextFieldHandle>) changed = this->value != shownFor(sourceValue);
+        follow(ui, id);
+    }
+    return changed;
 }
 template <class Value, class Handle, class Write>
 ConfirmFieldChange detail::UiState::FieldConnection<Value, Handle, Write>::draftChange(const Handle& handle) const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        const auto& field = static_cast<const Field&>(*this);
+        const auto& field = static_cast<const TextFieldState&>(*this);
         if (field.rich)
             return Change<TextFieldHandle, RichText>{handle, RichText{field.session.text, field.spans},
                                                      RichText{origin, field.originSpans}};
@@ -155,7 +193,7 @@ void detail::UiState::FieldConnection<Value, Handle, Write>::acceptDraft(const C
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         if (const auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&written)) {
             origin = rich->value.text;
-            static_cast<Field&>(*this).originSpans = rich->value.spans;
+            static_cast<TextFieldState&>(*this).originSpans = rich->value.spans;
             return;
         }
     }
@@ -188,6 +226,12 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::connect(UiState& 
     if (keepsDraft<Handle> || !ui.removalPending(id)) sourceChanged(ui, id);
     if (!ui.stopped()) return {};
     return {Status::failed, keepsDraft<Handle> ? u"Source read failed" : u""};
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component, Source<Read> next) {
+    // The source's subscription and reads run application code that may add components, which moves this one.
+    const Id target = component.id();
+    return connect(component.ui_, target, std::move(next));
 }
 template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::connectSource(

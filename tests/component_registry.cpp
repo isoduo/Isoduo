@@ -463,6 +463,17 @@ template <class Layer> concept AsksForFrames = requires(Layer& c) { c.scheduleFr
 static_assert(Shows<const detail::ComponentRead> && Shows<detail::ComponentWrite>);
 static_assert(!KeepsConfiguration<const detail::ComponentRead> && !TakesScroll<const detail::ComponentRead> && !AsksForFrames<const detail::ComponentRead>);
 static_assert(KeepsConfiguration<detail::ComponentWrite> && TakesScroll<detail::ComponentWrite> && AsksForFrames<detail::ComponentWrite>);
+// A text field's editing rules are what the read layer checks; changing its content, view and clipboard is the write layer's.
+template <class Layer> concept ChecksText = requires(Layer& c, const detail::TextFieldState*& field) {
+    c.dictionary(); c.writableText(field, ""); c.writableRichText(field, ""); c.validateTextValue(u"", ""); c.namedColor("red");
+};
+template <class Layer> concept EditsText = requires(Layer& c, TextFieldView& view) {
+    c.commitReplacement(0, 0, 0, std::u16string{}, nullptr); c.replaceRange(0, 0, u"", nullptr); c.commitStyle({});
+    c.writeSelection(detail::ClipboardAction::copy); c.pasteClipboard(); c.deleteSelection(); c.editKey(KeyPress{});
+    c.replaceRich(RichText{}); c.scrollLinesTo(0); c.settleLines(view, 0, 0); c.setBlurCallback({});
+};
+static_assert(ChecksText<const detail::ComponentRead> && ChecksText<detail::ComponentWrite>);
+static_assert(!EditsText<const detail::ComponentRead> && EditsText<detail::ComponentWrite>);
 // A type with a built-in context menu, a keyboard anchor and a refusal of data it cannot hold, written against the context.
 class Menued final : public detail::ComponentType {
 public:
@@ -515,7 +526,9 @@ void aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals() {
     placed.id = "menued"; placed.kind = menuedKind;
     const auto anchor = detail::keyboardAnchorOf(host, placed, std::nullopt, 6);
     check(anchor && anchor->x == 6 && anchor->y == 6 && anchor->h == 4, "the keyboard anchor comes from the type through the read layer");
-    check(!detail::keyboardAnchorOf(host, Placement{.id = "gone", .kind = menuedKind}, std::nullopt, 0), "a component that is gone has no anchor");
+    Placement gone;
+    gone.id = "gone"; gone.kind = menuedKind;
+    check(!detail::keyboardAnchorOf(host, gone, std::nullopt, 0), "a component that is gone has no anchor");
 }
 
 // The one expectation of what each built-in type calls itself: the id of its component in Everything, its ComponentKind and its name. The

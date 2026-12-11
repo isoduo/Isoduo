@@ -1,6 +1,7 @@
 #include "core_internal.hpp"
 #include "field_connection.hpp"
 #include "components/pages.hpp"
+#include "components/text_field_state.hpp"
 #include "menu_ids.hpp"
 #include "palette.hpp"
 #include "component_type.hpp"
@@ -1132,7 +1133,7 @@ Result detail::UiState::availableOption(std::string_view id, const OptionValue& 
     }
     return result;
 }
-Result detail::UiState::writable(std::string_view id, Field*& field, std::string_view usageOperation) {
+Result detail::UiState::writable(std::string_view id, TextFieldState*& field, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
     auto* state = textState(id);
     if (!state) return {Status::invalidValue, u"Component is not a text field"};
@@ -1146,11 +1147,11 @@ Result detail::UiState::writable(std::string_view id, Field*& field, std::string
     return {};
 }
 // Every content change funnels through here so history, value mirror and notification agree.
-Result detail::UiState::replaceSelection(std::string_view id, Field& field, std::u16string_view insertion) {
+Result detail::UiState::replaceSelection(std::string_view id, TextFieldState& field, std::u16string_view insertion) {
     OperationScope operation(this);
     return replaceRange(id, field, field.session.begin(), field.session.end(), insertion, nullptr);
 }
-Result detail::UiState::replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
+Result detail::UiState::replaceRange(std::string_view id, TextFieldState& field, unsigned first, unsigned last, std::u16string_view insertion,
                                       const std::vector<StyleSpan>* insertedSpans) {
     OperationScope operation(this);
     auto next = field.session.text;
@@ -1167,7 +1168,7 @@ Result detail::UiState::validateTextValue(std::string_view id, std::u16string_vi
     if (!usageOperation.empty()) return rejectUsage(usageOperation, std::move(message), id);
     return {Status::invalidValue, std::move(message)};
 }
-Result detail::UiState::commitReplacement(std::string_view id, Field& field, unsigned first, unsigned last, unsigned length,
+Result detail::UiState::commitReplacement(std::string_view id, TextFieldState& field, unsigned first, unsigned last, unsigned length,
                                           std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                                           std::optional<Selection> undoSelection) {
     auto& session = field.session;
@@ -1176,10 +1177,10 @@ Result detail::UiState::commitReplacement(std::string_view id, Field& field, uns
     std::vector<StyleSpan> nextSpans;
     if (field.rich) {
         nextSpans = detail::spliceSpans(field.spans, first, last - first, length,
-                                          insertedSpans ? *insertedSpans : detail::uniformSpans(length, insertionStyle(field, first, last)));
+                                          insertedSpans ? *insertedSpans : detail::uniformSpans(length, field.insertionStyle(first, last)));
     }
     if (next == session.text && nextSpans == field.spans) { session.select(caret, caret); return {}; }
-    field.startDraft(*this);
+    field.startDraft();
     field.past.push_back({session.text, undoSelection.value_or(session.selection), field.spans});
     field.future.clear();
     session.text = std::move(next);
@@ -1193,7 +1194,7 @@ bool detail::UiState::isRich(std::string_view id) const {
     auto* state = textState(id);
     return state && state->rich;
 }
-Result detail::UiState::richWritable(std::string_view id, Field*& field, std::string_view usageOperation) {
+Result detail::UiState::richWritable(std::string_view id, TextFieldState*& field, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
     if (!isRich(id)) return {Status::notSupported, u"Not a rich text field"};
     return writable(id, field, usageOperation);
@@ -1212,7 +1213,7 @@ Result detail::UiState::textInput(std::u16string_view text) {
     if (text.empty()) return {};
     // Keyboard commands handle Enter and Tab. A text event is one printable insertion.
     if (!validSingleLine(text, text.size())) return {Status::invalidValue, u"Invalid typed text"};
-    Field* field = nullptr;
+    TextFieldState* field = nullptr;
     if (auto result = writable(focus_, field); !result) return result;
     return replaceSelection(focus_, *field, text);
 }
@@ -1342,13 +1343,13 @@ Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsi
     auto& field = *state;
     auto& drag = field.drag;
     const auto& selection = field.session.selection;
-    const bool armed = drag.unit != Field::UnitDrag::Unit::character && drag.last.anchor == selection.anchor && drag.last.caret == selection.caret;
+    const bool armed = drag.unit != TextFieldState::UnitDrag::Unit::character && drag.last.anchor == selection.anchor && drag.last.caret == selection.caret;
     if (!armed) return selectPointer(id, selection.anchor, caret.offset, caret.upstream);
     if (auto result = available(id); !result) return result;
     if (field.session.composing) return {Status::busy, u"Finish or cancel text composition first"};
     const auto& text = field.session.text;
     cell = std::min<unsigned>(cell, static_cast<unsigned>(text.size()));
-    const TextSpan span = drag.unit == Field::UnitDrag::Unit::word ? wordSpan(text, wordsOf(field), cell) : paragraphSpan(text, cell);
+    const TextSpan span = drag.unit == TextFieldState::UnitDrag::Unit::word ? wordSpan(text, wordsOf(field), cell) : paragraphSpan(text, cell);
     // The unit first selected always stays inside the selection; the pointer decides which side grows.
     const bool before = span.begin < drag.origin.begin;
     const auto kept = drag;
@@ -1455,7 +1456,7 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
     OperationScope operation(this);
     if (!composing_.empty()) if (auto result = available(composing_); !result) return result;
     if (composing_.empty()) {
-        Field* field = nullptr;
+        TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         pendingClipboard_.reset();
         composing_ = focus_;
@@ -1469,7 +1470,7 @@ Result detail::UiState::compositionCommit(std::u16string_view text, unsigned bef
     if (auto result = available(target); !result) return result;
     compositionCancel();
     if (!textState(target)) return {Status::invalidValue, u"No text field can receive composition"};
-    Field* field = nullptr;
+    TextFieldState* field = nullptr;
     if (auto result = writable(target, field); !result) return result;
     if (!validSingleLine(text, text.size())) return {Status::invalidValue, u"Invalid input method text"};
     const auto& session = field->session;
@@ -1619,7 +1620,7 @@ Result detail::UiState::editKey(KeyPress key) {
         const bool forward = key.key == Key::right || key.key == Key::del;
         if (key.key == Key::left || key.key == Key::right)
             return move(nextWordStop(session.text, wordsOf(fieldAt<TextFieldHandle>(focus_)), session.selection.caret, forward));
-        Field* field = nullptr;
+        TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         if (session.begin() == session.end())
             session.select(session.selection.caret, nextWordStop(session.text, wordsOf(*field), session.selection.caret, forward));
@@ -1652,13 +1653,13 @@ Result detail::UiState::editKey(KeyPress key) {
         return multi ? moveLines(focus_, key.key == Key::pageUp ? -1 : 1, find(focus_)->visibleLines, key.shift) : Result{};
     case Key::enter: {
         if (!find(focus_)->multiline) return {};
-        Field* field = nullptr;
+        TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         return replaceSelection(focus_, *field, u"\n");
     }
     case Key::backspace:
     case Key::del: {
-        Field* field = nullptr;
+        TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         if (session.begin() == session.end())
             session.select(session.selection.caret, step(session.text, session.selection.caret, key.key == Key::del ? 1 : -1));

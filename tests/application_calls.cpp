@@ -2,6 +2,7 @@
 // event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
 // lowered again.
 #include "check.hpp"
+#include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include <array>
 #include <stdexcept>

@@ -28,6 +28,10 @@ class ComponentType;
 enum class FaultPoint;
 template <class Validate, class Apply> struct Operation;
 struct UsageError;
+class WordBreaker;       // word_break.hpp
+struct TextFieldState;  // components/text_field.hpp
+// What the clipboard does with a text field's selection (the state the pending request keeps, too).
+enum class ClipboardAction { copy, cut, paste };
 class ComponentWrite;
 // The press protocol of a command-like type (component_type.hpp); the layer lets these two reach UiState.
 Result commandKeyDown(ComponentWrite& component, KeyPress key);
@@ -63,6 +67,14 @@ public:
     Result checkTextFlow(JustifyMethod method, const UsageError& usage) const;
     Result checkTextFlow(double multiple, const UsageError& usage) const;
     Result checkTextFlow(int dip, const UsageError& usage) const;
+    // ---- A text field's editing rules. A refusal is the Result the executor reports; `usageOperation` names the declared
+    // operation a use error is reported under (empty on the semantic channel, which reports none).
+    const WordBreaker& dictionary() const;      // the word breaker the field's word segmentation consults
+    // The field can be edited now: not read only, not composing, with a source and a write timing, and no operation running.
+    Result writableText(const TextFieldState*& field, std::string_view usageOperation = {}) const;
+    Result writableRichText(const TextFieldState*& field, std::string_view usageOperation = {}) const;  // and rich
+    Result validateTextValue(std::u16string_view value, std::string_view usageOperation) const;  // within the field's limits
+    std::optional<Color> namedColor(std::string_view name) const;   // a rich field's color name in the theme now
     // ---- Appearance and presentation settings.
     const PresentationSettings& settings() const;
     AppearanceCalls appearanceCalls(const Appearance& appearance) const;
@@ -101,6 +113,21 @@ public:
     void storeTextFlow(JustifyMethod method);
     void storeTextFlow(double multiple);
     void storeTextFlow(int dip);
+    // ---- A text field's content and view. Each runs the field's own editing path (history, the write-back, notification).
+    // Replaces [first, last) with `next`'s insertion of `length` code units; `inserted` styles (relative to the insertion)
+    // replace the typing style; `undoSelection` is the selection undo restores.
+    Result commitReplacement(unsigned first, unsigned last, unsigned length, std::u16string next,
+                             const std::vector<StyleSpan>* inserted, std::optional<Selection> undoSelection = std::nullopt);
+    Result replaceRange(unsigned first, unsigned last, std::u16string_view insertion, const std::vector<StyleSpan>* inserted);
+    Result commitStyle(std::vector<StyleSpan> spans);   // the styles after a style edit, as one history entry
+    Result writeSelection(ClipboardAction action);       // copy or cut the selection
+    Result pasteClipboard();                             // paste what the clipboard holds
+    Result deleteSelection();                            // Delete: the selection, nothing when there is none
+    Result editKey(KeyPress key);                        // the keys a text field takes
+    void replaceRich(RichText value);                    // the owner's refresh: text and a rich field's styles, history dropped
+    bool scrollLinesTo(unsigned first);                  // clamps; true when the position changed
+    void settleLines(TextFieldView& view, int textSize, int width);  // arrange hands over its lines, gets view.first back
+    void setBlurCallback(std::function<void()> callback);  // empty removes it
     // ---- A text that scrolls sideways (vertical writing): `state` belongs to the component and lives until its removal.
     void setVerticalScroll(ScrollState& state, int maximum, int columnWidth);
     void clearVerticalScroll();
