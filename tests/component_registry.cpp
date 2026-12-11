@@ -291,16 +291,21 @@ void aRegisteredTypeTakesPartInKeysPointerAndSemantics() {
 // and every change through the write layer, so it never sees a UiState. Its state is defined here, not by the framework.
 // The two layers differ by capability, and the compiler keeps them apart: the read layer cannot change the component or
 // ask for a shared service, the write layer is a read layer that can.
+template <class Layer> concept Looks = requires(Layer& c) { c.describe(); c.available(); c.hasAction(); c.shortcut(); };
+template <class Layer> concept Focuses = requires(Layer& c) { c.focus(); };
+template <class Layer> concept Invokes = requires(Layer& c) { c.invoke(); };
+template <class Layer> concept Enables = requires(Layer& c) { c.enable(true); };
+template <class Layer> concept Invalidates = requires(Layer& c) { c.invalidate(); };
+template <class Layer> concept Removes = requires(Layer& c) { c.removeSelf(); };
+template <class Layer> concept Relabels = requires(Layer& c) { c.component().label = u""; };
 static_assert(std::is_base_of_v<detail::ComponentRead, detail::ComponentWrite>);
 static_assert(!std::is_convertible_v<detail::ComponentRead, detail::ComponentWrite>);
-static_assert(requires(const detail::ComponentRead& c) { c.describe(); c.available(); c.hasAction(); c.shortcut(); });
-static_assert(!requires(const detail::ComponentRead& c) { c.focus(); });
-static_assert(!requires(const detail::ComponentRead& c) { c.invoke(); });
-static_assert(!requires(const detail::ComponentRead& c) { c.enable(true); });
-static_assert(!requires(const detail::ComponentRead& c) { c.invalidate(); });
-static_assert(!requires(const detail::ComponentRead& c) { c.removeSelf(); });
-static_assert(!requires(detail::ComponentRead& c) { c.component().label = u""; });
-static_assert(requires(detail::ComponentWrite& c) { c.focus(); c.invoke(); c.enable(true); c.invalidate(); c.component().label = u""; });
+static_assert(Looks<const detail::ComponentRead> && Looks<detail::ComponentWrite>);
+static_assert(!Focuses<const detail::ComponentRead> && !Invokes<const detail::ComponentRead> && !Enables<const detail::ComponentRead>);
+static_assert(!Invalidates<const detail::ComponentRead> && !Removes<const detail::ComponentRead>);
+static_assert(!Relabels<detail::ComponentRead> && !Relabels<const detail::ComponentWrite>);
+static_assert(Focuses<detail::ComponentWrite> && Invokes<detail::ComponentWrite> && Enables<detail::ComponentWrite>);
+static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite> && Relabels<detail::ComponentWrite>);
 struct LayeredState final : detail::InstanceState {
     int stored = 3;
     std::function<int()> source;
