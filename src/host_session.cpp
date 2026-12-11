@@ -326,7 +326,7 @@ bool HostSession::routePointer(const PointerInput& input) {
                 textDrag_ = *field;
                 if (!input.touch) state.hoverCapture(id);
             }
-        } else if (type.beginValueDrag(claim_.state(), *placed, input.x, geometry_.scale)) {
+        } else if (claim_.state().beginValueDrag(*placed, input.x, geometry_.scale)) {
             sliderDrag_ = id;
         }
         return onRow;

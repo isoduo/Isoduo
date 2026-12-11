@@ -32,12 +32,26 @@ class ComponentWrite;
 Result commandKeyDown(ComponentWrite& component, KeyPress key);
 void commandPointerDown(ComponentWrite& component);
 
+// The pointer capture of a value drag (a slider): the shared UI foundation keeps it from the press to the release and tells the
+// type of each move (ComponentType::valueDragMoved). origin/width: the track captured at press (the value basis). seen*: the
+// track the latest frame drew the thumb on.
+struct ValueDrag {
+    Id id;
+    double origin = 0, width = 1;
+    int x = 0, pressX = 0;
+    bool held = false;
+    double seenOrigin = 0, seenWidth = 1;
+    int threshold = 4;
+};
+
 class ComponentRead {
 public:
-    ComponentRead(UiState& ui, const Component& component) noexcept : ui_(ui), component_(component) {}
+    ComponentRead(UiState& ui, const Component& component) : ui_(ui), component_(component), id_(component.id) {}
     // ---- The component itself.
+    // The component's record is the framework's and moves when application code adds a component: use it before running any,
+    // and ask the layer (which keeps the component's id) for what is needed after.
     const Component& component() const noexcept { return component_; }
-    const Id& id() const noexcept { return component_.id; }
+    const Id& id() const noexcept { return id_; }
     // The component's description now; nullopt when it no longer exists.
     std::optional<ComponentSnapshot> describe() const;
     // ---- What an operation may check before it changes anything. Each answers the Result the executor reports.
@@ -47,10 +61,21 @@ public:
     Result invocable() const;
     // ---- Facts about the component's place in the UI.
     bool hasAction() const;
+    bool hasContextMenu() const;        // it can open a context menu now: it has one and the renderer has not failed
     bool inConfirmationGroup() const;   // a confirmation group's button writes this component
     bool referencedByDialog() const;    // a dialog is made of it or names it
     bool dispatching() const;           // an operation is running now
     std::optional<Shortcut> shortcut() const;   // the first shortcut bound to this component
+    // Whether the component may be given this option now (it exists, is available and the option is not behind a closed popup).
+    Result availableOption(const OptionValue& value) const;
+    bool popupOpen() const;             // this component's popup is open
+    bool armed() const;                 // a pointer press armed this component for its release
+    bool motionEnabled() const;         // animations may play now (presentation motion, system preference, a visible window)
+    // The value drag this component holds, null when it holds none.
+    const ValueDrag* valueDrag() const;
+    // Where the component's own animation is now, as a share of what it moves; nothing while it is not live (see
+    // ComponentType::transitionLive).
+    std::optional<double> animatedRatio() const;
     // ---- Appearance and presentation settings.
     const PresentationSettings& settings() const;
     AppearanceCalls appearanceCalls(const Appearance& appearance) const;
@@ -66,6 +91,7 @@ protected:
     InstanceState* instance() const;
     UiState& ui_;
     const Component& component_;
+    Id id_;
 private:
     friend class UiState;
     friend class ComponentType;
@@ -74,7 +100,7 @@ private:
 class ComponentWrite : public ComponentRead {
 public:
     using Action = std::function<Result()>;
-    ComponentWrite(UiState& ui, Component& component) noexcept : ComponentRead(ui, component), writable_(component) {}
+    ComponentWrite(UiState& ui, Component& component) : ComponentRead(ui, component), writable_(component) {}
     using ComponentRead::component;
     using ComponentRead::state;
     // ---- Change the component.
@@ -86,6 +112,25 @@ public:
     Result invoke();             // run the component's action now, as a press would
     void invalidate();           // the component needs to be drawn again
     void removeSelf();           // remove the component at the next safe point
+    // The pointer press the component takes: it is armed for the release, with the row under the press and that row's value.
+    void armPointer(std::optional<std::size_t> option = std::nullopt, std::optional<OptionValue> value = std::nullopt);
+    Result setError(std::u16string message);   // the component's error text; empty clears
+    Result notify();             // tell the application what changed
+    void openPopup();            // the component's popup opens (any other closes)
+    void closePopup();           // the component's popup closes when it is the open one
+    void animate(double from, double to);   // the component's own animation runs from where it is shown to where it goes
+    void cancelAnimation();      // it is at its value now: nothing slides
+    void requestReveal();        // ask the host to bring the component into view
+    // A pointer press on the component starts a value drag over `track` (the foundation keeps the drag record; the type is told
+    // of each move). The component must be the one the press armed.
+    Result startValueDrag(int x, Rect track, float scale);
+    // The application's callback for when the component loses the focus; empty clears it.
+    void onBlur(std::function<void()> callback);
+    // Runs `body` as part of one operation: what it changes (a removal) commits after it returns.
+    template <class Body> auto scoped(Body&& body);
+    // Runs the operation for the user's own input (a key or a pointer press): the same two steps a typed call runs, and a use
+    // error is not a diagnostic, as with a semantic request (ADR 0022).
+    template <class Validate, class Apply> Result runInput(Operation<Validate, Apply> operation);
     // Binds the component's action. `failureKind` says what a throwing action means.
     void bind(Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
     // Binds an action that runs the declared operation `make()` returns, as a semantic request does.
@@ -107,4 +152,7 @@ private:
     friend void commandPointerDown(ComponentWrite& component);
     Component& writable_;
 };
+// The read layer of the component with this id, nullopt when there is none: for code that holds a UiState it cannot see
+// inside (layout.cpp) and so cannot make the layer itself. Defined in component_context.cpp.
+std::optional<ComponentRead> readOf(UiState& ui, std::string_view id);
 }

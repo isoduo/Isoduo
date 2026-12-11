@@ -228,6 +228,11 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::writeThrough(
     return *result;
 }
 template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::writeThrough(
+        ComponentWrite& component, std::string_view where, const Change<Handle>& change) {
+    return writeThrough(component.ui_, where, change);
+}
+template <class Value, class Handle, class Write>
 Result detail::UiState::FieldConnection<Value, Handle, Write>::edit(UiState& ui, const Handle& handle, Value next) {
     // A new draft starts from the source value; an unaccepted one keeps the origin it already has.
     if (this->value == sourceValue && !this->submitting) origin = sourceValue;

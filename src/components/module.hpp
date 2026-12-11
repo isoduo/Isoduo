@@ -2,12 +2,12 @@
 // What a component type module is made of. A module is one file, src/components/<type>.cpp, holding all one type owns:
 //   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
 //      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
-//      derived from it when the type keeps more (dropdown.cpp).
+//      derived from it when the type keeps more (dropdown.cpp, list.cpp, slider.cpp).
 //      The module needs no map in UiState and no removal code; adopt() only if it refuses a component supplied as data.
 //   2. detail::UiState::TypeModule<XxxHandle>: the type's operations. Each operation is declared once (detail::Operation)
 //      and both channels run that declaration: its check step takes the component context's read layer
-//      (const ComponentRead&), its apply step the write layer (ComponentWrite&). The button, checkbox and progress modules
-//      are written so; the others still take a UiState and move over in turn (ADR 0024).
+//      (const ComponentRead&), its apply step the write layer (ComponentWrite&). The button, checkbox, progress, radio group,
+//      dropdown, list and slider modules are written so; the others still take a UiState and move over in turn (ADR 0024).
 //   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation is
 //      UiState::add, which admits and makes the component and names itself with a literal.
 //   4. The ComponentType class, handed to the registry by a function declared below.

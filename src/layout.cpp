@@ -783,7 +783,8 @@ struct Arranger {
 };
 // Where a keyboard-opened menu hangs: what the component's type says (a text field's caret line, a list's current row), else the component.
 Rect keyboardAnchor(detail::UiState& state, const Placement& target, const std::optional<OptionValue>& item, int rowInset) {
-    if (auto anchor = detail::componentType(target.kind).keyboardAnchor(state, target, item, rowInset)) return *anchor;
+    if (const auto read = detail::readOf(state, target.id))
+        if (auto anchor = detail::componentType(target.kind).keyboardAnchor(*read, target, item, rowInset)) return *anchor;
     auto visible = intersect(target.bounds, target.clip);
     if (visible.w <= 0 || visible.h <= 0) visible = target.bounds;
     return {visible.x, visible.y, 0, visible.h};
