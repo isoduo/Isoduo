@@ -266,7 +266,7 @@ public:
         if (!c.item) { ComponentType::verbs(c, out); return; }
         if (c.admits(Admission::select)) out.push_back(Verb::select);
         if (c.admits(Admission::focus)) out.push_back(Verb::focus);
-        if (c.read().hasContextMenu()) out.push_back(Verb::contextMenu);
+        if ((c.read().hasMenu() && !c.read().rendererFailed())) out.push_back(Verb::contextMenu);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         auto write = c.write();
@@ -360,7 +360,7 @@ using ListModule = detail::UiState::TypeModule<ListHandle>;
 Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> items) {
     return detail::UiState::add<ListHandle>(state_.get(), ComponentKind::list, std::move(config), "Ui::addList",
         [&items](detail::ComponentWrite& c) { ListModule::stateOf(c).connection.policy.items = std::move(items); },
-        [&items] {
+        [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
 }

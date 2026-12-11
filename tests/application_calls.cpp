@@ -2,6 +2,7 @@
 // event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
 // lowered again.
 #include "check.hpp"
+#include "components/pages.hpp"
 #include "core_internal.hpp"
 #include <array>
 #include <stdexcept>
@@ -21,7 +22,7 @@ struct ApplicationCallProbe {
     static bool anyDialogTransitioning(Ui& ui, const char* id) {
         return access(ui).dialogs_.at(id).transitioning || access(ui).dialogTransitioning_;
     }
-    static bool switching(Ui& ui, const char* id) { return access(ui).pagesAt(id).switching; }
+    static bool switching(Ui& ui, const char* id) { return access(ui).instanceState<PagesState>(id)->switching; }
     static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).policy.items.size(); }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
     static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }

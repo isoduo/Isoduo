@@ -160,6 +160,26 @@ detail::UiState::OperationScope::~OperationScope() noexcept(false) {
         }
     }
 }
+// The pages of a paged component (tabs, a navigation list) that holds members; a missing state is an internal framework error.
+static detail::PagesState& pagesOf(detail::UiState& ui, std::string_view id) {
+    auto* state = ui.instanceState<detail::PagesState>(id);
+    if (!state) throw std::logic_error("Component has no pages");
+    return *state;
+}
+static const detail::PagesState& pagesOf(const detail::UiState& ui, std::string_view id) {
+    const auto* state = ui.instanceState<detail::PagesState>(id);
+    if (!state) throw std::logic_error("Component has no pages");
+    return *state;
+}
+std::array<std::size_t, 9> detail::UiState::storageCounts() const {
+    std::size_t members = 0;
+    for (const auto& [id, instance] : instances_)
+        if (const auto* state = dynamic_cast<const PagesState*>(instance.state.get()))
+            for (const auto& page : state->pages) members += page.members.size();
+    return {components_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
+            tooltips_.size(), instances_.size(),
+            confirmationMembers_.size(), pendingRemovals_.size()};
+}
 void detail::UiState::stop(std::string_view where, std::exception_ptr exception) noexcept {
     stop(StopReasonKind::applicationException, where, exception);
 }
@@ -245,7 +265,7 @@ void detail::UiState::commitRemovals() {
         if (tooltipHover_ == id) tooltipHover_.clear();
         for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
         if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-            auto& members = pagesAt(member->second.first).pages[member->second.second].members;
+            auto& members = pagesOf(*this, member->second.first).pages[member->second.second].members;
             std::erase_if(members, [&](const ComponentHandle& handle) { return layoutId(handle) == id; });
             pageMembers_.erase(member);
         }
@@ -928,8 +948,9 @@ Query<bool> DialogHandle::isOpen() const {
 Result detail::UiState::focusError(const Id& id) {
     OperationScope operation(this);
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-        auto page = pagesAt(member->second.first).pages[member->second.second].value;
-        if (auto result = PageModule::activateByInput(*this, member->second.first, page); !result) return result;
+        const Id owner = member->second.first;
+        auto page = pagesOf(*this, owner).pages[member->second.second].value;
+        if (auto result = runOperation(owner, CallChannel::semantic, PageModule::activate(page, {})); !result) return result;
     }
     return focus(id);
 }
@@ -1116,7 +1137,7 @@ Result detail::UiState::available(std::string_view id, bool ignoreRendererFailur
     auto control = find(id);
     if (!control || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
     if (rendererFailed_ && !ignoreRendererFailure) return {Status::rendererFailed, u"Renderer failed"};
-    if (auto member = pageMembers_.find(id); member != pageMembers_.end() && pagesAt(member->second.first).active != member->second.second)
+    if (auto member = pageMembers_.find(id); member != pageMembers_.end() && pagesOf(*this, member->second.first).active != member->second.second)
         return {Status::hidden, u"Page is hidden"};
     if (control->page == "dialog" && (!modal_ || (dialogMember(id) && (activeDialog_.empty() || std::find(dialogs_.at(activeDialog_).members.begin(), dialogs_.at(activeDialog_).members.end(), id) == dialogs_.at(activeDialog_).members.end())))) return {Status::hidden, u"Dialog is closed"};
     if (!control->enabled) return {Status::disabled, u"Action is disabled"};
@@ -1742,7 +1763,7 @@ Result detail::UiState::pointerDown(std::string_view id, std::optional<std::size
     auto* control = find(id);
     if (auto result = focusable(*control); !result) return result;
     if (!popupSource_.empty() && popupSource_ != id) closePopup();
-    if (componentType(control->kind).ignoresPress(*this, *control, option)) return {};
+    if (componentType(control->kind).ignoresPress(ComponentRead(*this, *control), option)) return {};
     endSliderDrag(false);
     const Id target = control->id;
     if (auto result = moveFocus(target); !result) return result;
@@ -2092,7 +2113,7 @@ std::string detail::UiState::semanticPage(std::string_view id) const {
     if (c->page == "dialog") return "modal";
     auto it = pageMembers_.find(id);
     if (it == pageMembers_.end()) return "shared";
-    return pagesAt(it->second.first).pages[it->second.second].value.id;
+    return pagesOf(*this, it->second.first).pages[it->second.second].value.id;
 }
 Query<NodeSnapshot> detail::UiState::semanticGet(const NodeRef& ref) {
     auto& u = *this;

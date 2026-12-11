@@ -46,7 +46,7 @@ template <> struct UiState::TypeModule<RadioGroupHandle> {
     // A selection by key or pointer. Like a semantic request it reports no usage diagnostic. `value` is copied: the write
     // may change the options it came from.
     static Result selectByUser(ComponentWrite& c, OptionValue value) {
-        return c.runInput(select(value));
+        return c.runAsInput(select(value));
     }
     static auto enableOption(const OptionValue& value, bool enabled) {
         return Operation{"RadioGroupHandle::enableOption",
@@ -212,7 +212,7 @@ using RadioGroupModule = detail::UiState::TypeModule<RadioGroupHandle>;
 Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<OptionItem> items) {
     return detail::UiState::add<RadioGroupHandle>(state_.get(), ComponentKind::radioGroup, std::move(config), "Ui::addRadioGroup",
         [&items](detail::ComponentWrite& c) { RadioGroupModule::field(c).policy.options = std::move(items); },
-        [&items] {
+        [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
 }

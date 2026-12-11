@@ -13,17 +13,17 @@ template <> struct UiState::TypeModule<TabsHandle> {
     static constexpr std::string_view focusName = "TabsHandle::focus";
     // ---- Input.
     // The arrows move the candidate over the enabled pages without activating it.
-    static void moveCandidate(UiState& ui, int direction) {
-        auto& t = ui.pagesAt(ui.focused());
+    static void moveCandidate(ComponentWrite& c, int direction) {
+        auto& t = PageModule::pagesOf(c);
         int i = static_cast<int>(t.candidate);
         for (std::size_t n = 0; n < t.pages.size(); ++n) {
             i = (i + direction + static_cast<int>(t.pages.size())) % static_cast<int>(t.pages.size());
             if (t.pages[static_cast<std::size_t>(i)].enabled) { t.candidate = static_cast<std::size_t>(i); break; }
         }
-        ui.invalidate();
+        c.invalidate();
     }
     // ---- Creation.
-    static Result validPages(const UiState& ui, const std::vector<TabPage>& pages) {
+    static Result validPages(const ComponentRead& c, const std::vector<TabPage>& pages) {
         const auto refuse = [](std::u16string message) { return Result{Status::invalidValue, std::move(message)}; };
         if (pages.empty() || !pages.front().enabled) return refuse(u"pages must start with an enabled tab");
         std::set<std::string> values;
@@ -32,52 +32,47 @@ template <> struct UiState::TypeModule<TabsHandle> {
             if (page.value.id.empty() || !values.insert(page.value.id).second)
                 return refuse(u"pages must have distinct nonempty IDs");
             for (const auto& handle : page.members) {
-                auto member = ui.layoutId(handle);
-                if (!member || ui.removalPending(*member) || ui.pageMembers_.contains(*member) || !members.insert(*member).second)
+                auto member = c.idOf(handle);
+                if (!member || c.removalPending(*member) || c.inPage(*member) || !members.insert(*member).second)
                     return refuse(u"pages must have distinct live members that belong to no page");
             }
         }
         return {};
     }
-    static TabsHandle create(UiState& ui, Component component, std::vector<TabPage> pages) {
-        CreationScope scope(ui, component);
-        Id id = PageModule::add(ui, std::move(component), std::move(pages), 0);  // not const: the bound action must move without copying
-        ui.bind(id, [&ui, id] {
-            const auto& t = ui.pagesAt(id);
-            return PageModule::activateByInput(ui, id, t.pages[t.candidate].value);
-        }, StopReasonKind::internalError);
-        return TabsHandle(&ui, ui.componentLifetime(id), id);
-    }
 };
 
 namespace {
 using Module = UiState::TypeModule<TabsHandle>;
-using Pages = UiState::PageModule;
+using Pages = PageModule;
 using S = ComponentState;
 class Tabs final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::candidate, S::error}); }
-    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override { Pages::describe(ui, c.id, s); }
-    void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
-    void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot& n) const override { n.selectionRequired = true; }
+    void describe(const ComponentRead& c, ComponentSnapshot& s) const override { Pages::describe(c, s); }
+    void describeAdmissions(const ComponentRead&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
+    void describeNode(const ComponentRead&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot& n) const override { n.selectionRequired = true; }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (!c.item) { ComponentType::verbs(c, out); return; }
         if (c.admits(Admission::focus) || c.admits(Admission::select)) out.push_back(Verb::select);
         if (c.admits(Admission::focus)) out.push_back(Verb::focus);
     }
-    std::optional<Result> perform(const PerformContext& c) const override { return Pages::perform(c.ui, c.ref, c.verb, Module::activateName, Module::focusName); }
+    std::optional<Result> perform(const PerformContext& c) const override {
+        auto write = c.write();
+        return Pages::perform(write, c.ref, c.verb, Module::activateName, Module::focusName);
+    }
     std::string_view name() const override { return "tabs"; }
     Role role() const override { return Role::tabs; }
     std::optional<Role> itemRole() const override { return Role::tabItem; }
     bool requiresTypedCreation() const override { return true; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<TabsHandle>(c); }
+    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<TabsHandle>(); }
     void arrange(ComponentLayout& c) const override {
-        auto semantics = *c.ui.describe(c.component.id);
+        const auto read = c.read();
+        auto semantics = *read.describe();
         // A tab is tall enough for its ring, and its label starts a ring's thickness from the edge, focused or not.
-        const int ring = focusRingWidth(c.ui, c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
+        const int ring = read.focusRingWidth(c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
         const int lineHeight = c.measure.lineHeight(c.placement.textSize);
-        int height = std::max(AppearanceCalls(c.appearance, c.ui).buttonHeight(lineHeight, c.scale, c.ui.presentation().density), lineHeight + 2 * ring);
+        int height = std::max(read.appearanceCalls(c.appearance).buttonHeight(lineHeight, c.scale, read.settings().density), lineHeight + 2 * ring);
         c.placement.labelLines = block(c.measure, semantics.name, c.placement.textSize, c.width);
         int top = heightOf(c.placement.labelLines);
         if (top) top += scaled(c.scale, c.presentation().gapSmall);
@@ -109,7 +104,7 @@ public:
             const Color tabFill = option.selected ? palette.selection : palette.surface;
             ComponentPaint::RingShape shape{rect, 0, 0};
             const bool framed = c.focusVisible && c.semantics.candidate && *c.semantics.candidate == option.value;
-            if (framed) shape = c.focusRing(rect, scaled(c.scale, AppearanceCalls(c.appearance, c.ui).radius()), tabFill, c.semantics.invalid);
+            if (framed) shape = c.focusRing(rect, scaled(c.scale, c.read().appearanceCalls(c.appearance).radius()), tabFill, c.semantics.invalid);
             marked(c, option.selected ? PaintRole::selection : PaintRole::content, [&] { if (framed) c.rounded(shape.inner, shape.innerRadius, tabFill); else c.fill(rect, tabFill); });
             if (c.hovered(option.value)) c.hover(shape.inner, shape.innerRadius);
             if (option.selected) {
@@ -120,20 +115,20 @@ public:
             marked(c, option.invalid ? PaintRole::errorText : PaintRole::content, [&] { c.text(line.text, c.placement.textSize, line.bounds.x, line.bounds.y, option.enabled ? palette.text : palette.muted); });
         }
     }
-    bool handlesKey(const UiState&, const Component&, KeyPress key) const override {
+    bool handlesKey(const ComponentRead&, KeyPress key) const override {
         return plainKey(key) && (key.key == Key::enter || key.key == Key::space || key.key == Key::left || key.key == Key::right);
     }
-    Result keyDown(UiState& ui, KeyPress key) const override {
-        UiState::OperationScope operation(&ui);
+    // The framework delivers a key inside its own operation scope, so none is opened here.
+    Result keyDown(ComponentWrite& c, KeyPress key) const override {
         if (key.key == Key::left || key.key == Key::right) {
-            Module::moveCandidate(ui, key.key == Key::left ? -1 : 1);
+            Module::moveCandidate(c, key.key == Key::left ? -1 : 1);
             return {};
         }
-        return commandKeyDown(ui, key);
+        return commandKeyDown(c, key);
     }
-    void pointerDown(UiState& ui, const Component& c, std::optional<std::size_t> option) const override { ui.armPointer(c.id, option); }
-    Result pointerUp(UiState& ui, const PointerRelease& release) const override {
-        return Pages::release(ui, release.id, release.pressedOption, release.option);
+    void pointerDown(ComponentWrite& c, std::optional<std::size_t> option) const override { c.armPointer(option); }
+    Result pointerUp(ComponentWrite& c, const PointerRelease& release) const override {
+        return Pages::release(c, release.pressedOption, release.option);
     }
 };
 }
@@ -145,43 +140,37 @@ const ComponentType& tabsType() {
 
 // ---- The public interface: creation and the typed handle.
 using TabsModule = detail::UiState::TypeModule<TabsHandle>;
-using TabPages = detail::UiState::PageModule;
+using TabPages = detail::PageModule;
 Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages) {
-    constexpr std::string_view operation = "Ui::addTabs";
-    return detail::publicBoundary(state_.get(), [&]() -> Query<TabsHandle> {
-        detail::Component component(ComponentKind::tabs, std::move(config));
-        if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
-            return {admitted.status, std::move(admitted.message), std::nullopt};
-        // Only after admission: the pages are checked against this UI's components, on its thread.
-        if (auto valid = TabsModule::validPages(*state_, pages); !valid) {
-            auto refused = state_->rejectUsage(operation, std::move(valid.message), component.id);
-            return {refused.status, std::move(refused.message), std::nullopt};
-        }
-        return {Status::ok, {}, TabsModule::create(*state_, std::move(component), std::move(pages))};
-    }, operation);
+    return detail::UiState::add<TabsHandle>(state_.get(), ComponentKind::tabs, std::move(config), "Ui::addTabs",
+        [&pages](detail::ComponentWrite& c) {
+            TabPages::start(c, std::move(pages), 0);
+            c.bindOperation(StopReasonKind::internalError, [] { return TabPages::activate(std::nullopt, {}); });
+        },
+        [&pages](const detail::ComponentRead& c) { return TabsModule::validPages(c, pages); });
 }
 Result TabsHandle::activate(OptionValue page) const {
-    return detail::UiState::execute(*this, TabPages::activate(id_, page, TabsModule::activateName));
+    return detail::UiState::execute(*this, TabPages::activate(std::move(page), TabsModule::activateName));
 }
 Result TabsHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::execute(*this, TabPages::addMember(id_, page, component));
+    return detail::UiState::execute(*this, TabPages::addMember(std::move(page), std::move(component)));
 }
 Result TabsHandle::focus() const {
-    return detail::UiState::execute(*this, TabPages::focus(id_, TabsModule::focusName));
+    return detail::UiState::execute(*this, TabPages::focus(TabsModule::focusName));
 }
 Result TabsHandle::focus(OptionValue page) const {
-    return detail::UiState::execute(*this, TabPages::focusPage(id_, page, TabsModule::focusName));
+    return detail::UiState::execute(*this, TabPages::focusPage(std::move(page), TabsModule::focusName));
 }
 Result TabsHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::execute(*this, TabPages::enablePage(id_, page, enabled));
+    return detail::UiState::execute(*this, TabPages::enablePage(std::move(page), enabled));
 }
 Result TabsHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::UiState::execute(*this, TabPages::onPageChange(id_, callback, "TabsHandle::onPageChange"));
+    return detail::UiState::execute(*this, TabPages::onPageChange(callback, "TabsHandle::onPageChange"));
 }
 Query<ComponentSnapshot> TabsHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
+    return detail::UiState::describeOf(*this);
 }
 Query<OptionValue> TabsHandle::active() const {
-    return detail::UiState::operate(*this, [&]() -> Query<OptionValue> { return TabPages::active(*ui_, id_); });
+    return detail::UiState::inquire(*this, [](const detail::ComponentRead& c) { return TabPages::active(c); });
 }
 }

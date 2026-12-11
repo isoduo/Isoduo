@@ -246,6 +246,8 @@ ComponentHandle ComponentType::handle(UiState&, const Component&) const { throw 
 ComponentHandle ComponentType::handle(const ComponentRead& c) const { return handle(c.ui_, c.component_); }
 bool ComponentType::handlesKey(const ComponentRead& c, KeyPress key) const { return handlesKey(c.ui_, c.component_, key); }
 Result ComponentType::keyDown(ComponentWrite& c, KeyPress key) const { return keyDown(c.ui_, key); }
+bool ComponentType::ignoresPress(const ComponentRead& c, std::optional<std::size_t> option) const { return ignoresPress(c.ui_, c.component_, option); }
+Result ComponentType::pointerUp(ComponentWrite& c, const PointerRelease& release) const { return pointerUp(c.ui_, release); }
 void ComponentType::pointerDown(ComponentWrite& c, std::optional<std::size_t> option) const { pointerDown(c.ui_, c.component_, option); }
 void ComponentType::describe(const ComponentRead& c, ComponentSnapshot& s) const { describe(c.ui_, c.component_, s); }
 void ComponentType::describeAdmissions(const ComponentRead& c, const ComponentSnapshot& s, std::vector<Admission>& out) const {
@@ -256,7 +258,6 @@ void ComponentType::describeNode(const ComponentRead& c, const ComponentSnapshot
     describeNode(c.ui_, c.component_, s, ref, n);
 }
 bool ComponentType::confirmPending(const ComponentRead& c) const { return confirmPending(c.ui_, c.component_); }
-Result ComponentType::pointerUp(ComponentWrite& c, const PointerRelease& release) const { return pointerUp(c.ui_, release); }
 std::optional<PopupParts> ComponentType::popup(ComponentWrite& c) const { return popup(c.ui_, c.id()); }
 Result ComponentType::focusArrived(ComponentWrite& c) const { return focusArrived(c.ui_, c.id()); }
 std::optional<Rect> ComponentType::keyboardAnchor(const ComponentRead& c, const Placement& target, const std::optional<OptionValue>& item, int rowInset) const {

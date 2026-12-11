@@ -97,7 +97,7 @@ template <> struct UiState::TypeModule<SliderHandle> {
         return std::nullopt;
     }
     // ---- The user's input.
-    static Result userSetValue(ComponentWrite& c, int value) { return c.runInput(setValue(value)); }
+    static Result userSetValue(ComponentWrite& c, int value) { return c.runAsInput(setValue(value)); }
     // Where the thumb is shown now, as a share of the track.
     static double displayRatio(const ComponentRead& c) {
         if (auto animated = c.animatedRatio()) return *animated;
@@ -289,7 +289,7 @@ Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
             slider.policy.range = range;
             slider.value = slider.sourceValue = slider.origin = range.minimum;
         },
-        [range] {
+        [range](const detail::ComponentRead&) {
             return range.minimum >= range.maximum || range.step <= 0
                 ? Result{Status::invalidValue, u"range needs minimum < maximum and a positive step"} : Result{};
         });

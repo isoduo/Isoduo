@@ -61,13 +61,23 @@ public:
     Result invocable() const;
     // ---- Facts about the component's place in the UI.
     bool hasAction() const;
-    bool hasContextMenu() const;        // it can open a context menu now: it has one and the renderer has not failed
     bool inConfirmationGroup() const;   // a confirmation group's button writes this component
     bool referencedByDialog() const;    // a dialog is made of it or names it
     bool dispatching() const;           // an operation is running now
     std::optional<Shortcut> shortcut() const;   // the first shortcut bound to this component
-    // Whether the component may be given this option now (it exists, is available and the option is not behind a closed popup).
+    bool hasMenu() const;               // a context menu can open on this component
+    bool rendererFailed() const;
+    // Whether an operation on one of the component's options may run now (a modal's block spares a disabled option's answer).
     Result availableOption(const OptionValue& value) const;
+    // A container component (pages, a dialog's members) asks about the components it would hold, which are not itself.
+    std::optional<Id> idOf(const ComponentHandle& handle) const;   // nullopt: not a component of this UI
+    bool exists(const Id& id) const;
+    bool removalPending(const Id& id) const;
+    bool inPage(const Id& id) const;            // a page of a paged component holds it
+    bool inDialog(const Id& id) const;
+    bool hasError(const Id& id) const;          // it shows an error message
+    // The focus rests on a component this one holds in `page`.
+    bool focusInPage(std::size_t page) const;
     bool popupOpen() const;             // this component's popup is open
     bool armed() const;                 // a pointer press armed this component for its release
     bool motionEnabled() const;         // animations may play now (presentation motion, system preference, a visible window)
@@ -112,15 +122,24 @@ public:
     Result invoke();             // run the component's action now, as a press would
     void invalidate();           // the component needs to be drawn again
     void removeSelf();           // remove the component at the next safe point
-    // The pointer press the component takes: it is armed for the release, with the row under the press and that row's value.
+    // The component takes the focus from wherever it rests, which finishes an edit there (unlike focus(), no check first).
+    Result pullFocus();
+    void closeOverlays();        // the open popup and the context menu close
+    void refreshTooltips();
+    void requestReveal();        // ask the host to bring the component into view
+    // A pointer press arms the component with the row under it; the release over the same component reaches its type.
     void armPointer(std::optional<std::size_t> option = std::nullopt, std::optional<OptionValue> value = std::nullopt);
+    // The component holds `member` in its page `page` (a paged component's membership, kept by the foundation).
+    void holdPageMember(const Id& member, std::size_t page);
+    // Runs application code on the component's behalf. True when it returned; a throw stops the UI environment (ADR 0022)
+    // naming `where`, and the answer is false.
+    template <class Call> bool callApplication(std::string_view where, Call&& call);
     Result setError(std::u16string message);   // the component's error text; empty clears
     Result notify();             // tell the application what changed
     void openPopup();            // the component's popup opens (any other closes)
     void closePopup();           // the component's popup closes when it is the open one
     void animate(double from, double to);   // the component's own animation runs from where it is shown to where it goes
     void cancelAnimation();      // it is at its value now: nothing slides
-    void requestReveal();        // ask the host to bring the component into view
     // A pointer press on the component starts a value drag over `track` (the foundation keeps the drag record; the type is told
     // of each move). The component must be the one the press armed.
     Result startValueDrag(int x, Rect track, float scale);
@@ -128,13 +147,14 @@ public:
     void onBlur(std::function<void()> callback);
     // Runs `body` as part of one operation: what it changes (a removal) commits after it returns.
     template <class Body> auto scoped(Body&& body);
-    // Runs the operation for the user's own input (a key or a pointer press): the same two steps a typed call runs, and a use
     // error is not a diagnostic, as with a semantic request (ADR 0022).
-    template <class Validate, class Apply> Result runInput(Operation<Validate, Apply> operation);
     // Binds the component's action. `failureKind` says what a throwing action means.
     void bind(Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
     // Binds an action that runs the declared operation `make()` returns, as a semantic request does.
     template <class Make> void bindOperation(StopReasonKind failureKind, Make make);
+    // Runs the operation as the host's own input does (a key, a click, going to an error): the semantic channel, so a use
+    // error is the same invalidValue result with no diagnostic. perform() is the public entry; this is for input already inside.
+    template <class Validate, class Apply> Result runAsInput(Operation<Validate, Apply> operation);
     // Runs the operation as a semantic request for this component (ADR 0022: check, then apply).
     template <class Validate, class Apply> Result perform(Operation<Validate, Apply> operation);
     // ---- The application's source: how an incoming value is subscribed and installed.

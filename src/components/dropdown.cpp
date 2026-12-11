@@ -139,7 +139,7 @@ template <> struct UiState::TypeModule<DropdownHandle> {
     }
     // ---- The user's own input. A choice runs on the declaration both channels use, without usage diagnostics; opening
     // goes through the typed handle, so input on a dropdown with no write timing is reported to the application.
-    static Result choose(ComponentWrite& c, const OptionValue& value) { return c.runInput(select(value)); }
+    static Result choose(ComponentWrite& c, const OptionValue& value) { return c.runAsInput(select(value)); }
     static Result openByInput(ComponentWrite& c) { return c.handle<DropdownHandle>().open(); }
     static Result keyDown(ComponentWrite& c, KeyPress key) {
         return c.scoped([&]() -> Result {
@@ -320,7 +320,7 @@ using DropdownModule = detail::UiState::TypeModule<DropdownHandle>;
 Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<OptionItem> items) {
     return detail::UiState::add<DropdownHandle>(state_.get(), ComponentKind::dropdown, std::move(config), "Ui::addDropdown",
         [&items](detail::ComponentWrite& c) { DropdownModule::at(c).connection.policy.options = std::move(items); },
-        [&items] {
+        [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
 }

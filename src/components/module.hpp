@@ -7,7 +7,8 @@
 //   2. detail::UiState::TypeModule<XxxHandle>: the type's operations. Each operation is declared once (detail::Operation)
 //      and both channels run that declaration: its check step takes the component context's read layer
 //      (const ComponentRead&), its apply step the write layer (ComponentWrite&). The button, checkbox, progress, radio group,
-//      dropdown, list and slider modules are written so; the others still take a UiState and move over in turn (ADR 0024).
+//      dropdown, list, slider, tabs and navigation list modules are written so; the others still take a UiState and move over
+//      in turn (ADR 0024).
 //   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation is
 //      UiState::add, which admits and makes the component and names itself with a literal.
 //   4. The ComponentType class, handed to the registry by a function declared below.
