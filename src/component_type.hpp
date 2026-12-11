@@ -10,7 +10,7 @@
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
 // same way. A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
 // never through a UiState: the questions that take a ComponentRead (handle, handlesKey, describe, describeAdmissions,
-// displayText, describeNode, confirmPending), the input that takes a ComponentWrite (keyDown, pointerDown), and the layout,
+// displayText, describeNode, confirmPending, ignoresPress), the input that takes a ComponentWrite (keyDown, pointerDown, pointerUp), and the layout,
 // paint, verb and perform contexts, which hand out a layer through read() and write(). The forms that take a UiState are
 // the old interface: a type that has not moved overrides them, and the context forms forward to them by default. The
 // framework asks only the context forms, so both kinds of type work. The old forms go with the last type that uses them.
@@ -202,10 +202,12 @@ public:
     virtual Result keyDown(ComponentWrite&, KeyPress) const;
     // A press on this row of the component is ignored altogether (no focus change either).
     virtual bool ignoresPress(const UiState&, const Component&, std::optional<std::size_t> /*option*/) const { return false; }
+    virtual bool ignoresPress(const ComponentRead&, std::optional<std::size_t> option) const;
     virtual void pointerDown(UiState&, const Component&, std::optional<std::size_t> /*option*/) const {}
     virtual void pointerDown(ComponentWrite&, std::optional<std::size_t> option) const;
     // The release over the armed component; the default invokes the component's action.
     virtual Result pointerUp(UiState&, const PointerRelease&) const;
+    virtual Result pointerUp(ComponentWrite&, const PointerRelease&) const;
     // ---- ComponentSnapshot.
     // Fills the type's part of the component's description (values, options, conflicts) and, afterwards, its internal admission categories.
     virtual void describe(UiState&, const Component&, ComponentSnapshot&) const {}

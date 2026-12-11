@@ -155,8 +155,6 @@ public:
     // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
     // UiState it reaches the lifecycle, focus and engine internals without being named here.
     template <class Handle> struct TypeModule;
-    // What the two paged types' modules share (components/pages.hpp).
-    struct PageModule;
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
@@ -294,15 +292,25 @@ public:
             return body(ComponentRead(*handle.ui_, *component));
         }, gone, site);
     }
-    // The body of every Ui::addXxx: the checks every creation makes, then the component and its instance record, then `setup`
-    // (the type's own start, such as binding the checkbox's toggle) with the component's write layer, then the typed handle.
-    template <class Handle, class Setup = void (*)(ComponentWrite&)>
+    // The body of every Ui::addXxx: the checks every creation makes, then the type's own `check` of what the application passed
+    // (the read layer of the component about to be made; a refusal is a usage error naming `operation`), then the component and
+    // its instance record, then `setup` (the type's own start, such as binding the checkbox's toggle) with the component's write
+    // layer, then the typed handle.
+    struct Unchecked {};
+    template <class Handle, class Setup = void (*)(ComponentWrite&), class Check = Unchecked>
     static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
-                             Setup setup = [](ComponentWrite&) {}) {
+                             Setup setup = [](ComponentWrite&) {}, Check check = {}) {
         return publicBoundary(state, [&]() -> Query<Handle> {
             Component component(kind, std::move(config));
             if (auto admitted = admitCreation(*state, component, operation); !admitted)
                 return {admitted.status, std::move(admitted.message), std::nullopt};
+            if constexpr (!std::is_same_v<Check, Unchecked>) {
+                // Only after admission: the application's data are checked against this UI's components, on its thread.
+                if (auto valid = check(ComponentRead(*state, component)); !valid) {
+                    auto refused = state->rejectUsage(operation, std::move(valid.message), component.id);
+                    return {refused.status, std::move(refused.message), std::nullopt};
+                }
+            }
             CreationScope scope(*state, component);
             const Id id = state->addInstance(std::move(component));
             ComponentWrite write(*state, *state->find(id));
@@ -461,15 +469,7 @@ public:
     UiState& operator=(const UiState&)=delete;
     const std::vector<Component>& components() const { return components_; }
     // Internal inspection seam for reclamation regressions.
-    std::array<std::size_t, 9> storageCounts() const {
-        std::size_t members = 0;
-        for (const auto& [id, instance] : instances_)
-            if (const auto* state = dynamic_cast<const PagesState*>(instance.state.get()))
-                for (const auto& page : state->pages) members += page.members.size();
-        return {components_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
-                tooltips_.size(), instances_.size(),
-                confirmationMembers_.size(), pendingRemovals_.size()};
-    }
+    std::array<std::size_t, 9> storageCounts() const;  // core.cpp, which knows the pages' state
     Component* find(std::string_view id);
     const Component* find(std::string_view id) const;
     Result validateCreationId(std::string_view id) const;
@@ -938,24 +938,8 @@ private:
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
     struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
-    // The instance state of tabs and of a navigation list (components/pages.hpp).
-    struct PagesState final : InstanceState {
-        std::vector<TabPage> pages;
-        std::size_t active = 0, candidate = 0;
-        bool switching = false;
-        std::function<void(OptionValue, OptionValue)> changed;
-    };
-    // The pages of a component known to have them; a missing state is an internal framework error.
-    PagesState& pagesAt(std::string_view id) {
-        auto* state = instanceState<PagesState>(id);
-        if (!state) throw std::logic_error("Component has no pages");
-        return *state;
-    }
-    const PagesState& pagesAt(std::string_view id) const {
-        const auto* state = instanceState<PagesState>(id);
-        if (!state) throw std::logic_error("Component has no pages");
-        return *state;
-    }
+    // Which page of which paged component (tabs, a navigation list) holds a component: the owner's id and the page's index.
+    // The pages themselves are the owner's instance state (components/pages.hpp); the foundation keeps only this membership.
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
     using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
     // The connection's sourceValue is the selection the source last notified; reads that need the live one ask again.
@@ -1248,6 +1232,13 @@ template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const cha
 template <class T> std::optional<T> ComponentRead::readSource(const std::function<T()>& read, std::string_view where) const {
     return ui_.readSource(read, where);
 }
+template <class Call> bool ComponentWrite::callApplication(std::string_view where, Call&& call) {
+    return bool(ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, std::forward<Call>(call)));
+}
+template <class Validate, class Apply> Result ComponentWrite::runAsInput(Operation<Validate, Apply> operation) {
+    const Id self = id();  // as in perform()
+    return ui_.runOperation(self, CallChannel::semantic, std::move(operation));
+}
 template <class Handle> Handle ComponentRead::handle() const { return ui_.handleFor<Handle>(component_.id); }
 template <class Make> void ComponentWrite::bindOperation(StopReasonKind failureKind, Make make) {
     ui_.bind(id(), [&ui = ui_, id = id(), make = std::move(make)] {
@@ -1255,7 +1246,8 @@ template <class Make> void ComponentWrite::bindOperation(StopReasonKind failureK
     }, failureKind);
 }
 template <class Validate, class Apply> Result ComponentWrite::perform(Operation<Validate, Apply> operation) {
-    return ui_.performDeclared(id(), std::move(operation));
+    const Id self = id();  // a callback may add components, which moves the record id() refers to
+    return ui_.performDeclared(self, std::move(operation));
 }
 template <class Installed, class Subscribe>
 Result ComponentWrite::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {

@@ -306,6 +306,23 @@ static_assert(!Invalidates<const detail::ComponentRead> && !Removes<const detail
 static_assert(!Relabels<detail::ComponentRead> && !Relabels<const detail::ComponentWrite>);
 static_assert(Focuses<detail::ComponentWrite> && Invokes<detail::ComponentWrite> && Enables<detail::ComponentWrite>);
 static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite> && Relabels<detail::ComponentWrite>);
+// What a container asks and does about its members and the overlays around it (#319): the read layer answers, only the
+// write layer changes anything.
+template <class Layer> concept AsksAboutOthers = requires(Layer& c, const Id& id, const ComponentHandle& handle, const OptionValue& value) {
+    c.idOf(handle); c.exists(id); c.removalPending(id); c.inPage(id); c.inDialog(id); c.hasError(id);
+    c.availableOption(value); c.focusInPage(std::size_t{0}); c.hasMenu(); c.rendererFailed();
+};
+template <class Layer> concept HoldsMembers = requires(Layer& c, const Id& id) { c.holdPageMember(id, std::size_t{0}); };
+template <class Layer> concept PullsFocus = requires(Layer& c) { c.pullFocus(); };
+template <class Layer> concept ClosesOverlays = requires(Layer& c) { c.closeOverlays(); c.refreshTooltips(); };
+template <class Layer> concept RequestsReveal = requires(Layer& c) { c.requestReveal(); };
+template <class Layer> concept ArmsPointer = requires(Layer& c) { c.armPointer(std::optional<std::size_t>{}); };
+template <class Layer> concept CallsApplication = requires(Layer& c) { c.callApplication("where", [] {}); };
+static_assert(AsksAboutOthers<const detail::ComponentRead> && AsksAboutOthers<detail::ComponentWrite>);
+static_assert(!HoldsMembers<const detail::ComponentRead> && !PullsFocus<const detail::ComponentRead> && !ClosesOverlays<const detail::ComponentRead>);
+static_assert(!RequestsReveal<const detail::ComponentRead> && !ArmsPointer<const detail::ComponentRead> && !CallsApplication<const detail::ComponentRead>);
+static_assert(HoldsMembers<detail::ComponentWrite> && PullsFocus<detail::ComponentWrite> && ClosesOverlays<detail::ComponentWrite>);
+static_assert(RequestsReveal<detail::ComponentWrite> && ArmsPointer<detail::ComponentWrite> && CallsApplication<detail::ComponentWrite>);
 struct LayeredState final : detail::InstanceState {
     int stored = 3;
     std::function<int()> source;
@@ -454,6 +471,157 @@ void theReadLayerReadsTheSourceAsApplicationCode() {
     check(!ui.semantics().get({"layered"}) && host.stopped(), "a source that throws stops the UI environment (ADR 0022), though the layer is read-only");
 }
 
+// A type written against the component context that asks about other components, takes a press apart in both layers and
+// asks the foundation for a reveal. Everything it learns it records, so the test reads what the context answered.
+class Asker final : public detail::ComponentType {
+public:
+    mutable ComponentHandle member;                  // the component the questions are about
+    mutable std::vector<std::string> log;
+    mutable std::optional<std::size_t> releasedRow;
+    mutable bool applicationRan = false, applicationReturned = false;
+    mutable std::function<void()> application;
+    std::string_view name() const override { return "asker"; }
+    Role role() const override { return Role::label; }
+    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+    bool ignoresPress(const detail::ComponentRead& c, std::optional<std::size_t> option) const override {
+        log.push_back("ignores " + c.id());
+        return option == std::optional<std::size_t>{1};
+    }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t> option) const override { c.armPointer(option); }
+    Result pointerUp(detail::ComponentWrite& c, const detail::PointerRelease& release) const override {
+        log.push_back("up " + c.id() + " " + release.id);
+        releasedRow = release.option;
+        c.invalidate();
+        return {};
+    }
+    Result keyDown(detail::ComponentWrite& c, KeyPress key) const override {
+        if (key.key == Key::right) { c.requestReveal(); return {}; }
+        if (key.key == Key::left) { applicationReturned = c.callApplication("Asker::keyDown: application", application); return {}; }
+        const auto other = c.idOf(member);
+        const auto ask = [&](const char* what, bool answer) { log.push_back(std::string(what) + (answer ? " yes" : " no")); };
+        ask("identified", other.has_value());
+        if (!other) return {};
+        ask("exists", c.exists(*other));
+        ask("pending", c.removalPending(*other));
+        ask("inPage", c.inPage(*other));
+        ask("inDialog", c.inDialog(*other));
+        ask("hasError", c.hasError(*other));
+        ask("focusInPage", c.focusInPage(0));
+        ask("menu", c.hasMenu());
+        ask("rendererFailed", c.rendererFailed());
+        log.push_back(std::string("option ") + std::to_string(int(c.availableOption({"x"}).status)));
+        return {};
+    }
+};
+constexpr auto askerKind = static_cast<ComponentKind>(103);
+
+void aTypeAsksAboutOtherComponentsThroughTheContext() {
+    Asker asker;
+    detail::ScopedComponentType registration(askerKind, asker);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .label = u"Asker"}}});
+    auto page = ui.addButton({.id = "page"}).value.value();
+    auto loose = ui.addButton({.id = "loose"}).value.value();
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {page}}}).value.value();
+    check(bool(host.focus("asker")), "the asker takes the focus");
+    asker.member = loose;
+    host.keyDown({.key = Key::up});
+    check(asker.log == std::vector<std::string>({"identified yes", "exists yes", "pending no", "inPage no", "inDialog no", "hasError no",
+                                                "focusInPage no", "menu no", "rendererFailed no", "option 0"}),
+          "a component of no page or dialog is asked about through the read layer");
+    asker.log.clear();
+    asker.member = page;
+    check(bool(host.setError("page", u"Wrong")), "the member has an error");
+    host.keyDown({.key = Key::up});
+    check(asker.log[0] == "identified yes" && asker.log[3] == "inPage yes" && asker.log[5] == "hasError yes", "a member of a page with an error is told so");
+    asker.log.clear();
+    auto elsewhere = test::createUi();
+    asker.member = test::requireValue(elsewhere->addButton({.id = "foreign"}));
+    host.keyDown({.key = Key::up});
+    check(asker.log == std::vector<std::string>({"identified no"}), "a component of another UI has no id here");
+}
+void aTypeTakesAPressThroughTheContextForms() {
+    Asker asker;
+    detail::ScopedComponentType registration(askerKind, asker);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .label = u"Asker"}}});
+    auto sink = ui.addButton({.id = "sink"}).value.value();
+    check(bool(sink.focus()), "the focus starts elsewhere");
+    check(bool(host.pointerDown("asker", 1)) && host.focused() == "sink", "a press the type ignores neither focuses nor arms");
+    check(asker.log == std::vector<std::string>({"ignores asker"}), "the type was asked through the read layer");
+    check(bool(host.pointerDown("asker", 2)) && host.focused() == "asker", "a press it takes focuses it");
+    check(bool(host.pointerUp("asker", 3)) && asker.releasedRow == std::optional<std::size_t>{3}, "the release reaches the type with the write layer");
+    check(asker.log.back() == "up asker asker", "naming the component armed by the press");
+}
+void aTypeAsksTheFoundationForRevealAndRunsApplicationCode() {
+    Asker asker;
+    detail::ScopedComponentType registration(askerKind, asker);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .label = u"Asker"}}});
+    std::vector<std::string> revealed;
+    host.onReveal([&](const std::string& id) { revealed.push_back(id); });
+    check(bool(host.focus("asker")), "the asker takes the focus");
+    host.keyDown({.key = Key::right});
+    check(revealed == std::vector<std::string>({"asker"}), "the write layer asks the host to reveal the component itself");
+    asker.application = [&] { asker.applicationRan = true; };
+    host.keyDown({.key = Key::left});
+    check(asker.applicationRan && asker.applicationReturned && !host.stopped(), "application code runs and its return is reported");
+    asker.application = []() { throw std::runtime_error("application failed"); };
+    host.keyDown({.key = Key::left});
+    check(!asker.applicationReturned && host.stopped(), "application code that throws stops the UI environment (ADR 0022)");
+}
+
+// What the two paged types (tabs and the navigation list) ask of the shared UI foundation, pinned through public and host
+// seams: the membership of components in pages, the focus and the overlays around a page change, and the press on a row.
+void activatingAPageFinishesTheEditAndClosesTheMenu() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto field = ui.addTextField({.id = "edit"}).value.value();
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {field}}, {{"b"}, u"B", true, {}}}).value.value();
+    check(bool(host.focus("edit")) && host.focused() == "edit", "the member of the active page holds the focus");
+    check(bool(host.openMenu("edit", MenuPosition{5, 5}, std::nullopt)) && host.menuOpen(), "its menu is open");
+    check(bool(tabs.activate({"b"})) && host.focused() == "tabs", "a page change takes the focus from a member of the page it leaves");
+    check(!host.menuOpen(), "and closes the open menu");
+    check(field.focus().status == Status::hidden, "the member is hidden with its page");
+}
+void focusingAPageAsksTheHostToRevealIt() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {}}, {{"b"}, u"B", true, {}}}).value.value();
+    auto nav = ui.addNavigationList({.id = "nav"}, {{{"a"}, u"A", true, {}}, {{"b"}, u"B", true, {}}}, {"a"}).value.value();
+    std::vector<std::string> revealed;
+    host.onReveal([&](const std::string& id) { revealed.push_back(id); });
+    check(bool(tabs.focus({"b"})) && test::requireValue(tabs.describe()).candidate == OptionValue{"b"}, "a page takes the candidate");
+    check(bool(nav.focus({"b"})) && test::requireValue(nav.describe()).candidate == OptionValue{"b"}, "so does a row");
+    check(revealed == std::vector<std::string>({"tabs", "nav"}), "each asks the host to reveal its component");
+    check(tabs.focus({"missing"}).status == Status::invalidValue && revealed.size() == 2, "an unknown page reveals nothing");
+}
+void aRemovedMemberLeavesItsPage() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto kept = ui.addButton({.id = "kept"}).value.value();
+    auto leaving = ui.addButton({.id = "leaving"}).value.value();
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {kept, leaving}}, {{"b"}, u"B", true, {}}}).value.value();
+    const auto before = host.storageCounts();
+    check(bool(leaving.remove()), "the member is removed");
+    const auto after = host.storageCounts();
+    check(after[1] + 1 == before[1] && after[2] + 1 == before[2], "its page keeps neither the membership nor the handle");
+    check(kept.invoke().status != Status::hidden, "the other member stays on the active page");
+    auto other = ui.addButton({.id = "other"}).value.value();
+    check(bool(tabs.addMember({"b"}, other)) && other.invoke().status == Status::hidden, "a new member joins a page that is not active");
+    check(tabs.addMember({"b"}, kept).status == Status::invalidValue, "a member of a page cannot join another");
+}
+void aNavigationListIgnoresAPressOnADisabledRow() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto button = ui.addButton({.id = "button"}).value.value();
+    auto nav = ui.addNavigationList({.id = "nav"}, {{{"a"}, u"A", true, {}}, {{"b"}, u"B", false, {}}, {{"c"}, u"C", true, {}}}, {"a"}).value.value();
+    check(bool(button.focus()), "the focus starts on the button");
+    check(bool(host.pointerDown("nav", 1)) && host.focused() == "button", "a press on a disabled row neither focuses nor arms");
+    check(bool(host.pointerDown("nav", 2)) && host.focused() == "nav", "a press on an enabled row focuses the list");
+    check(bool(host.pointerUp("nav", 2)) && test::requireValue(nav.selected()) == OptionValue{"c"}, "its release selects the row");
+    host.keyDown({.key = Key::home});
+    check(test::requireValue(nav.selected()) == OptionValue{"a"}, "Home selects the first enabled row");
+}
+
 // The one expectation of what each built-in type calls itself: the id of its component in Everything, its ComponentKind and its name. The
 // registry table and the diagnostics (which name the type of an ID that is taken again) are both checked against it.
 struct BuiltIn { const char* component; ComponentKind kind; const char* name; };
@@ -498,6 +666,13 @@ int main(int argc, char** argv) {
         {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
         {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
         {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
+        {"a type asks about other components through the context", aTypeAsksAboutOtherComponentsThroughTheContext},
+        {"a type takes a press through the context forms", aTypeTakesAPressThroughTheContextForms},
+        {"a type asks the foundation for a reveal and runs application code", aTypeAsksTheFoundationForRevealAndRunsApplicationCode},
+        {"activating a page finishes the edit and closes the menu", activatingAPageFinishesTheEditAndClosesTheMenu},
+        {"focusing a page asks the host to reveal it", focusingAPageAsksTheHostToRevealIt},
+        {"a removed member leaves its page", aRemovedMemberLeavesItsPage},
+        {"a navigation list ignores a press on a disabled row", aNavigationListIgnoresAPressOnADisabledRow},
 #ifndef NDEBUG
         {"debug names in diagnostics", debugNamesInDiagnostics},
 #endif
