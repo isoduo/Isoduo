@@ -24,7 +24,7 @@ struct ApplicationCallProbe {
         return access(ui).dialogs_.at(id).transitioning || access(ui).dialogTransitioning_;
     }
     static bool switching(Ui& ui, const char* id) { return access(ui).instanceState<PagesState>(id)->switching; }
-    static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).items.size(); }
+    static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).policy.items.size(); }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
     static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }
     static std::size_t pendingFocus(Ui& ui) { return access(ui).pendingFocus_.size(); }

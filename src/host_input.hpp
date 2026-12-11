@@ -22,6 +22,7 @@ public:
     void pointerPressed();
     void cancelPointer();
     Result sliderPointer(const Id& id, int x);
+    bool beginValueDrag(const Placement& placement, int x, float scale);
     Result textPointerDown(std::string_view id, TextHit caret, unsigned cell, int x, int y, bool extend);
 
     // Hover.

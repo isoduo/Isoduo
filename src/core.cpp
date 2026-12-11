@@ -452,8 +452,10 @@ detail::UiState::~UiState() {
     for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
 }
 std::optional<detail::PopupParts> detail::UiState::popupParts(std::string_view id) {
-    const auto* component = find(id);
-    return component ? componentType(component->kind).popup(*this, id) : std::nullopt;
+    auto* component = find(id);
+    if (!component) return std::nullopt;
+    ComponentWrite write(*this, *component);
+    return componentType(component->kind).popup(write);
 }
 detail::PopupParts detail::UiState::popupAt(std::string_view id) {
     auto popup = popupParts(id);
@@ -1450,9 +1452,10 @@ Result detail::UiState::moveFocus(Id next) {
     }
     auto previous = std::exchange(focus_, std::move(next));
     refreshTooltips();
-    if (const auto* component = find(focus_)) {
-        const Id arrived = component->id;  // the type may run application code that adds components
-        if (auto result = componentType(component->kind).focusArrived(*this, arrived); !result) return result;
+    if (auto* component = find(focus_)) {
+        // The type may run application code that adds components, which moves this one: it takes what it needs of it first.
+        ComponentWrite write(*this, *component);
+        if (auto result = componentType(component->kind).focusArrived(write); !result) return result;
     }
     if (!focusMoved_ && blurCallbacks_.empty()) return {};
     pendingFocus_.emplace_back(std::move(previous), focus_);

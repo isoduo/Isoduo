@@ -89,6 +89,7 @@ template <> struct FieldPolicy<ListHandle> {
     static constexpr std::string_view readSite = "ListHandle::source: read";
     static constexpr std::string_view sourceConnection = "ListHandle::connectSource";
     static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
+    std::vector<OptionItem> items{};  // the list's items
 };
 template <> struct FieldPolicy<CheckboxHandle> {
     static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
@@ -99,6 +100,7 @@ template <> struct FieldPolicy<RadioGroupHandle> {
     static constexpr std::string_view readSite = "optionSourceChanged: read";
     static constexpr std::string_view sourceConnection = "RadioGroupHandle::connectSource";
     static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
+    std::vector<OptionItem> options{};  // the radio group's options
 };
 template <> struct FieldPolicy<DropdownHandle> {
     static constexpr std::string_view readSite = "dropdownSourceChanged: read";
@@ -251,11 +253,12 @@ public:
         return operateHandle(handle, std::forward<Body>(body), componentGone, operation, false);
     }
     // A typed handle's declared operation: liveness, then runOperation on its component.
+    // `gone` is what a handle of a removed component answers (the usual text unless the operation says otherwise).
     template <class Handle, class Validate, class Apply>
-    static Result execute(const Handle& handle, Operation<Validate, Apply> operation) {
+    static Result execute(const Handle& handle, Operation<Validate, Apply> operation, std::u16string_view gone = componentGone) {
         return operateHandle(handle, [&]() -> Result {
             return handle.ui_->runOperation(handle.id_, CallChannel::typed, std::move(operation));
-        }, componentGone, operation.name, false);
+        }, gone, operation.name, false);
     }
     // The same for a declared read: it answers a Query, with the value the apply step left in `answer`, and needs no
     // access to change anything.
@@ -314,6 +317,14 @@ public:
             if (!component) throw std::logic_error("Component has no record");
             return body(ComponentRead(*handle.ui_, *component));
         }, gone, site);
+    }
+    // A typed handle's connectSource() for a kind whose engine validates the initial value (the slider): the engine reads and
+    // validates it before the semantic capture, then runs the shared declaration.
+    template <class Handle, class Value>
+    static Result connectValidatedSource(const Handle& handle, Source<Value> source) {
+        return operateNamed(handle, FieldPolicy<Handle>::sourceConnection, [&] {
+            return FieldConnection<Value, Handle>::connectSource(*handle.ui_, handle, std::move(source));
+        });
     }
     // The body of every Ui::addXxx: the checks every creation makes, then the type's own `check` of what the application passed
     // (the read layer of the component about to be made; a refusal is a usage error naming `operation`), then the component and
@@ -438,6 +449,9 @@ public:
     void closePopup();
     // A pointer drag converts the mouse x to a value against the track captured at press, so a layout
     // that moves under the pointer cannot change the value. The thumb is drawn at the pointer, not the value.
+    // These entry points are the shared foundation's (src/value_drag.cpp): it keeps the capture and asks the component's type
+    // what a move or the end of the drag does to the component (ComponentType::valueDragMoved, valueDragEnded).
+    bool beginValueDrag(const Placement& placement, int x, float scale);  // a press on a component whose type drags a value
     Result sliderPointerDown(const Id& id, int x, Rect track, float scale = 1.f);
     Result sliderPointer(const Id& id, int x);
     void sliderTrackRefresh(const Frame& frame);  // end of every arrange: where the held thumb is drawn now
@@ -870,6 +884,8 @@ private:
         // The immediate write of a kind without a draft, answering with the write's own result. The caller has admitted
         // it and says where a throwing write stops the UI.
         Result writeThrough(UiState& ui, std::string_view where, const Change<Handle>& change);
+        // The same for the component this connection belongs to, through its component context.
+        Result writeThrough(ComponentWrite& component, std::string_view where, const Change<Handle>& change);
         // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
         Result edit(UiState& ui, const Handle& handle, Value next);
         // The same for the component this connection belongs to, through its component context.
@@ -921,17 +937,12 @@ private:
     TextFieldState* textState(std::string_view id);
     const TextFieldState* textState(std::string_view id) const;
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
-    struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
     // Which page of which paged component (tabs, a navigation list) holds a component: the owner's id and the page's index.
     // The pages themselves are the owner's instance state (components/pages.hpp); the foundation keeps only this membership.
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
-    using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
     // The connection's sourceValue is the selection the source last notified; reads that need the live one ask again.
-    struct ListField : ListConnection {
-        std::vector<OptionItem> items;
-        std::optional<OptionValue> cursor;
-    };
+    using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
     struct TooltipState {
         std::u16string text;
         unsigned delayMs = 500;
@@ -994,8 +1005,6 @@ private:
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
     using SliderConnection = FieldConnection<int, SliderHandle>;
-    // heading: the value the thumb's running slide goes to (#75).
-    struct SliderField : SliderConnection { std::optional<int> heading; };
     // The field state behind a field's handle, by handle kind (the one place that pairs a kind with what its instance
     // record keeps). Null when the component has none.
     template <class Handle> auto* fieldOf(std::string_view id) {
@@ -1005,7 +1014,7 @@ private:
         }
         else if constexpr (std::is_same_v<Handle, TextFieldHandle>) return textState(id);
         else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) {
-            auto* state = instanceState<FieldInstance<RadioField>>(id);
+            auto* state = instanceState<FieldInstance<RadioConnection>>(id);
             return state ? &state->connection : nullptr;
         }
         else if constexpr (std::is_same_v<Handle, DropdownHandle>) {
@@ -1013,12 +1022,12 @@ private:
             return state ? &state->connection : nullptr;
         }
         else if constexpr (std::is_same_v<Handle, ListHandle>) {
-            auto* state = instanceState<FieldInstance<ListField>>(id);
+            auto* state = instanceState<FieldInstance<ListConnection>>(id);
             return state ? &state->connection : nullptr;
         }
         else {
             static_assert(std::is_same_v<Handle, SliderHandle>);
-            auto* state = instanceState<FieldInstance<SliderField>>(id);
+            auto* state = instanceState<FieldInstance<SliderConnection>>(id);
             return state ? &state->connection : nullptr;
         }
     }
@@ -1127,9 +1136,7 @@ private:
     struct ShortcutBinding { Shortcut chord; Id target, scope; };
     std::vector<ShortcutBinding> shortcuts_;
     Id focus_, keyArmed_, pointerArmed_, composing_, executing_;
-    // origin/width: the track captured at press (the value basis). seen_*: the track the latest frame drew the thumb on.
-    struct SliderDrag { Id id; double origin = 0, width = 1; int x = 0, pressX = 0; bool held = false; double seenOrigin = 0, seenWidth = 1; int threshold = 4; };
-    std::optional<SliderDrag> sliderDrag_;
+    std::optional<ValueDrag> sliderDrag_;
     AnimationClock animations_;
     Result effectiveMotionChanged(MotionPreference previous);
     MotionPreference systemMotion_ = MotionPreference::noPreference;
@@ -1228,7 +1235,7 @@ template <class Validate, class Apply> Result ComponentWrite::runAsInput(Operati
     const Id self = id();  // as in perform()
     return ui_.runOperation(self, CallChannel::semantic, std::move(operation));
 }
-template <class Handle> Handle ComponentRead::handle() const { return ui_.handleFor<Handle>(component_.id); }
+template <class Handle> Handle ComponentRead::handle() const { return ui_.handleFor<Handle>(id_); }
 template <class Make> void ComponentWrite::bindOperation(StopReasonKind failureKind, Make make) {
     ui_.bind(id(), [&ui = ui_, id = id(), make = std::move(make)] {
         return ui.runOperation(id, CallChannel::semantic, make());
@@ -1237,6 +1244,10 @@ template <class Make> void ComponentWrite::bindOperation(StopReasonKind failureK
 template <class Validate, class Apply> Result ComponentWrite::perform(Operation<Validate, Apply> operation) {
     const Id self = id();  // a callback may add components, which moves the record id() refers to
     return ui_.performDeclared(self, std::move(operation));
+}
+template <class Body> auto ComponentWrite::scoped(Body&& body) {
+    UiState::OperationScope scope(&ui_);
+    return std::forward<Body>(body)();
 }
 template <class Installed, class Subscribe>
 Result ComponentWrite::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {

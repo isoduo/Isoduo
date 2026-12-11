@@ -471,6 +471,135 @@ void theReadLayerReadsTheSourceAsApplicationCode() {
     check(!ui.semantics().get({"layered"}) && host.stopped(), "a source that throws stops the UI environment (ADR 0022), though the layer is read-only");
 }
 
+// What the selection types (radio group, dropdown, list, slider) ask of the shared UI foundation, through the same two layers
+// (ADR 0024): the options they may offer, the popup, the row the pointer armed, the menu rows, the value drag and the
+// animation of their own thumb. The read layer only asks; the write layer also changes.
+template <class Layer> concept AsksOptions = requires(Layer& c) {
+    c.availableOption(OptionValue{}); c.popupOpen(); c.armed(); c.motionEnabled(); c.valueDrag(); c.animatedRatio();
+};
+template <class Layer> concept ArmsThePointer = requires(Layer& c) { c.armPointer(); };
+template <class Layer> concept SetsError = requires(Layer& c) { c.setError(std::u16string()); };
+template <class Layer> concept Notifies = requires(Layer& c) { c.notify(); };
+template <class Layer> concept ControlsItsPopup = requires(Layer& c) { c.openPopup(); c.closePopup(); };
+template <class Layer> concept Animates = requires(Layer& c) { c.animate(0.0, 1.0); c.cancelAnimation(); };
+template <class Layer> concept RevealsItself = requires(Layer& c) { c.requestReveal(); };
+template <class Layer> concept ObservesBlur = requires(Layer& c) { c.onBlur(std::function<void()>{}); };
+template <class Layer> concept RunsInput = requires(Layer& c) { c.scoped([] { return 1; }); };
+static_assert(AsksOptions<const detail::ComponentRead> && AsksOptions<detail::ComponentWrite>);
+static_assert(!ArmsThePointer<const detail::ComponentRead> && !SetsError<const detail::ComponentRead> && !Notifies<const detail::ComponentRead>);
+static_assert(!ControlsItsPopup<const detail::ComponentRead> && !Animates<const detail::ComponentRead> && !RevealsItself<const detail::ComponentRead>);
+static_assert(!ObservesBlur<const detail::ComponentRead> && !RunsInput<const detail::ComponentRead>);
+static_assert(ArmsThePointer<detail::ComponentWrite> && SetsError<detail::ComponentWrite> && Notifies<detail::ComponentWrite>);
+static_assert(ControlsItsPopup<detail::ComponentWrite> && Animates<detail::ComponentWrite> && RevealsItself<detail::ComponentWrite>);
+static_assert(ObservesBlur<detail::ComponentWrite> && RunsInput<detail::ComponentWrite>);
+
+struct ChoosingState final : detail::InstanceState {
+    ScrollState scroll;
+    bool reveal = false;
+    std::optional<OptionValue> candidate;
+    mutable std::vector<std::string> events;
+};
+class Choosing final : public detail::ComponentType {
+public:
+    mutable bool live = true;
+    mutable std::vector<int> dragXs;
+    std::string_view name() const override { return "choosing"; }
+    Role role() const override { return Role::dropdown; }
+    bool opensPopup() const override { return true; }
+    bool hasRowCursor() const override { return true; }
+    std::unique_ptr<detail::InstanceState> createState(const detail::Component&) const override { return std::make_unique<ChoosingState>(); }
+    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+    std::optional<detail::PopupParts> popup(detail::ComponentWrite& c) const override {
+        auto* state = c.state<ChoosingState>();
+        state->events.push_back("popup");
+        return detail::PopupParts{state->scroll, state->reveal, state->candidate, 2};
+    }
+    Result focusArrived(detail::ComponentWrite& c) const override { c.state<ChoosingState>()->events.push_back("focus"); return {}; }
+    bool handlesKey(const detail::ComponentRead&, KeyPress) const override { return true; }
+    Result keyDown(detail::ComponentWrite& c, KeyPress key) const override {
+        if (key.key == Key::enter) c.openPopup();
+        if (key.key == Key::down) c.closePopup();
+        if (key.key == Key::space) { c.setError(u"wrong"); c.requestReveal(); (void)c.notify(); c.invalidate(); }
+        return {};
+    }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t> option) const override {
+        c.armPointer(option, option ? std::optional<OptionValue>(OptionValue{"row" + std::to_string(*option)}) : std::nullopt);
+    }
+    Result pointerUp(detail::ComponentWrite& c, const detail::PointerRelease& release) const override {
+        c.state<ChoosingState>()->events.push_back("up:" + release.pressedValue.value_or(OptionValue{"none"}).id);
+        return {};
+    }
+    std::optional<OptionValue> menuCursor(const detail::ComponentRead&) const override { return OptionValue{"cursor"}; }
+    Result checkMenuItem(const detail::ComponentRead& c, const OptionValue& item) const override {
+        c.state<ChoosingState>()->events.push_back("check:" + item.id);
+        return {};
+    }
+    void menuRowChosen(detail::ComponentWrite& c, const OptionValue& item) const override {
+        c.state<ChoosingState>()->events.push_back("chosen:" + item.id);
+    }
+    std::optional<Query<OptionValue>> menuRow(const detail::ComponentRead&, std::size_t option) const override {
+        return Query<OptionValue>{Status::ok, {}, OptionValue{"row" + std::to_string(option)}};
+    }
+    bool beginValueDrag(detail::ComponentWrite& c, const Placement&, int, float) const override {
+        c.state<ChoosingState>()->events.push_back("begin");
+        return true;
+    }
+    Result valueDragMoved(detail::ComponentWrite& c) const override {
+        dragXs.push_back(c.valueDrag()->x);
+        return {};
+    }
+    void valueDragEnded(detail::ComponentWrite& c, const detail::ValueDrag& drag, bool release) const override {
+        c.state<ChoosingState>()->events.push_back(release ? "released" : "interrupted");
+        if (release && drag.held) c.animate(0.25, 0.75);
+    }
+    bool transitionLive(const detail::InstanceState*) const override { return live; }
+};
+constexpr auto choosingKind = static_cast<ComponentKind>(103);
+
+void aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags() {
+    Choosing choosing;
+    detail::ScopedComponentType registration(choosingKind, choosing);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{choosingKind, {.id = "choosing", .label = u"Choosing"}}});
+    const auto events = [&] { return host.instanceState<ChoosingState>("choosing")->events; };
+    const auto has = [&](const std::string& event) {
+        const auto all = events(); return std::find(all.begin(), all.end(), event) != all.end();
+    };
+    // The focus arrives at the type through the write layer.
+    check(bool(host.focus("choosing")) && has("focus"), "the type is told the focus arrived");
+    // A key reaches the type's write layer, which opens and closes the popup and answers the shared services for itself.
+    check(bool(host.keyDown({.key = Key::enter})) && host.popupOpen("choosing"), "the type opens its own popup");
+    check(host.popupParts("choosing").has_value() && has("popup"), "the popup parts come from the type");
+    check(bool(host.keyDown({.key = Key::down})) && !host.popupOpen("choosing"), "the type closes its own popup");
+    check(bool(host.keyDown({.key = Key::space})), "the type sets its error, asks for a reveal and notifies");
+    // A press arms the row and its value; the release comes back to the type with them.
+    check(bool(host.pointerDown("choosing", 1u)) && bool(host.pointerUp("choosing", 1u)) && has("up:row1"), "the release carries the armed row's value");
+    // The context menu asks the type for its cursor row, checks a row and hands it a chosen row.
+    MenuItem mine;
+    mine.id = "mine";
+    mine.label = u"Mine";
+    check(bool(ui.addContextMenu(host.layoutHandle("choosing"), {mine}, MenuMode::replace)), "a menu is attached");
+    check(bool(host.openMenu("choosing", std::nullopt, OptionValue{"picked"})) && has("check:picked") && has("chosen:picked"), "the menu checks a row and the type is handed the chosen one");
+    host.closeMenu();
+    check(bool(host.menuPointerOpen("choosing", 3u, std::nullopt, MenuPosition{1, 1})), "the menu opens for the pointer's row");
+    check(has("check:row3") && has("chosen:row3"), "the pointer's row came from the type");
+    host.closeMenu();
+    // A value drag: the type begins it, the foundation keeps its record and the type is told each move and the end.
+    Placement pressed;
+    pressed.id = "choosing";
+    check(host.beginValueDrag(pressed, 10, 1.f), "the type begins a value drag");
+    check(bool(host.pointerDown("choosing")), "the press arms the component");
+    check(bool(host.sliderPointerDown("choosing", 40, {20, 0, 100, 10})) && !choosing.dragXs.empty() && choosing.dragXs.back() == 40, "the first move reaches the type with the drag record");
+    check(bool(host.sliderPointer("choosing", 90)) && choosing.dragXs.back() == 90, "a later move does too");
+    host.animationTime([] { return std::chrono::steady_clock::time_point{}; });
+    check(bool(host.pointerUp("choosing")) && has("released"), "the release ends the drag");
+    check(host.sliderAnimatedRatio("choosing").has_value() && host.animationRunning(), "the type's own animation runs while its transition is live");
+    choosing.live = false;
+    check(!host.sliderAnimatedRatio("choosing") && !host.animationRunning(), "a transition the type calls stale is not live");
+}
+
 // A type written against the component context that asks about other components, takes a press apart in both layers and
 // asks the foundation for a reveal. Everything it learns it records, so the test reads what the context answered.
 class Asker final : public detail::ComponentType {
@@ -743,6 +872,7 @@ int main(int argc, char** argv) {
         {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
         {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
         {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
+        {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
         {"a type asks about other components through the context", aTypeAsksAboutOtherComponentsThroughTheContext},
         {"a type takes a press through the context forms", aTypeTakesAPressThroughTheContextForms},
         {"a type asks the foundation for a reveal and runs application code", aTypeAsksTheFoundationForRevealAndRunsApplicationCode},

@@ -263,6 +263,8 @@ void ComponentType::describeNode(const ComponentRead& c, const ComponentSnapshot
     describeNode(c.ui_, c.component_, s, ref, n);
 }
 bool ComponentType::confirmPending(const ComponentRead& c) const { return confirmPending(c.ui_, c.component_); }
+std::optional<PopupParts> ComponentType::popup(ComponentWrite& c) const { return popup(c.ui_, c.id()); }
+Result ComponentType::focusArrived(ComponentWrite& c) const { return focusArrived(c.ui_, c.id()); }
 std::optional<Rect> ComponentType::keyboardAnchor(const ComponentRead& c, const Placement& target, const std::optional<OptionValue>& item, int rowInset) const {
     return keyboardAnchor(c.ui_, target, item, rowInset);
 }
@@ -270,6 +272,15 @@ std::optional<Rect> keyboardAnchorOf(UiState& state, const Placement& target, co
     const Component* component = state.find(target.id);
     if (!component) return std::nullopt;
     return componentType(target.kind).keyboardAnchor(ComponentRead(state, *component), target, item, rowInset);
+}
+bool ComponentType::beginValueDrag(ComponentWrite& c, const Placement& target, int x, float scale) const {
+    return beginValueDrag(c.ui_, target, x, scale);
+}
+std::optional<OptionValue> ComponentType::menuCursor(const ComponentRead& c) const { return menuCursor(c.ui_, c.component_); }
+Result ComponentType::checkMenuItem(const ComponentRead& c, const OptionValue& item) const { return checkMenuItem(c.ui_, c.component_, item); }
+void ComponentType::menuRowChosen(ComponentWrite& c, const OptionValue& item) const { menuRowChosen(c.ui_, c.id(), item); }
+std::optional<Query<OptionValue>> ComponentType::menuRow(const ComponentRead& c, std::size_t option) const {
+    return menuRow(c.ui_, c.component_, option);
 }
 void ComponentType::builtinMenuEntries(const ComponentRead& c, bool clipboardText, std::vector<MenuEntry>& entries) const {
     builtinMenuEntries(c.ui_, c.component_, clipboardText, entries);

@@ -74,7 +74,7 @@ std::optional<detail::UiState::MenuView> detail::UiState::menuView() {
     view.entries = menuEntries(view.target); view.highlighted = menu_->highlighted;
     view.anchorItem = view.item;
     if (!view.anchorItem)
-        if (const auto* control = find(view.target)) view.anchorItem = componentType(control->kind).menuCursor(*this, *control);
+        if (auto* control = find(view.target)) view.anchorItem = componentType(control->kind).menuCursor(ComponentRead(*this, *control));
     return view;
 }
 Result detail::UiState::validateMenuItems(const std::vector<MenuItem>& items) const {
@@ -117,16 +117,16 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
                                   std::optional<unsigned> textOffset) {
     OperationScope operation(this);
     if (auto r = available(id); !r) return r;
-    const auto* control = find(id);
+    auto* control = find(id);
     if (!hasMenu(*control)) return {Status::notSupported, u"Component has no context menu"};
     if (dispatching_) return {Status::busy, u"An operation is already in progress"};
     if (!composing_.empty()) return {Status::busy, u"Finish or cancel text composition first"};
     // Opened from the keyboard, a list hands the application its current row without selecting it.
     const auto& type = componentType(control->kind);
     bool selectRow = item.has_value();
-    if (!item && !at) item = type.menuCursor(*this, *control);
+    if (!item && !at) item = type.menuCursor(ComponentRead(*this, *control));
     if (item)
-        if (auto r = type.checkMenuItem(*this, *control, *item); !r) return r;
+        if (auto r = type.checkMenuItem(ComponentRead(*this, *control), *item); !r) return r;
     const Id target(id);
     menu_.reset();
     closePopup();
@@ -144,7 +144,8 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     }
     if (item && selectRow) {
         // The row is selected first; a list that cannot be written still hands the row to the application.
-        type.menuRowChosen(*this, target, *item);
+        ComponentWrite chosen(*this, *find(target));  // the focus move above may have moved the component
+        type.menuRowChosen(chosen, *item);
         if (auto r = available(target); !r) return r;
     }
     OpenMenu menu;
@@ -164,7 +165,7 @@ Result detail::UiState::menuPointerOpen(std::string_view id, std::optional<std::
     if (!hasMenu(*find(id))) return {Status::notSupported, u"Component has no context menu"};
     std::optional<OptionValue> item;
     if (option)
-        if (auto row = componentType(find(id)->kind).menuRow(*this, *find(id), *option)) {
+        if (auto row = componentType(find(id)->kind).menuRow(ComponentRead(*this, *find(id)), *option)) {
             if (!*row) return {row->status, row->message};
             item = row->value;
         }

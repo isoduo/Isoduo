@@ -7,15 +7,19 @@
 #include <algorithm>
 
 namespace isoduo::detail {
-std::optional<ComponentSnapshot> ComponentRead::describe() const { return ui_.describe(component_.id); }
-Result ComponentRead::available(bool ignoreRendererFailure) const { return ui_.available(component_.id, ignoreRendererFailure); }
-Result ComponentRead::configurationAccess(bool readOnly) const { return ui_.configurationAccess(component_.id, readOnly); }
+std::optional<ComponentRead> readOf(UiState& ui, std::string_view id) {
+    if (const auto* component = ui.find(id)) return ComponentRead(ui, *component);
+    return std::nullopt;
+}
+std::optional<ComponentSnapshot> ComponentRead::describe() const { return ui_.describe(id_); }
+Result ComponentRead::available(bool ignoreRendererFailure) const { return ui_.available(id_, ignoreRendererFailure); }
+Result ComponentRead::configurationAccess(bool readOnly) const { return ui_.configurationAccess(id_, readOnly); }
 Result ComponentRead::focusable() const { return ui_.focusable(component_); }
-Result ComponentRead::invocable() const { return ui_.invocable(component_.id); }
-bool ComponentRead::hasAction() const { return ui_.hasAction(component_.id); }
-bool ComponentRead::inConfirmationGroup() const { return ui_.confirmationMembers_.contains(component_.id); }
+Result ComponentRead::invocable() const { return ui_.invocable(id_); }
+bool ComponentRead::hasAction() const { return ui_.hasAction(id_); }
+bool ComponentRead::inConfirmationGroup() const { return ui_.confirmationMembers_.contains(id_); }
 bool ComponentRead::referencedByDialog() const {
-    const auto& id = component_.id;
+    const auto& id = id_;
     return ui_.dialogMember(id) || std::any_of(ui_.dialogs_.begin(), ui_.dialogs_.end(), [&](const auto& entry) {
         return entry.second.initial == id || entry.second.fallback == id || entry.second.nameLabel == id;
     });
@@ -23,12 +27,19 @@ bool ComponentRead::referencedByDialog() const {
 bool ComponentRead::dispatching() const { return ui_.dispatching_; }
 std::optional<Shortcut> ComponentRead::shortcut() const {
     for (const auto& binding : ui_.shortcuts_)
-        if (binding.target == component_.id) return binding.chord;
+        if (binding.target == id_) return binding.chord;
     return std::nullopt;
 }
+bool ComponentRead::popupOpen() const { return ui_.popupOpen(id_); }
+bool ComponentRead::armed() const { return ui_.pointerArmed_ == id_; }
+bool ComponentRead::motionEnabled() const { return ui_.motionEnabled(); }
+const ValueDrag* ComponentRead::valueDrag() const {
+    return ui_.sliderDrag_ && ui_.sliderDrag_->id == id_ ? &*ui_.sliderDrag_ : nullptr;
+}
+std::optional<double> ComponentRead::animatedRatio() const { return ui_.sliderAnimatedRatio(id_); }
 bool ComponentRead::hasMenu() const { return ui_.hasMenu(component_); }
 bool ComponentRead::rendererFailed() const { return ui_.rendererFailed(); }
-Result ComponentRead::availableOption(const OptionValue& value) const { return ui_.availableOption(component_.id, value); }
+Result ComponentRead::availableOption(const OptionValue& value) const { return ui_.availableOption(id_, value); }
 std::optional<Id> ComponentRead::idOf(const ComponentHandle& handle) const { return ui_.layoutId(handle); }
 bool ComponentRead::exists(const Id& id) const { return ui_.find(id) != nullptr; }
 bool ComponentRead::removalPending(const Id& id) const { return ui_.removalPending(id); }
@@ -40,7 +51,7 @@ bool ComponentRead::hasError(const Id& id) const {
 }
 bool ComponentRead::focusInPage(std::size_t page) const {
     const auto member = ui_.pageMembers_.find(ui_.focus_);
-    return member != ui_.pageMembers_.end() && member->second.first == component_.id && member->second.second == page;
+    return member != ui_.pageMembers_.end() && member->second.first == id_ && member->second.second == page;
 }
 std::u16string ComponentRead::text() const { return ui_.text(component_.id); }
 std::u16string ComponentRead::errorOf(std::string_view id) const {
@@ -80,7 +91,7 @@ int ComponentRead::focusRingWidth(const Appearance& appearance, float scale) con
     return detail::focusRingWidth(ui_, appearance, scale);
 }
 InstanceState* ComponentRead::instance() const {
-    const auto entry = ui_.instances_.find(component_.id);
+    const auto entry = ui_.instances_.find(id_);
     return entry == ui_.instances_.end() ? nullptr : entry->second.state.get();
 }
 
@@ -156,6 +167,21 @@ void ComponentWrite::armPointer(std::optional<std::size_t> option, std::optional
 }
 void ComponentWrite::holdPageMember(const Id& member, std::size_t page) { ui_.pageMembers_.emplace(member, std::make_pair(id(), page)); }
 void ComponentWrite::invalidate() { ui_.invalidate(); }
+Result ComponentWrite::notify() { return ui_.notify(); }
+void ComponentWrite::openPopup() {
+    ui_.closePopup();
+    ui_.popupSource_ = id();
+}
+void ComponentWrite::closePopup() {
+    if (ui_.popupSource_ == id()) ui_.closePopup();
+}
+void ComponentWrite::animate(double from, double to) { ui_.animations_.start(id(), from, to); }
+void ComponentWrite::cancelAnimation() { ui_.animations_.cancel(id()); }
+Result ComponentWrite::startValueDrag(int x, Rect track, float scale) { return ui_.sliderPointerDown(id(), x, track, scale); }
+void ComponentWrite::onBlur(std::function<void()> callback) {
+    if (callback) ui_.blurCallbacks_.insert_or_assign(id(), std::move(callback));
+    else ui_.blurCallbacks_.erase(id());
+}
 void ComponentWrite::removeSelf() { ui_.pendingRemovals_.push_back(id()); }
 void ComponentWrite::bind(Action action, StopReasonKind failureKind) { ui_.bind(id(), std::move(action), failureKind); }
 std::function<void()> ComponentWrite::sourceNotification() {

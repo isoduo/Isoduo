@@ -10,8 +10,10 @@
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
 // same way. A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
 // never through a UiState: the questions that take a ComponentRead (handle, handlesKey, describe, describeAdmissions,
-// displayText, describeNode, confirmPending, ignoresPress), the input that takes a ComponentWrite (keyDown, pointerDown, pointerUp), and the layout,
-// paint, verb and perform contexts, which hand out a layer through read() and write(). The forms that take a UiState are
+// displayText, describeNode, confirmPending, ignoresPress), the input that takes a ComponentWrite (keyDown, pointerDown,
+// pointerUp), and the layout, paint, verb and perform contexts, which hand out a layer through read() and write(). A type with a
+// popup, rows, a context menu or a value drag asks the same way (popup, focusArrived, keyboardAnchor, beginValueDrag, menuCursor,
+// checkMenuItem, menuRowChosen, menuRow). The forms that take a UiState are
 // the old interface: a type that has not moved overrides them, and the context forms forward to them by default. The
 // framework asks only the context forms, so both kinds of type work. The old forms go with the last type that uses them.
 // The type receives each component as a detail::Component: the application's ComponentConfig plus its
@@ -242,12 +244,14 @@ public:
     virtual bool opensPopup() const { return false; }
     // The parts of that popup for one component; nullopt: the component has none.
     virtual std::optional<PopupParts> popup(UiState&, std::string_view /*id*/) const { return std::nullopt; }
+    virtual std::optional<PopupParts> popup(ComponentWrite&) const;
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a
     // press does not move the row under the pointer, and the keyboard menu hangs from the current row.
     virtual bool hasRowCursor() const { return false; }
     // The component has just taken the focus, before anything is told about it (a list places its entry cursor). A failed
     // result is the answer of the focus move.
     virtual Result focusArrived(UiState&, const Id&) const { return {}; }
+    virtual Result focusArrived(ComponentWrite&) const;
     // Associated labels (name, description, error) are drawn inside the placement and share its semantic bounds.
     virtual bool labelsInPlacement() const { return false; }
     // The type's focus indicator shows while the component is focused even without keyboard cues (an editable text field).
@@ -255,8 +259,18 @@ public:
     // Where a keyboard-opened context menu hangs; nullopt: from the component's visible box.
     virtual std::optional<Rect> keyboardAnchor(UiState&, const Placement&, const std::optional<OptionValue>&, int /*rowInset*/) const { return std::nullopt; }
     virtual std::optional<Rect> keyboardAnchor(const ComponentRead&, const Placement&, const std::optional<OptionValue>&, int rowInset) const;
-    // A pointer press starts a value drag (a slider); true when it did.
+    // A pointer press starts a value drag (a slider); true when it did. The shared UI foundation keeps the drag (ValueDrag) and
+    // tells the type of each move and of the end; the thumb's own animation is the type's (animate, transitionLive).
     virtual bool beginValueDrag(UiState&, const Placement&, int /*x*/, float /*scale*/) const { return false; }
+    virtual bool beginValueDrag(ComponentWrite&, const Placement&, int x, float scale) const;
+    // The pointer of a value drag moved: the drag record (ComponentRead::valueDrag) holds the pointer, the press and the track.
+    virtual Result valueDragMoved(ComponentWrite&) const { return {}; }
+    // The drag ended: `release` is the release of the button, false an interruption (capture loss, a focus move, a new press).
+    virtual void valueDragEnded(ComponentWrite&, const ValueDrag&, bool /*release*/) const {}
+    // Whether a running animation of the component still goes to what the component shows now; a stale one is not live. The
+    // state is the type's own record (createState), null for a component that has none; this is asked without a context
+    // because the host asks whether any animation runs from a const view.
+    virtual bool transitionLive(const InstanceState*) const { return true; }
     // Context menu: a built-in menu (the editing commands of a text field) and the rows a menu can be opened for.
     virtual bool acceptsContextMenu() const { return true; }
     virtual bool hasBuiltinMenu() const { return false; }
@@ -266,9 +280,13 @@ public:
     // The command of the built-in menu runs for the component the menu was opened on, which is the one given.
     virtual Result runBuiltinMenu(ComponentWrite&, std::string_view command) const;
     virtual std::optional<OptionValue> menuCursor(const UiState&, const Component&) const { return std::nullopt; }
+    virtual std::optional<OptionValue> menuCursor(const ComponentRead&) const;
     virtual Result checkMenuItem(const UiState&, const Component&, const OptionValue&) const { return {Status::invalidValue, u"Only lists support specifying an item"}; }
+    virtual Result checkMenuItem(const ComponentRead&, const OptionValue&) const;
     virtual void menuRowChosen(UiState&, const std::string&, const OptionValue&) const {}
+    virtual void menuRowChosen(ComponentWrite&, const OptionValue&) const;
     virtual std::optional<Query<OptionValue>> menuRow(const UiState&, const Component&, std::size_t /*option*/) const { return std::nullopt; }
+    virtual std::optional<Query<OptionValue>> menuRow(const ComponentRead&, std::size_t option) const;
     virtual void arrange(ComponentLayout&) const = 0;
     virtual void paint(ComponentPaint&) const = 0;
     // A negative width means the component shares its row's remaining space.
