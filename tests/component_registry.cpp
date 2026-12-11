@@ -13,6 +13,7 @@
 #include <iterator>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 #include <sstream>
 using namespace isoduo;
 using test::check;
@@ -286,6 +287,168 @@ void aRegisteredTypeTakesPartInKeysPointerAndSemantics() {
     check(stepper.presses == 1 && stepper.releases == 1 && host.focused() == "sink", "an ignored press neither focuses nor arms");
 }
 
+// A component type written only against the component context (ADR 0024): every question reaches it through the read layer
+// and every change through the write layer, so it never sees a UiState. Its state is defined here, not by the framework.
+// The two layers differ by capability, and the compiler keeps them apart: the read layer cannot change the component or
+// ask for a shared service, the write layer is a read layer that can.
+static_assert(std::is_base_of_v<detail::ComponentRead, detail::ComponentWrite>);
+static_assert(!std::is_convertible_v<detail::ComponentRead, detail::ComponentWrite>);
+static_assert(requires(const detail::ComponentRead& c) { c.describe(); c.available(); c.hasAction(); c.shortcut(); });
+static_assert(!requires(const detail::ComponentRead& c) { c.focus(); });
+static_assert(!requires(const detail::ComponentRead& c) { c.invoke(); });
+static_assert(!requires(const detail::ComponentRead& c) { c.enable(true); });
+static_assert(!requires(const detail::ComponentRead& c) { c.invalidate(); });
+static_assert(!requires(const detail::ComponentRead& c) { c.removeSelf(); });
+static_assert(!requires(detail::ComponentRead& c) { c.component().label = u""; });
+static_assert(requires(detail::ComponentWrite& c) { c.focus(); c.invoke(); c.enable(true); c.invalidate(); c.component().label = u""; });
+struct LayeredState final : detail::InstanceState {
+    int stored = 3;
+    std::function<int()> source;
+};
+class Layered final : public detail::ComponentType {
+public:
+    mutable int keyPresses = 0, presses = 0, applied = 0;
+    mutable bool pending = false;
+    mutable std::string pressedId;
+    mutable std::vector<std::string> handlesKeyAsked;
+    std::string_view name() const override { return "layered"; }
+    Role role() const override { return Role::slider; }
+    std::unique_ptr<detail::InstanceState> createState(const detail::Component&) const override { return std::make_unique<LayeredState>(); }
+    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+    bool handlesKey(const detail::ComponentRead& c, KeyPress key) const override {
+        handlesKeyAsked.push_back(c.id());
+        return key.key == Key::up;
+    }
+    Result keyDown(detail::ComponentWrite& c, KeyPress) const override {
+        ++keyPresses;
+        c.state<LayeredState>()->stored += 1;
+        c.invalidate();
+        return {};
+    }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t>) const override { ++presses; pressedId = c.id(); }
+    void describe(const detail::ComponentRead& c, ComponentSnapshot& s) const override {
+        const auto* state = c.state<LayeredState>();
+        s.numericValue = state->stored;
+        s.range = SliderRange{0, 10, 1};
+        if (state->source) {
+            const auto read = c.readSource(state->source, "Layered::describe: read");
+            if (read) s.numericValue = *read;
+        }
+    }
+    void describeAdmissions(const detail::ComponentRead& c, const ComponentSnapshot&, std::vector<detail::Admission>& out) const override {
+        if (c.hasAction()) out.push_back(detail::Admission::activate);
+    }
+    std::optional<std::u16string> displayText(const detail::ComponentRead& c) const override { return c.component().label + u"!"; }
+    void describeNode(const detail::ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
+        if (ref.item) return;
+        if (const auto chord = c.shortcut()) n.acceleratorKey = std::u16string(1, chord->letter) + (chord->ctrl ? u" with Ctrl" : u"");
+    }
+    bool confirmPending(const detail::ComponentRead&) const override { return pending; }
+    void verbs(const detail::VerbContext& context, std::vector<Verb>& out) const override {
+        ComponentType::verbs(context, out);
+        if (context.item) return;
+        if (context.read().hasAction() && context.admits(detail::Admission::activate)) out.push_back(Verb::invoke);
+        out.push_back(Verb::setValue);
+    }
+    // The check step sees the read layer and can refuse; the apply step sees the write layer and changes the component.
+    auto setValue(int number) const {
+        return detail::Operation{"Layered::setValue",
+            [number](const detail::ComponentRead& c, const detail::UsageError& usage) -> Result {
+                if (auto access = c.available(); !access) return access;
+                if (number < 0 || number > 10) return usage(u"The value is outside the range");
+                return {};
+            },
+            [this, number](detail::ComponentWrite& c) -> Result {
+                ++applied;
+                c.state<LayeredState>()->stored = number;
+                c.invalidate();
+                return {};
+            }};
+    }
+    std::optional<Result> perform(const detail::PerformContext& context) const override {
+        if (context.verb != Verb::setValue || context.ref.item) return std::nullopt;
+        const auto* number = std::get_if<int>(&context.argument);
+        if (!number) return context.invalidArgument();
+        auto write = context.write();
+        return write.perform(setValue(*number));
+    }
+};
+constexpr auto layeredKind = static_cast<ComponentKind>(102);
+
+void aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics() {
+    Layered layered;
+    detail::ScopedComponentType registration(layeredKind, layered);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
+    // The framework asks the context forms of the type: handle, description, display text.
+    check(std::holds_alternative<ButtonHandle>(host.layoutHandle("layered")), "the handle comes from the context");
+    auto node = ui.semantics().get({"layered"});
+    check(node && test::requireValue(node).numericValue == 3 && test::requireValue(node).range, "the description reads the state the type defined");
+    check(host.text("layered") == u"Layered!", "the display text comes from the context");
+    // Keys: the type reads its component to decide, then changes it through the write layer.
+    check(bool(host.focus("layered")), "the type can be focused");
+    host.keyDown({.key = Key::up});
+    check(layered.keyPresses == 1 && layered.handlesKeyAsked == std::vector<std::string>{"layered"}, "the key reaches the type with its component");
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 4, "the write layer changed the state the type holds");
+    host.keyDown({.key = Key::down});
+    check(layered.keyPresses == 1, "a key the type leaves is not delivered");
+    // Pointer.
+    check(bool(host.pointerDown("layered")) && layered.presses == 1 && layered.pressedId == "layered", "the press reaches the type with its component");
+    // Verbs and node properties that depend on facts only the read layer reports.
+    const auto offers = [&](Verb verb) {
+        const auto verbs = test::requireValue(ui.semantics().get({"layered"})).verbs;
+        return std::find(verbs.begin(), verbs.end(), verb) != verbs.end();
+    };
+    check(!offers(Verb::invoke), "without an action the type offers no invoke verb");
+    auto button = std::get<ButtonHandle>(host.layoutHandle("layered"));
+    check(bool(button.bind([] { return Result{}; })), "an action is bound");
+    check(offers(Verb::invoke), "with an action it does");
+    check(bool(ui.addShortcut({.letter = u'K', .ctrl = true}, button, host.layoutHandle("layered"))), "shortcut registered");
+    check(test::requireValue(ui.semantics().get({"layered"})).acceleratorKey == u"K with Ctrl", "the node reads the shortcut through the context");
+    check(!offers(Verb::confirm), "nothing waits for confirmation");
+    layered.pending = true;
+    check(offers(Verb::confirm), "a pending confirmation is asked of the type through the context");
+}
+
+void anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer() {
+    Layered layered;
+    detail::ScopedComponentType registration(layeredKind, layered);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
+    // Through the semantic channel: a refused value changes nothing and runs no apply step, with no diagnostic.
+    const auto diagnostics = ui.diagnostics().size();
+    check(ui.semantics().perform({"layered"}, Verb::setValue, 99).status == Status::invalidValue && layered.applied == 0, "the check step refuses before anything changes");
+    check(ui.diagnostics().size() == diagnostics, "a semantic request reports no usage diagnostic");
+    check(bool(ui.semantics().perform({"layered"}, Verb::setValue, 9)) && layered.applied == 1, "an accepted value is applied once");
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 9, "the apply step changed the state");
+    // Through a typed handle: the same two steps, and a use error is a diagnostic.
+    auto button = std::get<ButtonHandle>(host.layoutHandle("layered"));
+    const auto refused = detail::UiState::execute(button, layered.setValue(-1));
+    check(refused.status == Status::invalidValue && layered.applied == 1, "a refused typed call applies nothing");
+    check(ui.diagnostics().size() == diagnostics + 1, "a typed call reports the use error");
+    check(bool(detail::UiState::execute(button, layered.setValue(2))) && layered.applied == 2, "an accepted typed call applies");
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 2, "and the state changed");
+    // A removed component is answered by the executor before either step runs.
+    check(bool(button.remove()), "the component is removed");
+    const auto gone = detail::UiState::execute(button, layered.setValue(3));
+    check(gone.status == Status::notFound && layered.applied == 2, "a handle of a removed component runs neither step");
+}
+
+void theReadLayerReadsTheSourceAsApplicationCode() {
+    Layered layered;
+    detail::ScopedComponentType registration(layeredKind, layered);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
+    auto* state = host.instanceState<LayeredState>("layered");
+    check(state != nullptr, "the framework keeps the state the type created");
+    state->source = [] { return 8; };
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 8, "the source is read through the read layer");
+    state->source = []() -> int { throw std::runtime_error("source failed"); };
+    check(!ui.semantics().get({"layered"}) && host.stopped(), "a source that throws stops the UI environment (ADR 0022), though the layer is read-only");
+}
+
 // The one expectation of what each built-in type calls itself: the id of its component in Everything, its ComponentKind and its name. The
 // registry table and the diagnostics (which name the type of an ID that is taken again) are both checked against it.
 struct BuiltIn { const char* component; ComponentKind kind; const char* name; };
@@ -327,6 +490,9 @@ int main(int argc, char** argv) {
         {"confirm verb of every built-in type", confirmVerbOfEveryBuiltInType},
         {"built-in types name themselves", builtInTypesNameThemselves},
         {"a registered type takes part in keys, pointer and semantics", aRegisteredTypeTakesPartInKeysPointerAndSemantics},
+        {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
+        {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
+        {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
 #ifndef NDEBUG
         {"debug names in diagnostics", debugNamesInDiagnostics},
 #endif

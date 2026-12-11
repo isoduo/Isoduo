@@ -19,6 +19,18 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot) {
     return item == snapshot.items.end() ? std::nullopt : std::optional{item->value};
 }
 Palette ComponentPaint::palette() const { return ui.effectivePalette(appearance); }
+ComponentRead ComponentPaint::read() const {
+    const Component* component = ui.find(placement.id);
+    if (!component) throw std::logic_error("Painted component has no record");
+    return ComponentRead(ui, *component);
+}
+ComponentRead ComponentLayout::read() const { return ComponentRead(ui, component); }
+ComponentRead VerbContext::read() const { return ComponentRead(ui, component); }
+ComponentWrite PerformContext::write() const {
+    Component* component = ui.find(ref.id);
+    if (!component) throw std::logic_error("Performing component has no record");
+    return ComponentWrite(ui, *component);
+}
 ComponentPresentation ComponentPaint::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
 ComponentPresentation ComponentLayout::presentation() const { return AppearanceCalls(appearance, ui).componentPresentation(ui.presentation().density); }
 int textRow(int lineHeight, double lineSpacing) {
@@ -126,7 +138,7 @@ void paintLines(ComponentPaint& c, const std::vector<Line>& lines, int pixels, C
 }
 bool plainKey(KeyPress key) { return !key.ctrl || !key.letter; }
 bool Command::supportsState(ComponentState state) const { return supports(state, {S::normal, S::disabled}); }
-ComponentHandle Command::handle(UiState& ui, const Component& c) const { return ui.typedHandle<ButtonHandle>(c); }
+ComponentHandle Command::handle(const ComponentRead& c) const { return c.handle<ButtonHandle>(); }
 void Command::arrange(ComponentLayout& c) const {
     auto& p = c.placement;
     int line = c.measure.lineHeight(p.textSize);
@@ -134,7 +146,7 @@ void Command::arrange(ComponentLayout& c) const {
     int room = std::max(1, w - 2 * commandPadding(c));
     auto lines = wrapStyled(c.measure, commandTitle(c), p.textSize, room, {});
     int textHeight = static_cast<int>(lines.size()) * line;
-    int h = commandHeight(c.ui, c.appearance, c.scale, textHeight, std::max(textHeight, indicatorPx(c.ui, c.appearance, c.scale)));
+    int h = commandHeight(c.ui, c.appearance, c.scale, textHeight, std::max(textHeight, indicatorPx(c.read(), c.appearance, c.scale)));
     p.bounds = {0, 0, w, h};
     int y = (h - textHeight) / 2;
     for (auto& text : lines) {
@@ -150,7 +162,7 @@ void Command::paint(ComponentPaint& c) const {
     bool focused = c.focusVisible, enabled = c.semantics.enabled;
     const int radius = d(AppearanceCalls(c.appearance, c.ui).radius());
     const Color fill = enabled ? p.surface : p.background;
-    const Rect box = commandBox(c, indicatorPx(c.ui, c.appearance, c.scale));
+    const Rect box = commandBox(c, indicatorPx(c.read(), c.appearance, c.scale));
     const auto shape = focused ? c.focusRing(box, radius, fill, c.semantics.invalid)
                                : c.frame(box, radius, d(c.presentation().thin), enabled ? p.border : p.background, fill);
     if (c.hovered()) c.hover(shape.inner, shape.innerRadius);
@@ -213,10 +225,37 @@ void commandPointerDown(UiState& ui) {
     UiState::OperationScope operation(&ui);
     ui.armPointer(ui.focused());
 }
+Result commandKeyDown(ComponentWrite& component, KeyPress key) {
+    UiState::OperationScope operation(&component.ui_);
+    if (key.repeat) return {};
+    if (key.key == Key::enter) return component.invoke();
+    if (key.key == Key::space) component.ui_.armKey(component.id());
+    return {};
+}
+void commandPointerDown(ComponentWrite& component) {
+    UiState::OperationScope operation(&component.ui_);
+    component.ui_.armPointer(component.id());
+}
 bool VerbContext::admits(Admission admission) const {
     return std::find(admissions.begin(), admissions.end(), admission) != admissions.end();
 }
 Result ComponentType::pointerUp(UiState& ui, const PointerRelease& release) const { return ui.invoke(release.id); }
+// The component context forms of the type's questions. A type that has not moved to the component context overrides the
+// forms above; these forward to them, so the framework asks only these and both kinds of type work.
+ComponentHandle ComponentType::handle(UiState&, const Component&) const { throw std::logic_error("Component type has no handle"); }
+ComponentHandle ComponentType::handle(const ComponentRead& c) const { return handle(c.ui_, c.component_); }
+bool ComponentType::handlesKey(const ComponentRead& c, KeyPress key) const { return handlesKey(c.ui_, c.component_, key); }
+Result ComponentType::keyDown(ComponentWrite& c, KeyPress key) const { return keyDown(c.ui_, key); }
+void ComponentType::pointerDown(ComponentWrite& c, std::optional<std::size_t> option) const { pointerDown(c.ui_, c.component_, option); }
+void ComponentType::describe(const ComponentRead& c, ComponentSnapshot& s) const { describe(c.ui_, c.component_, s); }
+void ComponentType::describeAdmissions(const ComponentRead& c, const ComponentSnapshot& s, std::vector<Admission>& out) const {
+    describeAdmissions(c.ui_, c.component_, s, out);
+}
+std::optional<std::u16string> ComponentType::displayText(const ComponentRead& c) const { return displayText(c.ui_, c.component_); }
+void ComponentType::describeNode(const ComponentRead& c, const ComponentSnapshot& s, const NodeRef& ref, NodeSnapshot& n) const {
+    describeNode(c.ui_, c.component_, s, ref, n);
+}
+bool ComponentType::confirmPending(const ComponentRead& c) const { return confirmPending(c.ui_, c.component_); }
 void ComponentType::verbs(const VerbContext& c, std::vector<Verb>& out) const {
     if (c.item) return;
     if (c.ui.hasMenu(c.component) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);

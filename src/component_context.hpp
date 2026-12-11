@@ -1,0 +1,110 @@
+#pragma once
+// The component context (ADR 0024): the one window through which a component module reaches the shared UI foundation.
+// It comes in two layers, by capability:
+//
+//   ComponentRead   what a component may ask about itself: its configuration, its description, its instance state, the
+//                   appearance and presentation settings, and the application's data source. It can neither change the
+//                   component nor ask for a shared service.
+//   ComponentWrite  adds what only the apply step of an operation or an input handler may do: change the component and
+//                   ask the shared services, always about the component itself (focus, redraw, subscribe, removal).
+//
+// "Read-only" is about capability, not C++ const. Reading a data source calls application code, whose exception can stop
+// the UI environment (ADR 0022), so the read layer keeps a writable UiState reference inside; what limits it is the set
+// of methods it offers. The check step of an operation receives only the read layer, so a use error is found before
+// anything changes; the apply step receives the write layer (see Operation in core_internal.hpp).
+//
+// Only the shared UI foundation makes these. This header names UiState and never defines it, so a reader that must not
+// see inside it (layout.cpp, semantic_tree.cpp) can include it. The members that need UiState are defined in
+// component_context.cpp; the member templates are defined at the end of core_internal.hpp, which the foundation and the
+// modules that have not yet moved to the context include.
+#include "appearance_calls.hpp"
+#include "core_types.hpp"
+#include <functional>
+#include <optional>
+#include <string_view>
+
+namespace isoduo::detail {
+class ComponentType;
+enum class FaultPoint;
+template <class Validate, class Apply> struct Operation;
+class ComponentWrite;
+// The press protocol of a command-like type (component_type.hpp); the layer lets these two reach UiState.
+Result commandKeyDown(ComponentWrite& component, KeyPress key);
+void commandPointerDown(ComponentWrite& component);
+
+class ComponentRead {
+public:
+    ComponentRead(UiState& ui, const Component& component) noexcept : ui_(ui), component_(component) {}
+    // ---- The component itself.
+    const Component& component() const noexcept { return component_; }
+    const Id& id() const noexcept { return component_.id; }
+    // The component's description now; nullopt when it no longer exists.
+    std::optional<ComponentSnapshot> describe() const;
+    // ---- What an operation may check before it changes anything. Each answers the Result the executor reports.
+    Result available(bool ignoreRendererFailure = false) const;
+    Result configurationAccess(bool readOnly = false) const;
+    Result focusable() const;
+    Result invocable() const;
+    // ---- Facts about the component's place in the UI.
+    bool hasAction() const;
+    bool inConfirmationGroup() const;   // a confirmation group's button writes this component
+    bool referencedByDialog() const;    // a dialog is made of it or names it
+    bool dispatching() const;           // an operation is running now
+    std::optional<Shortcut> shortcut() const;   // the first shortcut bound to this component
+    // ---- Appearance and presentation settings.
+    const PresentationSettings& settings() const;
+    AppearanceCalls appearanceCalls(const Appearance& appearance) const;
+    // The focus ring's thickness in physical pixels (layout reserves at least this much around whatever a ring frames).
+    int focusRingWidth(const Appearance& appearance, float scale) const;
+    // ---- The state the component's type keeps for it; null when it has none of this class.
+    template <class State> const State* state() const { return dynamic_cast<const State*>(instance()); }
+    // ---- The application's data source. A read that throws stops the UI environment (ADR 0022): nullopt then.
+    template <class T> std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const;
+    // ---- The typed handle of the component, which every handle of that type compares equal to.
+    template <class Handle> Handle handle() const;
+protected:
+    InstanceState* instance() const;
+    UiState& ui_;
+    const Component& component_;
+private:
+    friend class UiState;
+    friend class ComponentType;
+};
+
+class ComponentWrite : public ComponentRead {
+public:
+    using Action = std::function<Result()>;
+    ComponentWrite(UiState& ui, Component& component) noexcept : ComponentRead(ui, component), writable_(component) {}
+    using ComponentRead::component;
+    using ComponentRead::state;
+    // ---- Change the component.
+    Component& component() noexcept { return writable_; }
+    template <class State> State* state() { return dynamic_cast<State*>(instance()); }
+    void enable(bool enabled);   // disabling the focused component releases the focus
+    // ---- Ask the shared services for itself.
+    Result focus();
+    Result invoke();             // run the component's action now, as a press would
+    void invalidate();           // the component needs to be drawn again
+    void removeSelf();           // remove the component at the next safe point
+    // Binds the component's action. `failureKind` says what a throwing action means.
+    void bind(Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
+    // Binds an action that runs the declared operation `make()` returns, as a semantic request does.
+    template <class Make> void bindOperation(StopReasonKind failureKind, Make make);
+    // Runs the operation as a semantic request for this component (ADR 0022: check, then apply).
+    template <class Validate, class Apply> Result perform(Operation<Validate, Apply> operation);
+    // ---- The application's source: how an incoming value is subscribed and installed.
+    // What a source calls when its value changed; it reads the value again through the component's own handling.
+    std::function<void()> sourceNotification();
+    // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
+    template <class Installed, class Subscribe>
+    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe);
+    // ---- Test fault injection (UiState::injectedFault_): the named step throws once when armed.
+    void faultPoint(FaultPoint point);
+private:
+    friend class UiState;
+    friend class ComponentType;
+    friend Result commandKeyDown(ComponentWrite& component, KeyPress key);
+    friend void commandPointerDown(ComponentWrite& component);
+    Component& writable_;
+};
+}

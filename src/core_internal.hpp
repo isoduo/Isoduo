@@ -7,6 +7,7 @@
 #include "isoduo/semantics.hpp"
 #include "animation.hpp"
 #include "appearance_calls.hpp"
+#include "component_context.hpp"
 #include "core_types.hpp"
 #include "layout_measure.hpp"
 #include "public_operation.hpp"
@@ -59,8 +60,10 @@ struct UsageError {
     CallChannel channel;
     Result operator()(std::u16string message) const;  // defined in core.cpp
 };
-// One public operation, declared once: its name, Result validate(UiState&, const UsageError&) and Result apply(UiState&).
-// The executor (UiState::execute, UiState::runOperation) is the only caller of the two steps. The name is what the usage
+// One public operation, declared once: its name, a validate step and an apply step. The executor (UiState::execute,
+// UiState::runOperation) is the only caller of the two steps. A step takes either the UiState (the old interface, which
+// the modules not yet moved to the component context still use) or the component context (ADR 0024): validate takes
+// `Result (const ComponentRead&, const UsageError&)`, so it can only look, and apply takes `Result (ComponentWrite&)`. The name is what the usage
 // diagnostic and an internal stop report, so it is a literal and reads the same on every platform.
 template <class Validate, class Apply> struct Operation {
     std::string_view name;
@@ -145,6 +148,8 @@ class UiState {
     std::atomic_flag hostClaimed_{};
     void resetHost();
     friend class SemanticPanel;  // semantic_panel.hpp
+    friend class ComponentRead;   // component_context.hpp: the two layers of the component context
+    friend class ComponentWrite;
 public:
     using Action = std::function<Result()>;
     // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
@@ -247,8 +252,63 @@ public:
     Result runOperation(const Id& id, CallChannel channel, Operation<Validate, Apply> operation) {
         OperationScope scope(this, true);
         const UsageError usage{*this, operation.name, id, channel};
-        if (auto result = scope.beginValidated(id, [&] { return operation.validate(*this, usage); }); !result) return result;
-        return operation.apply(*this);
+        if (auto result = scope.beginValidated(id, [&] { return validateStep(id, operation.validate, usage); }); !result) return result;
+        return applyStep(id, operation.apply);
+    }
+    // The one place a step meets its argument. The component context is made here, after the operation scope began, from the
+    // component as it is now; a component that is gone answers as a removed one does.
+    template <class Validate>
+    Result validateStep(const Id& id, Validate& validate, const UsageError& usage) {
+        if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) {
+            return validate(*this, usage);
+        } else {
+            const Component* component = find(id);
+            if (!component) return {Status::notFound, std::u16string(componentGone)};
+            return validate(ComponentRead(*this, *component), usage);
+        }
+    }
+    template <class Apply>
+    Result applyStep(const Id& id, Apply& apply) {
+        if constexpr (std::is_invocable_v<Apply&, UiState&>) {
+            return apply(*this);
+        } else {
+            Component* component = find(id);
+            if (!component) return {Status::notFound, std::u16string(componentGone)};
+            ComponentWrite write(*this, *component);
+            return apply(write);
+        }
+    }
+    // A typed handle's description, as the handle's describe() answers it; a handle's own describe() is this call.
+    template <class Handle>
+    static Query<ComponentSnapshot> describeOf(const Handle& handle, std::source_location site = std::source_location::current()) {
+        return operate(handle, [&]() -> Query<ComponentSnapshot> { return handle.ui_->handleDescribe(handle.id_); },
+                       componentGone, site);
+    }
+    // A typed handle's query about its component: `body` takes the read layer of the component context.
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&, const ComponentRead&>>
+    static R inquire(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
+                     std::source_location site = std::source_location::current()) {
+        return operate(handle, [&]() -> R {
+            const Component* component = handle.ui_->find(handle.id_);
+            if (!component) throw std::logic_error("Component has no record");
+            return body(ComponentRead(*handle.ui_, *component));
+        }, gone, site);
+    }
+    // The body of every Ui::addXxx: the checks every creation makes, then the component and its instance record, then `setup`
+    // (the type's own start, such as binding the checkbox's toggle) with the component's write layer, then the typed handle.
+    template <class Handle, class Setup = void (*)(ComponentWrite&)>
+    static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
+                             Setup setup = [](ComponentWrite&) {}) {
+        return publicBoundary(state, [&]() -> Query<Handle> {
+            Component component(kind, std::move(config));
+            if (auto admitted = admitCreation(*state, component, operation); !admitted)
+                return {admitted.status, std::move(admitted.message), std::nullopt};
+            CreationScope scope(*state, component);
+            const Id id = state->addInstance(std::move(component));
+            ComponentWrite write(*state, *state->find(id));
+            setup(write);
+            return {Status::ok, {}, state->handleFor<Handle>(id)};
+        }, operation);
     }
 private:
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
@@ -371,8 +431,10 @@ public:
     // The typed handle of a component of the given handle type; a type's own handle() returns it.
     template <class Handle> ComponentHandle typedHandle(const Component& component) {
         OperationScope operation(this);
-        return Handle(this, componentLifetime(component.id), component.id);
+        return handleFor<Handle>(component.id);
     }
+    // The typed handle of the component with this id, which must exist.
+    template <class Handle> Handle handleFor(std::string_view id) { return Handle(this, componentLifetime(id), std::string(id)); }
     // The state a component's type keeps for it; null when the component has none of this class.
     template <class State> State* instanceState(std::string_view id) {
         const auto entry = instances_.find(id);
@@ -418,7 +480,7 @@ public:
     std::map<Id, Id, std::less<>> tooltipIds;
     std::vector<std::string> diagnosticMessages;
     std::optional<ComponentSnapshot> describe(std::string_view id);
-    std::vector<Verb> snapshotVerbs(const Component&, const ComponentSnapshot&, bool item = false) const;
+    std::vector<Verb> snapshotVerbs(const Component&, const ComponentSnapshot&, bool item = false);
     void semanticFrame(const Frame& frame);
     std::string semanticPage(std::string_view id) const;
     bool confirmationGroupContains(std::string_view button, std::string_view field) const {
@@ -775,6 +837,8 @@ private:
         Result writeThrough(UiState& ui, std::string_view where, const Change<Handle>& change);
         // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
         Result edit(UiState& ui, const Handle& handle, Value next);
+        // The same for the component this connection belongs to, through its component context.
+        Result edit(ComponentWrite& component, Value next);
         // The two halves of a text field's edit, around the change its edit session makes to the draft: a new draft
         // starts from the source value (an unaccepted one keeps its origin), and an immediate write runs afterwards.
         void startDraft(const UiState& ui);
@@ -1007,6 +1071,8 @@ private:
     // `id`, `handle` and `source` outlive the operation.
     template <class Handle, class Value> static auto sourceOperation(const Handle& handle, Source<Value>& source);
     template <class FieldAccess, class Write> static auto fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate);
+    // The same through the handle, for a handle method that holds no UiState: the connection is looked up in the executor.
+    template <class Handle, class Write> static auto fieldWriteOperation(const Handle& handle, Write write, bool immediate);
     template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
     template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
     static auto removeOperation(const Id& id);
@@ -1177,6 +1243,23 @@ template<class Body> std::invoke_result_t<Body&> LayoutMeasure::invoke(const cha
 template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const char* where, Body&& body) const {
     if (isBuiltinAppearance(appearance_)) return body();
     return *ui_.callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
+}
+// The component context's member templates (component_context.hpp), which need UiState to be complete.
+template <class T> std::optional<T> ComponentRead::readSource(const std::function<T()>& read, std::string_view where) const {
+    return ui_.readSource(read, where);
+}
+template <class Handle> Handle ComponentRead::handle() const { return ui_.handleFor<Handle>(component_.id); }
+template <class Make> void ComponentWrite::bindOperation(StopReasonKind failureKind, Make make) {
+    ui_.bind(id(), [&ui = ui_, id = id(), make = std::move(make)] {
+        return ui.runOperation(id, CallChannel::semantic, make());
+    }, failureKind);
+}
+template <class Validate, class Apply> Result ComponentWrite::perform(Operation<Validate, Apply> operation) {
+    return ui_.performDeclared(id(), std::move(operation));
+}
+template <class Installed, class Subscribe>
+Result ComponentWrite::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
+    return ui_.replaceSource(installed, disconnect, std::move(source), std::forward<Subscribe>(subscribe));
 }
 void outputStandaloneUsage(const char* message) noexcept;
 }

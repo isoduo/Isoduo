@@ -12,29 +12,25 @@ template <> struct UiState::TypeModule<ProgressHandle> {
         std::function<void()> disconnect;
         void unsubscribe() override { if (disconnect) disconnect(); }
     };
-    // ---- Operations. Each declaration borrows its id and arguments until it has run. A progress bar offers the
-    // semantic tree no action, so only the typed handle runs them.
-    static auto connectSource(const Id& id, Source<int>& source) {
+    // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
+    // declaration borrows its arguments until it has run. A progress bar offers the semantic tree no action, so only the
+    // typed handle runs them.
+    static auto connectSource(Source<int>& source) {
         return Operation{"ProgressHandle::connectSource",
-            [&id, &source](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.configurationAccess(id); !access) return access;
+            [&source](const ComponentRead& c, const UsageError& usage) -> Result {
+                if (auto access = c.configurationAccess(); !access) return access;
                 if (!source.read || !source.subscribe) return usage(u"A numeric source requires read and subscribe");
                 return {};
             },
-            [&id, &source](UiState& ui) -> Result {
-                auto* state = ui.instanceState<State>(id);
+            [&source](ComponentWrite& c) -> Result {
+                auto* state = c.state<State>();
                 if (!state) throw std::logic_error("Component has no progress state");
-                auto changed = ui.sourceNotification(ui.componentLifetime(id), id);
-                if (auto r = ui.replaceSource(state->source, state->disconnect, std::move(source),
+                auto changed = c.sourceNotification();
+                if (auto r = c.replaceSource(state->source, state->disconnect, std::move(source),
                         [&](const auto& next) { return next.subscribe(changed); }); !r) return r;
-                ui.invalidate();
+                c.invalidate();
                 return {};
             }};
-    }
-    static ProgressHandle create(UiState& ui, Component component) {
-        CreationScope scope(ui, component);
-        const Id id = ui.addInstance(std::move(component));
-        return ProgressHandle(&ui, ui.componentLifetime(id), id);
     }
 };
 
@@ -44,12 +40,12 @@ class Progress final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {ComponentState::normal}); }
-    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
-        const auto* state = ui.instanceState<Module::State>(c.id);
+    void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
+        const auto* state = c.state<Module::State>();
         if (!state) return;
         s.readOnly = true;
         if (state->source.read) {
-            auto read = ui.readSource(state->source.read, "Progress::describe: read");
+            auto read = c.readSource(state->source.read, "Progress::describe: read");
             if (!read) return;
             int displayed = std::clamp(*read, 0, 100);
             s.numericValue = displayed;
@@ -60,11 +56,11 @@ public:
     Role role() const override { return Role::progress; }
     bool requiresTypedCreation() const override { return true; }
     bool needsName() const override { return false; }
-    bool handlesKey(const UiState&, const Component&, KeyPress) const override { return false; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<ProgressHandle>(c); }
+    bool handlesKey(const ComponentRead&, KeyPress) const override { return false; }
+    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<ProgressHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        auto semantic = *c.ui.describe(c.component.id);
+        auto semantic = *c.read().describe();
         auto title = semantic.name + (semantic.value.empty() ? u"" : u": " + semantic.value);
         p.lines = block(c.measure, title, p.textSize, c.width);
         int y = heightOf(p.lines) + scaled(c.scale, c.presentation().gapSmall);
@@ -93,21 +89,15 @@ const ComponentType& progressType() {
 // ---- The public interface: creation and the typed handle.
 using ProgressModule = detail::UiState::TypeModule<ProgressHandle>;
 Query<ProgressHandle> Ui::addProgress(ComponentConfig config) {
-    constexpr std::string_view operation = "Ui::addProgress";
-    return detail::publicBoundary(state_.get(), [&]() -> Query<ProgressHandle> {
-        detail::Component component(ComponentKind::progress, std::move(config));
-        if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
-            return {admitted.status, std::move(admitted.message), std::nullopt};
-        return {Status::ok, {}, ProgressModule::create(*state_, std::move(component))};
-    }, operation);
+    return detail::UiState::add<ProgressHandle>(state_.get(), ComponentKind::progress, std::move(config), "Ui::addProgress");
 }
 Result ProgressHandle::remove() const {
     return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
 }
 Result ProgressHandle::connectSource(Source<int> source) const {
-    return detail::UiState::execute(*this, ProgressModule::connectSource(id_, source));
+    return detail::UiState::execute(*this, ProgressModule::connectSource(source));
 }
 Query<ComponentSnapshot> ProgressHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
+    return detail::UiState::describeOf(*this);
 }
 }

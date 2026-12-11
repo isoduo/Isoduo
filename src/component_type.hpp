@@ -8,7 +8,13 @@
 // takes (handlesKey, keyDown) and its press and release (pointerDown, pointerUp); its part of the semantic tree
 // (describe, describeAdmissions, describeNode, verbs, perform); and the host, layout and menu questions at the end of
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
-// same way. The type receives each component as a detail::Component: the application's ComponentConfig plus its
+// same way. A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
+// never through a UiState: the questions that take a ComponentRead (handle, handlesKey, describe, describeAdmissions,
+// displayText, describeNode, confirmPending), the input that takes a ComponentWrite (keyDown, pointerDown), and the layout,
+// paint, verb and perform contexts, which hand out a layer through read() and write(). The forms that take a UiState are
+// the old interface: a type that has not moved overrides them, and the context forms forward to them by default. The
+// framework asks only the context forms, so both kinds of type work. The old forms go with the last type that uses them.
+// The type receives each component as a detail::Component: the application's ComponentConfig plus its
 // ComponentKind.
 //
 // A type that applications configure from code has its own module, one file holding its state, its handle operations,
@@ -30,6 +36,7 @@
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
+#include "component_context.hpp"
 #include "core_types.hpp"
 #include <map>
 #include <memory>
@@ -52,6 +59,8 @@ struct ComponentLayout {
     int verticalHeight = 0; // physical pixels given by layout::verticalText; 0 = columns never wrap
     // The appearance's sizes and texts for the density in force now.
     ComponentPresentation presentation() const;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    ComponentRead read() const;
 };
 enum class PaintRole : unsigned { content = 0, focusIndicator = 1, caret = 2, selection = 4, composition = 8, errorText = 16, errorIndicator = 32, hover = 64 };
 constexpr PaintRole operator|(PaintRole a, PaintRole b) {
@@ -70,6 +79,8 @@ public:
     bool windowFocused;
     // The appearance's sizes and texts for the density in force now.
     ComponentPresentation presentation() const;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    ComponentRead read() const;
     // The only source of paint colors: the appearance's palette for the current theme variant,
     // with the Ui's palette overrides applied.
     Palette palette() const;
@@ -138,12 +149,14 @@ enum class Admission { focus, activate, select, copy, edit, cut, paste, undo, re
 // Internal admission categories never cross the public snapshot boundary.
 // What a type needs to say which verbs one semantic node offers; the component and item are enabled, not hidden and not behind a modal.
 struct VerbContext {
-    const UiState& ui;
+    UiState& ui;
     const Component& component;
     const ComponentSnapshot& semantics;
     const std::vector<Admission>& admissions;
     bool item;                                             // the node is one item of the component
     bool admits(Admission admission) const;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    ComponentRead read() const;
 };
 // One semantic verb arriving at a type. invalidArgument() is the common answer for a verb whose argument does not fit.
 struct PerformContext {
@@ -153,12 +166,16 @@ struct PerformContext {
     const Argument& argument;
     const NodeSnapshot& node;
     std::function<Result()> invalidArgument;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    ComponentWrite write() const;
 };
 class ComponentType {
 public:
     virtual ~ComponentType() = default;
     virtual bool supportsState(ComponentState state) const { return state == ComponentState::normal; }
-    virtual ComponentHandle handle(UiState&, const Component&) const = 0;
+    // The typed handle of a component. A type overrides one of the two forms; the component context form is the one asked.
+    virtual ComponentHandle handle(UiState&, const Component&) const;
+    virtual ComponentHandle handle(const ComponentRead&) const;
     // ---- Identity and creation rules. The defaults are what a type with nothing special says.
     // The name diagnostics use ("custom" for a type that does not name itself).
     virtual std::string_view name() const { return "custom"; }
@@ -179,20 +196,28 @@ public:
     // ---- Input.
     // Whether the focused component takes this key itself (keyDown runs) or leaves it to the application's shortcuts.
     virtual bool handlesKey(const UiState&, const Component&, KeyPress key) const { return !key.ctrl || !key.letter; }
+    virtual bool handlesKey(const ComponentRead&, KeyPress) const;
+    // The key goes to the focused component, which is the one given.
     virtual Result keyDown(UiState&, KeyPress) const { return {}; }
+    virtual Result keyDown(ComponentWrite&, KeyPress) const;
     // A press on this row of the component is ignored altogether (no focus change either).
     virtual bool ignoresPress(const UiState&, const Component&, std::optional<std::size_t> /*option*/) const { return false; }
     virtual void pointerDown(UiState&, const Component&, std::optional<std::size_t> /*option*/) const {}
+    virtual void pointerDown(ComponentWrite&, std::optional<std::size_t> option) const;
     // The release over the armed component; the default invokes the component's action.
     virtual Result pointerUp(UiState&, const PointerRelease&) const;
     // ---- ComponentSnapshot.
     // Fills the type's part of the component's description (values, options, conflicts) and, afterwards, its internal admission categories.
     virtual void describe(UiState&, const Component&, ComponentSnapshot&) const {}
+    virtual void describe(const ComponentRead&, ComponentSnapshot&) const;
     virtual void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot&, std::vector<Admission>&) const {}
+    virtual void describeAdmissions(const ComponentRead&, const ComponentSnapshot&, std::vector<Admission>&) const;
     // The text the component shows when it is not the component's own value (nullopt: component.value).
     virtual std::optional<std::u16string> displayText(UiState&, const Component&) const { return std::nullopt; }
+    virtual std::optional<std::u16string> displayText(const ComponentRead&) const;
     // The type's own node properties (accelerators, selection, writing mode, text selection...).
     virtual void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot&) const {}
+    virtual void describeNode(const ComponentRead&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot&) const;
     // The verbs of the node, in order. The default offers focus and the context menu where the component admits them.
     virtual void verbs(const VerbContext&, std::vector<Verb>&) const;
     // A verb arriving at the component or one of its items; nullopt: not this type's verb.
@@ -200,6 +225,7 @@ public:
     // The component has a confirmed write waiting for its confirm verb: the node lists Verb::confirm and performs it through the
     // typed handle's confirm(). A type whose operations run on the executor performs the verb itself, on the semantic channel.
     virtual bool confirmPending(const UiState&, const Component&) const { return false; }
+    virtual bool confirmPending(const ComponentRead&) const;
     // ---- What the layout, the host and the context menu ask a type.
     // Refuses (it throws) a component supplied as data (the UiState constructor, the test seam) that the type cannot hold.
     virtual void adopt(UiState&, const Component&) const {}
@@ -252,6 +278,7 @@ public:
 // default, which invokes the action.
 Result commandKeyDown(UiState& ui, KeyPress key);
 void commandPointerDown(UiState& ui);
+// The same through the component context (declared in component_context.hpp): the key or press goes to the given component.
 const ComponentType& componentType(ComponentKind kind);
 inline bool revealsRowCursor(ComponentKind kind, Key key) {
     switch (key) {

@@ -4,10 +4,12 @@
 //      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
 //      derived from it when the type keeps more (dropdown.cpp).
 //      The module needs no map in UiState and no removal code; adopt() only if it refuses a component supplied as data.
-//   2. detail::UiState::TypeModule<XxxHandle>: the type's operations and creation. Each operation is declared once
-//      (detail::Operation) and both channels run that declaration.
-//   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation
-//      starts with detail::admitCreation and names itself with a literal.
+//   2. detail::UiState::TypeModule<XxxHandle>: the type's operations. Each operation is declared once (detail::Operation)
+//      and both channels run that declaration: its check step takes the component context's read layer
+//      (const ComponentRead&), its apply step the write layer (ComponentWrite&). The button, checkbox and progress modules
+//      are written so; the others still take a UiState and move over in turn (ADR 0024).
+//   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation is
+//      UiState::add, which admits and makes the component and names itself with a literal.
 //   4. The ComponentType class, handed to the registry by a function declared below.
 // UiState keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the reference.
 // What two types do alike is a header beside their modules (pages.hpp: tabs and the navigation list).
@@ -32,18 +34,17 @@ const ComponentType& navigationListType();
 const ComponentType& tabsType();
 const ComponentType& textFieldType();
 
-// ---- The removal every handle's remove() runs.
-inline auto UiState::removeOperation(const Id& id) {
+// ---- The removal every handle's remove() runs. The executor hands the component to both steps, so the id is not needed;
+// the parameter stays until every module has stopped passing it.
+inline auto UiState::removeOperation(const Id&) {
     return Operation{"removeComponent",
-        [&id](UiState& ui, const UsageError& usage) -> Result {
-            if (auto r = ui.configurationAccess(id); !r) return r;
-            if (ui.dialogMember(id) || std::any_of(ui.dialogs_.begin(), ui.dialogs_.end(), [&](const auto& entry) {
-                return entry.second.initial == id || entry.second.fallback == id || entry.second.nameLabel == id;
-            })) return usage(u"Dialog references must remain alive");
+        [](const ComponentRead& c, const UsageError& usage) -> Result {
+            if (auto r = c.configurationAccess(); !r) return r;
+            if (c.referencedByDialog()) return usage(u"Dialog references must remain alive");
             return {};
         },
-        [&id](UiState& ui) -> Result {
-            ui.pendingRemovals_.push_back(id);
+        [](ComponentWrite& c) -> Result {
+            c.removeSelf();
             return {};
         }};
 }
@@ -106,13 +107,13 @@ template<class Draw> void drawSegments(const std::vector<TextSegment>& segments,
 class Command : public ComponentType {
 public:
     bool supportsState(ComponentState state) const override;
-    ComponentHandle handle(UiState& ui, const Component& c) const override;
+    ComponentHandle handle(const ComponentRead& c) const override;
     void arrange(ComponentLayout& c) const override;
     void paint(ComponentPaint& c) const override;
     int naturalWidth(const ComponentLayout& c) const override;
 protected:
     // What the box must hold besides its title: the checkbox's square.
-    virtual int indicatorPx(UiState&, const Appearance&, float) const { return 0; }
+    virtual int indicatorPx(const ComponentRead&, const Appearance&, float) const { return 0; }
 };
 }
 

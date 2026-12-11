@@ -521,7 +521,7 @@ ComponentHandle detail::UiState::layoutHandle(std::string_view id) {
     OperationScope operation(this);
     auto control = find(id);
     if (!control) return {};
-    return componentType(control->kind).handle(*this, *control);
+    return componentType(control->kind).handle(ComponentRead(*this, *control));
 }
 
 std::optional<Id> detail::UiState::layoutId(const ComponentHandle& handle) const {
@@ -1073,27 +1073,27 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view id) 
         if (!s.description.empty()) s.description += u"\n";
         s.description += tip->second.text;
     }
-    componentType(control->kind).describe(*this, *control, s);
+    componentType(control->kind).describe(ComponentRead(*this, *control), s);
     s.verbs = snapshotVerbs(*control, s);
     return s;
 }
-std::vector<Verb> detail::UiState::snapshotVerbs(const Component& control, const ComponentSnapshot& s, bool item) const {
+std::vector<Verb> detail::UiState::snapshotVerbs(const Component& control, const ComponentSnapshot& s, bool item) {
     std::vector<Verb> verbs;
     if (!s.enabled || available(control.id, true).status == Status::hidden || (modal_ && control.page != "dialog")) return verbs;
     const auto& type = componentType(control.kind);
     std::vector<Admission> admissions;
     if (s.focusable && !rendererFailed_) {
         admissions.push_back(Admission::focus);
-        type.describeAdmissions(*this, control, s, admissions);
+        type.describeAdmissions(ComponentRead(*this, control), s, admissions);
     }
     type.verbs({*this, control, s, admissions, item}, verbs);
-    if (!item && type.confirmPending(*this, control) && !s.readOnly) verbs.push_back(Verb::confirm);
+    if (!item && type.confirmPending(ComponentRead(*this, control)) && !s.readOnly) verbs.push_back(Verb::confirm);
     return verbs;
 }
 std::u16string detail::UiState::text(std::string_view id) {
     const auto* control = find(id);
     if (!control) return {};
-    if (auto shown = componentType(control->kind).displayText(*this, *control)) return *shown;
+    if (auto shown = componentType(control->kind).displayText(ComponentRead(*this, *control))) return *shown;
     return control->value;
 }
 detail::Component* detail::UiState::find(std::string_view id) {
@@ -1552,7 +1552,7 @@ Result detail::UiState::keyDown(KeyPress key) {
         if (key.repeat || focus_.empty()) return {};
         return openMenu(focus_, std::nullopt, std::nullopt);
     }
-    const auto* control = find(focus_);
+    auto* control = find(focus_);
     if (control) {
         if (auto result = available(focus_); !result) return result;
         if (auto it = textScrolls_.find(focus_); it != textScrolls_.end() && it->second.maximum > 0 && !key.ctrl && !key.shift) {
@@ -1575,7 +1575,10 @@ Result detail::UiState::keyDown(KeyPress key) {
             }
         }
         const auto& type = componentType(control->kind);
-        if (type.handlesKey(*this, *control, key)) return type.keyDown(*this, key);
+        if (type.handlesKey(ComponentRead(*this, *control), key)) {
+            ComponentWrite write(*this, *control);
+            return type.keyDown(write, key);
+        }
     }
     for (int scoped = 1; scoped >= 0; --scoped) for (const auto& entry : shortcuts_) {
         if ((scoped ? entry.scope == focus_ && !entry.scope.empty() : entry.scope.empty()) && entry.chord.key == key.key && entry.chord.letter == key.letter && entry.chord.ctrl == key.ctrl && entry.chord.shift == key.shift) {
@@ -1733,7 +1736,7 @@ Result detail::UiState::pointerDown(std::string_view id, std::optional<std::size
     OperationScope operation(this);
     pointerPressed();
     if (auto result = available(id); !result) return result;
-    const auto* control = find(id);
+    auto* control = find(id);
     if (auto result = focusable(*control); !result) return result;
     if (!popupSource_.empty() && popupSource_ != id) closePopup();
     if (componentType(control->kind).ignoresPress(*this, *control, option)) return {};
@@ -1745,7 +1748,8 @@ Result detail::UiState::pointerDown(std::string_view id, std::optional<std::size
     refreshTooltips();
     if (auto result = available(target); !result) return result;
     control = find(target);
-    componentType(control->kind).pointerDown(*this, *control, option);
+    ComponentWrite write(*this, *control);
+    componentType(control->kind).pointerDown(write, option);
     return {};
 }
 Result detail::UiState::pointerUp(std::string_view id, std::optional<std::size_t> option) {
@@ -2130,7 +2134,7 @@ Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const Comp
         static_cast<CommonState&>(n) = static_cast<const CommonState&>(s);
         if (!n.hidden) { auto bounds = u.semanticBounds_.find(ref.id); if (bounds != u.semanticBounds_.end()) n.bounds = bounds->second; }
         for (const auto& id : s.labels) { auto label = u.find(id); if (label && label->labelKind == LabelKind::name) n.labelledBy.push_back({id}); else if (label && (label->labelKind == LabelKind::description || label->labelKind == LabelKind::error)) n.describedBy.push_back({id}); }
-        detail::componentType(c->kind).describeNode(u, *c, s, ref, n);
+        detail::componentType(c->kind).describeNode(detail::ComponentRead(u, *c), s, ref, n);
     } else {
         auto it = std::find_if(s.items.begin(), s.items.end(), [&](const auto& o) { return o.value == *ref.item; });
         if (it == s.items.end()) return {Status::notFound, {}, {}};

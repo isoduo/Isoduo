@@ -161,7 +161,7 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
         if (auto result = type->perform({panel.environment(), ref, verb, argument, *node.get(), invalidArgument})) return *result;
         // The shared focus verb, for a type that did not take it itself.
         if (!ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return panel.focus(ref.id);
-        if (verb == Verb::confirm && !ref.item && type->confirmPending(panel.environment(), *component))
+        if (verb == Verb::confirm && !ref.item && type->confirmPending(detail::ComponentRead(panel.environment(), *component)))
             return std::visit([](const auto& handle) -> Result {
                 if constexpr (requires { handle.confirm(); }) return handle.confirm();
                 else return {Status::notSupported, {}};

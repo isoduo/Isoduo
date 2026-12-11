@@ -35,6 +35,12 @@ auto detail::UiState::fieldWriteOperation(const Id& id, FieldAccess field, Write
             return {};
         }};
 }
+// The same for a handle method, which holds no UiState: the connection is found in the executor, once the component is known to live.
+template <class Handle, class Write>
+auto detail::UiState::fieldWriteOperation(const Handle& handle, Write write, bool immediate) {
+    return fieldWriteOperation(handle.id_, [&handle](UiState& ui) -> auto& { return ui.fieldAt<Handle>(handle.id_); },
+                               std::move(write), immediate);
+}
 template <class Installed, class Subscribe>
 Result detail::UiState::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
     // Reserve cleanup ownership before subscribe can synchronously stop the UI.
@@ -237,6 +243,10 @@ Result detail::UiState::FieldConnection<Value, Handle, Write>::edit(UiState& ui,
     if (*result) { origin = change.value; ui.setError(handle.id_, u""); }
     else ui.setError(handle.id_, result->message);
     auto notification = ui.notify(); return notification ? *result : notification;
+}
+template <class Value, class Handle, class Write>
+Result detail::UiState::FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Value next) {
+    return edit(component.ui_, component.handle<Handle>(), std::move(next));
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
 // A text field also waits for its composition, and its write carries its styles (submitField).
