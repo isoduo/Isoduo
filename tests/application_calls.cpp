@@ -3,6 +3,7 @@
 // lowered again.
 #include "check.hpp"
 #include "components/pages.hpp"
+#include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include <array>
 #include <stdexcept>

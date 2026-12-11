@@ -61,6 +61,8 @@ struct ComponentLayout {
     ComponentPresentation presentation() const;
     // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
     ComponentRead read() const;
+    // The write layer, for what arranging settles in the component's own persistent view state (a scroll position, an offset).
+    ComponentWrite write() const;
 };
 enum class PaintRole : unsigned { content = 0, focusIndicator = 1, caret = 2, selection = 4, composition = 8, errorText = 16, errorIndicator = 32, hover = 64 };
 constexpr PaintRole operator|(PaintRole a, PaintRole b) {
@@ -230,7 +232,7 @@ public:
     virtual bool confirmPending(const ComponentRead&) const;
     // ---- What the layout, the host and the context menu ask a type.
     // Refuses (it throws) a component supplied as data (the UiState constructor, the test seam) that the type cannot hold.
-    virtual void adopt(UiState&, const Component&) const {}
+    virtual void adopt(const Component&) const {}
     // The state a new component of this type keeps in its instance record (null: none). Called once per component at
     // creation; UiState::instanceState<State>(id) reads it back. At the removal safe point UiState ends its subscriptions
     // (InstanceState::unsubscribe) and destroys it, and does the same for every component left when it is destroyed.
@@ -252,13 +254,17 @@ public:
     virtual bool focusAlwaysVisible(const ComponentSnapshot&) const { return false; }
     // Where a keyboard-opened context menu hangs; nullopt: from the component's visible box.
     virtual std::optional<Rect> keyboardAnchor(UiState&, const Placement&, const std::optional<OptionValue>&, int /*rowInset*/) const { return std::nullopt; }
+    virtual std::optional<Rect> keyboardAnchor(const ComponentRead&, const Placement&, const std::optional<OptionValue>&, int rowInset) const;
     // A pointer press starts a value drag (a slider); true when it did.
     virtual bool beginValueDrag(UiState&, const Placement&, int /*x*/, float /*scale*/) const { return false; }
     // Context menu: a built-in menu (the editing commands of a text field) and the rows a menu can be opened for.
     virtual bool acceptsContextMenu() const { return true; }
     virtual bool hasBuiltinMenu() const { return false; }
     virtual void builtinMenuEntries(const UiState&, const Component&, bool /*clipboardText*/, std::vector<MenuEntry>&) const {}
+    virtual void builtinMenuEntries(const ComponentRead&, bool clipboardText, std::vector<MenuEntry>&) const;
     virtual Result runBuiltinMenu(UiState&, const std::string&, std::string_view) const { return {Status::notFound, u"Menu item not found"}; }
+    // The command of the built-in menu runs for the component the menu was opened on, which is the one given.
+    virtual Result runBuiltinMenu(ComponentWrite&, std::string_view command) const;
     virtual std::optional<OptionValue> menuCursor(const UiState&, const Component&) const { return std::nullopt; }
     virtual Result checkMenuItem(const UiState&, const Component&, const OptionValue&) const { return {Status::invalidValue, u"Only lists support specifying an item"}; }
     virtual void menuRowChosen(UiState&, const std::string&, const OptionValue&) const {}
@@ -282,6 +288,8 @@ Result commandKeyDown(UiState& ui, KeyPress key);
 void commandPointerDown(UiState& ui);
 // The same through the component context (declared in component_context.hpp): the key or press goes to the given component.
 const ComponentType& componentType(ComponentKind kind);
+// Where the type of the placed component says a keyboard-opened menu hangs (ComponentType::keyboardAnchor); nullopt: it says nothing.
+std::optional<Rect> keyboardAnchorOf(UiState& state, const Placement& target, const std::optional<OptionValue>& item, int rowInset);
 inline bool revealsRowCursor(ComponentKind kind, Key key) {
     switch (key) {
     case Key::up: case Key::down: case Key::left: case Key::right: case Key::home: case Key::end:

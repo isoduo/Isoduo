@@ -2,6 +2,7 @@
 // foundation speaking for a component; a module sees only the declarations.
 #include "component_context.hpp"
 #include "component_type.hpp"
+#include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include <algorithm>
 
@@ -41,6 +42,38 @@ bool ComponentRead::focusInPage(std::size_t page) const {
     const auto member = ui_.pageMembers_.find(ui_.focus_);
     return member != ui_.pageMembers_.end() && member->second.first == component_.id && member->second.second == page;
 }
+std::u16string ComponentRead::text() const { return ui_.text(component_.id); }
+std::u16string ComponentRead::errorOf(std::string_view id) const {
+    const auto shown = ui_.errors_.find(id);
+    return shown == ui_.errors_.end() ? std::u16string{} : shown->second;
+}
+bool ComponentRead::focused() const { return ui_.focused() == component_.id; }
+Result ComponentRead::checkTextFlow(TextAlign align, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, align, usage); }
+Result ComponentRead::checkTextFlow(JustifyMethod method, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, method, usage); }
+Result ComponentRead::checkTextFlow(double multiple, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, multiple, usage); }
+Result ComponentRead::checkTextFlow(int dip, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, dip, usage); }
+const WordBreaker& ComponentRead::dictionary() const { return ui_.dictionary(); }
+// The checks that report a use error run application code (the diagnostic callback), which may add components and move this
+// one: they keep their own copy of the id.
+Result ComponentRead::writableText(const TextFieldState*& field, std::string_view usageOperation) const {
+    const Id target = id();
+    TextFieldState* state = nullptr;
+    auto result = ui_.writable(target, state, usageOperation);
+    if (result) field = state;
+    return result;
+}
+Result ComponentRead::writableRichText(const TextFieldState*& field, std::string_view usageOperation) const {
+    const Id target = id();
+    TextFieldState* state = nullptr;
+    auto result = ui_.richWritable(target, state, usageOperation);
+    if (result) field = state;
+    return result;
+}
+Result ComponentRead::validateTextValue(std::u16string_view value, std::string_view usageOperation) const {
+    const Id target = id();
+    return ui_.validateTextValue(target, value, usageOperation);
+}
+std::optional<Color> ComponentRead::namedColor(std::string_view name) const { return ui_.namedColor(id(), name); }
 const PresentationSettings& ComponentRead::settings() const { return ui_.presentation(); }
 AppearanceCalls ComponentRead::appearanceCalls(const Appearance& appearance) const { return AppearanceCalls(appearance, ui_); }
 int ComponentRead::focusRingWidth(const Appearance& appearance, float scale) const {
@@ -51,6 +84,61 @@ InstanceState* ComponentRead::instance() const {
     return entry == ui_.instances_.end() ? nullptr : entry->second.state.get();
 }
 
+Result ComponentWrite::setError(std::u16string message) { return ui_.setError(id(), std::move(message)); }
+void ComponentWrite::setReadOnly(bool readOnly) { ui_.setReadOnly(id(), readOnly); }
+void ComponentWrite::storeTextFlow(TextAlign align) { ui_.storeTextFlow(id(), align); }
+void ComponentWrite::storeTextFlow(JustifyMethod method) { ui_.storeTextFlow(id(), method); }
+void ComponentWrite::storeTextFlow(double multiple) { ui_.storeTextFlow(id(), multiple); }
+void ComponentWrite::storeTextFlow(int dip) { ui_.storeTextFlow(id(), dip); }
+void ComponentWrite::setVerticalScroll(ScrollState& state, int maximum, int columnWidth) {
+    ui_.setVerticalScroll(id(), state, maximum, columnWidth);
+}
+void ComponentWrite::clearVerticalScroll() { ui_.clearVerticalScroll(id()); }
+Result ComponentWrite::unsubscribe(std::function<void()> disconnect, std::string_view where) {
+    if (disconnect && !ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, disconnect))
+        return {Status::failed, u"Unsubscription failed"};
+    return {};
+}
+void ComponentWrite::scheduleFrames() { if (ui_.scheduleFrames) ui_.scheduleFrames(); }
+std::uint64_t ComponentWrite::nextFrameRequest() { return ++ui_.nextRequest_; }
+// A text field's editing paths run application code (the write-back, the clipboard, the diagnostic callback), which may add
+// components and move this one: each keeps its own copy of the id.
+Result ComponentWrite::commitReplacement(unsigned first, unsigned last, unsigned length, std::u16string next,
+                                         const std::vector<StyleSpan>* inserted, std::optional<Selection> undoSelection) {
+    const Id target = id();
+    auto* field = ui_.textState(target);
+    if (!field) throw std::logic_error("Component has no field state");
+    return ui_.commitReplacement(target, *field, first, last, length, std::move(next), inserted, undoSelection);
+}
+Result ComponentWrite::replaceRange(unsigned first, unsigned last, std::u16string_view insertion,
+                                    const std::vector<StyleSpan>* inserted) {
+    const Id target = id();
+    auto* field = ui_.textState(target);
+    if (!field) throw std::logic_error("Component has no field state");
+    return ui_.replaceRange(target, *field, first, last, insertion, inserted);
+}
+Result ComponentWrite::commitStyle(std::vector<StyleSpan> spans) {
+    const Id target = id();
+    auto* field = ui_.textState(target);
+    if (!field) throw std::logic_error("Component has no field state");
+    return ui_.commitStyle(target, *field, std::move(spans));
+}
+Result ComponentWrite::writeSelection(ClipboardAction action) {
+    const Id target = id();
+    auto* field = ui_.textState(target);
+    if (!field) throw std::logic_error("Component has no field state");
+    return ui_.writeSelection(target, *field, action);
+}
+Result ComponentWrite::pasteClipboard() { const Id target = id(); return ui_.pasteClipboard(target); }
+Result ComponentWrite::deleteSelection() { const Id target = id(); return ui_.deleteSelection(target); }
+Result ComponentWrite::editKey(KeyPress key) { return ui_.editKey(key); }
+void ComponentWrite::replaceRich(RichText value) { const Id target = id(); ui_.replaceRich(target, std::move(value)); }
+bool ComponentWrite::scrollLinesTo(unsigned first) { return ui_.scrollLinesTo(id(), first); }
+void ComponentWrite::settleLines(TextFieldView& view, int textSize, int width) { ui_.settleLines(id(), view, textSize, width); }
+void ComponentWrite::setBlurCallback(std::function<void()> callback) {
+    if (callback) ui_.blurCallbacks_.insert_or_assign(id(), std::move(callback));
+    else ui_.blurCallbacks_.erase(id());
+}
 void ComponentWrite::enable(bool enabled) { ui_.enable(id(), enabled); }
 Result ComponentWrite::focus() { return ui_.focus(id()); }
 Result ComponentWrite::invoke() { return ui_.invoke(id()); }

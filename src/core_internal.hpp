@@ -71,7 +71,7 @@ template <class Validate, class Apply> struct Operation {
     Apply apply;        // runs once, after validation succeeded
 };
 template <class Validate, class Apply> Operation(std::string_view, Validate, Apply) -> Operation<Validate, Apply>;
-// Pasted text with every line break (CRLF, CR or LF) written as `lineBreak`. Defined in components/text_field.cpp.
+// Pasted text with every line break (CRLF, CR or LF) written as `lineBreak`. Defined in text_editing.cpp.
 std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak);
 // What one field kind gives the data connection engine (UiState::FieldConnection). A source value is accepted and shown
 // as it is unless the policy says otherwise:
@@ -123,6 +123,17 @@ template <> struct FieldPolicy<TextFieldHandle> {
     static constexpr std::string_view richSourceConnection = "TextFieldHandle::connectRichSource";
     static constexpr std::u16string_view richSourceRefusal = u"A rich text source requires read and subscribe";
 };
+// The write-back of a text field: a plain callback or, for a rich field, one that also takes the styles.
+using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
+using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
+struct TextWrite {
+    std::variant<PlainTextWrite, RichTextWrite> callback;
+    explicit operator bool() const {
+        return std::visit([](const auto& write) { return bool(write); }, callback);
+    }
+};
+// The state of a text field (components/text_field.hpp).
+struct TextFieldState;
 // Whether a text field's initial value, visible lines and rich flag are admissible (the rule of Ui::addTextField and of a field supplied as data).
 bool validTextField(const Component& component);
 // A multi-line box is at least one line tall; the upper bound only keeps layout arithmetic sane.
@@ -150,6 +161,7 @@ class UiState {
     friend class SemanticPanel;  // semantic_panel.hpp
     friend class ComponentRead;   // component_context.hpp: the two layers of the component context
     friend class ComponentWrite;
+    friend struct TextFieldState;  // components/text_field.hpp: its state derives from the data connection
 public:
     using Action = std::function<Result()>;
     // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
@@ -245,6 +257,17 @@ public:
             return handle.ui_->runOperation(handle.id_, CallChannel::typed, std::move(operation));
         }, componentGone, operation.name, false);
     }
+    // The same for a declared read: it answers a Query, with the value the apply step left in `answer`, and needs no
+    // access to change anything.
+    template <class Handle, class Value, class Validate, class Apply>
+    static Query<Value> executeRead(const Handle& handle, const Value& answer, Operation<Validate, Apply> operation) {
+        const auto name = operation.name;
+        return operateHandle(handle, [&]() -> Query<Value> {
+            auto result = handle.ui_->runOperation(handle.id_, CallChannel::typed, std::move(operation));
+            if (!result) return {result.status, std::move(result.message), std::nullopt};
+            return {Status::ok, {}, answer};
+        }, componentGone, name, false);
+    }
     // The executor for a live component: validate, semantic capture, validate again, apply.
     template <class Validate, class Apply>
     Result runOperation(const Id& id, CallChannel channel, Operation<Validate, Apply> operation) {
@@ -300,9 +323,27 @@ public:
     template <class Handle, class Setup = void (*)(ComponentWrite&), class Check = Unchecked>
     static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
                              Setup setup = [](ComponentWrite&) {}, Check check = {}) {
+        return add<Handle>(state, kind, std::move(config), operation, Result{}, std::move(setup), std::move(check));
+    }
+    // The same for a type whose rule for what a configuration may hold needs the component: `check` answers it (admitCreation).
+    template <class Handle, class Check>
+    static Query<Handle> addChecked(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation, Check check) {
         return publicBoundary(state, [&]() -> Query<Handle> {
             Component component(kind, std::move(config));
-            if (auto admitted = admitCreation(*state, component, operation); !admitted)
+            if (auto admitted = admitCreation(*state, component, operation, check(component)); !admitted)
+                return {admitted.status, std::move(admitted.message), std::nullopt};
+            CreationScope scope(*state, component);
+            const Id id = state->addInstance(std::move(component));
+            return {Status::ok, {}, state->handleFor<Handle>(id)};
+        }, operation);
+    }
+    // The same for a type with a rule of its own for what a configuration may hold: `extra` is the answer to it (admitCreation).
+    template <class Handle, class Setup = void (*)(ComponentWrite&), class Check = Unchecked>
+    static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
+                             Result extra, Setup setup = [](ComponentWrite&) {}, Check check = {}) {
+        return publicBoundary(state, [&]() -> Query<Handle> {
+            Component component(kind, std::move(config));
+            if (auto admitted = admitCreation(*state, component, operation, std::move(extra)); !admitted)
                 return {admitted.status, std::move(admitted.message), std::nullopt};
             if constexpr (!std::is_same_v<Check, Unchecked>) {
                 // Only after admission: the application's data are checked against this UI's components, on its thread.
@@ -349,12 +390,15 @@ private:
 public:
     explicit UiState(std::vector<Component> components);
     ~UiState();
-    // Defined in components/drawing_area.cpp, which holds the drawing areas' state.
+    // Defined in drawing.cpp, which visits the state of every drawing area (components/drawing_area.hpp).
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void deliverDrawingUsageDiagnostics();
     // A registered draw callback is still waiting for an arrange to run it.
     bool drawingsPending() const;
+    // Whether any drawing area, in id order, answers true, and each of them in turn (drawing.cpp).
+    template <class Predicate> bool anyDrawing(Predicate predicate) const;
+    template <class Visit> void eachDrawing(Visit visit) const;
     // Keeps the message in diagnostics() and sends it to the platform's debug output.
     void recordDiagnostic(const std::string& message);
     Query<ComponentSnapshot> handleDescribe(std::string_view id);
@@ -462,7 +506,7 @@ public:
     void invalidate() { if (invalidate_) invalidate_(); }
     bool rendererFailed() const { return rendererFailed_; }
     bool hasAction(std::string_view id) const { return actions_.contains(id); }
-    bool textComposing(std::string_view id) const { const auto* field = textState(id); return field && field->session.composing; }
+    bool textComposing(std::string_view id) const;
     Result connectConfirmation(ButtonHandle button, std::vector<ConfirmField> fields,
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit);
     UiState(const UiState&)=delete;
@@ -638,7 +682,6 @@ public:
     Result setTypingStyle(std::string_view id, TextStyle style);
     // The committed spans of a rich field (null for others) and the spans of the visible text, which an
     // IME composition is part of (the preedit takes the typing style), for layout and painting.
-    const std::vector<StyleSpan>* styleSpans(std::string_view id) const;
     std::vector<StyleSpan> visibleStyleSpans(std::string_view id) const;
     // The color of a name for the current theme variant, nullopt for an empty or unknown name.
     std::optional<Color> namedColor(std::string_view id, std::string_view name) const;
@@ -716,7 +759,7 @@ public:
     Query<bool> menuOpenQuery() const;
     Query<MenuSnapshot> menuInfo();
     Query<ContextMenuHandle> attachMenu(const Id& target, std::vector<MenuItem> items, MenuMode mode);
-    std::optional<MenuView> menuView() const;
+    std::optional<MenuView> menuView();
     ScrollState* menuScroll() { return menu_ ? &menu_->scroll : nullptr; }
     bool menuReveal() { return menu_ && std::exchange(menu_->reveal, false); }
     // at: where to open (window pixels); none for the keyboard position. textOffset: the pointer's caret offset.
@@ -733,7 +776,7 @@ public:
     Result menuText(std::u16string_view text);
     void menuFrame(const Frame& frame);
     std::optional<Query<NodeSnapshot>> menuNode(const NodeRef& ref);
-    std::optional<std::vector<NodeRef>> menuChildren(const NodeRef& parent) const;
+    std::optional<std::vector<NodeRef>> menuChildren(const NodeRef& parent);
 private:
     template<class Body, class R = std::invoke_result_t<Body&>>
     R clipboardCallback(std::string_view where, Body&& body) {
@@ -777,15 +820,6 @@ private:
     std::vector<Component> components_;
     std::map<Id, std::uint64_t, std::less<>> semanticInstances_;
     std::uint64_t nextSemanticInstance_ = 0;
-    struct Snapshot { std::u16string text; Selection selection; std::vector<StyleSpan> spans; };
-    using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
-    using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
-    struct TextWrite {
-        std::variant<PlainTextWrite, RichTextWrite> callback;
-        explicit operator bool() const {
-            return std::visit([](const auto& write) { return bool(write); }, callback);
-        }
-    };
     // Where a connection keeps its draft: in itself, except for a text field, whose edit session holds it.
     template <class Value, class Handle> struct FieldDraft { Value value{}; };
     template <class Value> struct FieldDraft<Value, TextFieldHandle> {};
@@ -823,6 +857,7 @@ private:
                                       std::string_view operationName);
         // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
         Result connect(UiState& ui, const Id& id, Source<Read> next);
+        Result connect(ComponentWrite& component, Source<Read> next);
         // Reads the source and reconciles, inside the caller's operation. A read that removed the component, or asked
         // to, changes nothing; a refused value changes only the field's error, which the next accepted value restores.
         void sourceChanged(UiState& ui, const Id& id);
@@ -841,8 +876,9 @@ private:
         Result edit(ComponentWrite& component, Value next);
         // The two halves of a text field's edit, around the change its edit session makes to the draft: a new draft
         // starts from the source value (an unaccepted one keeps its origin), and an immediate write runs afterwards.
-        void startDraft(const UiState& ui);
+        void startDraft();
         Result writeDraft(UiState& ui, std::string_view id);
+        Result writeDraft(ComponentWrite& component);
         // A confirmation group's two halves of a write: the change record of the draft (a rich field's carries its
         // styles), and, once the group's entry accepted the batch, that record's value as the new origin.
         ConfirmFieldChange draftChange(const Handle& handle) const;
@@ -860,28 +896,13 @@ private:
         // What a field kind answers for reconcile: whether it can hold a source value (a rich field puts it in its normal
         // form), whether it has no draft, and how it takes the source value over as one.
         bool admits(const UiState& ui, const Id& id, Read& latest) const;
-        bool clean(const UiState& ui) const;
+        bool clean() const;
         void follow(UiState& ui, const Id& id);
         // Without a draft the field follows the source; a draft, or a write in progress, is kept. Answers whether the
         // value this connection shows changed; never for a text field, whose edit session holds it.
-        bool reconcile(UiState& ui, const Id& id, Read latest) {
-            const bool untouched = !this->connected || clean(ui);
-            if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-                static_cast<Field&>(*this).sourceSpans = std::move(latest.spans);
-                sourceValue = std::move(latest.text);
-            } else sourceValue = std::move(latest);
-            this->connected = true;
-            bool changed = false;
-            if constexpr (keepsDraft<Handle>) {
-                if (!untouched || this->submitting) return false;
-                if constexpr (!std::is_same_v<Handle, TextFieldHandle>) changed = this->value != shownFor(sourceValue);
-                follow(ui, id);
-            }
-            return changed;
-        }
+        bool reconcile(UiState& ui, const Id& id, Read latest);
     };
     using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
-    using TextConnection = FieldConnection<std::u16string, TextFieldHandle, TextWrite>;
     // The instance state of a field type: its data connection (or a record derived from one), whose source
     // subscription ends with the component.
     template <class Connection> struct FieldInstance : InstanceState {
@@ -895,46 +916,10 @@ private:
         OperationScope operation(this);
         if (!lifetime.expired() && !removalPending(id)) fieldAt<Handle>(id).sourceChanged(*this, id);
     }
-    // The draft is the edit session's text. A rich field adds its styles.
-    struct Field : TextConnection {
-        EditSession session;
-        std::vector<Snapshot> past, future;  // field history; never shared between fields
-        float offset = 0;
-        int offsetTextSize = 0;
-        unsigned offsetAnchor = 0;
-        struct MultiView {
-            TextFieldView view;               // lines as last arranged (geometry rectangles are unused here)
-            std::u16string text;          // the visible text those lines were laid out from
-            std::vector<StyleSpan> styles; // and its styled runs (rich fields): a style change can re-wrap too
-            int size = 0, width = 0;      // text size and wrap width they were laid out at
-            unsigned revision = 0;        // layoutRevision_ they were laid out at: a property change makes them stale
-            unsigned first = 0;           // first visible line
-            unsigned anchor = 0;          // visible-text offset where that line starts: survives a re-wrap
-            unsigned caret = 0;           // caret seen by the last arrange: a different one reveals itself
-            bool upstream = false, placed = false;
-            std::optional<unsigned> pendingFirst;  // set before the first arrange
-            float wantX = 0;             // the column an Up/Down run keeps, in pixels from the line start
-            unsigned wantFrom = ~0u;     // the caret that run last left it at: any other caret starts a new run
-            ScrollState scroll;           // pixel offset = first * line height, for the field's scrollbar region
-        } multi;
-        WordSegmentation segmentation = WordSegmentation::dictionary;
-        // A double or triple click arms a drag that grows by that unit while the selection stays as the click left it.
-        struct UnitDrag { enum class Unit { character, word, paragraph } unit = Unit::character; TextSpan origin; Selection last; } drag;
-        bool rich = false;                     // Component::rich
-        std::vector<StyleSpan> spans, sourceSpans, originSpans;  // committed styles, last source value, last written value
-        std::optional<TextStyle> typing;       // the temporary typing style, valid while the selection has not moved
-        std::uint64_t typingMoves = 0;
-        std::vector<NamedColor> colors;
-    };
     // The state of a text field, in its instance record until the removal safe point; null for any other component.
-    Field* textState(std::string_view id) {
-        auto* state = instanceState<FieldInstance<Field>>(id);
-        return state ? &state->connection : nullptr;
-    }
-    const Field* textState(std::string_view id) const {
-        const auto* state = instanceState<FieldInstance<Field>>(id);
-        return state ? &state->connection : nullptr;
-    }
+    // Defined in core.cpp, where the state is complete.
+    TextFieldState* textState(std::string_view id);
+    const TextFieldState* textState(std::string_view id) const;
     using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
     struct RadioField : RadioConnection { std::vector<OptionItem> options; };
     using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
@@ -968,7 +953,7 @@ private:
     };
     std::optional<OpenMenu> menu_;
     std::map<std::string, Rect, std::less<>> semanticMenuRows_;
-    std::vector<MenuEntry> menuEntries(const Id& target) const;
+    std::vector<MenuEntry> menuEntries(const Id& target);
     Result menuRunBuiltin(const Id& target, std::string_view command);
     Result validateMenuItems(const std::vector<MenuItem>& items) const;
     void menuItemsChanged(const Id& target);
@@ -1057,6 +1042,10 @@ private:
     template <class FieldAccess, class Write> static auto fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate);
     // The same through the handle, for a handle method that holds no UiState: the connection is looked up in the executor.
     template <class Handle, class Write> static auto fieldWriteOperation(const Handle& handle, Write write, bool immediate);
+    // The same under `name` (empty: the engine's), with a check of the kind's own that runs before the engine's; it takes the
+    // read layer of the component context.
+    template <class Handle, class Write, class Check>
+    static auto checkedWriteOperation(const Handle& handle, Write write, bool immediate, std::string_view name, Check check);
     template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
     template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
     static auto removeOperation(const Id& id);
@@ -1153,7 +1142,6 @@ private:
     std::optional<OptionValue> pointerOptionValue_;
     Clipboard* clipboard_ = nullptr;
     AsyncClipboard* asyncClipboard_ = nullptr;
-    enum class ClipboardAction { copy, cut, paste };
     struct PendingClipboard {
         std::uint64_t request;
         ClipboardAction action;
@@ -1163,12 +1151,15 @@ private:
     };
     std::optional<PendingClipboard> pendingClipboard_;
     std::uint64_t nextClipboardRequest_ = 0;
-    Result beginClipboard(std::string_view id, Field& field, ClipboardAction action, ClipboardData data = {});
-    Result writeSelection(std::string_view id, Field& field, ClipboardAction action);
+    Result beginClipboard(std::string_view id, TextFieldState& field, ClipboardAction action, ClipboardData data = {});
+    Result writeSelection(std::string_view id, TextFieldState& field, ClipboardAction action);
     Result applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload);
     std::shared_ptr<const WordBreaker> wordBreaker_;
     const WordBreaker& dictionary() const { return wordBreaker_ ? *wordBreaker_ : systemIcuBreaker(); }
-    Words wordsOf(const Field& field) const { return segmentWords(field.session.text, field.segmentation, dictionary()); }
+    Words wordsOf(const TextFieldState& field) const;
+    // The semantic tree's reads of a text field's words and paragraphs (text_editing.cpp): no diagnostic, no operation scope.
+    template <class Value> using TextReading = Value (*)(const ComponentRead&, const TextFieldState&, unsigned offset);
+    template <class Value> Query<Value> textAnswer(std::string_view id, unsigned offset, TextReading<Value> read);
     ClickSettings clickSettings_;
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
@@ -1177,20 +1168,18 @@ private:
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;
-    Result writable(std::string_view id, Field*& field, std::string_view usageOperation = {});
-    Result richWritable(std::string_view id, Field*& field, std::string_view usageOperation = {});
-    Result replaceSelection(std::string_view id, Field& field, std::u16string_view insertion);
+    Result writable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
+    Result richWritable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
+    Result replaceSelection(std::string_view id, TextFieldState& field, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
-    Result replaceRange(std::string_view id, Field& field, unsigned first, unsigned last, std::u16string_view insertion,
+    Result replaceRange(std::string_view id, TextFieldState& field, unsigned first, unsigned last, std::u16string_view insertion,
                         const std::vector<StyleSpan>* insertedSpans);
     Result validateTextValue(std::string_view id, std::u16string_view value, std::string_view usageOperation);
-    Result commitReplacement(std::string_view id, Field& field, unsigned first, unsigned last, unsigned length,
+    Result commitReplacement(std::string_view id, TextFieldState& field, unsigned first, unsigned last, unsigned length,
                              std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                              std::optional<Selection> undoSelection = {});
-    Result commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans);
-    TextStyle insertionStyle(const Field& field, unsigned first, unsigned last) const;
-    bool sourceMatches(const Field& field) const { return field.session.text == field.sourceValue && field.spans == field.sourceSpans; }
-    Result submitField(std::string_view id, Field& field, const TextWrite& write, bool command);
+    Result commitStyle(std::string_view id, TextFieldState& field, std::vector<StyleSpan> spans);
+    Result submitField(std::string_view id, TextFieldState& field, const TextWrite& write, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out

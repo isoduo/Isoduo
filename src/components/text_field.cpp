@@ -1,7 +1,8 @@
-// The text field component type module (module.hpp says what a module holds). The editing and clipboard operations, the
-// style and color operations, and the layout, scroll and word operations are in their own sections at the end.
+// The text field component type module (module.hpp says what a module holds). The operations are in text_field.hpp, which the
+// shared UI foundation runs for the keyboard, the context menu, the pointer and the semantic tree too; this file holds the
+// component type (layout, painting, the semantic description and the keys) and the typed handle.
+#include "text_field.hpp"
 #include "module.hpp"
-#include "../field_connection.hpp"
 #include "../justify.hpp"
 #include "../menu_ids.hpp"
 #include "../rich_text.hpp"
@@ -11,261 +12,8 @@
 
 namespace isoduo {
 namespace detail {
-// The layout, scroll and word section's semantic verbs; nullopt: not one of them.
-std::optional<Result> performTextView(const PerformContext& c);
-template <> struct UiState::TypeModule<TextFieldHandle> {
-    // ---- State: UiState::Field, the data connection with the edit session, its history, the styles and the view
-    // position. The draft is the edit session's text. The class is declared in core_internal.hpp because core.cpp and the
-    // shared engine work on it.
-    using State = FieldInstance<Field>;
-    static const Field* state(const UiState& ui, std::string_view id) { return ui.textState(id); }
-    // What the type class asks of the engines in UiState.
-    static bool sourceMatches(const UiState& ui, const Field& field) { return ui.sourceMatches(field); }
-    static TextStyle insertionStyle(const UiState& ui, const Field& field, unsigned first, unsigned last) {
-        return ui.insertionStyle(field, first, last);
-    }
-    static const WordBreaker& dictionary(const UiState& ui) { return ui.dictionary(); }
-    static Result editKey(UiState& ui, KeyPress key) { return ui.editKey(key); }
-    static Result deleteSelection(UiState& ui, std::string_view id) { return ui.deleteSelection(id); }
-    // The text field's operations are in parts, each defined further down this file: the layout, scroll and word view, the
-    // selection and clipboard editing, and the style and color operations.
-    struct View;
-    struct Editing;
-    struct Style;
-
-    // ---- Operations. Each declaration borrows its id, arguments or handle until it has run.
-    // The basic ones: owner configuration, and focus.
-    static auto focus(const Id& id) {
-        return Operation{"TextFieldHandle::focus",
-            [&id](UiState& ui, const UsageError&) -> Result {
-                if (auto access = ui.available(id); !access) return access;
-                return ui.focusable(*ui.find(id));
-            },
-            [&id](UiState& ui) { return ui.focus(id); }};
-    }
-    static auto onBlur(const Id& id, std::function<void()>& callback) {
-        return Operation{"TextFieldHandle::onBlur",
-            [&id](UiState& ui, const UsageError&) { return ui.configurationAccess(id); },
-            [&id, &callback](UiState& ui) -> Result {
-                if (callback) ui.blurCallbacks_.insert_or_assign(id, std::move(callback));
-                else ui.blurCallbacks_.erase(id);
-                return {};
-            }};
-    }
-    // An error can still be set after a renderer failure.
-    static auto setError(const Id& id, std::u16string& message) {
-        return Operation{"TextFieldHandle::setError",
-            [&id](UiState& ui, const UsageError&) { return ui.configurationAccess(id, true); },
-            [&id, &message](UiState& ui) { return ui.setError(id, std::move(message)); }};
-    }
-    static auto enable(const Id& id, bool enabled) {
-        return Operation{"TextFieldHandle::enable",
-            [&id](UiState& ui, const UsageError&) { return ui.configurationAccess(id); },
-            [&id, enabled](UiState& ui) -> Result { ui.enable(id, enabled); return {}; }};
-    }
-    static auto readOnly(const Id& id, bool value) {
-        return Operation{"TextFieldHandle::readOnly",
-            [&id](UiState& ui, const UsageError&) { return ui.configurationAccess(id); },
-            [&id, value](UiState& ui) -> Result { ui.setReadOnly(id, value); return {}; }};
-    }
-    // The name core's admission checks report a usage error under: empty, and so none, on the semantic channel.
-    static std::string_view reportedAs(const UsageError& usage) {
-        return usage.channel == CallChannel::typed ? usage.operation : std::string_view{};
-    }
-    // An edit of the whole text.
-    static auto setValue(const Id& id, std::u16string& value) {
-        return Operation{"TextFieldHandle::setValue",
-            [&id, &value](UiState& ui, const UsageError& usage) -> Result {
-                Field* field = nullptr;
-                if (auto access = ui.writable(id, field, reportedAs(usage)); !access) return access;
-                if (field->session.text == value && field->spans.empty()) return {};
-                return ui.validateTextValue(id, value, reportedAs(usage));
-            },
-            [&id, &value](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                if (field.session.text == value && field.spans.empty()) return {};
-                const auto end = static_cast<unsigned>(field.session.text.size());
-                // On a rich field the new text is unstyled: the inserted spans are empty, not the typing style.
-                static const std::vector<StyleSpan> unstyled;
-                // Undo selects the replaced value. Leave the actual selection alone until validation succeeds.
-                const auto length = static_cast<unsigned>(value.size());
-                return ui.commitReplacement(id, field, 0, end, length, std::move(value), field.rich ? &unstyled : nullptr,
-                                            Selection{0, end});
-            }};
-    }
-    // `normal` keeps the normalized value from validation to apply.
-    static auto setRichValue(const Id& id, RichText& value, Query<RichText>& normal) {
-        return Operation{"TextFieldHandle::setRichValue",
-            [&id, &value, &normal](UiState& ui, const UsageError& usage) -> Result {
-                Field* field = nullptr;
-                if (auto access = ui.richWritable(id, field, reportedAs(usage)); !access) return access;
-                // The length limit belongs to the component, whose identity is checked after capture.
-                if (!normal.get()) normal = normalizeRichValue(std::move(value), ui.find(id)->maxLength);
-                if (!normal) return usage(normal.message);
-                return {};
-            },
-            [&id, &normal](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                const auto end = static_cast<unsigned>(field.session.text.size());
-                field.session.select(0, end);
-                return ui.replaceRange(id, field, 0, end, normal.get()->text, &normal.get()->spans);
-            }};
-    }
-    // ---- The data connection.
-    // A text field's read source: plain, or rich for a field created with Component::rich (#95: one place for both).
-    // The engine reads both as RichText: a plain source's text has no styles.
-    using AnySource = std::variant<Source<std::u16string>, Source<RichText>>;
-    static auto connectSource(const Id& id, AnySource& next) {
-        const bool rich = std::holds_alternative<Source<RichText>>(next);
-        return Operation{
-            rich ? FieldPolicy<TextFieldHandle>::richSourceConnection : FieldPolicy<TextFieldHandle>::sourceConnection,
-            [&id, &next, rich](UiState& ui, const UsageError& usage) -> Result {
-                // The plain connection refuses a rich field before it asks for access, the rich one after.
-                if (!rich && ui.isRich(id)) return {Status::notSupported, u"A rich field connects with connect_rich_source"};
-                if (auto access = ui.configurationAccess(id); !access) return access;
-                if (rich && !ui.isRich(id)) return {Status::notSupported, u"Not a rich text field"};
-                if (std::visit([](const auto& s) { return s.read && s.subscribe; }, next)) return {};
-                return usage(std::u16string(rich ? FieldPolicy<TextFieldHandle>::richSourceRefusal
-                                                 : FieldPolicy<TextFieldHandle>::sourceRefusal));
-            },
-            [&id, &next](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                if (auto* plain = std::get_if<Source<std::u16string>>(&next))
-                    return field.connect(ui, id, {[read = std::move(plain->read)] { return RichText{read(), {}}; },
-                                                  std::move(plain->subscribe)});
-                return field.connect(ui, id, std::move(std::get<Source<RichText>>(next)));
-            }};
-    }
-    // The engine's write connection of this field.
-    static auto sharedWrite(const Id& id, TextWrite write, bool immediate) {
-        return fieldWriteOperation(id, [&id](UiState& ui) -> auto& { return ui.fieldAt<TextFieldHandle>(id); },
-                                   std::move(write), immediate);
-    }
-    static auto connectWrite(const Id& id, PlainTextWrite write, bool immediate) {
-        auto shared = sharedWrite(id, TextWrite{std::move(write)}, immediate);
-        return Operation{shared.name,
-            [&id, immediate, validate = std::move(shared.validate)](UiState& ui, const UsageError& usage) -> Result {
-                if (ui.isRich(id))
-                    return {Status::notSupported, immediate ? u"A rich field connects with connect_rich_immediate"
-                                                            : u"A rich field connects with connect_rich_confirmed"};
-                return validate(ui, usage);
-            },
-            std::move(shared.apply)};
-    }
-    static auto connectRichWrite(const Id& id, RichTextWrite write, bool immediate) {
-        const bool provided = static_cast<bool>(write);
-        auto shared = sharedWrite(id, TextWrite{std::move(write)}, immediate);
-        // A missing callback is diagnosed, and the operation named, as this function; everything else as the engine's.
-        const std::string_view name = provided ? std::string_view(shared.name)
-            : immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed";
-        return Operation{name,
-            [&id, provided, validate = std::move(shared.validate)](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.configurationAccess(id); !access) return access;
-                if (!ui.isRich(id)) return {Status::notSupported, u"Not a rich text field"};
-                if (!provided) return usage(u"A write callback is required");
-                return validate(ui, usage);
-            },
-            std::move(shared.apply)};
-    }
-    // Drops the draft, history included, for the latest source value.
-    static auto resetToSource(const Id& id) {
-        return Operation{"TextFieldHandle::resetToSource",
-            [&id](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.configurationAccess(id); !access) return access;
-                if (!ui.fieldAt<TextFieldHandle>(id).connected) return usage(u"Text source is not connected");
-                return {};
-            },
-            [&id](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                ui.replaceRich(id, RichText{field.sourceValue, field.sourceSpans});
-                field.origin = field.sourceValue;
-                field.originSpans = field.sourceSpans;
-                return ui.setError(id, u"");
-            }};
-    }
-    static auto confirm(const TextFieldHandle& handle) { return confirmOperation(handle, "TextFieldHandle::confirm"); }
-
-    // A semantic verb, run from the declaration the typed handle uses; nullopt: not one of this file's verbs.
-    static std::optional<Result> perform(const PerformContext& c) {
-        if (c.ref.item) return std::nullopt;
-        UiState& ui = c.ui;
-        const TextFieldHandle text(&ui, ui.componentLifetime(c.ref.id), c.ref.id);
-        const Id& id = text.id_;
-        if (c.verb == Verb::focus) return ui.performDeclared(id, focus(id));
-        // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
-        if (c.verb == Verb::confirm && ui.fieldAt<TextFieldHandle>(id).confirmed)
-            return ui.performDeclared(id, confirm(text));
-        if (c.verb != Verb::setValue) return std::nullopt;
-        if (const auto* value = std::get_if<std::u16string>(&c.argument)) return ui.setValue(id, *value);
-        if (const auto* value = std::get_if<RichText>(&c.argument)) return ui.setRichValue(id, *value);
-        return c.invalidArgument();
-    }
-    static TextFieldHandle create(UiState& ui, Component component) {
-        CreationScope scope(ui, component);
-        const Id id = ui.addInstance(std::move(component));
-        return TextFieldHandle(&ui, ui.componentLifetime(id), id);
-    }
-};
-
-// ---- Members of UiState that only a text field has.
-// An edit for no typed handle (the semantic tree, useLatest): the semantic channel, so no usage diagnostic.
-Result UiState::setValue(std::string_view id, std::u16string value) {
-    const Id target(id);
-    return detail::publicBoundary(this, [&] {
-        return runOperation(target, CallChannel::semantic, TypeModule<TextFieldHandle>::setValue(target, value));
-    }, "TextFieldHandle::setValue");
-}
-Result UiState::setRichValue(std::string_view id, RichText value) {
-    const Id target(id);
-    Query<RichText> normal;
-    return detail::publicBoundary(this, [&] {
-        return runOperation(target, CallChannel::semantic,
-                            TypeModule<TextFieldHandle>::setRichValue(target, value, normal));
-    }, "TextFieldHandle::setRichValue");
-}
-Result UiState::submitField(std::string_view id, Field& field, const TextWrite& write, bool command) {
-    auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetime(id), Id(id)), field.session.text, field.origin};
-    const auto* rich = std::get_if<RichTextWrite>(&write.callback);
-    std::optional<Change<TextFieldHandle, RichText>> richChange;
-    if (rich) {
-        richChange.emplace(Change<TextFieldHandle, RichText>{
-            std::move(change.field), RichText{std::move(change.value), field.spans},
-            RichText{std::move(change.origin), field.originSpans}});
-    }
-    const auto* plain = std::get_if<PlainTextWrite>(&write.callback);
-    const auto result = callApplication(Stop{"submitField: write"},
-                                        std::array{&field.submitting, command ? &invoking_ : nullptr},
-                                        [&] { return rich ? (*rich)(*richChange) : (*plain)(change); });
-    if (!result) return {Status::failed, u"Modification failed"};
-    if (stopped()) return {Status::failed, {}};
-    if (*result) {
-        field.origin = rich ? std::move(richChange->value.text) : std::move(change.value);
-        field.originSpans = field.spans;
-        setError(id, u"");
-    }
-    else { setError(id, result->message); if (command) focus(id); }
-    auto notification = notify();
-    return notification ? *result : notification;
-}
-void UiState::replaceRich(std::string_view id, RichText rich) {
-    OperationScope operation(this);
-    auto* component = find(id);
-    auto* state = textState(id);
-    if (!component || !state || !validTextValue(*component, rich.text)) throw std::invalid_argument("Invalid owner refresh");
-    if (composing_ == component->id) compositionCancel();
-    auto& field = *state;
-    field.session.cancelComposition();
-    if (field.session.text != rich.text || field.spans != rich.spans) ++field.session.revision;
-    field.session.text = std::move(rich.text);
-    field.spans = field.rich ? std::move(rich.spans) : std::vector<StyleSpan>{};
-    field.typing.reset();
-    field.session.select(field.session.selection.anchor, field.session.selection.caret);
-    field.past.clear(); field.future.clear(); field.offset = 0; field.offsetTextSize = 0; field.offsetAnchor = 0;
-    field.multi.first = field.multi.anchor = 0; field.multi.caret = ~0u; field.multi.pendingFirst.reset();  // show the caret afresh
-}
-
-using TextFieldModule = UiState::TypeModule<TextFieldHandle>;
 namespace {
+using Module = UiState::TypeModule<TextFieldHandle>;
 using S = ComponentState;
 Rect offset(Rect rect, Rect origin) { return {rect.x + origin.x, rect.y + origin.y, rect.w, rect.h}; }
 // The focus ring of a text field is drawn at the edge of its surface, so whatever the surface holds (the editor and, in an
@@ -296,40 +44,35 @@ void keepRingRoom(TextFieldLayout& f, int ring) {
     f.surface.h += grow;
     f.height += grow;
 }
-// A text field the user can change now: not read only, not composing, with a source and a write timing. The edit operations
-// and the editing items of the context menu both follow this one rule.
-template <class Field> bool textEditable(const Component& component, const Field& field) {
-    return !component.readOnly && !field.session.composing && field.writable();
-}
 class TextField final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component& c) const override {
-        auto state = std::make_unique<TextFieldModule::State>();
+        auto state = std::make_unique<Module::State>();
         state->connection.session.text = c.value; state->connection.rich = c.rich;
         return state;
     }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::readOnly, S::error, S::conflict}); }
-    void adopt(UiState&, const Component& c) const override {
+    void adopt(const Component& c) const override {
         if (!validTextField(c)) throw std::invalid_argument("Invalid initial text");
     }
     bool focusAlwaysVisible(const ComponentSnapshot& s) const override { return !s.readOnly && s.enabled; }
     bool labelsInPlacement() const override { return true; }
     // The caret's own line, also in a multi-line field.
-    std::optional<Rect> keyboardAnchor(UiState& state, const Placement& target, const std::optional<OptionValue>&, int) const override {
-        if (const auto* session = state.edit(target.id)) {
-            const auto caret = target.caretRect(session->visibleCaret());
+    std::optional<Rect> keyboardAnchor(const ComponentRead& c, const Placement& target, const std::optional<OptionValue>&, int) const override {
+        if (const auto* field = Module::state(c)) {
+            const auto caret = target.caretRect(field->session.visibleCaret());
             return Rect{caret.x, caret.y, 0, caret.h};
         }
         return Rect{target.bounds.x, target.bounds.y + target.textField.editor.y, 0, target.textField.editor.h};
     }
     bool hasBuiltinMenu() const override { return true; }
-    void builtinMenuEntries(const UiState& ui, const Component& c, bool clipboardText, std::vector<UiState::MenuEntry>& raw) const override {
-        const auto* state = TextFieldModule::state(ui, c.id);
+    void builtinMenuEntries(const ComponentRead& c, bool clipboardText, std::vector<MenuEntry>& raw) const override {
+        const auto* state = Module::state(c);
         if (!state) throw std::logic_error("Component has no field state");
         const auto& field = *state;
-        const bool editable = textEditable(c, field);
+        const bool editable = textEditable(c.component(), field);
         const bool selected = field.session.begin() != field.session.end();
-        auto separator = [&] { UiState::MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
+        auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
         auto add = [&](const char* id, std::u16string label, char16_t key, std::u16string hint, bool enabled) {
             raw.push_back({id, std::move(label), std::move(hint), enabled, false, key});
         };
@@ -349,65 +92,66 @@ public:
             add(menuUnderline, u"Underline", u'U', u"Ctrl+U", editable);
         }
     }
-    Result runBuiltinMenu(UiState& ui, const std::string& target, std::string_view command) const override {
-        if (command == menuUndo) return ui.undo(target);
-        if (command == menuRedo) return ui.redo(target);
-        if (command == menuCut) return ui.cut(target);
-        if (command == menuCopy) return ui.copy(target);
-        if (command == menuPaste) return ui.pasteClipboard(target);
-        if (command == menuDelete) return TextFieldModule::deleteSelection(ui, target);
-        if (command == menuBold) return ui.toggleStyle(target, StyleAttribute::bold);
-        if (command == menuItalic) return ui.toggleStyle(target, StyleAttribute::italic);
-        if (command == menuUnderline) return ui.toggleStyle(target, StyleAttribute::underline);
+    Result runBuiltinMenu(ComponentWrite& c, std::string_view command) const override {
+        if (command == menuUndo) return c.perform(Module::travel(false));
+        if (command == menuRedo) return c.perform(Module::travel(true));
+        if (command == menuCut) return c.perform(Module::cut());
+        if (command == menuCopy) return c.perform(Module::copy());
+        if (command == menuPaste) return c.pasteClipboard();
+        if (command == menuDelete) return c.deleteSelection();
+        if (command == menuBold) return c.perform(Module::toggleStyle(StyleAttribute::bold));
+        if (command == menuItalic) return c.perform(Module::toggleStyle(StyleAttribute::italic));
+        if (command == menuUnderline) return c.perform(Module::toggleStyle(StyleAttribute::underline));
         if (command == menuSelectAll) {
-            const auto* field = TextFieldModule::state(ui, target);
+            const auto* field = Module::state(c);
             if (!field) return {Status::invalidValue, u"Component is not a text field"};
-            return ui.select(target, 0, static_cast<unsigned>(field->session.text.size()));
+            return c.perform(Module::select(0, static_cast<unsigned>(field->session.text.size())));
         }
         return {Status::notFound, u"Menu item not found"};
     }
-    std::optional<std::u16string> displayText(UiState& ui, const Component& c) const override {
-        if (const auto* field = TextFieldModule::state(ui, c.id)) return field->session.text;
+    std::optional<std::u16string> displayText(const ComponentRead& c) const override {
+        if (const auto* field = Module::state(c)) return field->session.text;
         return std::nullopt;
     }
-    void describe(UiState& ui, const Component& c, ComponentSnapshot& s) const override {
-        s.multiline = c.multiline;
-        const auto* state = TextFieldModule::state(ui, c.id);
+    void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
+        const auto& component = c.component();
+        s.multiline = component.multiline;
+        const auto* state = Module::state(c);
         if (!state) return;
         const auto& field = *state;
-        if (c.multiline) {
+        if (component.multiline) {
             const auto& m = field.multi;
-            s.scroll = TextFieldScroll{m.pendingFirst.value_or(m.first), c.visibleLines,
+            s.scroll = TextFieldScroll{m.pendingFirst.value_or(m.first), component.visibleLines,
                                   m.placed ? static_cast<unsigned>(m.view.lines.size()) : 0};
         }
-        s.sourceConflict = field.connected && (field.origin != field.sourceValue || field.originSpans != field.sourceSpans) && !TextFieldModule::sourceMatches(ui, field);
+        s.sourceConflict = field.connected && (field.origin != field.sourceValue || field.originSpans != field.sourceSpans) && !field.sourceMatches();
         s.rich = field.rich;
     }
-    void describeAdmissions(const UiState& ui, const Component& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        const auto* state = TextFieldModule::state(ui, c.id);
+    void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
+        const auto* state = Module::state(c);
         if (!state) return;
-        if (c.multiline) out.push_back(Admission::scroll);
+        if (c.component().multiline) out.push_back(Admission::scroll);
         out.insert(out.end(), {Admission::select, Admission::copy});
         const auto& field = *state;
-        if (textEditable(c, field)) {
+        if (textEditable(c.component(), field)) {
             out.insert(out.end(), {Admission::edit, Admission::cut, Admission::paste});
             if (field.rich) out.push_back(Admission::style);
             if (!field.past.empty()) out.push_back(Admission::undo);
             if (!field.future.empty()) out.push_back(Admission::redo);
         }
     }
-    void describeNode(const UiState& ui, const Component& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
-        const auto* state = TextFieldModule::state(ui, c.id);
+    void describeNode(const ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
+        const auto* state = Module::state(c);
         if (!state) return;
         const auto& field = *state;
         n.textSelection = field.session.selection; n.textRevision = field.session.revision;
         if (field.rich) {
             n.styles = field.spans;
-            n.typingStyle = TextFieldModule::insertionStyle(ui, field, field.session.begin(), field.session.end());
+            n.typingStyle = field.insertionStyle(field.session.begin(), field.session.end());
         }
         if (!ref.item) {
             n.wordSegmentation = field.segmentation;
-            n.wordSegmentationInUse = segmentationInUse(field.session.text, field.segmentation, TextFieldModule::dictionary(ui));
+            n.wordSegmentationInUse = segmentationInUse(field.session.text, field.segmentation, c.dictionary());
         }
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
@@ -428,33 +172,95 @@ public:
         for (auto wordVerb : {Verb::setWordSegmentation, Verb::selectWord, Verb::selectParagraph, Verb::doubleClick, Verb::tripleClick})
             add(wordVerb, c.admits(Admission::select));
     }
-    bool confirmPending(const UiState& ui, const Component& c) const override {
-        const auto* field = TextFieldModule::state(ui, c.id);
+    bool confirmPending(const ComponentRead& c) const override {
+        const auto* field = Module::state(c);
         return field && bool(field->confirmed);
     }
-    std::optional<Result> perform(const PerformContext& c) const override {
-        auto& ui = c.ui;
-        if (auto result = performTextView(c)) return result;
-        if (auto result = TextFieldModule::perform(c)) return result;
-        if (c.verb == Verb::setStyle) {
-            if (auto edit = std::get_if<StyleEdit>(&c.argument)) return ui.setStyle(c.ref.id, edit->begin, edit->end, edit->change);
-            return c.invalidArgument();
+    // A semantic verb, run from the declaration the typed handle uses; nullopt: not this type's verb.
+    std::optional<Result> perform(const PerformContext& context) const override {
+        auto c = context.write();
+        const Id id = context.ref.id;  // a callback may change the caller's reference
+        // The layout, scroll and word verbs.
+        if (!context.ref.item && isFlowVerb(context.verb)) {
+            const auto flow = [&](std::string_view name, const auto* value) -> Result {
+                if (!value) return context.invalidArgument();
+                return c.perform(Module::flow(name, id, *value));
+            };
+            if (context.verb == Verb::setTextAlign) return flow("setTextAlign", std::get_if<TextAlign>(&context.argument));
+            if (context.verb == Verb::setJustifyMethod)
+                return flow("setJustifyMethod", std::get_if<JustifyMethod>(&context.argument));
+            if (context.verb == Verb::setLineSpacing) return flow("setLineSpacing", std::get_if<double>(&context.argument));
+            return flow("setParagraphSpacing", std::get_if<int>(&context.argument));
         }
-        if (c.verb == Verb::setTypingStyle) {
-            if (auto style = std::get_if<TextStyle>(&c.argument)) return ui.setTypingStyle(c.ref.id, *style);
-            return c.invalidArgument();
+        const auto* number = std::get_if<int>(&context.argument);
+        const bool placed = number && *number >= 0;
+        const auto at = placed ? static_cast<unsigned>(*number) : 0u;
+        if (context.verb == Verb::scroll) {
+            if (!c.component().multiline) return Result{Status::notSupported, {}};
+            if (!placed) return context.invalidArgument();
+            return c.perform(Module::setScrollLine(at));
         }
-        if (c.verb == Verb::select) {
-            if (auto selection = std::get_if<Selection>(&c.argument)) return ui.select(c.ref.id, selection->anchor, selection->caret);
-            return c.invalidArgument();
+        if (context.verb == Verb::setWordSegmentation) {
+            if (const auto* mode = std::get_if<WordSegmentation>(&context.argument))
+                return c.perform(Module::setWordSegmentation(*mode));
+            return context.invalidArgument();
         }
-        if (c.verb == Verb::undo) return ui.undo(c.ref.id);
-        if (c.verb == Verb::redo) return ui.redo(c.ref.id);
-        if (c.verb == Verb::copy) return ui.copy(c.ref.id);
-        if (c.verb == Verb::cut) return ui.cut(c.ref.id);
-        if (c.verb == Verb::paste) {
-            if (auto value = std::get_if<std::u16string>(&c.argument)) return ui.paste(c.ref.id, *value);
-            return c.invalidArgument();
+        using Unit = Module::Unit;
+        const auto select = [&](std::string_view name, Unit unit, bool arm) -> Result {
+            if (!placed) return context.invalidArgument();
+            return c.perform(Module::selectUnit(name, at, unit, arm));
+        };
+        if (context.verb == Verb::selectWord) return select("TextFieldHandle::selectWord", Unit::word, false);
+        if (context.verb == Verb::selectParagraph) return select("TextFieldHandle::selectParagraph", Unit::paragraph, false);
+        if (context.verb == Verb::doubleClick) return select("TextFieldHandle::doubleClick", Unit::word, true);
+        if (context.verb == Verb::tripleClick) return select("TextFieldHandle::tripleClick", Unit::paragraph, true);
+        // The basic verbs: focus, confirm and the whole value.
+        if (!context.ref.item) {
+            if (context.verb == Verb::focus) return c.perform(Module::focus());
+            // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
+            if (context.verb == Verb::confirm && Module::field(c).confirmed) {
+                const auto text = c.handle<TextFieldHandle>();
+                return c.perform(Module::confirm(text));
+            }
+            if (context.verb == Verb::setValue) {
+                // An edit for no typed handle: the declaration takes its own copy of the value.
+                if (const auto* value = std::get_if<std::u16string>(&context.argument)) {
+                    std::u16string copy = *value;
+                    return c.perform(Module::setValue(copy));
+                }
+                if (const auto* value = std::get_if<RichText>(&context.argument)) {
+                    RichText copy = *value;
+                    Query<RichText> normal;
+                    return c.perform(Module::setRichValue(copy, normal));
+                }
+                return context.invalidArgument();
+            }
+        }
+        if (context.verb == Verb::setStyle) {
+            if (auto edit = std::get_if<StyleEdit>(&context.argument)) return c.perform(Module::setStyle(edit->begin, edit->end, edit->change));
+            return context.invalidArgument();
+        }
+        if (context.verb == Verb::setTypingStyle) {
+            if (auto style = std::get_if<TextStyle>(&context.argument)) {
+                TextStyle copy = *style;
+                return c.perform(Module::setTypingStyle(copy));
+            }
+            return context.invalidArgument();
+        }
+        if (context.verb == Verb::select) {
+            if (auto selection = std::get_if<Selection>(&context.argument)) return c.perform(Module::select(selection->anchor, selection->caret));
+            return context.invalidArgument();
+        }
+        if (context.verb == Verb::undo) return c.perform(Module::travel(false));
+        if (context.verb == Verb::redo) return c.perform(Module::travel(true));
+        if (context.verb == Verb::copy) return c.perform(Module::copy());
+        if (context.verb == Verb::cut) return c.perform(Module::cut());
+        if (context.verb == Verb::paste) {
+            if (auto value = std::get_if<std::u16string>(&context.argument)) {
+                std::optional<std::u16string> insertion, next;
+                return c.perform(Module::paste(*value, insertion, next));
+            }
+            return context.invalidArgument();
         }
         return std::nullopt;
     }
@@ -462,18 +268,20 @@ public:
     Role role() const override { return Role::textField; }
     bool supportsTextFlow() const override { return true; }
     bool supportsRichText() const override { return true; }
-    ComponentHandle handle(UiState& ui, const Component& c) const override { return ui.typedHandle<TextFieldHandle>(c); }
+    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<TextFieldHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         const auto& component = c.component;
+        const auto read = c.read();
+        const auto& settings = read.settings();
         int line = c.measure.lineHeight(p.textSize);
-        auto semantics = *c.ui.describe(component.id);
+        auto semantics = *read.describe();
         auto name = semantics.name;
         if (component.readOnly) name += c.presentation().readOnlySuffix;
         if (!component.enabled) name += c.presentation().disabledSuffix;
         int caption = p.captionSize = std::max(1, p.textSize * 7 / 8);
-        const int ring = focusRingWidth(c.ui, c.appearance, c.scale);
-        auto probe = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {line, line, line, line}, c.scale, c.ui.presentation().density);
+        const int ring = read.focusRingWidth(c.appearance, c.scale);
+        auto probe = read.appearanceCalls(c.appearance).arrangeTextField(c.width, {line, line, line, line}, c.scale, settings.density);
         keepRingRoom(probe, ring);
         auto label = block(c.measure, name, caption, probe.label.w);
         auto descriptionText = semantics.description;
@@ -486,37 +294,42 @@ public:
         const int row = textRow(line, component.lineSpacing);
         // A fixed number of lines: every row, plus room for a paragraph gap between each pair of them.
         const int editorHeight = component.multiline ? row * static_cast<int>(component.visibleLines) + paragraphGap(component, c.scale) * static_cast<int>(component.visibleLines - 1) : row;
-        p.textField = AppearanceCalls(c.appearance, c.ui).arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, c.ui.presentation().density);
+        p.textField = read.appearanceCalls(c.appearance).arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, settings.density);
         keepRingRoom(p.textField, ring);
         auto anchor = [](std::vector<Line>& lines, Rect at) { for (auto& l : lines) { l.bounds.x += at.x; l.bounds.y += at.y; } };
         anchor(label, p.textField.label); anchor(description, p.textField.description); anchor(error, p.textField.error);
         p.labelLines = std::move(label); p.descriptionLines = std::move(description); p.errorLines = std::move(error);
         p.bounds = {0, 0, c.width, p.textField.height};
-        const auto* session = c.ui.edit(component.id);
+        const auto& field = *Module::state(read);
+        const auto& session = field.session;
         if (component.multiline) { arrangeLines(c, line, row); return; }
-        p.run = c.measure.measure(compositionText(*session), p.textSize);
+        p.run = c.measure.measure(compositionText(session), p.textSize);
         p.textTop = (row - line) / 2;
-        float offset = c.ui.textOffset(component.id) * c.scale;
-        if (c.ui.focused() != component.id) {
-            auto textAnchor = c.ui.textAnchor(component.id, p.textSize);
+        float offset = field.offset * c.scale;
+        if (!read.focused()) {
+            // The anchor of the size the offset was set at: a different text size keeps the same text on screen.
+            const unsigned textAnchor = field.offsetTextSize && field.offsetTextSize != p.textSize ? field.offsetAnchor : 0;
             if (textAnchor) offset = p.run.x(textAnchor);
         }
         float room = static_cast<float>(p.textField.editor.w - static_cast<int>(std::lround(c.presentation().inset * c.scale)));
-        if (c.ui.focused() == component.id) {
-            float caret = p.run.x(session->visibleCaret());
+        if (read.focused()) {
+            float caret = p.run.x(session.visibleCaret());
             if (caret - offset > room) offset = caret - room;
             if (caret < offset) offset = caret;
         }
         offset = std::clamp(offset, 0.f, std::max(0.f, p.run.width - room));
         if (c.settle) {
-            c.ui.setTextOffset(component.id, offset / c.scale);
+            auto write = c.write();
+            auto& settled = Module::field(write);
+            settled.offset = std::max(0.f, offset / c.scale);
             auto stop = std::find_if(p.run.stops.begin(), p.run.stops.end(), [offset](const auto& item) { return item.second >= offset - 0.01f; });
-            c.ui.setTextAnchor(component.id, p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
+            settled.offsetTextSize = p.textSize;
+            settled.offsetAnchor = stop == p.run.stops.end() ? 0 : stop->first;
         }
         p.offset = offset;
         // Text that fits is placed by its alignment; text that does not fit scrolls from its start as before.
         // A single line is the last line of its paragraph, so justify leaves it left-aligned (#84).
-        const auto align = drawnTextAlign(component, c.ui.presentation());
+        const auto align = drawnTextAlign(component, settings);
         if (p.run.width <= room && (align == TextAlign::center || align == TextAlign::right))
             p.shift = align == TextAlign::center ? std::max(0.f, (static_cast<float>(p.textField.editor.w) - p.run.width) / 2) : room - p.run.width;
     }
@@ -524,6 +337,7 @@ public:
     // core decide the first visible line (scroll position, caret reveal, font-size anchor).
     static void arrangeLines(ComponentLayout& c, int line, int row) {
         auto& p = c.placement;
+        const auto read = c.read();
         auto& view = p.view;
         p.multiline = true;
         view.visible = c.component.visibleLines; view.lineHeight = line; view.rowHeight = row;
@@ -534,12 +348,13 @@ public:
         if (!c.settle) return;  // a measurement probe only needs the fixed height
         const int slack = scaled(c.scale, c.presentation().inset);  // room for a caret at a line end
         const int wrapWidth = std::max(1, view.text.w - slack);
-        const auto visibleText = compositionText(*c.ui.edit(c.component.id));
+        const auto& field = *Module::state(read);
+        const auto visibleText = compositionText(field.session);
         if (c.component.rich) {  // wrap and measure every run in its own face
-            const auto styles = c.ui.visibleStyleSpans(c.component.id);
+            const auto styles = field.visibleStyleSpans();
             view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, &styles);
         } else view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth);
-        const auto align = drawnTextAlign(c.component, c.ui.presentation());
+        const auto align = drawnTextAlign(c.component, read.settings());
         // Rows: one per line, a paragraph gap after each hard line. Alignment: centered in the text area,
         // right-aligned to the wrap edge (which keeps the caret's slack free at the right).
         const int paragraph = paragraphGap(c.component, c.scale);
@@ -568,7 +383,7 @@ public:
             }
             for (auto& piece : item.pieces) piece.x += item.shift;  // rich runs are drawn where the aligned line is (a justified line has no shift)
         }
-        c.ui.settleLines(c.component.id, view, p.textSize, wrapWidth);
+        c.write().settleLines(view, p.textSize, wrapWidth);
         const int count = static_cast<int>(view.lines.size()), visible = static_cast<int>(view.visible);
         if (count > visible) {
             const int extent = count * row, maximum = (count - visible) * row;
@@ -580,7 +395,7 @@ public:
         const auto& item = c.placement;
         const auto& view = item.view;
         const auto p = c.palette();
-        const auto* session = c.ui.edit(item.id);
+        const auto* session = &Module::state(c.read())->session;
         const bool focused = c.semantics.focused, enabled = c.semantics.enabled;
         auto d = [&](int value) { return scaled(c.scale, value); };
         const int inset = d(c.presentation().inset);
@@ -620,7 +435,7 @@ public:
                 const int left = view.text.x + static_cast<int>(std::lround(piece.x));
                 Color color = base;  // a disabled field is muted whatever the colors say
                 if (enabled)
-                    if (auto named = c.ui.namedColor(item.id, piece.style.color)) color = *named;
+                    if (auto named = c.read().namedColor(piece.style.color)) color = *named;
                 const FontStyle face{piece.style.bold, piece.style.italic};
                 if (line.segments.empty())
                     c.styledText(std::u16string_view(text).substr(line.begin + piece.begin, piece.end - piece.begin), item.textSize, face, left, y + dy, color);
@@ -646,7 +461,7 @@ public:
         auto d = [&](int value) { return scaled(c.scale, value); };
         auto surface = offset(f.surface, item.bounds), editor = offset(f.editor, item.bounds);
         bool focused = semantics.focused, enabled = semantics.enabled, cue = c.focusVisible;
-        const int radius = d(AppearanceCalls(c.appearance, c.ui).radius()), thin = d(c.presentation().thin);
+        const int radius = d(c.read().appearanceCalls(c.appearance).radius()), thin = d(c.presentation().thin);
         const Color fill = enabled ? p.surface : p.background;
         // The edge identifies the field: outline when usable, the light divider color when disabled, error when invalid.
         const Color edge = semantics.invalid ? p.error : enabled ? p.outline : p.border;
@@ -666,7 +481,7 @@ public:
         paintLines(c, item.descriptionLines, item.captionSize, p.muted);
         paintErrors(c, item.errorLines, item.captionSize, p.error);
         if (item.multiline) { paintLinesOf(c); return; }
-        const auto* session = c.ui.edit(item.id);
+        const auto* session = &Module::state(c.read())->session;
         c.clip(editor);
         auto at = [&](unsigned position) { return item.caretX(position); };
         if (focused) {
@@ -681,19 +496,24 @@ public:
         if (focused && c.windowFocused && enabled) marked(c, PaintRole::caret, [&] { c.fill({at(session->visibleCaret()), editor.y, d(c.presentation().thin) + 1, editor.h}, p.accent); });
     }
     bool selectsText() const override { return true; }
-    bool handlesKey(const UiState&, const Component& c, KeyPress key) const override {
+    bool handlesKey(const ComponentRead& c, KeyPress key) const override {
         // Multi-line fields also take Enter and the vertical keys; Ctrl+Enter is left to shortcuts.
-        const bool multi = c.multiline;
+        const bool multi = c.component().multiline;
         // A rich field also takes Ctrl+B / I / U before any application shortcut on them.
-        const bool styleKey = c.rich && (key.letter == u'B' || key.letter == u'I' || key.letter == u'U');
+        const bool styleKey = c.component().rich && (key.letter == u'B' || key.letter == u'I' || key.letter == u'U');
         return key.ctrl ? (key.letter == u'A' || key.letter == u'C' || key.letter == u'X' || key.letter == u'V' || key.letter == u'Z' || key.letter == u'Y' || styleKey ||
                            (!key.letter && (key.key == Key::left || key.key == Key::right || key.key == Key::backspace || key.key == Key::del)) ||
                            (multi && !key.letter && (key.key == Key::home || key.key == Key::end))) :
             (key.key == Key::left || key.key == Key::right || key.key == Key::home || key.key == Key::end || key.key == Key::backspace || key.key == Key::del ||
              (multi && (key.key == Key::enter || key.key == Key::up || key.key == Key::down || key.key == Key::pageUp || key.key == Key::pageDown)));
     }
-    Result keyDown(UiState& ui, KeyPress key) const override { return TextFieldModule::editKey(ui, key); }
+    Result keyDown(ComponentWrite& c, KeyPress key) const override { return c.editKey(key); }
 };
+}
+// The state of a component known to be a text field; a missing one is an internal framework error.
+inline const TextFieldState& textOf(const ComponentRead& c) {
+    if (const auto* state = UiState::TypeModule<TextFieldHandle>::state(c)) return *state;
+    throw std::logic_error("Component has no field state");
 }
 const ComponentType& textFieldType() {
     static const TextField type;
@@ -702,73 +522,69 @@ const ComponentType& textFieldType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using detail::TextFieldModule;
+using TextFieldModule = detail::UiState::TypeModule<TextFieldHandle>;
 Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
-    constexpr std::string_view operation = "Ui::addTextField";
-    return detail::publicBoundary(state_.get(), [&]() -> Query<TextFieldHandle> {
-        detail::Component component(ComponentKind::textField, std::move(config));
-        const Result validComponent = detail::validTextField(component)
-            ? Result{} : Result{Status::invalidValue, u"config.value, config.visibleLines, or config.rich is invalid for the text field"};
-        if (auto admitted = detail::admitCreation(*state_, component, operation, validComponent); !admitted)
-            return {admitted.status, std::move(admitted.message), std::nullopt};
-        return {Status::ok, {}, TextFieldModule::create(*state_, std::move(component))};
-    }, operation);
+    return detail::UiState::addChecked<TextFieldHandle>(state_.get(), ComponentKind::textField, std::move(config), "Ui::addTextField",
+        [](const detail::Component& component) {
+            return detail::validTextField(component)
+                ? Result{} : Result{Status::invalidValue, u"config.value, config.visibleLines, or config.rich is invalid for the text field"};
+        });
 }
 Result TextFieldHandle::remove() const {
     return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
 }
 Result TextFieldHandle::focus() const {
-    return detail::UiState::execute(*this, TextFieldModule::focus(id_));
+    return detail::UiState::execute(*this, TextFieldModule::focus());
 }
 Result TextFieldHandle::onBlur(std::function<void()> callback) const {
-    return detail::UiState::execute(*this, TextFieldModule::onBlur(id_, callback));
+    return detail::UiState::execute(*this, TextFieldModule::onBlur(callback));
 }
 Result TextFieldHandle::setError(std::u16string message) const {
-    return detail::UiState::execute(*this, TextFieldModule::setError(id_, message));
+    return detail::UiState::execute(*this, TextFieldModule::setError(message));
 }
 Result TextFieldHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, TextFieldModule::enable(id_, enabled));
+    return detail::UiState::execute(*this, TextFieldModule::enable(enabled));
 }
 Result TextFieldHandle::readOnly(bool isReadOnly) const {
-    return detail::UiState::execute(*this, TextFieldModule::readOnly(id_, isReadOnly));
+    return detail::UiState::execute(*this, TextFieldModule::readOnly(isReadOnly));
 }
 Result TextFieldHandle::setValue(std::u16string value) const {
-    return detail::UiState::execute(*this, TextFieldModule::setValue(id_, value));
+    return detail::UiState::execute(*this, TextFieldModule::setValue(value));
 }
 Result TextFieldHandle::setRichValue(RichText value) const {
     Query<RichText> normal;
-    return detail::UiState::execute(*this, TextFieldModule::setRichValue(id_, value, normal));
+    return detail::UiState::execute(*this, TextFieldModule::setRichValue(value, normal));
 }
 Query<RichText> TextFieldHandle::richValue() const {
-    return detail::UiState::operate(*this, [&]() -> Query<RichText> {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = ui_->fieldAt<TextFieldHandle>(id_);
+    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<RichText> {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        const auto& field = detail::textOf(c);
         if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
         return {Status::ok, {}, RichText{field.session.text, field.spans}};
     });
 }
 Result TextFieldHandle::resetToSource() const {
-    return detail::UiState::execute(*this, TextFieldModule::resetToSource(id_));
+    return detail::UiState::execute(*this, TextFieldModule::resetToSource());
 }
 Result TextFieldHandle::connectSource(Source<std::u16string> source) const {
     TextFieldModule::AnySource next(std::move(source));
-    return detail::UiState::execute(*this, TextFieldModule::connectSource(id_, next));
+    return detail::UiState::execute(*this, TextFieldModule::connectSource(next));
 }
 Result TextFieldHandle::connectRichSource(Source<RichText> source) const {
     TextFieldModule::AnySource next(std::move(source));
-    return detail::UiState::execute(*this, TextFieldModule::connectSource(id_, next));
+    return detail::UiState::execute(*this, TextFieldModule::connectSource(next));
 }
 Result TextFieldHandle::connectImmediate(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectWrite(id_, std::move(write), true));
+    return detail::UiState::execute(*this, TextFieldModule::connectWrite(*this, std::move(write), true));
 }
 Result TextFieldHandle::connectConfirmed(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectWrite(id_, std::move(write), false));
+    return detail::UiState::execute(*this, TextFieldModule::connectWrite(*this, std::move(write), false));
 }
 Result TextFieldHandle::connectRichImmediate(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectRichWrite(id_, std::move(write), true));
+    return detail::UiState::execute(*this, TextFieldModule::connectRichWrite(*this, std::move(write), true));
 }
 Result TextFieldHandle::connectRichConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectRichWrite(id_, std::move(write), false));
+    return detail::UiState::execute(*this, TextFieldModule::connectRichWrite(*this, std::move(write), false));
 }
 Result TextFieldHandle::confirm() const {
     return detail::UiState::execute(*this, TextFieldModule::confirm(*this));
@@ -778,227 +594,29 @@ Result TextFieldHandle::useLatest() const {
 }
 Query<bool> TextFieldHandle::sourceConflict() const { return semanticProperty(describe(), &ComponentSnapshot::sourceConflict); }
 Query<ComponentSnapshot> TextFieldHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
+    return detail::UiState::describeOf(*this);
 }
 Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(describe(), &ComponentSnapshot::value); }
 
-// ==== Layout, scrolling and words: visible lines, scroll position, alignment, spacing and word segmentation. ==========
-namespace detail {
-struct UiState::TypeModule<TextFieldHandle>::View {
-    using Unit = Field::UnitDrag::Unit;
-    // ---- Operations. Each declaration borrows its id and result until it has run. The text flow ones are
-    // textFlowOperation, shared with labels (module.hpp).
-    // Owner configuration: reflows at once.
-    static auto setVisibleLines(const Id& id, unsigned lines) {
-        return Operation{"setVisibleLines",
-            [&id, lines](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.configurationAccess(id); !access) return access;
-                if (!ui.find(id)->multiline) return {Status::notSupported, u"Not a multi-line field"};
-                if (lines < 1 || lines > maxVisibleLines) return usage(u"visibleLines must be between 1 and 1000");
-                return {};
-            },
-            [&id, lines](UiState& ui) -> Result {
-                ui.find(id)->visibleLines = lines;
-                auto& m = ui.fieldAt<TextFieldHandle>(id).multi;
-                if (m.placed) {  // keep the position valid for the new page size until the next arrange settles it
-                    m.view.visible = lines;
-                    const auto count = static_cast<unsigned>(m.view.lines.size());
-                    ui.scrollLinesTo(id, std::min(m.first, count > lines ? count - lines : 0));
-                }
-                if (ui.invalidate_) ui.invalidate_();
-                return {};
-            }};
-    }
-    static auto setScrollLine(const Id& id, unsigned first) {
-        return Operation{"TextFieldHandle::setScrollLine",
-            [&id, first](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.available(id); !access) return access;
-                if (!ui.find(id)->multiline) return {Status::notSupported, u"Not a multi-line field"};
-                const auto& m = ui.fieldAt<TextFieldHandle>(id).multi;
-                const auto count = static_cast<unsigned>(m.view.lines.size());
-                if (!m.placed || first <= (count > m.view.visible ? count - m.view.visible : 0)) return {};
-                // The semantic scroll words the refusal for its own caller.
-                if (usage.channel == CallChannel::semantic) return {Status::invalidValue, u"No such scroll position"};
-                return usage(u"firstVisibleLine is past the last scroll position");
-            },
-            [&id, first](UiState& ui) -> Result {
-                auto& m = ui.fieldAt<TextFieldHandle>(id).multi;
-                if (!m.placed) {  // clamped by the first arrange
-                    m.pendingFirst = first;
-                    if (ui.invalidate_) ui.invalidate_();
-                    return {};
-                }
-                ui.scrollLinesTo(id, first);
-                return {};
-            }};
-    }
-    static auto setWordSegmentation(const Id& id, WordSegmentation mode) {
-        return Operation{"setWordSegmentation",
-            [&id, mode](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.configurationAccess(id); !access) return access;
-                if (mode != WordSegmentation::dictionary && mode != WordSegmentation::perCharacter &&
-                    mode != WordSegmentation::scriptRun)
-                    return usage(u"Unknown word segmentation");
-                return {};
-            },
-            [&id, mode](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                field.segmentation = mode;
-                field.drag = {};
-                return {};
-            }};
-    }
-    // Selects the word or paragraph at the offset; `arm`: as a double or triple click, so that a drag grows it.
-    static auto selectUnit(std::string_view name, const Id& id, unsigned offset, Unit unit, bool arm) {
-        return Operation{name,
-            [&id, offset](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.available(id); !access) return access;
-                const auto* field = ui.textState(id);
-                if (!field) return {Status::invalidValue, u"Component is not a text field"};
-                if (field->session.composing) return {Status::busy, u"Finish or cancel text composition first"};
-                if (offset > field->session.text.size()) return usage(pastTheEnd);
-                return {};
-            },
-            [&id, offset, unit, arm](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                const auto& text = field.session.text;
-                const TextSpan span = unit == Unit::word ? wordSpan(text, ui.wordsOf(field), offset)
-                                                         : paragraphSpan(text, offset);
-                field.session.select(span.begin, span.end);
-                field.drag = {};
-                if (arm) field.drag = {unit, span, field.session.selection};
-                return {};
-            }};
-    }
-    // ---- Reading words and paragraphs: the text is not changed, and a disabled or read-only field answers.
-    static constexpr const char16_t* pastTheEnd = u"Offset is past the end of the text";
-    template <class Value> using Read = Value (*)(const UiState&, const Field&, unsigned offset);
-    static TextSpan word(const UiState& ui, const Field& field, unsigned offset) {
-        return wordSpan(field.session.text, ui.wordsOf(field), offset);
-    }
-    static TextSpan paragraph(const UiState&, const Field& field, unsigned offset) {
-        return paragraphSpan(field.session.text, offset);
-    }
-    static unsigned stopAfter(const UiState& ui, const Field& field, unsigned offset) {
-        return nextWordStop(field.session.text, ui.wordsOf(field), offset, true);
-    }
-    static unsigned stopBefore(const UiState& ui, const Field& field, unsigned offset) {
-        return nextWordStop(field.session.text, ui.wordsOf(field), offset, false);
-    }
-    static Result positionAccess(const UiState& ui, std::string_view id, unsigned offset, const UsageError& usage) {
-        if (auto access = ui.configurationAccess(id, true); !access) return access;
-        const auto* field = ui.textState(id);
-        if (!field) return {Status::notSupported, u"Not a text field"};
-        if (offset > field->session.text.size()) return usage(pastTheEnd);
-        return {};
-    }
-    // The typed reads run through the executor, whose apply step leaves the answer in `value`.
-    template <class Value>
-    static Query<Value> ask(const TextFieldHandle& handle, std::string_view name, unsigned offset, Read<Value> read) {
-        return operateHandle(handle, [&]() -> Query<Value> {
-            UiState& state = *handle.ui_;
-            const Id& id = handle.id_;
-            Value value{};
-            auto result = state.runOperation(id, CallChannel::typed, Operation{name,
-                [&](UiState& ui, const UsageError& usage) { return positionAccess(ui, id, offset, usage); },
-                [&](UiState& ui) -> Result { value = read(ui, *ui.textState(id), offset); return {}; }});
-            if (!result) return {result.status, std::move(result.message), std::nullopt};
-            return {Status::ok, {}, value};
-        }, componentGone, name, false);
-    }
-    // The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
-    template <class Value>
-    static Query<Value> answer(UiState& ui, std::string_view id, unsigned offset, Read<Value> read) {
-        const UsageError usage{ui, {}, id, CallChannel::semantic};
-        if (auto result = positionAccess(ui, id, offset, usage); !result)
-            return {result.status, std::move(result.message), std::nullopt};
-        return {Status::ok, {}, read(ui, *ui.textState(id), offset)};
-    }
-    // ---- A semantic verb, run from the declaration the typed handle uses; nullopt: not one of this section's.
-    static std::optional<Result> perform(const PerformContext& c) {
-        UiState& ui = c.ui;
-        const Id id = c.ref.id;  // a callback may change the caller's reference
-        if (!c.ref.item && isFlowVerb(c.verb)) {
-            const auto flow = [&](std::string_view name, const auto* value) -> Result {
-                if (!value) return c.invalidArgument();
-                return ui.performDeclared(id, textFlowOperation(name, id, *value));
-            };
-            if (c.verb == Verb::setTextAlign) return flow("setTextAlign", std::get_if<TextAlign>(&c.argument));
-            if (c.verb == Verb::setJustifyMethod)
-                return flow("setJustifyMethod", std::get_if<JustifyMethod>(&c.argument));
-            if (c.verb == Verb::setLineSpacing) return flow("setLineSpacing", std::get_if<double>(&c.argument));
-            return flow("setParagraphSpacing", std::get_if<int>(&c.argument));
-        }
-        const auto* number = std::get_if<int>(&c.argument);
-        const bool offset = number && *number >= 0;
-        const auto at = offset ? static_cast<unsigned>(*number) : 0u;
-        if (c.verb == Verb::scroll) {
-            if (!ui.find(id)->multiline) return Result{Status::notSupported, {}};
-            if (!offset) return c.invalidArgument();
-            return ui.performDeclared(id, setScrollLine(id, at));
-        }
-        if (c.verb == Verb::setWordSegmentation) {
-            if (const auto* mode = std::get_if<WordSegmentation>(&c.argument))
-                return ui.performDeclared(id, setWordSegmentation(id, *mode));
-            return c.invalidArgument();
-        }
-        const auto select = [&](std::string_view name, Unit unit, bool arm) -> Result {
-            if (!offset) return c.invalidArgument();
-            return ui.performDeclared(id, selectUnit(name, id, at, unit, arm));
-        };
-        if (c.verb == Verb::selectWord) return select("TextFieldHandle::selectWord", Unit::word, false);
-        if (c.verb == Verb::selectParagraph) return select("TextFieldHandle::selectParagraph", Unit::paragraph, false);
-        if (c.verb == Verb::doubleClick) return select("TextFieldHandle::doubleClick", Unit::word, true);
-        if (c.verb == Verb::tripleClick) return select("TextFieldHandle::tripleClick", Unit::paragraph, true);
-        return std::nullopt;
-    }
-};
-std::optional<Result> performTextView(const PerformContext& c) { return UiState::TypeModule<TextFieldHandle>::View::perform(c); }
-
-// ---- Members of UiState that only a text field has: the semantic tree's reads and the pointer's multi-click.
-Query<TextSpan> UiState::wordAt(std::string_view id, unsigned offset) {
-    return TypeModule<TextFieldHandle>::View::answer<TextSpan>(*this, id, offset, TypeModule<TextFieldHandle>::View::word);
-}
-Query<TextSpan> UiState::paragraphAt(std::string_view id, unsigned offset) {
-    return TypeModule<TextFieldHandle>::View::answer<TextSpan>(*this, id, offset, TypeModule<TextFieldHandle>::View::paragraph);
-}
-Query<unsigned> UiState::wordStop(std::string_view id, unsigned offset, bool forward) {
-    using View = TypeModule<TextFieldHandle>::View;
-    return View::answer<unsigned>(*this, id, offset, forward ? View::stopAfter : View::stopBefore);
-}
-Result UiState::doubleClick(std::string_view id, unsigned offset) {
-    const Id target(id);
-    return runOperation(target, CallChannel::semantic, TypeModule<TextFieldHandle>::View::selectUnit(
-        "TextFieldHandle::doubleClick", target, offset, TypeModule<TextFieldHandle>::View::Unit::word, true));
-}
-Result UiState::tripleClick(std::string_view id, unsigned offset) {
-    const Id target(id);
-    return runOperation(target, CallChannel::semantic, TypeModule<TextFieldHandle>::View::selectUnit(
-        "TextFieldHandle::tripleClick", target, offset, TypeModule<TextFieldHandle>::View::Unit::paragraph, true));
-}
-}
-
 // ---- The typed handle's layout, scroll and word members.
-using TextViewModule = detail::UiState::TypeModule<TextFieldHandle>::View;
 Result TextFieldHandle::setVisibleLines(unsigned lines) const {
-    return detail::UiState::execute(*this, TextViewModule::setVisibleLines(id_, lines));
+    return detail::UiState::execute(*this, TextFieldModule::setVisibleLines(lines));
 }
 Query<unsigned> TextFieldHandle::visibleLines() const {
-    return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        const auto* component = ui_->find(id_);
-        if (!component->multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
-        return {Status::ok, {}, component->visibleLines};
+    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
+        return {Status::ok, {}, c.component().visibleLines};
     });
 }
 Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {
-    return detail::UiState::execute(*this, TextViewModule::setScrollLine(id_, firstVisibleLine));
+    return detail::UiState::execute(*this, TextFieldModule::setScrollLine(firstVisibleLine));
 }
 Query<unsigned> TextFieldHandle::scrollLine() const {
-    return detail::UiState::operate(*this, [&]() -> Query<unsigned> {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        if (!ui_->find(id_)->multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
-        const auto& m = ui_->fieldAt<TextFieldHandle>(id_).multi;
+    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
+        const auto& m = detail::textOf(c).multi;
         return {Status::ok, {}, m.pendingFirst.value_or(m.first)};
     });
 }
@@ -1019,457 +637,99 @@ Result TextFieldHandle::setParagraphSpacing(int dip) const {
 }
 Query<int> TextFieldHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
 Result TextFieldHandle::setWordSegmentation(WordSegmentation mode) const {
-    return detail::UiState::execute(*this, TextViewModule::setWordSegmentation(id_, mode));
+    return detail::UiState::execute(*this, TextFieldModule::setWordSegmentation(mode));
 }
 Query<WordSegmentation> TextFieldHandle::wordSegmentation() const {
-    return detail::UiState::operate(*this, [&]() -> Query<WordSegmentation> {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        return {Status::ok, {}, ui_->fieldAt<TextFieldHandle>(id_).segmentation};
+    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        return {Status::ok, {}, detail::textOf(c).segmentation};
     });
 }
 Query<WordSegmentation> TextFieldHandle::wordSegmentationInUse() const {
-    return detail::UiState::operate(*this, [&]() -> Query<WordSegmentation> {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = ui_->fieldAt<TextFieldHandle>(id_);
-        return {Status::ok, {}, detail::segmentationInUse(field.session.text, field.segmentation, ui_->dictionary())};
+    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        const auto& field = detail::textOf(c);
+        return {Status::ok, {}, detail::segmentationInUse(field.session.text, field.segmentation, c.dictionary())};
     });
 }
 Query<TextSpan> TextFieldHandle::wordAt(unsigned offset) const {
-    return TextViewModule::ask<TextSpan>(*this, "TextFieldHandle::wordAt", offset, TextViewModule::word);
+    return TextFieldModule::ask<TextSpan>(*this, "TextFieldHandle::wordAt", offset, TextFieldModule::word);
 }
 Query<TextSpan> TextFieldHandle::paragraphAt(unsigned offset) const {
-    return TextViewModule::ask<TextSpan>(*this, "TextFieldHandle::paragraphAt", offset, TextViewModule::paragraph);
+    return TextFieldModule::ask<TextSpan>(*this, "TextFieldHandle::paragraphAt", offset, TextFieldModule::paragraph);
 }
 Query<unsigned> TextFieldHandle::nextWordStop(unsigned offset) const {
-    return TextViewModule::ask<unsigned>(*this, "TextFieldHandle::nextWordStop", offset, TextViewModule::stopAfter);
+    return TextFieldModule::ask<unsigned>(*this, "TextFieldHandle::nextWordStop", offset, TextFieldModule::stopAfter);
 }
 Query<unsigned> TextFieldHandle::previousWordStop(unsigned offset) const {
-    return TextViewModule::ask<unsigned>(*this, "TextFieldHandle::previousWordStop", offset, TextViewModule::stopBefore);
+    return TextFieldModule::ask<unsigned>(*this, "TextFieldHandle::previousWordStop", offset, TextFieldModule::stopBefore);
 }
 Result TextFieldHandle::selectWord(unsigned offset) const {
-    return detail::UiState::execute(*this, TextViewModule::selectUnit(
-        "TextFieldHandle::selectWord", id_, offset, TextViewModule::Unit::word, false));
+    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+        "TextFieldHandle::selectWord", offset, TextFieldModule::Unit::word, false));
 }
 Result TextFieldHandle::selectParagraph(unsigned offset) const {
-    return detail::UiState::execute(*this, TextViewModule::selectUnit(
-        "TextFieldHandle::selectParagraph", id_, offset, TextViewModule::Unit::paragraph, false));
+    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+        "TextFieldHandle::selectParagraph", offset, TextFieldModule::Unit::paragraph, false));
 }
 Result TextFieldHandle::doubleClick(unsigned offset) const {
-    return detail::UiState::execute(*this, TextViewModule::selectUnit(
-        "TextFieldHandle::doubleClick", id_, offset, TextViewModule::Unit::word, true));
+    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+        "TextFieldHandle::doubleClick", offset, TextFieldModule::Unit::word, true));
 }
 Result TextFieldHandle::tripleClick(unsigned offset) const {
-    return detail::UiState::execute(*this, TextViewModule::selectUnit(
-        "TextFieldHandle::tripleClick", id_, offset, TextViewModule::Unit::paragraph, true));
-}
-}
-
-// ======== Editing and clipboard: select, undo, redo, paste, copy and cut ========
-namespace isoduo {
-namespace detail {
-struct UiState::TypeModule<TextFieldHandle>::Editing {
-    // Selecting needs no write connection and is allowed on a read-only field.
-    static auto select(const Id& id, unsigned anchor, unsigned caret) {
-        return Operation{"TextFieldHandle::select",
-            [&id, anchor, caret](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.available(id); !access) return access;
-                const auto* state = ui.textState(id);
-                if (!state) return {Status::invalidValue, u"Component is not a text field"};
-                if (state->session.composing) return {Status::busy, u"Finish or cancel text composition first"};
-                const auto& text = state->session.text;
-                auto boundary = [&](unsigned pos) {
-                    return pos <= text.size() && !(pos > 0 && pos < text.size() &&
-                        text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff);
-                };
-                if (!boundary(anchor) || !boundary(caret)) return usage(u"anchor and caret must be valid UTF-16 offsets");
-                return {};
-            },
-            [&id, anchor, caret](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                field.session.select(anchor, caret);
-                field.drag = {};
-                return {};
-            }};
-    }
-    // One step through the history: forward redoes, backward undoes.
-    static auto travel(const Id& id, bool forward) {
-        return Operation{forward ? "TextFieldHandle::redo" : "TextFieldHandle::undo",
-            [&id, forward](UiState& ui, const UsageError& usage) -> Result {
-                Field* field = nullptr;
-                if (auto access = ui.writable(id, field, reportedAs(usage)); !access) return access;
-                if ((forward ? field->future : field->past).empty())
-                    return {Status::emptyHistory, forward ? u"Nothing to redo" : u"Nothing to undo"};
-                return {};
-            },
-            [&id, forward](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                auto& from = forward ? field.future : field.past;
-                auto& to = forward ? field.past : field.future;
-                auto& session = field.session;
-                field.startDraft(ui);
-                to.push_back({session.text, session.selection, field.spans});
-                auto snapshot = std::move(from.back());
-                from.pop_back();
-                if (session.text != snapshot.text || field.spans != snapshot.spans) ++session.revision;
-                session.text = std::move(snapshot.text);
-                field.spans = std::move(snapshot.spans);
-                field.typing.reset();
-                session.select(snapshot.selection.anchor, snapshot.selection.caret);
-                return field.writeDraft(ui, id);
-            }};
-    }
-    // `insertion` and `next` keep the normalized text and the resulting value from validation to apply. They start empty,
-    // so nothing is allocated before the operation runs.
-    static auto paste(const Id& id, std::u16string_view text, std::optional<std::u16string>& insertion,
-                      std::optional<std::u16string>& next) {
-        return Operation{"TextFieldHandle::paste",
-            [&id, text, &insertion, &next](UiState& ui, const UsageError& usage) -> Result {
-                Field* field = nullptr;
-                if (auto access = ui.writable(id, field, reportedAs(usage)); !access) return access;
-                if (!insertion) insertion = normalizePaste(text, ui.find(id)->multiline ? u'\n' : u' ');
-                const auto& session = field->session;
-                next = session.text;
-                next->replace(session.begin(), session.end() - session.begin(), *insertion);
-                return ui.validateTextValue(id, *next, reportedAs(usage));
-            },
-            [&id, &insertion, &next](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                const auto length = static_cast<unsigned>(insertion->size());
-                return ui.commitReplacement(id, field, field.session.begin(), field.session.end(), length,
-                                            std::move(*next), nullptr);
-            }};
-    }
-    // An empty selection leaves the clipboard and the text alone.
-    static auto copy(const Id& id) {
-        return Operation{"TextFieldHandle::copy",
-            [&id](UiState& ui, const UsageError&) -> Result {
-                if (auto access = ui.available(id); !access) return access;
-                if (!ui.textState(id)) return {Status::invalidValue, u"Component is not a text field"};
-                return {};
-            },
-            [&id](UiState& ui) {
-                return ui.writeSelection(id, ui.fieldAt<TextFieldHandle>(id), ClipboardAction::copy);
-            }};
-    }
-    static auto cut(const Id& id) {
-        return Operation{"TextFieldHandle::cut",
-            [&id](UiState& ui, const UsageError& usage) -> Result {
-                Field* field = nullptr;
-                return ui.writable(id, field, reportedAs(usage));
-            },
-            [&id](UiState& ui) {
-                return ui.writeSelection(id, ui.fieldAt<TextFieldHandle>(id), ClipboardAction::cut);
-            }};
-    }
-};
-using TextEditingModule = UiState::TypeModule<TextFieldHandle>::Editing;
-
-std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak) {
-    std::u16string result;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == u'\r' && i + 1 < text.size() && text[i + 1] == u'\n') ++i;
-        result += text[i] == u'\r' || text[i] == u'\n' ? lineBreak : text[i];
-    }
-    return result;
-}
-
-// What the keyboard, the context menu, the pointer and the semantic tree call: the declarations of the typed handle on
-// the semantic channel, so no usage diagnostic. Each copies the id, which may be the focus that a callback moves.
-Result UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
-    const Id target(id);
-    return performDeclared(target, TextEditingModule::select(target, anchor, caret));
-}
-Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
-    OperationScope operation(this);
-    if (auto result = select(id, anchor, caret); !result) return result;
-    auto& session = fieldAt<TextFieldHandle>(id).session;
-    session.caretUpstream = upstream && session.selection.caret == caret;
-    return {};
-}
-Result UiState::travel(std::string_view id, bool forward) {
-    const Id target(id);
-    return performDeclared(target, TextEditingModule::travel(target, forward));
-}
-Result UiState::undo(std::string_view id) { return travel(id, false); }
-Result UiState::redo(std::string_view id) { return travel(id, true); }
-Result UiState::paste(std::string_view id, std::u16string_view text) {
-    const Id target(id);
-    std::optional<std::u16string> insertion, next;
-    return performDeclared(target, TextEditingModule::paste(target, text, insertion, next));
-}
-Result UiState::copy(std::string_view id) {
-    const Id target(id);
-    return performDeclared(target, TextEditingModule::copy(target));
-}
-Result UiState::cut(std::string_view id) {
-    const Id target(id);
-    return performDeclared(target, TextEditingModule::cut(target));
-}
-
-// ---- The clipboard: the application's or the host's synchronous one, or the host's asynchronous one.
-Result UiState::writeSelection(std::string_view id, Field& field, ClipboardAction action) {
-    const auto& session = field.session;
-    if (session.begin() == session.end()) return {};
-    // Line breaks leave as LF; each host's clipboard writes them in its platform's convention.
-    ClipboardData data{std::u16string(session.text, session.begin(), session.end() - session.begin()), {}};
-    if (field.rich) {
-        data.rich = serializeRichPayload({session.text.substr(session.begin(), session.end() - session.begin()),
-                                          sliceSpans(field.spans, session.begin(), session.end())});
-    }
-    if (!clipboard_ && asyncClipboard_) return beginClipboard(id, field, action, std::move(data));
-    const bool written = clipboard_ && (field.rich
-        ? clipboardCallback("Clipboard::writeRich", [&] { return clipboard_->writeRichText(data.text, data.rich); })
-        : clipboardCallback("Clipboard::write", [&] { return clipboard_->writeText(data.text); }));
-    if (stopped()) return {Status::failed, {}};
-    if (!written) return {Status::failed, u"Cannot write to the clipboard"};
-    return action == ClipboardAction::cut ? replaceSelection(id, field, u"") : Result{};
-}
-Result UiState::pasteClipboard(std::string_view id) {
-    OperationScope operation(this);
-    if (!clipboard_) {
-        if (!asyncClipboard_) return {Status::notSupported, u"Clipboard is unavailable"};
-        Field* field = nullptr;
-        if (auto result = writable(id, field); !result) return result;
-        return beginClipboard(id, *field, ClipboardAction::paste);
-    }
-    auto content = clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); });
-    if (stopped()) return {Status::failed, {}};
-    if (!content) return {content.status, std::move(content.message)};
-    auto payload = isRich(id)
-        ? clipboardCallback("Clipboard::readRich", [&] { return clipboard_->readRichText(); })
-        : Query<std::string>{};
-    if (stopped()) return {Status::failed, {}};
-    return applyClipboard(id, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
-}
-// The private payload must describe the same text as its plain representation.
-Result UiState::applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload) {
-    if (!payload.empty() && isRich(id)) {
-        auto rich = parseRichPayload(payload);
-        if (rich && rich->text == normalizePaste(text, u'\n')) {
-            Field* field = nullptr;
-            if (auto result = writable(id, field); !result) return result;
-            return replaceRange(id, *field, field->session.begin(), field->session.end(), rich->text, &rich->spans);
-        }
-    }
-    return paste(id, text);
-}
-Result UiState::beginClipboard(std::string_view id, Field& field, ClipboardAction action, ClipboardData data) {
-    const auto request = ++nextClipboardRequest_;
-    auto lifetime = componentLifetime(id);
-    pendingClipboard_ = {request, action, Id(id), lifetime, field.session.revision, field.session.selectionChanges};
-    auto result = action == ClipboardAction::paste ? asyncClipboard_->read(request, field.rich)
-                                                   : asyncClipboard_->write(request, std::move(data));
-    if (!result) pendingClipboard_.reset();
-    return result;
-}
-Result UiState::completeClipboard(ClipboardDelivery delivery) {
-    OperationScope operation(this);
-    if (!pendingClipboard_ || pendingClipboard_->request != delivery.request)
-        return {Status::notFound, u"Clipboard request has already ended"};
-    auto pending = *std::exchange(pendingClipboard_, std::nullopt);
-    if (!delivery.result || pending.action == ClipboardAction::copy) return delivery.result;
-    if (pending.lifetime.expired()) return {Status::notFound, u"Component no longer exists"};
-    Field* field = nullptr;
-    if (auto result = writable(pending.target, field); !result) return result;
-    if (field->session.revision != pending.revision || field->session.selectionChanges != pending.selectionChanges)
-        return {Status::busy, u"Text or selection has changed"};
-    if (pending.action == ClipboardAction::cut) return replaceSelection(pending.target, *field, u"");
-    return applyClipboard(pending.target, delivery.data.text, delivery.data.rich);
-}
+    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+        "TextFieldHandle::tripleClick", offset, TextFieldModule::Unit::paragraph, true));
 }
 
 // ---- The typed handle's editing and clipboard operations.
 Result TextFieldHandle::select(unsigned anchor, unsigned caret) const {
-    return detail::UiState::execute(*this, detail::TextEditingModule::select(id_, anchor, caret));
+    return detail::UiState::execute(*this, TextFieldModule::select(anchor, caret));
 }
 Result TextFieldHandle::undo() const {
-    return detail::UiState::execute(*this, detail::TextEditingModule::travel(id_, false));
+    return detail::UiState::execute(*this, TextFieldModule::travel(false));
 }
 Result TextFieldHandle::redo() const {
-    return detail::UiState::execute(*this, detail::TextEditingModule::travel(id_, true));
+    return detail::UiState::execute(*this, TextFieldModule::travel(true));
 }
 Result TextFieldHandle::paste(std::u16string_view text) const {
     std::optional<std::u16string> insertion, next;
-    return detail::UiState::execute(*this, detail::TextEditingModule::paste(id_, text, insertion, next));
+    return detail::UiState::execute(*this, TextFieldModule::paste(text, insertion, next));
 }
 Result TextFieldHandle::copy() const {
-    return detail::UiState::execute(*this, detail::TextEditingModule::copy(id_));
+    return detail::UiState::execute(*this, TextFieldModule::copy());
 }
 Result TextFieldHandle::cut() const {
-    return detail::UiState::execute(*this, detail::TextEditingModule::cut(id_));
-}
+    return detail::UiState::execute(*this, TextFieldModule::cut());
 }
 
 // ---- Style and color. Only a rich text field (Component::rich) has them; the others answer notSupported.
-namespace isoduo {
-namespace detail {
-// The operations. Each declaration borrows its id and arguments until it has run.
-struct UiState::TypeModule<TextFieldHandle>::Style {
-private:
-    // What a style edit without a range of its own checks.
-    static auto styleAdmission(const Id& id) {
-        return [&id](UiState& ui, const UsageError& usage) -> Result {
-            Field* field = nullptr;
-            return ui.richWritable(id, field, reportedAs(usage));
-        };
-    }
-    static Result styleRange(UiState& ui, const Id& id, unsigned begin, unsigned end, const StyleChange& change) {
-        auto& field = ui.fieldAt<TextFieldHandle>(id);
-        return ui.commitStyle(id, field, applyStyleChange(field.spans, begin, end, change));
-    }
-    static Result typeIn(UiState& ui, Field& field, TextStyle style) {
-        field.typing = std::move(style);
-        field.typingMoves = field.session.selectionChanges;
-        if (ui.invalidate_) ui.invalidate_();
-        return {};
-    }
-
-public:
-    static auto setStyle(const Id& id, unsigned begin, unsigned end, const StyleChange& change) {
-        return Operation{"TextFieldHandle::setStyle",
-            [&id, begin, end](UiState& ui, const UsageError& usage) -> Result {
-                Field* field = nullptr;
-                if (auto access = ui.richWritable(id, field, reportedAs(usage)); !access) return access;
-                const auto& text = field->session.text;
-                auto boundary = [&](unsigned pos) { return pos <= text.size() && !(pos > 0 && pos < text.size() && text[pos] >= 0xdc00 && text[pos] <= 0xdfff && text[pos - 1] >= 0xd800 && text[pos - 1] <= 0xdbff); };
-                if (begin > end || !boundary(begin) || !boundary(end))
-                    return usage(u"begin and end must form a valid UTF-16 text range");
-                return {};
-            },
-            [&id, begin, end, &change](UiState& ui) { return styleRange(ui, id, begin, end, change); }};
-    }
-    // The selection, or without one the typing style.
-    static auto applyStyle(const Id& id, const StyleChange& change) {
-        return Operation{"TextFieldHandle::applyStyle", styleAdmission(id),
-            [&id, &change](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                const auto first = field.session.begin(), last = field.session.end();
-                if (first != last) return styleRange(ui, id, first, last, change);
-                return typeIn(ui, field, changed(ui.insertionStyle(field, first, last), change));
-            }};
-    }
-    // Off when the whole selection, or without one the typing style, has the attribute; else on.
-    static auto toggleStyle(const Id& id, StyleAttribute attribute) {
-        return Operation{"TextFieldHandle::toggleStyle", styleAdmission(id),
-            [&id, attribute](UiState& ui) -> Result {
-                auto& field = ui.fieldAt<TextFieldHandle>(id);
-                const auto first = field.session.begin(), last = field.session.end();
-                auto flip = [&](bool on) { StyleChange change; (attribute == StyleAttribute::bold ? change.bold : attribute == StyleAttribute::italic ? change.italic : change.underline) = on; return change; };
-                if (first != last)
-                    return styleRange(ui, id, first, last, flip(!allHave(field.spans, field.session.text, first, last, attribute)));
-                const auto current = ui.insertionStyle(field, first, last);
-                const bool on = attribute == StyleAttribute::bold ? current.bold : attribute == StyleAttribute::italic ? current.italic : current.underline;
-                return typeIn(ui, field, changed(current, flip(!on)));
-            }};
-    }
-    static auto setTypingStyle(const Id& id, TextStyle& style) {
-        return Operation{"TextFieldHandle::setTypingStyle", styleAdmission(id),
-            [&id, &style](UiState& ui) { return typeIn(ui, ui.fieldAt<TextFieldHandle>(id), std::move(style)); }};
-    }
-    // Owner configuration.
-    static auto setColors(const Id& id, std::vector<NamedColor>& colors) {
-        return Operation{"TextFieldHandle::setColors",
-            [&id, &colors](UiState& ui, const UsageError& usage) -> Result {
-                if (auto access = ui.configurationAccess(id); !access) return access;
-                if (!ui.isRich(id)) return {Status::notSupported, u"Not a rich text field"};
-                std::set<std::string> names;
-                for (const auto& color : colors)
-                    if (color.name.empty() || !names.insert(color.name).second)
-                        return usage(u"Color names must be nonempty and distinct");
-                return {};
-            },
-            [&id, &colors](UiState& ui) -> Result {
-                ui.fieldAt<TextFieldHandle>(id).colors = std::move(colors);
-                if (ui.invalidate_) ui.invalidate_();
-                return {};
-            }};
-    }
-};
-
-// For no typed handle (the semantic tree, Ctrl+B/I/U and the context menu): the semantic channel, so no usage diagnostic.
-Result UiState::setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change) {
-    const Id target(id);
-    return performDeclared(target, TypeModule<TextFieldHandle>::Style::setStyle(target, begin, end, change));
-}
-Result UiState::toggleStyle(std::string_view id, StyleAttribute attribute) {
-    const Id target(id);
-    return performDeclared(target, TypeModule<TextFieldHandle>::Style::toggleStyle(target, attribute));
-}
-Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
-    const Id target(id);
-    return performDeclared(target, TypeModule<TextFieldHandle>::Style::setTypingStyle(target, style));
-}
-
-// The style of text inserted at [first, last): the temporary typing style while the caret has not moved, else the
-// character before (a paragraph's first character takes the one after it; an empty paragraph is plain).
-TextStyle UiState::insertionStyle(const Field& field, unsigned first, unsigned last) const {
-    if (field.typing && field.typingMoves == field.session.selectionChanges) return *field.typing;
-    const auto& text = field.session.text;
-    if (first > 0 && text[first - 1] != u'\n') return styleAt(field.spans, first - 1);
-    if (last < text.size() && text[last] != u'\n') return styleAt(field.spans, last);
-    return {};
-}
-Result UiState::commitStyle(std::string_view id, Field& field, std::vector<StyleSpan> spans) {
-    OperationScope operation(this);
-    if (spans == field.spans) return {};
-    auto& session = field.session;
-    field.startDraft(*this);
-    field.past.push_back({session.text, session.selection, field.spans});
-    field.future.clear();
-    field.spans = std::move(spans);
-    ++session.revision;
-    return field.writeDraft(*this, id);
-}
-std::optional<Color> UiState::namedColor(std::string_view id, std::string_view name) const {
-    auto* state = textState(id);
-    if (!state || name.empty()) return std::nullopt;
-    for (const auto& color : state->colors)
-        if (color.name == name) return presentation_.variant == ThemeVariant::dark() ? color.dark : color.light;
-    return std::nullopt;
-}
-const std::vector<StyleSpan>* UiState::styleSpans(std::string_view id) const {
-    auto* state = textState(id);
-    return state && state->rich ? &state->spans : nullptr;
-}
-std::vector<StyleSpan> UiState::visibleStyleSpans(std::string_view id) const {
-    auto* state = textState(id);
-    if (!state || !state->rich) return {};
-    const auto& field = *state;
-    const auto& session = field.session;
-    if (!session.composing) return field.spans;
-    return compositionSpans(field.spans, session.begin(), session.end(), static_cast<unsigned>(session.preedit.size()),
-                                     insertionStyle(field, session.begin(), session.end()));
-}
-}
-
-// The typed handle.
 Result TextFieldHandle::setStyle(unsigned begin, unsigned end, StyleChange change) const {
-    return detail::UiState::execute(*this, TextFieldModule::Style::setStyle(id_, begin, end, change));
+    return detail::UiState::execute(*this, TextFieldModule::setStyle(begin, end, change));
 }
 Result TextFieldHandle::toggleStyle(StyleAttribute attribute) const {
-    return detail::UiState::execute(*this, TextFieldModule::Style::toggleStyle(id_, attribute));
+    return detail::UiState::execute(*this, TextFieldModule::toggleStyle(attribute));
 }
 Result TextFieldHandle::applyStyle(StyleChange change) const {
-    return detail::UiState::execute(*this, TextFieldModule::Style::applyStyle(id_, change));
+    return detail::UiState::execute(*this, TextFieldModule::applyStyle(change));
 }
 Query<TextStyle> TextFieldHandle::typingStyle() const {
-    return detail::UiState::operate(*this, [&]() -> Query<TextStyle> {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = ui_->fieldAt<TextFieldHandle>(id_);
+    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<TextStyle> {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        const auto& field = detail::textOf(c);
         if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-        return {Status::ok, {}, TextFieldModule::insertionStyle(*ui_, field, field.session.begin(), field.session.end())};
+        return {Status::ok, {}, field.insertionStyle(field.session.begin(), field.session.end())};
     });
 }
 Result TextFieldHandle::setTypingStyle(TextStyle style) const {
-    return detail::UiState::execute(*this, TextFieldModule::Style::setTypingStyle(id_, style));
+    return detail::UiState::execute(*this, TextFieldModule::setTypingStyle(style));
 }
 Result TextFieldHandle::setColors(std::vector<NamedColor> colors) const {
-    return detail::UiState::execute(*this, TextFieldModule::Style::setColors(id_, colors));
+    return detail::UiState::execute(*this, TextFieldModule::setColors(colors));
 }
 Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
-    return detail::UiState::operate(*this, [&]() -> Query<std::vector<NamedColor>> {
-        if (auto r = ui_->configurationAccess(id_, true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = ui_->fieldAt<TextFieldHandle>(id_);
+    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::vector<NamedColor>> {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        const auto& field = detail::textOf(c);
         if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
         return {Status::ok, {}, field.colors};
     });

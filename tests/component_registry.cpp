@@ -622,6 +622,83 @@ void aNavigationListIgnoresAPressOnADisabledRow() {
     check(test::requireValue(nav.selected()) == OptionValue{"a"}, "Home selects the first enabled row");
 }
 
+// What the text and drawing modules need of the context, in the same two layers: they read what they show and who has the
+// focus, and only the write layer keeps a configuration, takes a scroll position or asks the host for frames.
+template <class Layer> concept Shows = requires(Layer& c) { c.text(); c.focused(); c.rendererFailed(); c.errorOf("target"); };
+template <class Layer> concept KeepsConfiguration = requires(Layer& c) { c.setError(u""); c.setReadOnly(true); c.storeTextFlow(1); };
+template <class Layer> concept TakesScroll = requires(Layer& c) { c.clearVerticalScroll(); c.unsubscribe({}, ""); };
+template <class Layer> concept AsksForFrames = requires(Layer& c) { c.scheduleFrames(); c.nextFrameRequest(); };
+static_assert(Shows<const detail::ComponentRead> && Shows<detail::ComponentWrite>);
+static_assert(!KeepsConfiguration<const detail::ComponentRead> && !TakesScroll<const detail::ComponentRead> && !AsksForFrames<const detail::ComponentRead>);
+static_assert(KeepsConfiguration<detail::ComponentWrite> && TakesScroll<detail::ComponentWrite> && AsksForFrames<detail::ComponentWrite>);
+// A text field's editing rules are what the read layer checks; changing its content, view and clipboard is the write layer's.
+template <class Layer> concept ChecksText = requires(Layer& c, const detail::TextFieldState*& field) {
+    c.dictionary(); c.writableText(field, ""); c.writableRichText(field, ""); c.validateTextValue(u"", ""); c.namedColor("red");
+};
+template <class Layer> concept EditsText = requires(Layer& c, TextFieldView& view) {
+    c.commitReplacement(0, 0, 0, std::u16string{}, nullptr); c.replaceRange(0, 0, u"", nullptr); c.commitStyle({});
+    c.writeSelection(detail::ClipboardAction::copy); c.pasteClipboard(); c.deleteSelection(); c.editKey(KeyPress{});
+    c.replaceRich(RichText{}); c.scrollLinesTo(0); c.settleLines(view, 0, 0); c.setBlurCallback({});
+};
+static_assert(ChecksText<const detail::ComponentRead> && ChecksText<detail::ComponentWrite>);
+static_assert(!EditsText<const detail::ComponentRead> && EditsText<detail::ComponentWrite>);
+// A type with a built-in context menu, a keyboard anchor and a refusal of data it cannot hold, written against the context.
+class Menued final : public detail::ComponentType {
+public:
+    mutable std::vector<std::string> asked, ran;
+    mutable bool clipboardAsked = false;
+    std::string_view name() const override { return "menued"; }
+    Role role() const override { return Role::slider; }
+    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    void adopt(const detail::Component& c) const override {
+        if (c.label == u"refused") throw std::invalid_argument("The menued type refuses this label");
+    }
+    bool hasBuiltinMenu() const override { return true; }
+    void builtinMenuEntries(const detail::ComponentRead& c, bool clipboardText, std::vector<detail::MenuEntry>& out) const override {
+        asked.push_back(c.id());
+        clipboardAsked = clipboardText;
+        out.push_back({"isoduo.menued", c.component().label, u"Ctrl+G", true, false, u'G'});
+    }
+    Result runBuiltinMenu(detail::ComponentWrite& c, std::string_view command) const override {
+        ran.push_back(c.id() + ":" + std::string(command));
+        c.invalidate();
+        return {};
+    }
+    std::optional<Rect> keyboardAnchor(const detail::ComponentRead& c, const Placement&, const std::optional<OptionValue>&, int rowInset) const override {
+        return Rect{static_cast<int>(c.component().label.size()), rowInset, 0, 4};
+    }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+};
+constexpr auto menuedKind = static_cast<ComponentKind>(103);
+
+void aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals() {
+    Menued menued;
+    detail::ScopedComponentType registration(menuedKind, menued);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    bool refused = false;
+    try { detail::TestProbe::seedTestComponents(host, {{menuedKind, {.id = "bad", .label = u"refused"}}}); }
+    catch (const std::invalid_argument&) { refused = true; }
+    check(refused, "the type refuses data it cannot hold, without a UiState");
+    detail::TestProbe::seedTestComponents(host, {{menuedKind, {.id = "menued", .label = u"Menued"}}});
+    const auto target = std::get<ButtonHandle>(host.layoutHandle("menued"));
+    check(bool(ui.openContextMenu(target)), "a type with a built-in menu opens it");
+    const auto menu = ui.contextMenu();
+    check(menu && test::requireValue(menu).items.size() == 1 && test::requireValue(menu).items[0].id == "isoduo.menued" &&
+          test::requireValue(menu).items[0].label == u"Menued" && test::requireValue(menu).items[0].accessKey == u'G',
+          "the entries come from the type, which asked through the read layer");
+    check(menued.asked.size() >= 1 && menued.asked.front() == "menued", "the type was asked about its own component");
+    check(bool(ui.invokeMenuItem("isoduo.menued")), "an item of the built-in menu runs");
+    check(menued.ran == std::vector<std::string>{"menued:isoduo.menued"}, "the command reaches the type with the component the menu opened on");
+    Placement placed;
+    placed.id = "menued"; placed.kind = menuedKind;
+    const auto anchor = detail::keyboardAnchorOf(host, placed, std::nullopt, 6);
+    check(anchor && anchor->x == 6 && anchor->y == 6 && anchor->h == 4, "the keyboard anchor comes from the type through the read layer");
+    Placement gone;
+    gone.id = "gone"; gone.kind = menuedKind;
+    check(!detail::keyboardAnchorOf(host, gone, std::nullopt, 0), "a component that is gone has no anchor");
+}
+
 // The one expectation of what each built-in type calls itself: the id of its component in Everything, its ComponentKind and its name. The
 // registry table and the diagnostics (which name the type of an ID that is taken again) are both checked against it.
 struct BuiltIn { const char* component; ComponentKind kind; const char* name; };
@@ -673,6 +750,7 @@ int main(int argc, char** argv) {
         {"focusing a page asks the host to reveal it", focusingAPageAsksTheHostToRevealIt},
         {"a removed member leaves its page", aRemovedMemberLeavesItsPage},
         {"a navigation list ignores a press on a disabled row", aNavigationListIgnoresAPressOnADisabledRow},
+        {"a type written against the component context supplies its menu, anchor and refusals", aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals},
 #ifndef NDEBUG
         {"debug names in diagnostics", debugNamesInDiagnostics},
 #endif

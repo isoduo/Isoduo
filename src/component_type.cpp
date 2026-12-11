@@ -25,6 +25,11 @@ ComponentRead ComponentPaint::read() const {
     return ComponentRead(ui, *component);
 }
 ComponentRead ComponentLayout::read() const { return ComponentRead(ui, component); }
+ComponentWrite ComponentLayout::write() const {
+    Component* writable = ui.find(component.id);
+    if (!writable) throw std::logic_error("Arranged component has no record");
+    return ComponentWrite(ui, *writable);
+}
 ComponentRead VerbContext::read() const { return ComponentRead(ui, component); }
 ComponentWrite PerformContext::write() const {
     Component* component = ui.find(ref.id);
@@ -258,6 +263,20 @@ void ComponentType::describeNode(const ComponentRead& c, const ComponentSnapshot
     describeNode(c.ui_, c.component_, s, ref, n);
 }
 bool ComponentType::confirmPending(const ComponentRead& c) const { return confirmPending(c.ui_, c.component_); }
+std::optional<Rect> ComponentType::keyboardAnchor(const ComponentRead& c, const Placement& target, const std::optional<OptionValue>& item, int rowInset) const {
+    return keyboardAnchor(c.ui_, target, item, rowInset);
+}
+std::optional<Rect> keyboardAnchorOf(UiState& state, const Placement& target, const std::optional<OptionValue>& item, int rowInset) {
+    const Component* component = state.find(target.id);
+    if (!component) return std::nullopt;
+    return componentType(target.kind).keyboardAnchor(ComponentRead(state, *component), target, item, rowInset);
+}
+void ComponentType::builtinMenuEntries(const ComponentRead& c, bool clipboardText, std::vector<MenuEntry>& entries) const {
+    builtinMenuEntries(c.ui_, c.component_, clipboardText, entries);
+}
+Result ComponentType::runBuiltinMenu(ComponentWrite& c, std::string_view command) const {
+    return runBuiltinMenu(c.ui_, std::string(c.id()), command);
+}
 void ComponentType::verbs(const VerbContext& c, std::vector<Verb>& out) const {
     if (c.item) return;
     if (c.ui.hasMenu(c.component) && !c.ui.rendererFailed()) out.push_back(Verb::contextMenu);

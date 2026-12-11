@@ -27,6 +27,11 @@ namespace isoduo::detail {
 class ComponentType;
 enum class FaultPoint;
 template <class Validate, class Apply> struct Operation;
+struct UsageError;
+class WordBreaker;       // word_break.hpp
+struct TextFieldState;  // components/text_field.hpp
+// What the clipboard does with a text field's selection (the state the pending request keeps, too).
+enum class ClipboardAction { copy, cut, paste };
 class ComponentWrite;
 // The press protocol of a command-like type (component_type.hpp); the layer lets these two reach UiState.
 Result commandKeyDown(ComponentWrite& component, KeyPress key);
@@ -64,6 +69,24 @@ public:
     bool hasError(const Id& id) const;          // it shows an error message
     // The focus rests on a component this one holds in `page`.
     bool focusInPage(std::size_t page) const;
+    // ---- What the component shows and where the user is.
+    std::u16string text() const;                        // the text it shows now: its reader's, its draft or its own value
+    std::u16string errorOf(std::string_view id) const;  // the error message component `id` shows; empty without one
+    bool focused() const;                               // this component has the focus
+    // ---- Text flow (labels and text fields): whether the component may take the value. A refusal is the Result the
+    // executor reports; `usage` words a use error as the declared operation's own.
+    Result checkTextFlow(TextAlign align, const UsageError& usage) const;
+    Result checkTextFlow(JustifyMethod method, const UsageError& usage) const;
+    Result checkTextFlow(double multiple, const UsageError& usage) const;
+    Result checkTextFlow(int dip, const UsageError& usage) const;
+    // ---- A text field's editing rules. A refusal is the Result the executor reports; `usageOperation` names the declared
+    // operation a use error is reported under (empty on the semantic channel, which reports none).
+    const WordBreaker& dictionary() const;      // the word breaker the field's word segmentation consults
+    // The field can be edited now: not read only, not composing, with a source and a write timing, and no operation running.
+    Result writableText(const TextFieldState*& field, std::string_view usageOperation = {}) const;
+    Result writableRichText(const TextFieldState*& field, std::string_view usageOperation = {}) const;  // and rich
+    Result validateTextValue(std::u16string_view value, std::string_view usageOperation) const;  // within the field's limits
+    std::optional<Color> namedColor(std::string_view name) const;   // a rich field's color name in the theme now
     // ---- Appearance and presentation settings.
     const PresentationSettings& settings() const;
     AppearanceCalls appearanceCalls(const Appearance& appearance) const;
@@ -94,6 +117,37 @@ public:
     Component& component() noexcept { return writable_; }
     template <class State> State* state() { return dynamic_cast<State*>(instance()); }
     void enable(bool enabled);   // disabling the focused component releases the focus
+    // ---- Owner configuration the shared services keep for the component.
+    Result setError(std::u16string message);     // empty clears; the type must accept errors
+    void setReadOnly(bool readOnly);
+    // Keeps the text flow property a check accepted, and asks the layout and the host to flow the text again.
+    void storeTextFlow(TextAlign align);
+    void storeTextFlow(JustifyMethod method);
+    void storeTextFlow(double multiple);
+    void storeTextFlow(int dip);
+    // ---- A text field's content and view. Each runs the field's own editing path (history, the write-back, notification).
+    // Replaces [first, last) with `next`'s insertion of `length` code units; `inserted` styles (relative to the insertion)
+    // replace the typing style; `undoSelection` is the selection undo restores.
+    Result commitReplacement(unsigned first, unsigned last, unsigned length, std::u16string next,
+                             const std::vector<StyleSpan>* inserted, std::optional<Selection> undoSelection = std::nullopt);
+    Result replaceRange(unsigned first, unsigned last, std::u16string_view insertion, const std::vector<StyleSpan>* inserted);
+    Result commitStyle(std::vector<StyleSpan> spans);   // the styles after a style edit, as one history entry
+    Result writeSelection(ClipboardAction action);       // copy or cut the selection
+    Result pasteClipboard();                             // paste what the clipboard holds
+    Result deleteSelection();                            // Delete: the selection, nothing when there is none
+    Result editKey(KeyPress key);                        // the keys a text field takes
+    void replaceRich(RichText value);                    // the owner's refresh: text and a rich field's styles, history dropped
+    bool scrollLinesTo(unsigned first);                  // clamps; true when the position changed
+    void settleLines(TextFieldView& view, int textSize, int width);  // arrange hands over its lines, gets view.first back
+    void setBlurCallback(std::function<void()> callback);  // empty removes it
+    // ---- A text that scrolls sideways (vertical writing): `state` belongs to the component and lives until its removal.
+    void setVerticalScroll(ScrollState& state, int maximum, int columnWidth);
+    void clearVerticalScroll();
+    // Ends a source subscription; a throwing cancel stops the UI environment (ADR 0022) and answers failed.
+    Result unsubscribe(std::function<void()> disconnect, std::string_view where);
+    // ---- Frames: the host asks for the next frame while a drawing area wants one.
+    void scheduleFrames();                       // tells the host the frame requests changed (nothing without a host)
+    std::uint64_t nextFrameRequest();            // the ticket of a frame asked for now
     // ---- Ask the shared services for itself.
     Result focus();
     Result invoke();             // run the component's action now, as a press would
