@@ -37,7 +37,7 @@ bool detail::UiState::hasMenu(const Component& control) const {
     }
     return false;
 }
-std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& target) const {
+std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& target) {
     std::vector<MenuEntry> raw;
     const auto* control = find(target);
     if (!control) return raw;
@@ -47,7 +47,7 @@ std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& t
     auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
     if (mode == MenuMode::append && componentType(control->kind).hasBuiltinMenu()) {
         const bool clipboardText = menu_ && menu_->target == target && menu_->clipboardText;
-        componentType(control->kind).builtinMenuEntries(*this, *control, clipboardText, raw);
+        componentType(control->kind).builtinMenuEntries(ComponentRead(*this, *control), clipboardText, raw);
     }
     if (attachment != menuAttachments_.end()) {
         if (!raw.empty() && !attachment->second.items.empty()) separator();
@@ -66,7 +66,7 @@ std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& t
         if (entries[i].separator) entries[i].id = "separator:" + std::to_string(i);
     return entries;
 }
-std::optional<detail::UiState::MenuView> detail::UiState::menuView() const {
+std::optional<detail::UiState::MenuView> detail::UiState::menuView() {
     if (!menu_) return std::nullopt;
     MenuView view;
     view.target = menu_->target; view.item = menu_->item; view.at = menu_->at;
@@ -234,9 +234,10 @@ Result detail::UiState::menuExecute(std::string_view itemId) {
     return std::move(*result);
 }
 Result detail::UiState::menuRunBuiltin(const Id& target, std::string_view command) {
-    const auto* control = find(target);
+    auto* control = find(target);
     if (!control) return {Status::notFound, u"Menu item not found"};
-    return componentType(control->kind).runBuiltinMenu(*this, target, command);
+    ComponentWrite component(*this, *control);
+    return componentType(control->kind).runBuiltinMenu(component, command);
 }
 Result detail::UiState::menuKeyDown(KeyPress key) {
     OperationScope operation(this);
@@ -362,7 +363,7 @@ std::optional<Query<NodeSnapshot>> detail::UiState::menuNode(const NodeRef& ref)
     }
     return Query<NodeSnapshot>{Status::ok, {}, std::move(node)};
 }
-std::optional<std::vector<NodeRef>> detail::UiState::menuChildren(const NodeRef& parent) const {
+std::optional<std::vector<NodeRef>> detail::UiState::menuChildren(const NodeRef& parent) {
     if (!menu_ || parent.item || parent.id != detail::makeMenuNodeId(menu_->target)) return std::nullopt;
     std::vector<NodeRef> children;
     for (const auto& entry : menuEntries(menu_->target)) children.push_back({parent.id, OptionValue{entry.id}});

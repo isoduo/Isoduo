@@ -309,7 +309,7 @@ public:
         return state;
     }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::readOnly, S::error, S::conflict}); }
-    void adopt(UiState&, const Component& c) const override {
+    void adopt(const Component& c) const override {
         if (!validTextField(c)) throw std::invalid_argument("Invalid initial text");
     }
     bool focusAlwaysVisible(const ComponentSnapshot& s) const override { return !s.readOnly && s.enabled; }

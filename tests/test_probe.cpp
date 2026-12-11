@@ -10,7 +10,7 @@ void TestProbe::seedTestComponents(UiState& ui, std::vector<Component> component
         const auto& type = componentType(component.kind);
         if (component.id.empty() || ui.find(component.id)) throw std::invalid_argument("Component IDs must be nonempty and unique");
         ui.addInstance(std::move(component));
-        type.adopt(ui, ui.components_.back());
+        type.adopt(ui.components_.back());
     }
 }
 void TestProbe::injectFault(UiState& ui, FaultPoint point, void (*raise)()) {

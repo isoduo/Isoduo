@@ -25,6 +25,17 @@ std::optional<Shortcut> ComponentRead::shortcut() const {
         if (binding.target == component_.id) return binding.chord;
     return std::nullopt;
 }
+std::u16string ComponentRead::text() const { return ui_.text(component_.id); }
+std::u16string ComponentRead::errorOf(std::string_view id) const {
+    const auto shown = ui_.errors_.find(id);
+    return shown == ui_.errors_.end() ? std::u16string{} : shown->second;
+}
+bool ComponentRead::focused() const { return ui_.focused() == component_.id; }
+bool ComponentRead::rendererFailed() const { return ui_.rendererFailed(); }
+Result ComponentRead::checkTextFlow(TextAlign align, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, align, usage); }
+Result ComponentRead::checkTextFlow(JustifyMethod method, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, method, usage); }
+Result ComponentRead::checkTextFlow(double multiple, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, multiple, usage); }
+Result ComponentRead::checkTextFlow(int dip, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, dip, usage); }
 const PresentationSettings& ComponentRead::settings() const { return ui_.presentation(); }
 AppearanceCalls ComponentRead::appearanceCalls(const Appearance& appearance) const { return AppearanceCalls(appearance, ui_); }
 int ComponentRead::focusRingWidth(const Appearance& appearance, float scale) const {
@@ -35,6 +46,23 @@ InstanceState* ComponentRead::instance() const {
     return entry == ui_.instances_.end() ? nullptr : entry->second.state.get();
 }
 
+Result ComponentWrite::setError(std::u16string message) { return ui_.setError(id(), std::move(message)); }
+void ComponentWrite::setReadOnly(bool readOnly) { ui_.setReadOnly(id(), readOnly); }
+void ComponentWrite::storeTextFlow(TextAlign align) { ui_.storeTextFlow(id(), align); }
+void ComponentWrite::storeTextFlow(JustifyMethod method) { ui_.storeTextFlow(id(), method); }
+void ComponentWrite::storeTextFlow(double multiple) { ui_.storeTextFlow(id(), multiple); }
+void ComponentWrite::storeTextFlow(int dip) { ui_.storeTextFlow(id(), dip); }
+void ComponentWrite::setVerticalScroll(ScrollState& state, int maximum, int columnWidth) {
+    ui_.setVerticalScroll(id(), state, maximum, columnWidth);
+}
+void ComponentWrite::clearVerticalScroll() { ui_.clearVerticalScroll(id()); }
+Result ComponentWrite::unsubscribe(std::function<void()> disconnect, std::string_view where) {
+    if (disconnect && !ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, disconnect))
+        return {Status::failed, u"Unsubscription failed"};
+    return {};
+}
+void ComponentWrite::scheduleFrames() { if (ui_.scheduleFrames) ui_.scheduleFrames(); }
+std::uint64_t ComponentWrite::nextFrameRequest() { return ++ui_.nextRequest_; }
 void ComponentWrite::enable(bool enabled) { ui_.enable(id(), enabled); }
 Result ComponentWrite::focus() { return ui_.focus(id()); }
 Result ComponentWrite::invoke() { return ui_.invoke(id()); }

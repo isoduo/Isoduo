@@ -299,9 +299,15 @@ public:
     template <class Handle, class Setup = void (*)(ComponentWrite&)>
     static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
                              Setup setup = [](ComponentWrite&) {}) {
+        return add<Handle>(state, kind, std::move(config), operation, Result{}, std::move(setup));
+    }
+    // The same for a type with a rule of its own for what a configuration may hold: `extra` is the answer to it (admitCreation).
+    template <class Handle, class Setup = void (*)(ComponentWrite&)>
+    static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
+                             Result extra, Setup setup = [](ComponentWrite&) {}) {
         return publicBoundary(state, [&]() -> Query<Handle> {
             Component component(kind, std::move(config));
-            if (auto admitted = admitCreation(*state, component, operation); !admitted)
+            if (auto admitted = admitCreation(*state, component, operation, std::move(extra)); !admitted)
                 return {admitted.status, std::move(admitted.message), std::nullopt};
             CreationScope scope(*state, component);
             const Id id = state->addInstance(std::move(component));
@@ -341,12 +347,15 @@ private:
 public:
     explicit UiState(std::vector<Component> components);
     ~UiState();
-    // Defined in components/drawing_area.cpp, which holds the drawing areas' state.
+    // Defined in drawing.cpp, which visits the state of every drawing area (components/drawing_area.hpp).
     void invalidateDrawings();
     void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void deliverDrawingUsageDiagnostics();
     // A registered draw callback is still waiting for an arrange to run it.
     bool drawingsPending() const;
+    // Whether any drawing area, in id order, answers true, and each of them in turn (drawing.cpp).
+    template <class Predicate> bool anyDrawing(Predicate predicate) const;
+    template <class Visit> void eachDrawing(Visit visit) const;
     // Keeps the message in diagnostics() and sends it to the platform's debug output.
     void recordDiagnostic(const std::string& message);
     Query<ComponentSnapshot> handleDescribe(std::string_view id);
@@ -716,7 +725,7 @@ public:
     Query<bool> menuOpenQuery() const;
     Query<MenuSnapshot> menuInfo();
     Query<ContextMenuHandle> attachMenu(const Id& target, std::vector<MenuItem> items, MenuMode mode);
-    std::optional<MenuView> menuView() const;
+    std::optional<MenuView> menuView();
     ScrollState* menuScroll() { return menu_ ? &menu_->scroll : nullptr; }
     bool menuReveal() { return menu_ && std::exchange(menu_->reveal, false); }
     // at: where to open (window pixels); none for the keyboard position. textOffset: the pointer's caret offset.
@@ -733,7 +742,7 @@ public:
     Result menuText(std::u16string_view text);
     void menuFrame(const Frame& frame);
     std::optional<Query<NodeSnapshot>> menuNode(const NodeRef& ref);
-    std::optional<std::vector<NodeRef>> menuChildren(const NodeRef& parent) const;
+    std::optional<std::vector<NodeRef>> menuChildren(const NodeRef& parent);
 private:
     template<class Body, class R = std::invoke_result_t<Body&>>
     R clipboardCallback(std::string_view where, Body&& body) {
@@ -984,7 +993,7 @@ private:
     };
     std::optional<OpenMenu> menu_;
     std::map<std::string, Rect, std::less<>> semanticMenuRows_;
-    std::vector<MenuEntry> menuEntries(const Id& target) const;
+    std::vector<MenuEntry> menuEntries(const Id& target);
     Result menuRunBuiltin(const Id& target, std::string_view command);
     Result validateMenuItems(const std::vector<MenuItem>& items) const;
     void menuItemsChanged(const Id& target);
@@ -1255,7 +1264,9 @@ template <class Make> void ComponentWrite::bindOperation(StopReasonKind failureK
     }, failureKind);
 }
 template <class Validate, class Apply> Result ComponentWrite::perform(Operation<Validate, Apply> operation) {
-    return ui_.performDeclared(id(), std::move(operation));
+    // The executor may run application code that adds components, which moves this one: it keeps its own copy of the id.
+    const Id target = id();
+    return ui_.performDeclared(target, std::move(operation));
 }
 template <class Installed, class Subscribe>
 Result ComponentWrite::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {

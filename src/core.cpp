@@ -411,7 +411,7 @@ detail::UiState::UiState(std::vector<Component> components) : components_(std::m
             throw std::invalid_argument("Component IDs must be nonempty and unique");
         if (!validTextFlow(component)) throw std::invalid_argument("Invalid text alignment or spacing");
         instances_.try_emplace(component.id);
-        detail::componentType(component.kind).adopt(*this, component);
+        detail::componentType(component.kind).adopt(component);
     }
     for (const auto& component : components_)
         if (!component.target.empty() && (!detail::componentType(component.kind).canTarget() || !ids.contains(component.target)))

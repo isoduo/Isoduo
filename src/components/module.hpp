@@ -50,20 +50,22 @@ inline auto UiState::removeOperation(const Id&) {
 }
 
 // ---- The text flow operations of labels and text fields, each declared once; `name` is the public setter's.
-template <class Value> auto UiState::textFlowOperation(std::string_view name, const Id& id, Value value) {
+// The executor hands the component to both steps, so the id is not needed; the parameter stays until every module has
+// stopped passing it.
+template <class Value> auto UiState::textFlowOperation(std::string_view name, const Id&, Value value) {
     return Operation{name,
-        [&id, value](UiState& ui, const UsageError& usage) -> Result {
-            if (auto r = ui.configurationAccess(id); !r) return r;
-            return ui.checkTextFlow(id, value, usage);
+        [value](const ComponentRead& c, const UsageError& usage) -> Result {
+            if (auto r = c.configurationAccess(); !r) return r;
+            return c.checkTextFlow(value, usage);
         },
-        [&id, value](UiState& ui) -> Result {
-            ui.storeTextFlow(id, value);
+        [value](ComponentWrite& c) -> Result {
+            c.storeTextFlow(value);
             return {};
         }};
 }
 inline bool isFlowVerb(Verb verb) { return verb == Verb::setTextAlign || verb == Verb::setJustifyMethod || verb == Verb::setLineSpacing || verb == Verb::setParagraphSpacing; }
 inline void flowVerbs(const VerbContext& c, std::vector<Verb>& out) {
-    if (c.ui.rendererFailed()) return;
+    if (c.read().rendererFailed()) return;
     for (auto flow : {Verb::setTextAlign, Verb::setJustifyMethod, Verb::setLineSpacing, Verb::setParagraphSpacing}) out.push_back(flow);
 }
 
