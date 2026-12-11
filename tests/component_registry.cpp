@@ -560,14 +560,19 @@ void aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDra
     // A press arms the row and its value; the release comes back to the type with them.
     check(bool(host.pointerDown("choosing", 1u)) && bool(host.pointerUp("choosing", 1u)) && has("up:row1"), "the release carries the armed row's value");
     // The context menu asks the type for its cursor row, checks a row and hands it a chosen row.
-    check(bool(ui.addContextMenu(host.layoutHandle("choosing"), {MenuItem{.id = "mine", .label = u"Mine"}}, MenuMode::replace)), "a menu is attached");
+    MenuItem mine;
+    mine.id = "mine";
+    mine.label = u"Mine";
+    check(bool(ui.addContextMenu(host.layoutHandle("choosing"), {mine}, MenuMode::replace)), "a menu is attached");
     check(bool(host.openMenu("choosing", std::nullopt, OptionValue{"picked"})) && has("check:picked") && has("chosen:picked"), "the menu checks a row and the type is handed the chosen one");
     host.closeMenu();
     check(bool(host.menuPointerOpen("choosing", 3u, std::nullopt, MenuPosition{1, 1})), "the menu opens for the pointer's row");
     check(has("check:row3") && has("chosen:row3"), "the pointer's row came from the type");
     host.closeMenu();
     // A value drag: the type begins it, the foundation keeps its record and the type is told each move and the end.
-    check(host.beginValueDrag(Placement{.id = "choosing"}, 10, 1.f), "the type begins a value drag");
+    Placement pressed;
+    pressed.id = "choosing";
+    check(host.beginValueDrag(pressed, 10, 1.f), "the type begins a value drag");
     check(bool(host.pointerDown("choosing")), "the press arms the component");
     check(bool(host.sliderPointerDown("choosing", 40, {20, 0, 100, 10})) && !choosing.dragXs.empty() && choosing.dragXs.back() == 40, "the first move reaches the type with the drag record");
     check(bool(host.sliderPointer("choosing", 90)) && choosing.dragXs.back() == 90, "a later move does too");
