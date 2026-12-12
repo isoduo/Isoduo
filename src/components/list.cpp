@@ -277,7 +277,7 @@ public:
     Role role() const override { return Role::list; }
     std::optional<Role> itemRole() const override { return Role::listItem; }
     bool requiresTypedCreation() const override { return true; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<ListHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<ListHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement; auto s = *c.read().describe();
         // A row is tall enough for its ring, and its text starts a ring's thickness from the edge, focused or not.

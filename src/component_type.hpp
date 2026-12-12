@@ -9,9 +9,10 @@
 // (describe, describeAdmissions, describeNode, verbs, perform); and the host, layout and menu questions at the end of
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
 // same way. A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
-// never through a UiState: the questions that take a ComponentRead (handle, handlesKey, describe, describeAdmissions,
+// never through a UiState: the questions that take a ComponentRead (handlesKey, describe, describeAdmissions,
 // displayText, describeNode, confirmPending, ignoresPress), the input that takes a ComponentWrite (keyDown, pointerDown,
-// pointerUp), and the layout, paint, verb and perform contexts, which hand out a layer through read() and write(). A type with a
+// pointerUp), and the layout, paint, verb and perform contexts, which hand out a layer through read() and write(). handle
+// takes a HandleIssuer, which only the foundation makes. A type with a
 // popup, rows, a context menu or a value drag asks the same way (popup, focusArrived, keyboardAnchor, beginValueDrag, menuCursor,
 // checkMenuItem, menuRowChosen, menuRow). No form of the type's questions takes a UiState: a type that overrides one is
 // written against the context, and its translation unit sees UiState as an incomplete type.
@@ -47,33 +48,31 @@
 #include <vector>
 
 namespace isoduo::detail {
-// The UiState behind a context the foundation hands out, closed to everything but the shared UI foundation (ADR 0024): a module
-// can hold it and pass it on, and nothing more. The foundation opens it with foundationOf.
-class FoundationRef {
-public:
-    FoundationRef(UiState& ui) : ui_(&ui) {}  // NOLINT(google-explicit-constructor): the foundation builds a context from its UiState
-private:
-    friend UiState& foundationOf(const FoundationRef& ref);
-    UiState* ui_;
-};
-inline UiState& foundationOf(const FoundationRef& ref) { return *ref.ui_; }
+// The four contexts below keep the UiState behind them to themselves (ADR 0024): a module reaches the shared UI
+// foundation through the layer a context hands out.
 struct ComponentLayout {
-    FoundationRef ui;
+    ComponentLayout(UiState& state, const Component& placed, const Appearance& look, LayoutMeasure& textMeasure,
+                    Placement& out, int availableWidth, float renderScale, bool settles = true)
+        : component(placed), appearance(look), measure(textMeasure), placement(out), width(availableWidth),
+          scale(renderScale), settle(settles), ui_(state) {}
     const Component& component;
     const Appearance& appearance;
     LayoutMeasure& measure;
     Placement& placement;
     int width;
     float scale;
-    bool settle = true; // measurement probes must not change persistent view state
+    bool settle; // measurement probes must not change persistent view state
     int drawingHeight = 0;
     int verticalHeight = 0; // physical pixels given by layout::verticalText; 0 = columns never wrap
     // The appearance's sizes and texts for the density in force now.
     ComponentPresentation presentation() const;
-    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentRead read() const;
     // The write layer, for what arranging settles in the component's own persistent view state (a scroll position, an offset).
     ComponentWrite write() const;
+private:
+    friend class UiState;
+    UiState& ui_;
 };
 enum class PaintRole : unsigned { content = 0, focusIndicator = 1, caret = 2, selection = 4, composition = 8, errorText = 16, errorIndicator = 32, hover = 64 };
 constexpr PaintRole operator|(PaintRole a, PaintRole b) {
@@ -84,7 +83,6 @@ public:
     ComponentPaint(UiState& state, const Placement& item, const ComponentSnapshot& semantic,
                    const Appearance& look, float renderScale, bool activeWindow);
     virtual ~ComponentPaint() = default;
-    FoundationRef ui;
     const Placement& placement;
     const ComponentSnapshot& semantics;
     const Appearance& appearance;
@@ -92,7 +90,7 @@ public:
     bool windowFocused;
     // The appearance's sizes and texts for the density in force now.
     ComponentPresentation presentation() const;
-    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentRead read() const;
     // The only source of paint colors: the appearance's palette for the current theme variant,
     // with the Ui's palette overrides applied.
@@ -147,6 +145,8 @@ public:
     // The same in a bold and/or italic face. A painter that has no such faces draws the text plain.
     virtual void styledText(std::u16string_view value, int pixels, FontStyle style, int x, int y, Color color) { (void)style; text(value, pixels, x, y, color); }
 private:
+    friend class UiState;
+    UiState& ui_;
     unsigned char overlayAlpha_ = 255;
 };
 // Type-level applicability, independent of any instance's current semantic state.
@@ -162,32 +162,42 @@ enum class Admission { focus, activate, select, copy, edit, cut, paste, undo, re
 // Internal admission categories never cross the public snapshot boundary.
 // What a type needs to say which verbs one semantic node offers; the component and item are enabled, not hidden and not behind a modal.
 struct VerbContext {
-    FoundationRef ui;
+    VerbContext(UiState& state, const Component& asked, const ComponentSnapshot& described,
+                const std::vector<Admission>& admitted, bool isItem)
+        : component(asked), semantics(described), admissions(admitted), item(isItem), ui_(state) {}
     const Component& component;
     const ComponentSnapshot& semantics;
     const std::vector<Admission>& admissions;
     bool item;                                             // the node is one item of the component
     bool admits(Admission admission) const;
-    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentRead read() const;
+private:
+    friend class UiState;
+    UiState& ui_;
 };
 // One semantic verb arriving at a type. invalidArgument() is the common answer for a verb whose argument does not fit.
 struct PerformContext {
-    FoundationRef ui;
+    PerformContext(UiState& state, const NodeRef& target, Verb asked, const Argument& given, const NodeSnapshot& snapshot,
+                   std::function<Result()> refusal)
+        : ref(target), verb(asked), argument(given), node(snapshot), invalidArgument(std::move(refusal)), ui_(state) {}
     const NodeRef& ref;
     Verb verb;
     const Argument& argument;
     const NodeSnapshot& node;
     std::function<Result()> invalidArgument;
-    // The component context (component_context.hpp) a module reaches the shared UI foundation through, in place of `ui`.
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentWrite write() const;
+private:
+    friend class UiState;
+    UiState& ui_;
 };
 class ComponentType {
 public:
     virtual ~ComponentType() = default;
     virtual bool supportsState(ComponentState state) const { return state == ComponentState::normal; }
     // The typed handle of a component.
-    virtual ComponentHandle handle(const ComponentRead&) const;
+    virtual ComponentHandle handle(const HandleIssuer&) const;
     // ---- Identity and creation rules. The defaults are what a type with nothing special says.
     // The name diagnostics use ("custom" for a type that does not name itself).
     virtual std::string_view name() const { return "custom"; }

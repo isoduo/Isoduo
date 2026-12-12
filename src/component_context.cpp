@@ -7,7 +7,6 @@
 #include <algorithm>
 
 namespace isoduo::detail {
-UiState& foundationOf(const ComponentRead& component) { return component.ui_; }
 std::optional<ComponentRead> readOf(UiState& ui, std::string_view id) {
     if (const auto* component = ui.find(id)) return ComponentRead(ui, *component);
     return std::nullopt;
@@ -239,17 +238,30 @@ Result ComponentWrite::perform(ErasedOperation operation) {
     const Id self = id();  // a callback may add components, which moves the record id() refers to
     return ui_.performDeclared(self, Operation{operation.name, operation.validate, operation.apply});
 }
-template <class Handle> Handle ComponentRead::handle() const { return ui_.handleFor<Handle>(id_); }
-template ButtonHandle ComponentRead::handle<ButtonHandle>() const;
-template CheckboxHandle ComponentRead::handle<CheckboxHandle>() const;
-template DrawingAreaHandle ComponentRead::handle<DrawingAreaHandle>() const;
-template DropdownHandle ComponentRead::handle<DropdownHandle>() const;
-template LabelHandle ComponentRead::handle<LabelHandle>() const;
-template ListHandle ComponentRead::handle<ListHandle>() const;
-template NavigationListHandle ComponentRead::handle<NavigationListHandle>() const;
-template ProgressHandle ComponentRead::handle<ProgressHandle>() const;
-template RadioGroupHandle ComponentRead::handle<RadioGroupHandle>() const;
-template SliderHandle ComponentRead::handle<SliderHandle>() const;
-template TabsHandle ComponentRead::handle<TabsHandle>() const;
-template TextFieldHandle ComponentRead::handle<TextFieldHandle>() const;
+template <class Handle> Handle ComponentWrite::handle() { return ui_.handleFor<Handle>(id()); }
+template <class Handle> Handle HandleIssuer::handle() const { return ui_.handleFor<Handle>(id_); }
+template ButtonHandle ComponentWrite::handle<ButtonHandle>();
+template ButtonHandle HandleIssuer::handle<ButtonHandle>() const;
+template CheckboxHandle ComponentWrite::handle<CheckboxHandle>();
+template CheckboxHandle HandleIssuer::handle<CheckboxHandle>() const;
+template DrawingAreaHandle ComponentWrite::handle<DrawingAreaHandle>();
+template DrawingAreaHandle HandleIssuer::handle<DrawingAreaHandle>() const;
+template DropdownHandle ComponentWrite::handle<DropdownHandle>();
+template DropdownHandle HandleIssuer::handle<DropdownHandle>() const;
+template LabelHandle ComponentWrite::handle<LabelHandle>();
+template LabelHandle HandleIssuer::handle<LabelHandle>() const;
+template ListHandle ComponentWrite::handle<ListHandle>();
+template ListHandle HandleIssuer::handle<ListHandle>() const;
+template NavigationListHandle ComponentWrite::handle<NavigationListHandle>();
+template NavigationListHandle HandleIssuer::handle<NavigationListHandle>() const;
+template ProgressHandle ComponentWrite::handle<ProgressHandle>();
+template ProgressHandle HandleIssuer::handle<ProgressHandle>() const;
+template RadioGroupHandle ComponentWrite::handle<RadioGroupHandle>();
+template RadioGroupHandle HandleIssuer::handle<RadioGroupHandle>() const;
+template SliderHandle ComponentWrite::handle<SliderHandle>();
+template SliderHandle HandleIssuer::handle<SliderHandle>() const;
+template TabsHandle ComponentWrite::handle<TabsHandle>();
+template TabsHandle HandleIssuer::handle<TabsHandle>() const;
+template TextFieldHandle ComponentWrite::handle<TextFieldHandle>();
+template TextFieldHandle HandleIssuer::handle<TextFieldHandle>() const;
 }

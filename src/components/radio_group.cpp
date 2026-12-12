@@ -125,7 +125,7 @@ public:
     std::string_view name() const override { return "radio_group"; }
     Role role() const override { return Role::radioGroup; }
     std::optional<Role> itemRole() const override { return Role::radioOption; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<RadioGroupHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<RadioGroupHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         auto semantics = *c.read().describe();

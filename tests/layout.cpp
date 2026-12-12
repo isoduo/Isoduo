@@ -172,7 +172,7 @@ void layoutRejectsRemovedComponent() {
 
 void arrangeReportsInternalFailure() {
     struct FailingComponent final : detail::ComponentType {
-        ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+        ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
         void arrange(detail::ComponentLayout&) const override { throw std::runtime_error("Arrange failed"); }
         void paint(detail::ComponentPaint&) const override {}
     } component;

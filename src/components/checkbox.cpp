@@ -93,7 +93,7 @@ public:
     }
     std::string_view name() const override { return "checkbox"; }
     Role role() const override { return Role::checkbox; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<CheckboxHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<CheckboxHandle>(); }
     void arrange(ComponentLayout& c) const override {
         Command::arrange(c);
         int extra = scaled(c.scale, c.presentation().checkboxExtra);

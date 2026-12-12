@@ -249,7 +249,7 @@ public:
     Role role() const override { return Role::dropdown; }
     std::optional<Role> itemRole() const override { return Role::dropdownOption; }
     bool requiresTypedCreation() const override { return true; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<DropdownHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<DropdownHandle>(); }
     void arrange(ComponentLayout& c) const override {
         const auto read = c.read();
         auto& p = c.placement; auto s = *read.describe();

@@ -228,7 +228,7 @@ public:
     mutable std::optional<std::size_t> pressedOption, releasedPressedOption, releasedOption;
     std::string_view name() const override { return "stepper"; }
     Role role() const override { return Role::slider; }
-    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
     bool handlesKey(const detail::ComponentRead&, KeyPress key) const override { return key.key == Key::up || key.key == Key::down; }
@@ -306,6 +306,28 @@ static_assert(!Invalidates<const detail::ComponentRead> && !Removes<const detail
 static_assert(!Relabels<detail::ComponentRead> && !Relabels<const detail::ComponentWrite>);
 static_assert(Focuses<detail::ComponentWrite> && Invokes<detail::ComponentWrite> && Enables<detail::ComponentWrite>);
 static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite> && Relabels<detail::ComponentWrite>);
+// Neither layer hands a module the way past it (ADR 0024). The read layer makes no typed handle, whose operations change the
+// component, not even through the type's own dispatch; only the write layer does. No context or usage error shows the
+// UI environment behind it, and deriving from a layer reaches neither that nor the component's mutable state.
+template <class Layer> concept MakesHandles = requires(Layer& c) { c.template handle<ButtonHandle>(); };
+template <class Layer> concept DispatchesHandles = requires(const detail::ComponentType& type, Layer& c) { type.handle(c); };
+template <class Context> concept ExposesUi = requires(Context& c) { c.ui; };
+template <class Context> concept OpensFoundation = requires(Context& c) { foundationOf(c); };
+template <class Layer> struct Derived : Layer {
+    template <class Self> static constexpr bool reachesUi = requires(Self& self) { self.ui_; };
+    template <class Self> static constexpr bool reachesInstance = requires(Self& self) { self.instance(); };
+};
+using DerivedRead = Derived<detail::ComponentRead>;
+static_assert(!MakesHandles<const detail::ComponentRead> && !MakesHandles<detail::ComponentRead>);
+static_assert(MakesHandles<detail::ComponentWrite> && !MakesHandles<const detail::ComponentWrite>);
+static_assert(!DispatchesHandles<const detail::ComponentRead> && !DispatchesHandles<detail::ComponentWrite>);
+static_assert(!ExposesUi<const detail::ComponentLayout> && !ExposesUi<detail::ComponentPaint>);
+static_assert(!ExposesUi<const detail::VerbContext> && !ExposesUi<const detail::PerformContext>);
+static_assert(!ExposesUi<const detail::UsageError>);
+static_assert(!OpensFoundation<const detail::ComponentRead> && !OpensFoundation<detail::ComponentWrite>);
+static_assert(!OpensFoundation<const detail::ComponentLayout> && !OpensFoundation<detail::ComponentPaint>);
+static_assert(!OpensFoundation<const detail::VerbContext> && !OpensFoundation<const detail::PerformContext>);
+static_assert(!DerivedRead::reachesUi<DerivedRead> && !DerivedRead::reachesInstance<DerivedRead>);
 // What a container asks and does about its members and the overlays around it (#319): the read layer answers, only the
 // write layer changes anything.
 template <class Layer> concept AsksAboutOthers = requires(Layer& c, const Id& id, const ComponentHandle& handle, const OptionValue& value) {
@@ -336,7 +358,7 @@ public:
     std::string_view name() const override { return "layered"; }
     Role role() const override { return Role::slider; }
     std::unique_ptr<detail::InstanceState> createState(const detail::Component&) const override { return std::make_unique<LayeredState>(); }
-    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
     bool handlesKey(const detail::ComponentRead& c, KeyPress key) const override {
@@ -508,7 +530,7 @@ public:
     bool opensPopup() const override { return true; }
     bool hasRowCursor() const override { return true; }
     std::unique_ptr<detail::InstanceState> createState(const detail::Component&) const override { return std::make_unique<ChoosingState>(); }
-    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
     std::optional<detail::PopupParts> popup(detail::ComponentWrite& c) const override {
@@ -611,7 +633,7 @@ public:
     mutable std::function<void()> application;
     std::string_view name() const override { return "asker"; }
     Role role() const override { return Role::label; }
-    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
     bool ignoresPress(const detail::ComponentRead& c, std::optional<std::size_t> option) const override {
@@ -778,7 +800,7 @@ public:
     mutable bool clipboardAsked = false;
     std::string_view name() const override { return "menued"; }
     Role role() const override { return Role::slider; }
-    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void adopt(const detail::Component& c) const override {
         if (c.label == u"refused") throw std::invalid_argument("The menued type refuses this label");
     }

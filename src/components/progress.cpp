@@ -57,7 +57,7 @@ public:
     bool requiresTypedCreation() const override { return true; }
     bool needsName() const override { return false; }
     bool handlesKey(const ComponentRead&, KeyPress) const override { return false; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<ProgressHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<ProgressHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         auto semantic = *c.read().describe();

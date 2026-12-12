@@ -71,7 +71,7 @@ struct ComponentCalls {
                 ComponentWrite write(*state, *state->find(id));
                 setup(write);
             }
-            return {Status::ok, {}, componentType(state->find(id)->kind).handle(ComponentRead(*state, *state->find(id)))};
+            return {Status::ok, {}, state->typedHandle(*state->find(id))};
         }, operation);
     }
     static Query<ComponentHandle> addChecked(UiState* state, ComponentKind kind, ComponentConfig config,
@@ -82,7 +82,7 @@ struct ComponentCalls {
                 return {admitted.status, std::move(admitted.message), std::nullopt};
             UiState::CreationScope scope(*state, component);
             const Id id = state->addInstance(std::move(component));
-            return {Status::ok, {}, componentType(state->find(id)->kind).handle(ComponentRead(*state, *state->find(id)))};
+            return {Status::ok, {}, state->typedHandle(*state->find(id))};
         }, operation);
     }
 };

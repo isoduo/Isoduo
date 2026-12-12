@@ -325,6 +325,11 @@ public:
     std::optional<double> sliderAnimatedRatio(std::string_view id) const;
     bool isRich(std::string_view id) const;
     ComponentHandle layoutHandle(std::string_view id);
+    // The component's typed handle, as its type makes it (ComponentType::handle).
+    ComponentHandle typedHandle(const Component& component);
+    // The UiState behind a layer or a context the foundation handed out. Each befriends UiState alone, so a module, to which
+    // UiState is incomplete, has no way to ask.
+    template <class Context> static UiState& foundationOf(const Context& context) { return context.ui_; }
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
     bool retiredComponent(const ComponentHandle& handle) const;
     // What registered component types (src/components/) use to act on the state around them.

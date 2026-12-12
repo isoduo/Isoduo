@@ -65,7 +65,7 @@ public:
     Role role() const override { return Role::tabs; }
     std::optional<Role> itemRole() const override { return Role::tabItem; }
     bool requiresTypedCreation() const override { return true; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<TabsHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<TabsHandle>(); }
     void arrange(ComponentLayout& c) const override {
         const auto read = c.read();
         auto semantics = *read.describe();

@@ -83,7 +83,7 @@ public:
     std::string_view name() const override { return "navigation_list"; }
     Role role() const override { return Role::list; }
     std::optional<Role> itemRole() const override { return Role::listItem; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<NavigationListHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<NavigationListHandle>(); }
     int naturalWidth(const ComponentLayout& c) const override {
         auto semantic = c.read().describe();
         int width = 0;

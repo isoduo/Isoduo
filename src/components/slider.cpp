@@ -199,7 +199,7 @@ public:
         const auto* slider = dynamic_cast<const Module::State*>(state);
         return slider && slider->heading == slider->connection.value;
     }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<SliderHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<SliderHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         const auto read = c.read();

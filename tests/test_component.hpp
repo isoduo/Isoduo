@@ -5,7 +5,7 @@
 // A test-only type supplies its own geometry, painting, hit region and input policy.
 class TestComponent final : public isoduo::detail::ComponentType {
 public:
-    isoduo::ComponentHandle handle(const isoduo::detail::ComponentRead& c) const override { return c.handle<isoduo::ButtonHandle>(); }
+    isoduo::ComponentHandle handle(const isoduo::detail::HandleIssuer& c) const override { return c.handle<isoduo::ButtonHandle>(); }
     void arrange(isoduo::detail::ComponentLayout& layout) const override {
         layout.placement.bounds = {0, 0, 80, 30};
         layout.placement.lines.push_back({{0, 0, 80, 20}, layout.component.value});

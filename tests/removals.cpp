@@ -668,7 +668,7 @@ class FeedType final : public detail::ComponentType {
 public:
     explicit FeedType(Feed& source) : feed(source) {}
     Feed& feed;
-    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     std::unique_ptr<detail::InstanceState> createState(const detail::Component& component) const override {
         return std::make_unique<FeedState>(feed, component.id);
     }

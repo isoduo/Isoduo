@@ -267,7 +267,7 @@ public:
     Role role() const override { return Role::textField; }
     bool supportsTextFlow() const override { return true; }
     bool supportsRichText() const override { return true; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<TextFieldHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<TextFieldHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         const auto& component = c.component;

@@ -38,18 +38,20 @@ enum class ClipboardAction { copy, cut, paste };
 // How a request reached an operation. Only a typed handle call reports a usage error as a diagnostic (ADR 0022); the
 // semantic tree and the host's own input actions get the same invalidValue result without one.
 enum class CallChannel { typed, semantic };
-// Given to an operation's validation, which answers a usage error with `return usage(u"...");`.
+// Given to an operation's validation, which answers a usage error with `return usage(u"...");`. It reports to its UI
+// environment and does not show it: validation can look, never change.
 struct UsageError {
-    UiState& ui;
     std::string_view operation, component;
     CallChannel channel;
     Result operator()(std::u16string message) const;  // defined in core.cpp
+private:
+    friend class UiState;
+    UsageError(UiState& ui, std::string_view operationName, std::string_view componentId, CallChannel callChannel)
+        : operation(operationName), component(componentId), channel(callChannel), ui_(ui) {}
+    UiState& ui_;
 };
 class ComponentRead;
 class ComponentWrite;
-// The UiState behind a layer, for the shared UI foundation's own code (component_context.cpp, component_calls.cpp,
-// field_connection.cpp, component_type.cpp). A module can call it and gets a reference to an incomplete type.
-UiState& foundationOf(const ComponentRead& component);
 // One public operation, declared once: its name, a validate step and an apply step. The executor (runOperation in
 // core_internal.hpp) is the only caller of the two steps. Validate takes
 // `Result (const ComponentRead&, const UsageError&)`, so it can only look, and apply takes `Result (ComponentWrite&)` (ADR
@@ -194,22 +196,20 @@ public:
         if (!readApplication(where, [&] { value.emplace(read()); })) return std::nullopt;
         return value;
     }
-    // ---- The typed handle of the component, which every handle of that type compares equal to.
-    template <class Handle> Handle handle() const;
     // The UI environment has stopped (ADR 0022).
     bool stopped() const;
 protected:
     // Calls application code that stops the UI environment when it throws; false when it did, or the environment had stopped
     // before or stopped during the call.
     bool readApplication(std::string_view where, const std::function<void()>& call) const;
+private:
+    // Private even to a derived class, which a module could make from a copy of the layer it was given.
+    friend class UiState;
+    friend class ComponentWrite;
     InstanceState* instance() const;
     UiState& ui_;
     const Component& component_;
     Id id_;
-private:
-    friend class UiState;
-    friend class ComponentType;
-    friend UiState& foundationOf(const ComponentRead& component);
 };
 
 class ComponentWrite : public ComponentRead {
@@ -221,6 +221,9 @@ public:
     // ---- Change the component.
     Component& component() noexcept { return writable_; }
     template <class State> State* state() { return dynamic_cast<State*>(instance()); }
+    // The typed handle of the component, which every handle of that type compares equal to. Its operations change the
+    // component, so the read layer makes none.
+    template <class Handle> Handle handle();
     void enable(bool enabled);   // disabling the focused component releases the focus
     // ---- Owner configuration the shared services keep for the component.
     Result setError(std::u16string message);     // empty clears; the type must accept errors
@@ -328,10 +331,22 @@ private:
         Scope* scope_;
     };
     friend class UiState;
-    friend class ComponentType;
     friend Result commandKeyDown(ComponentWrite& component, KeyPress key);
     friend void commandPointerDown(ComponentWrite& component);
     Component& writable_;
+};
+// What the type dispatch gives a type to make its component's typed handle (ComponentType::handle), since the read layer
+// makes none. Only the foundation makes one, so a module cannot ask a type for a handle; it lasts for that one call.
+class HandleIssuer {
+public:
+    HandleIssuer(const HandleIssuer&) = delete;
+    HandleIssuer& operator=(const HandleIssuer&) = delete;
+    template <class Handle> Handle handle() const;
+private:
+    friend class UiState;
+    HandleIssuer(UiState& ui, std::string_view id) : ui_(ui), id_(id) {}
+    UiState& ui_;
+    std::string_view id_;
 };
 // The read layer of the component with this id, nullopt when there is none: for code that holds a UiState it cannot see
 // inside (layout.cpp) and so cannot make the layer itself. Defined in component_context.cpp.

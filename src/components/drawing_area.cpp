@@ -127,7 +127,7 @@ public:
     bool acceptsPointer() const override { return false; }
     bool acceptsError() const override { return false; }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled}); }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<DrawingAreaHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<DrawingAreaHandle>(); }
     void arrange(ComponentLayout& c) const override {
         c.placement.bounds = {0, 0, c.width, c.drawingHeight};
     }

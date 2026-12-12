@@ -12,7 +12,7 @@ namespace isoduo::detail {
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& component) {
     if (!source.read) return;
-    UiState& ui = foundationOf(component);
+    UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();  // the read below is application code, which may add components and move this one
     const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
     std::string_view site = FieldPolicy<Handle>::readSite;
@@ -47,7 +47,7 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
 template <class Value, class Handle, class Write>
 bool FieldConnection<Value, Handle, Write>::admits(const ComponentRead& component, Read& latest) const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        const auto& record = *foundationOf(component).find(component.id());
+        const auto& record = *UiState::foundationOf(component).find(component.id());
         if (!static_cast<const TextFieldState&>(*this).rich) return validTextValue(record, latest.text);
         auto normalized = normalizeRichValue(std::move(latest), record.maxLength);
         if (!normalized) return false;
@@ -68,7 +68,7 @@ void FieldConnection<Value, Handle, Write>::follow(ComponentWrite& component) {
         origin = sourceValue;
         field.originSpans = field.sourceSpans;
         const Id id = component.id();
-        foundationOf(component).replaceRich(id, RichText{sourceValue, field.sourceSpans});
+        UiState::foundationOf(component).replaceRich(id, RichText{sourceValue, field.sourceSpans});
     } else {
         this->value = shownFor(sourceValue);
         origin = sourceValue;
@@ -87,7 +87,7 @@ void FieldConnection<Value, Handle, Write>::startDraft() {
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::writeDraft(ComponentWrite& component) {
     // The write-back runs application code that may add components, which moves this one: keep its own copy of the id.
-    UiState& ui = foundationOf(component);
+    UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     UiState::OperationScope operation(&ui);
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
@@ -146,7 +146,7 @@ void FieldConnection<Value, Handle, Write>::acceptDraft(const ConfirmFieldChange
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component, Source<Read> next) {
     // The source's subscription and reads run application code that may add components, which moves this one.
-    UiState& ui = foundationOf(component);
+    UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     // Installed shared, so a copy taken for one read calls the same reader: its state lasts, and a read that connects
     // another source does not destroy the reader that is running.
@@ -168,7 +168,7 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
         (void)component; (void)where; (void)change;
         throw std::logic_error("A text field writes through its session");
     } else {
-    UiState& ui = foundationOf(component);
+    UiState& ui = UiState::foundationOf(component);
     const auto result = ui.callApplication(Stop{where}, std::array{&this->submitting},
                                            [&] { return this->immediate(change); });
     if (!result) return {Status::failed, u"Modification failed"};
@@ -182,7 +182,7 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
         (void)component; (void)next;
         throw std::logic_error("A text field edits through its session");
     } else {
-    UiState& ui = foundationOf(component);
+    UiState& ui = UiState::foundationOf(component);
     // The write-back runs application code that may add components, which moves this one: keep its own copy of the id.
     const Id id = component.id();
     // A new draft starts from the source value; an unaccepted one keeps the origin it already has.
@@ -215,7 +215,7 @@ Result FieldConnection<Value, Handle, Write>::checkConfirm(const ComponentRead& 
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& component) {
-    UiState& ui = foundationOf(component);
+    UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         return ui.submitField(id, static_cast<TextFieldState&>(*this), confirmed, true);
@@ -239,7 +239,7 @@ Result FieldConnection<Value, Handle, Write>::checkUseLatest(const ComponentRead
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& component) {
-    UiState& ui = foundationOf(component);
+    UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         auto& field = static_cast<TextFieldState&>(*this);

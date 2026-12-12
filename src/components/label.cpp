@@ -241,7 +241,7 @@ public:
     bool acceptsError() const override { return false; }
     bool needsName() const override { return false; }
     bool handlesKey(const ComponentRead&, KeyPress) const override { return false; }
-    ComponentHandle handle(const ComponentRead& c) const override { return c.handle<LabelHandle>(); }
+    ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<LabelHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         if (c.component.writingMode == WritingMode::vertical) { arrangeVertical(c); return; }  // justify/distribute read as top there (verticalParams)

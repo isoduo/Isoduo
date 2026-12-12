@@ -220,7 +220,7 @@ void detail::stopAfterInternalError(UiState* state, std::string_view where, std:
 }
 
 Result detail::UsageError::operator()(std::u16string message) const {
-    if (channel == CallChannel::typed) return ui.rejectUsage(operation, std::move(message), component);
+    if (channel == CallChannel::typed) return ui_.rejectUsage(operation, std::move(message), component);
     return {Status::invalidValue, std::move(message)};
 }
 
@@ -540,11 +540,14 @@ Query<bool> detail::UiState::animating() const {
     if (stopped()) return {Status::failed, u"UI is stopped", std::nullopt};
     return {Status::ok, {}, animationRunning() || framesReady()};
 }
+ComponentHandle detail::UiState::typedHandle(const Component& component) {
+    return componentType(component.kind).handle(HandleIssuer(*this, component.id));
+}
 ComponentHandle detail::UiState::layoutHandle(std::string_view id) {
     OperationScope operation(this);
     auto control = find(id);
     if (!control) return {};
-    return componentType(control->kind).handle(ComponentRead(*this, *control));
+    return typedHandle(*control);
 }
 
 std::optional<Id> detail::UiState::layoutId(const ComponentHandle& handle) const {

@@ -115,7 +115,7 @@ template<class Draw> void drawSegments(const std::vector<TextSegment>& segments,
 class Command : public ComponentType {
 public:
     bool supportsState(ComponentState state) const override;
-    ComponentHandle handle(const ComponentRead& c) const override;
+    ComponentHandle handle(const HandleIssuer& c) const override;
     void arrange(ComponentLayout& c) const override;
     void paint(ComponentPaint& c) const override;
     int naturalWidth(const ComponentLayout& c) const override;
