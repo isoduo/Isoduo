@@ -521,6 +521,24 @@ void anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer() {
     check(gone.status == Status::notFound && layered.applied == 2, "a handle of a removed component runs neither step");
 }
 
+void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto field = test::requireValue(ui.addTextField({.id = "original", .value = u"hello"}));
+    check(bool(field.focus()), "the field starts focused");
+    auto read = detail::readOf(detail::access(ui), "original");
+    check(read && read->focused() && read->text() == u"hello", "the context starts on the original field");
+
+    const std::function<bool()> addButtons = [&] {
+        for (int i = 0; i < 64; ++i)
+            if (!ui.addButton({.id = "button" + std::to_string(i)})) return false;
+        return true;
+    };
+    check(read->readSource(addButtons, "add buttons") == true, "the source added all buttons");
+    check(read->focused(), "the original field is still focused after the source ran");
+    check(read->text() == u"hello", "the context still reads the original field's text");
+}
+
 void theReadLayerReadsTheSourceAsApplicationCode() {
     Layered layered;
     detail::ScopedComponentType registration(layeredKind, layered);
@@ -934,6 +952,7 @@ int main(int argc, char** argv) {
         {"a registered type takes part in keys, pointer and semantics", aRegisteredTypeTakesPartInKeysPointerAndSemantics},
         {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
         {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
+        {"the read layer keeps the same field when a source adds components", theReadLayerKeepsTheSameFieldWhenASourceAddsComponents},
         {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
         {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
         {"a type asks about other components through the context", aTypeAsksAboutOtherComponentsThroughTheContext},

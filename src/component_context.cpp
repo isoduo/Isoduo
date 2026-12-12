@@ -61,16 +61,16 @@ bool ComponentRead::focusInPage(std::size_t page) const {
     const auto member = ui_.pageMembers_.find(ui_.focus_);
     return member != ui_.pageMembers_.end() && member->second.first == id_ && member->second.second == page;
 }
-std::u16string ComponentRead::text() const { return ui_.text(component_.id); }
+std::u16string ComponentRead::text() const { return ui_.text(id_); }
 std::u16string ComponentRead::errorOf(std::string_view id) const {
     const auto shown = ui_.errors_.find(id);
     return shown == ui_.errors_.end() ? std::u16string{} : shown->second;
 }
-bool ComponentRead::focused() const { return ui_.focused() == component_.id; }
-Result ComponentRead::checkTextFlow(TextAlign align, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, align, usage); }
-Result ComponentRead::checkTextFlow(JustifyMethod method, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, method, usage); }
-Result ComponentRead::checkTextFlow(double multiple, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, multiple, usage); }
-Result ComponentRead::checkTextFlow(int dip, const UsageError& usage) const { return ui_.checkTextFlow(component_.id, dip, usage); }
+bool ComponentRead::focused() const { return ui_.focused() == id_; }
+Result ComponentRead::checkTextFlow(TextAlign align, const UsageError& usage) const { return ui_.checkTextFlow(id_, align, usage); }
+Result ComponentRead::checkTextFlow(JustifyMethod method, const UsageError& usage) const { return ui_.checkTextFlow(id_, method, usage); }
+Result ComponentRead::checkTextFlow(double multiple, const UsageError& usage) const { return ui_.checkTextFlow(id_, multiple, usage); }
+Result ComponentRead::checkTextFlow(int dip, const UsageError& usage) const { return ui_.checkTextFlow(id_, dip, usage); }
 const WordBreaker& ComponentRead::dictionary() const { return ui_.dictionary(); }
 // The checks that report a use error run application code (the diagnostic callback), which may add components and move this
 // one: they keep their own copy of the id.
