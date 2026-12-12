@@ -161,19 +161,19 @@ Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::v
         [&pages, &initial, &index](const detail::ComponentRead& c) { return NavigationModule::validPages(c, pages, initial, index); });
 }
 Result NavigationListHandle::select(OptionValue page) const {
-    return detail::execute(*this, NavigationPages::activate(std::move(page), NavigationModule::selectName));
+    return detail::execute(*this, NavigationPages::activate(page, NavigationModule::selectName));
 }
 Result NavigationListHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::execute(*this, NavigationPages::addMember(std::move(page), std::move(component)));
+    return detail::execute(*this, NavigationPages::addMember(page, component));
 }
 Result NavigationListHandle::focus() const {
     return detail::execute(*this, NavigationPages::focus(NavigationModule::focusName));
 }
 Result NavigationListHandle::focus(OptionValue page) const {
-    return detail::execute(*this, NavigationPages::focusPage(std::move(page), NavigationModule::focusName));
+    return detail::execute(*this, NavigationPages::focusPage(page, NavigationModule::focusName));
 }
 Result NavigationListHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::execute(*this, NavigationPages::enablePage(std::move(page), enabled));
+    return detail::execute(*this, NavigationPages::enablePage(page, enabled));
 }
 Result NavigationListHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
     return detail::execute(*this, NavigationPages::onPageChange(callback, "NavigationListHandle::onPageChange"));

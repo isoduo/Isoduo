@@ -78,7 +78,7 @@ struct InquiryOutcome {
 };
 // Runs `body` (which answers the status of what it produced) with the read layer of the handle's component, inside the
 // handle's operation scope. The outcome is the body's own status when it ran, else why it did not.
-InquiryOutcome inquireOutcome(const HandleRef& handle, const std::function<Status(const ComponentRead&)>& body,
+InquiryOutcome inquireOutcome(const HandleRef& handle, StepRef<Status(const ComponentRead&)> body,
                               std::u16string_view gone, std::string_view where);
 // A typed handle's query about its component: `body` takes the read layer of the component context and answers a Query.
 template <class Body, class R = std::invoke_result_t<Body&, const ComponentRead&>>
@@ -86,15 +86,12 @@ R inquire(const HandleRef& handle, Body&& body, std::u16string_view gone = compo
           std::source_location site = std::source_location::current()) {
     static_assert(!std::is_same_v<R, Result>, "a query answers a Query; a Result is an operation, which execute runs");
     std::optional<R> answer;
-    const auto outcome = inquireOutcome(handle, [&](const ComponentRead& c) {
+    auto outcome = inquireOutcome(handle, [&](const ComponentRead& c) {
         answer.emplace(body(c));
         return answer->status;
     }, gone, site.function_name());
     if (answer && answer->status == outcome.status) return std::move(*answer);
-    R refused{};
-    refused.status = outcome.status;
-    refused.message = outcome.message;
-    return refused;
+    return {outcome.status, std::move(outcome.message), std::nullopt};
 }
 // A typed handle's connectSource() for the slider, whose engine reads and validates the initial value before the semantic
 // capture and then runs the shared declaration.

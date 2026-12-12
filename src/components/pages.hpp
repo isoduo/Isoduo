@@ -6,6 +6,7 @@
 // page holds, and which one is active, is the state defined here, which the foundation stores and reads back only where
 // it must (the removal of a member, a page's visibility, the page a semantic node reports).
 #include "module.hpp"
+#include <functional>
 #include <stdexcept>
 
 namespace isoduo::detail {
@@ -42,13 +43,14 @@ struct PageModule {
         if (!state) throw std::logic_error("Component has no pages");
         return *state;
     }
-    // ---- Operations. Each declaration keeps its arguments until it has run; `name` is the public function's.
-    // A page of nullopt is the keyboard candidate, which the tabs' bound action activates.
-    static const OptionValue& target(const PagesState& state, const std::optional<OptionValue>& page) {
-        return page ? *page : state.pages[state.candidate].value;
+    // ---- Operations. Synchronous steps borrow the caller's arguments so declaring them cannot allocate.
+    // The tabs' bound action keeps nullopt by value and looks up the keyboard candidate when it runs.
+    using PageTarget = std::optional<std::reference_wrapper<const OptionValue>>;
+    static const OptionValue& target(const PagesState& state, PageTarget page) {
+        return page ? page->get() : state.pages[state.candidate].value;
     }
     // activate is the tabs' activate and the navigation list's select.
-    static auto activate(std::optional<OptionValue> page, std::string_view name) {
+    static auto activate(PageTarget page, std::string_view name) {
         return Operation{name,
             [page](const ComponentRead& c, const UsageError& usage) -> Result {
                 const auto& t = pagesOf(c);
@@ -82,11 +84,11 @@ struct PageModule {
     }
     // The host's own input (a key, a click, going to an error): the same declaration, with no usage diagnostics.
     static Result activateByInput(ComponentWrite& c, OptionValue page) {
-        return c.runAsInput(activate(std::move(page), {}));
+        return c.runAsInput(activate(page, {}));
     }
-    static auto focusPage(OptionValue page, std::string_view name) {
+    static auto focusPage(const OptionValue& page, std::string_view name) {
         return Operation{name,
-            [page](const ComponentRead& c, const UsageError& usage) -> Result {
+            [&page](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.availableOption(page); !r) return r;
                 const auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
@@ -94,7 +96,7 @@ struct PageModule {
                 if (!t.pages[index].enabled) return {Status::disabled, {}};
                 return {};
             },
-            [page](ComponentWrite& c) -> Result {
+            [&page](ComponentWrite& c) -> Result {
                 auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
                 if (auto r = c.focus(); !r) return r;
@@ -115,9 +117,9 @@ struct PageModule {
             },
             [](ComponentWrite& c) { return c.focus(); }};
     }
-    static auto enablePage(OptionValue page, bool enabled) {
+    static auto enablePage(const OptionValue& page, bool enabled) {
         return Operation{"enablePage",
-            [page, enabled](const ComponentRead& c, const UsageError& usage) -> Result {
+            [&page, enabled](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.configurationAccess(); !r) return r;
                 const auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
@@ -125,7 +127,7 @@ struct PageModule {
                 if (!enabled && index == t.active) return usage(u"Active page cannot be disabled");
                 return {};
             },
-            [page, enabled](ComponentWrite& c) -> Result {
+            [&page, enabled](ComponentWrite& c) -> Result {
                 auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
                 t.pages[index].enabled = enabled;
@@ -134,9 +136,9 @@ struct PageModule {
                 return {};
             }};
     }
-    static auto addMember(OptionValue page, ComponentHandle component) {
+    static auto addMember(const OptionValue& page, const ComponentHandle& component) {
         return Operation{"addMember",
-            [page, component](const ComponentRead& c, const UsageError& usage) -> Result {
+            [&page, &component](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.configurationAccess(); !r) return r;
                 const auto member = c.idOf(component);
                 if (!member || !c.exists(*member) || c.removalPending(*member) || c.inPage(*member) || c.inDialog(*member))
@@ -145,7 +147,7 @@ struct PageModule {
                 if (indexOf(t, page) == t.pages.size()) return usage(u"Unknown page");
                 return {};
             },
-            [page, component](ComponentWrite& c) -> Result {
+            [&page, &component](ComponentWrite& c) -> Result {
                 auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
                 const auto member = *c.idOf(component);

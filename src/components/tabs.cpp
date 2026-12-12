@@ -150,19 +150,19 @@ Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages
         [&pages](const detail::ComponentRead& c) { return TabsModule::validPages(c, pages); });
 }
 Result TabsHandle::activate(OptionValue page) const {
-    return detail::execute(*this, TabPages::activate(std::move(page), TabsModule::activateName));
+    return detail::execute(*this, TabPages::activate(page, TabsModule::activateName));
 }
 Result TabsHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::execute(*this, TabPages::addMember(std::move(page), std::move(component)));
+    return detail::execute(*this, TabPages::addMember(page, component));
 }
 Result TabsHandle::focus() const {
     return detail::execute(*this, TabPages::focus(TabsModule::focusName));
 }
 Result TabsHandle::focus(OptionValue page) const {
-    return detail::execute(*this, TabPages::focusPage(std::move(page), TabsModule::focusName));
+    return detail::execute(*this, TabPages::focusPage(page, TabsModule::focusName));
 }
 Result TabsHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::execute(*this, TabPages::enablePage(std::move(page), enabled));
+    return detail::execute(*this, TabPages::enablePage(page, enabled));
 }
 Result TabsHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
     return detail::execute(*this, TabPages::onPageChange(callback, "TabsHandle::onPageChange"));

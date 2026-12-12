@@ -39,7 +39,7 @@ struct ComponentCalls {
             return handle.ui_->handleDescribe(handle.id_);
         }, componentGone, site.function_name(), true);
     }
-    static InquiryOutcome inquireOutcome(const HandleRef& handle, const std::function<Status(const ComponentRead&)>& body,
+    static InquiryOutcome inquireOutcome(const HandleRef& handle, StepRef<Status(const ComponentRead&)> body,
                                          std::u16string_view gone, std::string_view where) {
         return UiState::operateRef(handle, true, false, [&]() -> InquiryOutcome {
             const Component* component = handle.ui_->find(handle.id_);
@@ -95,7 +95,7 @@ Result executeDeclaredRead(const HandleRef& handle, ErasedOperation operation) {
 Query<ComponentSnapshot> describeOf(const HandleRef& handle, std::source_location site) {
     return ComponentCalls::describeOf(handle, site);
 }
-InquiryOutcome inquireOutcome(const HandleRef& handle, const std::function<Status(const ComponentRead&)>& body,
+InquiryOutcome inquireOutcome(const HandleRef& handle, StepRef<Status(const ComponentRead&)> body,
                               std::u16string_view gone, std::string_view where) {
     return ComponentCalls::inquireOutcome(handle, body, gone, where);
 }

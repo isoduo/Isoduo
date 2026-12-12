@@ -102,6 +102,25 @@ void navigationCreationContainsAllocationFailures() {
     }
 }
 
+void removedLabelQueryContainsAllocationFailures() {
+    auto ui = test::createUi();
+    const auto label = test::requireValue(ui->addLabel({.id = "label", .label = u"Label"}));
+    check(bool(label.remove()), "Remove the label before querying its writing mode");
+    for (int allowed = 0; ; ++allowed) {
+        const auto result = [&] {
+            RejectAllocations reject(allowed, true);
+            return label.writingMode();
+        }();
+        check(!result.get(), "A removed label has no writing mode");
+        if (rejectedAllocations == 0) {
+            check(result.status == Status::notFound && result.message == u"Component no longer exists",
+                  "The query preserves the removed component diagnostic");
+            return;
+        }
+        check(result.status == Status::failed, "Failure to build the removed label diagnostic stays inside the query");
+    }
+}
+
 void queryAccessChecksStatusAndPresence() {
     const Query<int> failed{Status::failed, {}, {}};
     const Query<int> empty;
@@ -1979,6 +1998,39 @@ template <> struct Paged<NavigationListHandle> {
     static Result choose(const NavigationListHandle& pages, OptionValue page) { return pages.select(std::move(page)); }
     static Query<OptionValue> chosen(const NavigationListHandle& pages) { return pages.selected(); }
 };
+// Move the arguments into the public call so only the framework's allocations can fail. Some page operations
+// need no allocation at all, even when the page and member IDs exceed inline storage.
+enum class PageAction { choose, focus, disable, addMember };
+template <class Handle, PageAction action> void pageActionContainsAllocationFailures() {
+    for (int allowed = 0; ; ++allowed) {
+        auto ui = test::createUi();
+        ComponentHandle member = test::requireValue(ui->addButton({.id = std::string(120, 'm')}));
+        const OptionValue first{std::string(120, 'a')};
+        OptionValue page{std::string(120, 'b')};
+        const std::vector<TabPage> items{{first, u"One", true, {}}, {page, u"Two", true, {}}};
+        const auto pages = [&] {
+            if constexpr (std::is_same_v<Handle, TabsHandle>)
+                return test::requireValue(ui->addTabs({.id = "pages"}, items));
+            else
+                return test::requireValue(ui->addNavigationList({.id = "pages"}, items, first));
+        }();
+        const auto result = [&] {
+            RejectAllocations reject(allowed, true);
+            if constexpr (action == PageAction::choose) return Paged<Handle>::choose(pages, std::move(page));
+            if constexpr (action == PageAction::focus) return pages.focus(std::move(page));
+            if constexpr (action == PageAction::disable) return pages.enablePage(std::move(page), false);
+            if constexpr (action == PageAction::addMember) return pages.addMember(std::move(page), std::move(member));
+        }();
+        if (rejectedAllocations == 0) {
+            check(result && !ui->stopReason(), "The page operation accepts long IDs");
+            return;
+        }
+        check(result.status == Status::failed, "The page operation reports allocation failure");
+        check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+              "A failed allocation in a page operation stops the UI");
+    }
+}
+
 template <class Handle> struct PagedFixture {
     std::unique_ptr<Ui> ui = test::createUi();
     Handle pages = Paged<Handle>::create(*ui);
@@ -3846,6 +3898,19 @@ int main() {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
         {"Drawing configuration allocation failure", drawingConfigFailureStaysInsideCreation},
         {"Navigation list creation allocation failures", navigationCreationContainsAllocationFailures},
+        {"Removed label query allocation failures", removedLabelQueryContainsAllocationFailures},
+        {"Tabs activate allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::choose>},
+        {"Tabs focus allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::focus>},
+        {"Tabs enablePage allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::disable>},
+        {"Tabs addMember allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::addMember>},
+        {"Navigation list select allocation failures",
+         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::choose>},
+        {"Navigation list focus allocation failures",
+         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::focus>},
+        {"Navigation list enablePage allocation failures",
+         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::disable>},
+        {"Navigation list addMember allocation failures",
+         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::addMember>},
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
