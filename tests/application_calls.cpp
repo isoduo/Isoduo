@@ -134,15 +134,19 @@ void textImmediateWrite() {
     check(!Probe::textSubmitting(*ui, "text") && !Probe::invoking(*ui), "No write remains in progress");
 }
 
-void textConfirmedWrite() {
+void textConfirmedWrite(bool rich) {
     auto ui = test::createUi();
-    auto text = test::requireValue(ui->addTextField({.id = "text"}));
-    check(bool(text.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect the source");
+    auto text = test::requireValue(ui->addTextField({.id = "text", .multiline = rich, .rich = rich}));
+    if (rich)
+        check(bool(text.connectRichSource({[] { return RichText{}; }, test::ignoreNotifications})), "Connect the rich source");
+    else
+        check(bool(text.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect the source");
     bool duringWrite = false;
-    check(bool(text.connectConfirmed([&](const Change<TextFieldHandle>&) -> Result {
+    auto write = [&](const auto&) -> Result {
         duringWrite = Probe::textSubmitting(*ui, "text") && Probe::invoking(*ui);
         failWrite();
-    })), "Connect the write");
+    };
+    check(bool(rich ? text.connectRichConfirmed(write) : text.connectConfirmed(write)), "Connect the write");
     check(bool(text.setValue(u"draft")), "Edit the draft");
     const auto result = text.confirm();
     check(result.status == Status::failed && result.message == u"Modification failed", "Confirm reports the failed write");
@@ -340,7 +344,8 @@ int main() {
         {"rethrown call", rethrownCall},
         {"immediate write", immediateWrite},
         {"text immediate write", textImmediateWrite},
-        {"text confirmed write", textConfirmedWrite},
+        {"text confirmed write", [] { textConfirmedWrite(false); }},
+        {"rich text confirmed write", [] { textConfirmedWrite(true); }},
         {"field confirmed write", fieldConfirmedWrite},
         {"list selection", listSelection},
         {"confirmation group", confirmationGroup},
