@@ -70,6 +70,8 @@ template <class R, class... Args> class StepRef<R(Args...)> {
 public:
     template <class F> requires (!std::is_same_v<std::remove_cvref_t<F>, StepRef>)
     StepRef(F&& step) noexcept  // NOLINT(google-explicit-constructor)
+        // object_ is a void* so one member holds any callable, const or not. The const_cast only drops const for storage:
+        // call_ casts back to F's own type, so a const callable is still called as const.
         : object_(const_cast<void*>(static_cast<const void*>(&step))),
           call_([](void* object, Args... args) -> R { return (*static_cast<std::remove_reference_t<F>*>(object))(std::forward<Args>(args)...); }) {}
     R operator()(Args... args) const { return call_(object_, std::forward<Args>(args)...); }
