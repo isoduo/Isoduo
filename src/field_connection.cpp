@@ -2,13 +2,18 @@
 // shared UI foundation (ADR 0024). They are instantiated here for every field kind, which is how the modules of those kinds
 // call them without seeing the definition of UiState.
 #include "field_connection.hpp"
+#include "components/checkbox_state.hpp"
+#include "components/dropdown_state.hpp"
+#include "components/list_state.hpp"
+#include "components/radio_group_state.hpp"
+#include "components/slider_state.hpp"
 #include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include "rich_text.hpp"
 
 namespace isoduo::detail {
 // A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and
-// connect reads the new source once it is installed (replaceSource). The other *_source_changed do the same.
+// connect reads the new source once it is installed (replaceSource). All field kinds share this sourceChanged path.
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& component) {
     if (!source.read) return;
@@ -275,5 +280,5 @@ template struct FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
 template struct FieldConnection<std::optional<OptionValue>, DropdownHandle>;
 template struct FieldConnection<std::optional<OptionValue>, ListHandle>;
 template struct FieldConnection<int, SliderHandle>;
-template struct FieldConnection<std::u16string, TextFieldHandle, TextWrite>;
+template struct FieldConnection<std::u16string, TextFieldHandle, TextFieldWrite>;
 }

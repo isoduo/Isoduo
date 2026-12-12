@@ -1,6 +1,6 @@
 // The radio group component type module (module.hpp says what a module holds).
 #include "module.hpp"
-#include "../field_connection.hpp"
+#include "radio_group_state.hpp"
 
 namespace isoduo {
 namespace detail {

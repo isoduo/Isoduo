@@ -429,7 +429,7 @@ template <> struct TypeModule<TextFieldHandle> {
     }
     // The engine's write connection of this field, after the checks of the field's own.
     static auto connectWrite(PlainTextWrite write, bool immediate) {
-        return checkedWriteOperation<TextFieldHandle>(TextWrite{std::move(write)}, immediate, {},
+        return checkedWriteOperation<TextFieldHandle>(TextFieldWrite{std::move(write)}, immediate, {},
             [immediate](const ComponentRead& c, const UsageError&) -> Result {
                 const auto* text = state(c);
                 if (text && text->rich)
@@ -443,7 +443,7 @@ template <> struct TypeModule<TextFieldHandle> {
         // A missing callback is diagnosed, and the operation named, as this function; everything else as the engine's.
         const std::string_view name = provided ? std::string_view{}
             : immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed";
-        return checkedWriteOperation<TextFieldHandle>(TextWrite{std::move(write)}, immediate, name,
+        return checkedWriteOperation<TextFieldHandle>(TextFieldWrite{std::move(write)}, immediate, name,
             [provided](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
                 const auto* text = state(c);

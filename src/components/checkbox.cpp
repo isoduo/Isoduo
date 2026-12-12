@@ -1,6 +1,6 @@
 // The checkbox component type module (module.hpp says what a module holds).
 #include "module.hpp"
-#include "../field_connection.hpp"
+#include "checkbox_state.hpp"
 
 namespace isoduo {
 namespace detail {

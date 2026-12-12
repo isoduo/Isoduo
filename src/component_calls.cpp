@@ -2,6 +2,7 @@
 // module sees only the declarations; everything here may use UiState.
 #include "component_calls.hpp"
 #include "component_type.hpp"
+#include "components/slider_state.hpp"
 #include "core_internal.hpp"
 
 namespace isoduo::detail {

@@ -1,6 +1,6 @@
 // The dropdown component type module (module.hpp says what a module holds).
 #include "module.hpp"
-#include "../field_connection.hpp"
+#include "dropdown_state.hpp"
 
 namespace isoduo {
 namespace detail {

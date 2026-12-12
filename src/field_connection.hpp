@@ -14,8 +14,6 @@
 #include <functional>
 #include <optional>
 #include <stdexcept>
-#include <variant>
-#include <vector>
 
 namespace isoduo::detail {
 // What one field kind gives the data connection engine (FieldConnection). A source value is accepted and shown as it is
@@ -27,67 +25,16 @@ namespace isoduo::detail {
 template <class Handle> struct FieldPolicy;
 // False for a kind that only writes immediately and keeps no draft: what it shows always comes from its source.
 template <class Handle> inline constexpr bool keepsDraft = true;
-template <> inline constexpr bool keepsDraft<ListHandle> = false;
 // What the policies of the option kinds share.
 inline constexpr std::u16string_view optionSourceRefusal = u"An option source requires read and subscribe";
-template <> struct FieldPolicy<ListHandle> {
-    static constexpr std::string_view readSite = "ListHandle::source: read";
-    static constexpr std::string_view sourceConnection = "ListHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> items{};  // the list's items
-};
-template <> struct FieldPolicy<CheckboxHandle> {
-    static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
-    static constexpr std::string_view sourceConnection = "CheckboxHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = u"A boolean source requires read and subscribe";
-};
-template <> struct FieldPolicy<RadioGroupHandle> {
-    static constexpr std::string_view readSite = "optionSourceChanged: read";
-    static constexpr std::string_view sourceConnection = "RadioGroupHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> items{};  // the radio group's items
-};
-template <> struct FieldPolicy<DropdownHandle> {
-    static constexpr std::string_view readSite = "dropdownSourceChanged: read";
-    static constexpr std::string_view sourceConnection = "DropdownHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> items{};  // the dropdown's items
-    std::optional<OptionValue> shown(const std::optional<OptionValue>& value) const;  // empty unless an enabled item
-};
-template <> struct FieldPolicy<SliderHandle> {
-    static constexpr std::string_view readSite = "numericSourceChanged: read";
-    static constexpr std::string_view sourceConnection = "SliderHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = u"A numeric source requires read and subscribe";
-    static constexpr std::string_view initialReadSite = "connectSource: slider read";  // connectSliderSource
-    SliderRange range{};
-    std::u16string_view refusal(int value) const;  // outside the range or off its steps
-};
-template <> struct FieldPolicy<TextFieldHandle> {
-    static constexpr std::string_view readSite = "sourceChanged: text read";
-    static constexpr std::string_view richReadSite = "sourceChanged: rich read";  // a field created with Component::rich
-    static constexpr std::string_view sourceConnection = "TextFieldHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = u"A text source requires read and subscribe";
-    static constexpr std::string_view richSourceConnection = "TextFieldHandle::connectRichSource";
-    static constexpr std::u16string_view richSourceRefusal = u"A rich text source requires read and subscribe";
-};
-// The write-back of a text field: a plain callback or, for a rich field, one that also takes the styles.
-using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
-using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
-struct TextWrite {
-    std::variant<PlainTextWrite, RichTextWrite> callback;
-    explicit operator bool() const {
-        return std::visit([](const auto& write) { return bool(write); }, callback);
-    }
-};
 
 // Where a connection keeps its draft: in itself, except for a text field, whose edit session holds it.
-template <class Value, class Handle> struct FieldDraft { Value value{}; };
-template <class Value> struct FieldDraft<Value, TextFieldHandle> {};
+template <class Value, class Handle> struct FieldDraft { using Read = Value; Value value{}; };
 
 template <class Value, class Handle, class Write = std::function<Result(const Change<Handle>&)>>
 struct FieldConnection : FieldDraft<Value, Handle> {
     // What the source reads: the field's value, except that a text field reads its text together with its styles.
-    using Read = std::conditional_t<std::is_same_v<Handle, TextFieldHandle>, RichText, Value>;
+    using Read = typename FieldDraft<Value, Handle>::Read;
     bool connected = false;            // the source has delivered a valid value
     bool submitting = false;           // a write of this field is running
     bool confirmationMember = false;   // a confirmation group's button writes it
@@ -149,14 +96,6 @@ private:
     // value this connection shows changed; never for a text field, whose edit session holds it.
     bool reconcile(ComponentWrite& component, Read latest);
 };
-using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
-using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
-using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
-// The connection's sourceValue is the selection the source last notified; reads that need the live one ask again.
-using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
-using SliderConnection = FieldConnection<int, SliderHandle>;
-// A text field's own state (components/text_field_state.hpp) is its connection.
-struct TextFieldState;
 
 // The instance state of a field type: its data connection (or a record derived from one), whose source
 // subscription ends with the component.
@@ -165,14 +104,8 @@ template <class Connection> struct FieldInstance : InstanceState {
     void unsubscribe() override { if (connection.disconnect) connection.disconnect.get()(); }
 };
 
-// The connection a field kind keeps, by handle kind (the one place that pairs a kind with what its instance record keeps).
+// Each module pairs its handle with the connection kept by its instance in components/<type>_state.hpp.
 template <class Handle> struct FieldKind;
-template <> struct FieldKind<CheckboxHandle> { using Connection = CheckboxConnection; };
-template <> struct FieldKind<RadioGroupHandle> { using Connection = RadioConnection; };
-template <> struct FieldKind<DropdownHandle> { using Connection = DropdownConnection; };
-template <> struct FieldKind<ListHandle> { using Connection = ListConnection; };
-template <> struct FieldKind<SliderHandle> { using Connection = SliderConnection; };
-template <> struct FieldKind<TextFieldHandle> { using Connection = TextFieldState; };
 template <class Handle> using ConnectionOf = typename FieldKind<Handle>::Connection;
 // The connection of a component known to be a field of this kind; a missing one is an internal framework error.
 template <class Handle> const ConnectionOf<Handle>& fieldAt(const ComponentRead& c) {

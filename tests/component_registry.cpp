@@ -5,6 +5,7 @@
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "components/checkbox_state.hpp"
 #include "components/drawing_area.hpp"
 #include "components/pages.hpp"
 #include "components/text_field_state.hpp"
@@ -373,8 +374,8 @@ ISODUO_KEPT(detail::DrawingAreaState, frame, FrameCallback);
 ISODUO_KEPT(detail::CheckboxConnection, immediate, CheckboxWrite);
 ISODUO_KEPT(detail::CheckboxConnection, confirmed, CheckboxWrite);
 ISODUO_KEPT(detail::CheckboxConnection, disconnect, Disconnect);
-ISODUO_KEPT(detail::TextFieldState, immediate, detail::TextWrite);
-ISODUO_KEPT(detail::TextFieldState, confirmed, detail::TextWrite);
+ISODUO_KEPT(detail::TextFieldState, immediate, detail::TextFieldWrite);
+ISODUO_KEPT(detail::TextFieldState, confirmed, detail::TextFieldWrite);
 ISODUO_KEPT(detail::TextFieldState, disconnect, Disconnect);
 #undef ISODUO_KEPT
 #undef ISODUO_FOUND

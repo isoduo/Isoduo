@@ -1,5 +1,6 @@
 #pragma once
-// What a component type module is made of. A module is one file, src/components/<type>.cpp, holding all one type owns:
+// A component type module lives in src/components/<type>.cpp and its headers. A field declares its connection and
+// source policy in <type>_state.hpp so the shared engine can instantiate its operations. Each module owns
 //   1. State: what each instance keeps. The type creates it (ComponentType::createState); the foundation ends its subscriptions
 //      and destroys it at removal and destruction. A field's state is FieldInstance<its connection> (field_connection.hpp), or a
 //      class derived from it when the type keeps more (dropdown.cpp, list.cpp, slider.cpp).

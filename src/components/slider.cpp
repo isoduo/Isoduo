@@ -1,7 +1,7 @@
 // The slider component type module (module.hpp says what a module holds). The pointer drag and the thumb's slide (#75)
 // belong to the shared UI foundation (value_drag.cpp): it keeps the capture and tells the slider of each move and of the end.
 #include "module.hpp"
-#include "../field_connection.hpp"
+#include "slider_state.hpp"
 #include <cmath>
 
 namespace isoduo {

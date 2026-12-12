@@ -5,16 +5,38 @@
 #include "../field_connection.hpp"
 #include "../rich_text.hpp"
 #include "../word_break.hpp"
+#include <variant>
 
 namespace isoduo::detail {
+template <> struct FieldPolicy<TextFieldHandle> {
+    static constexpr std::string_view readSite = "sourceChanged: text read";
+    static constexpr std::string_view richReadSite = "sourceChanged: rich read";  // a field created with Component::rich
+    static constexpr std::string_view sourceConnection = "TextFieldHandle::connectSource";
+    static constexpr std::u16string_view sourceRefusal = u"A text source requires read and subscribe";
+    static constexpr std::string_view richSourceConnection = "TextFieldHandle::connectRichSource";
+    static constexpr std::u16string_view richSourceRefusal = u"A rich text source requires read and subscribe";
+};
+template <class Value> struct FieldDraft<Value, TextFieldHandle> { using Read = RichText; };
+template <> struct FieldKind<TextFieldHandle> { using Connection = TextFieldState; };
+
+// The write-back of a text field: a plain callback or, for a rich field, one that also takes the styles.
+using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
+using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
+struct TextFieldWrite {
+    std::variant<PlainTextWrite, RichTextWrite> callback;
+    explicit operator bool() const {
+        return std::visit([](const auto& write) { return bool(write); }, callback);
+    }
+};
+
 // One step of a field's history: the text, the selection to restore and the styles.
-struct TextHistoryEntry { std::u16string text; Selection selection; std::vector<StyleSpan> spans; };
+struct TextFieldHistoryEntry { std::u16string text; Selection selection; std::vector<StyleSpan> spans; };
 // The state of a text field, in its instance record until the removal safe point. The data connection holds the source and
 // the write timing; the draft is the edit session's text, and a rich field adds its styles.
-struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextWrite> {
+struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFieldWrite> {
     using Instance = FieldInstance<TextFieldState>;
     EditSession session;
-    std::vector<TextHistoryEntry> past, future;  // field history; never shared between fields
+    std::vector<TextFieldHistoryEntry> past, future;  // field history; never shared between fields
     float offset = 0;
     int offsetTextSize = 0;
     unsigned offsetAnchor = 0;
