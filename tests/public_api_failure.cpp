@@ -30,19 +30,23 @@ public:
 };
 }
 
-// The executable replaces allocation only for the marked public calls on this thread.
-void* operator new(std::size_t bytes) {
+// Both forms of scalar new share the same failure counter and malloc/free pair.
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
     if (allocationsBeforeFailure == 0) {
         ++rejectedAllocations;
         if (rejectOnce) allocationsBeforeFailure = -1;
-        throw std::bad_alloc{};
+        return nullptr;
     }
     if (allocationsBeforeFailure > 0) --allocationsBeforeFailure;
-    if (auto* memory = std::malloc(bytes ? bytes : 1)) return memory;
+    return std::malloc(bytes ? bytes : 1);
+}
+void* operator new(std::size_t bytes) {
+    if (auto* memory = ::operator new(bytes, std::nothrow)) return memory;
     throw std::bad_alloc{};
 }
 void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
+void operator delete(void* memory, const std::nothrow_t&) noexcept { ::operator delete(memory); }
 
 namespace {
 using namespace isoduo;
@@ -2002,12 +2006,13 @@ template <> struct Paged<NavigationListHandle> {
 // need no allocation at all, even when the page and member IDs exceed inline storage.
 enum class PageAction { choose, focus, disable, addMember };
 template <class Handle, PageAction action> void pageActionContainsAllocationFailures() {
+    const OptionValue first{std::string(120, 'a')};
+    const OptionValue second{std::string(120, 'b')};
+    const std::vector<TabPage> items{{first, u"One", true, {}}, {second, u"Two", true, {}}};
     for (int allowed = 0; ; ++allowed) {
         auto ui = test::createUi();
         ComponentHandle member = test::requireValue(ui->addButton({.id = std::string(120, 'm')}));
-        const OptionValue first{std::string(120, 'a')};
-        OptionValue page{std::string(120, 'b')};
-        const std::vector<TabPage> items{{first, u"One", true, {}}, {page, u"Two", true, {}}};
+        OptionValue page = second;
         const auto pages = [&] {
             if constexpr (std::is_same_v<Handle, TabsHandle>)
                 return test::requireValue(ui->addTabs({.id = "pages"}, items));
