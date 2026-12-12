@@ -322,6 +322,38 @@ void pagedStateEndsWithItsUiAndForgetsRemovedMembers() {
     exercise([&](Ui& ui) { return test::requireValue(ui.addTabs({.id = "pages"}, twoPages)); });
     exercise([&](Ui& ui) { return test::requireValue(ui.addNavigationList({.id = "pages"}, twoPages, {"one"})); });
 }
+// A page's error mark follows the components it holds, whether they were given at creation or added: removing one ends its
+// mark, and a component that reuses the ID is in no page until it is added.
+void pageErrorMarkFollowsTheMembersItHolds() {
+    const auto exercise = [](auto create, bool givenAtCreation) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+        const auto addMember = [&] { return test::requireValue(ui.addTextField({.id = "member", .label = u"Member"})); };
+        auto member = addMember();
+        std::vector<TabPage> twoPages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
+        if (givenAtCreation) twoPages[1].members.push_back(member);
+        auto pages = create(ui, twoPages);
+        if (!givenAtCreation) check(bool(pages.addMember({"two"}, member)), "A page takes the member");
+        const auto marked = [&] {
+            const auto items = test::requireValue(pages.describe()).items;
+            check(!items[0].invalid, "The other page has no error mark");
+            return items[1].invalid;
+        };
+        check(!marked() && host.storageCounts()[2] == 1, "The page holds one member without an error");
+        check(bool(member.setError(u"Bad")) && marked(), "The page shows its member's error");
+        check(bool(member.remove()) && !marked() && host.storageCounts()[2] == 0, "Removal ends the membership and its mark");
+        auto replacement = addMember();
+        check(bool(replacement.setError(u"Bad")) && !marked(), "A component that reuses the ID is not a member");
+        check(pages.addMember({"two"}, member).status == Status::invalidValue && !marked(), "The removed handle is not a member");
+        check(bool(pages.addMember({"two"}, replacement)) && marked(), "The added replacement marks the page");
+        check(bool(replacement.setError(u"")) && !marked(), "Clearing the error ends the mark");
+    };
+    for (const bool givenAtCreation : {false, true}) {
+        exercise([](Ui& ui, const std::vector<TabPage>& twoPages) {
+            return test::requireValue(ui.addTabs({.id = "pages"}, twoPages)); }, givenAtCreation);
+        exercise([](Ui& ui, const std::vector<TabPage>& twoPages) {
+            return test::requireValue(ui.addNavigationList({.id = "pages"}, twoPages, {"one"})); }, givenAtCreation);
+    }
+}
 void confirmationLosesRemovedDraftsAndDissolves() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto first = ui.addTextField({.id = "first", .label = u"First"}).value.value();
@@ -740,6 +772,7 @@ int main() {
         {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
         {"creation during the capture of another", creationDuringTheCaptureCannotTakeTheIdInProgress},
         {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
+        {"page error marks across removal and ID reuse", pageErrorMarkFollowsTheMembersItHolds},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},

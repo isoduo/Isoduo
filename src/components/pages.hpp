@@ -9,10 +9,18 @@
 #include <stdexcept>
 
 namespace isoduo::detail {
+// A page as the state keeps it: its members by ID only. The read layer sees this state, and the handles of the
+// application's TabPage would let it change the components they name.
+struct StoredPage {
+    OptionValue value;
+    std::u16string label;
+    bool enabled = true;
+    std::vector<Id> members;
+};
 // The instance state of tabs and of a navigation list: the pages with the active one, the keyboard candidate and the page
 // change callback.
 struct PagesState final : InstanceState {
-    std::vector<TabPage> pages;
+    std::vector<StoredPage> pages;
     std::size_t active = 0, candidate = 0;
     bool switching = false;
     std::function<void(OptionValue, OptionValue)> changed;
@@ -141,7 +149,7 @@ struct PageModule {
                 auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
                 const auto member = *c.idOf(component);
-                t.pages[index].members.push_back(component);
+                t.pages[index].members.push_back(member);
                 c.holdPageMember(member, index);
                 c.invalidate();
                 return {};
@@ -166,10 +174,16 @@ struct PageModule {
     }
     // ---- Creation, once the type has accepted the pages: the component's members and its first page.
     static void start(ComponentWrite& c, std::vector<TabPage> pages, std::size_t initial) {
-        for (std::size_t i = 0; i < pages.size(); ++i)
-            for (const auto& handle : pages[i].members) c.holdPageMember(*c.idOf(handle), i);
         auto& state = pagesOf(c);
-        state.pages = std::move(pages);
+        for (std::size_t i = 0; i < pages.size(); ++i) {
+            auto& page = pages[i];
+            StoredPage stored{std::move(page.value), std::move(page.label), page.enabled, {}};
+            for (const auto& handle : page.members) {
+                stored.members.push_back(*c.idOf(handle));
+                c.holdPageMember(stored.members.back(), i);
+            }
+            state.pages.push_back(std::move(stored));
+        }
         state.active = state.candidate = initial;
     }
     // ---- Queries and description.
@@ -186,10 +200,8 @@ struct PageModule {
         for (std::size_t i = 0; i < t->pages.size(); ++i) {
             const auto& page = t->pages[i];
             bool invalid = false;
-            for (const auto& member : page.members) {
-                const auto memberId = c.idOf(member);
-                if (memberId && c.hasError(*memberId)) { invalid = true; break; }
-            }
+            for (const auto& member : page.members)
+                if (c.hasError(member)) { invalid = true; break; }
             s.items.push_back({page.value, page.label, page.enabled, i == t->active, invalid});
             if (i == t->active) s.value = page.label;
         }

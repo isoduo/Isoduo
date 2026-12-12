@@ -267,7 +267,7 @@ void detail::UiState::commitRemovals() {
         for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
         if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
             auto& members = pagesOf(*this, member->second.first).pages[member->second.second].members;
-            std::erase_if(members, [&](const ComponentHandle& handle) { return layoutId(handle) == id; });
+            std::erase(members, id);
             pageMembers_.erase(member);
         }
         if (auto group = confirmationMembers_.find(id); group != confirmationMembers_.end()) {

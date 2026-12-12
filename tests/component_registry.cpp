@@ -5,6 +5,7 @@
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "components/pages.hpp"
 #include "test_probe.hpp"
 #include "fake_measure.hpp"
 #include "check.hpp"
@@ -345,6 +346,10 @@ static_assert(!HoldsMembers<const detail::ComponentRead> && !PullsFocus<const de
 static_assert(!RequestsReveal<const detail::ComponentRead> && !ArmsPointer<const detail::ComponentRead> && !CallsApplication<const detail::ComponentRead>);
 static_assert(HoldsMembers<detail::ComponentWrite> && PullsFocus<detail::ComponentWrite> && ClosesOverlays<detail::ComponentWrite>);
 static_assert(RequestsReveal<detail::ComponentWrite> && ArmsPointer<detail::ComponentWrite> && CallsApplication<detail::ComponentWrite>);
+// The read layer also sees the pages' state, so that state keeps each member's ID and no handle: a handle changes the
+// component it names.
+using PageMember = decltype(detail::PagesState::pages)::value_type;
+static_assert(std::is_same_v<decltype(PageMember::members), std::vector<Id>>, "The page state holds member handles, which change components");
 struct LayeredState final : detail::InstanceState {
     int stored = 3;
     std::function<int()> source;
