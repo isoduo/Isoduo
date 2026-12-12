@@ -1,7 +1,6 @@
 #pragma once
-// The state of a text field, which the text field module (text_field.cpp) keeps and changes through the component context
-// and the shared UI foundation (core.cpp, text_editing.cpp) works on: the keyboard, the context menu, the pointer, the
-// clipboard and the semantic tree all read and edit it.
+// The text field owns the edit history. Shared editing services (keyboard, clipboard, composition and the semantic
+// tree) use the same session and ask the field to record or discard edits.
 #include "../field_connection.hpp"
 #include "../rich_text.hpp"
 #include "../word_break.hpp"
@@ -35,6 +34,14 @@ struct TextFieldHistoryEntry { std::u16string text; Selection selection; std::ve
 // the write timing; the draft is the edit session's text, and a rich field adds its styles.
 struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFieldWrite> {
     using Instance = FieldInstance<TextFieldState>;
+    static TextFieldState* from(ComponentWrite::Instance c) {
+        auto* instance = c.state<Instance>();
+        return instance ? &instance->connection : nullptr;
+    }
+    static const TextFieldState* from(ComponentRead::Instance c) {
+        const auto* instance = c.state<Instance>();
+        return instance ? &instance->connection : nullptr;
+    }
     EditSession session;
     std::vector<TextFieldHistoryEntry> past, future;  // field history; never shared between fields
     float offset = 0;
@@ -64,6 +71,50 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
     std::uint64_t typingMoves = 0;
     std::vector<NamedColor> colors;
 
+    // Following a source resets undo and redo, and reveals the caret afresh.
+    void refresh(RichText&& value) {
+        session.cancelComposition();
+        if (session.text != value.text || spans != value.spans) ++session.revision;
+        session.text = std::move(value.text);
+        spans = rich ? std::move(value.spans) : std::vector<StyleSpan>{};
+        typing.reset();
+        session.select(session.selection.anchor, session.selection.caret);
+        past.clear();
+        future.clear();
+        offset = 0; offsetTextSize = 0; offsetAnchor = 0;
+        multi.first = multi.anchor = 0; multi.caret = ~0u; multi.pendingFirst.reset();
+    }
+    void beginEdit(std::optional<Selection> undoSelection = {}) {
+        startDraft();
+        past.push_back({session.text, undoSelection.value_or(session.selection), spans});
+        future.clear();
+    }
+    bool applyStyle(std::vector<StyleSpan>&& next) {
+        if (next == spans) return false;
+        beginEdit();
+        spans = std::move(next);
+        ++session.revision;
+        return true;
+    }
+    // An unchanged value only moves the caret. Only a change starts a draft and needs a write.
+    bool applyReplacement(unsigned first, unsigned last, unsigned length, std::u16string&& next,
+                          const std::vector<StyleSpan>* insertedSpans, std::optional<Selection> undoSelection) {
+        const auto caret = first + length;
+        // Typed or plain-pasted text takes the typing style; inserted spans (a rich paste, a rich value) bring their own.
+        std::vector<StyleSpan> nextSpans;
+        if (rich) {
+            nextSpans = detail::spliceSpans(spans, first, last - first, length,
+                                           insertedSpans ? *insertedSpans : detail::uniformSpans(length, insertionStyle(first, last)));
+        }
+        if (next == session.text && nextSpans == spans) { session.select(caret, caret); return false; }
+        beginEdit(undoSelection);
+        session.text = std::move(next);
+        spans = std::move(nextSpans);
+        typing.reset();
+        ++session.revision;
+        session.select(caret, caret);
+        return true;
+    }
     // The draft and its styles are what the source last delivered.
     bool sourceMatches() const { return session.text == sourceValue && spans == sourceSpans; }
     // The style of text inserted at [first, last): the temporary typing style while the caret has not moved, else the

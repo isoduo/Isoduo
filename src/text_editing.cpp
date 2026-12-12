@@ -15,12 +15,10 @@ namespace detail {
 using TextFieldModule = TypeModule<TextFieldHandle>;
 
 TextFieldState* UiState::textState(std::string_view id) {
-    auto* state = instanceState<TextFieldState::Instance>(id);
-    return state ? &state->connection : nullptr;
+    return TextFieldState::from(writeInstance(id));
 }
 const TextFieldState* UiState::textState(std::string_view id) const {
-    const auto* state = instanceState<TextFieldState::Instance>(id);
-    return state ? &state->connection : nullptr;
+    return TextFieldState::from(readInstance(id));
 }
 bool UiState::textComposing(std::string_view id) const {
     const auto* field = textState(id);
@@ -74,15 +72,7 @@ void UiState::replaceRich(std::string_view id, RichText rich) {
     auto* state = textState(id);
     if (!component || !state || !validTextValue(*component, rich.text)) throw std::invalid_argument("Invalid owner refresh");
     if (composing_ == component->id) compositionCancel();
-    auto& field = *state;
-    field.session.cancelComposition();
-    if (field.session.text != rich.text || field.spans != rich.spans) ++field.session.revision;
-    field.session.text = std::move(rich.text);
-    field.spans = field.rich ? std::move(rich.spans) : std::vector<StyleSpan>{};
-    field.typing.reset();
-    field.session.select(field.session.selection.anchor, field.session.selection.caret);
-    field.past.clear(); field.future.clear(); field.offset = 0; field.offsetTextSize = 0; field.offsetAnchor = 0;
-    field.multi.first = field.multi.anchor = 0; field.multi.caret = ~0u; field.multi.pendingFirst.reset();  // show the caret afresh
+    state->refresh(std::move(rich));
 }
 
 // ---- The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
@@ -245,13 +235,7 @@ Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
 }
 Result UiState::commitStyle(std::string_view id, TextFieldState& field, std::vector<StyleSpan> spans) {
     OperationScope operation(this);
-    if (spans == field.spans) return {};
-    auto& session = field.session;
-    field.startDraft();
-    field.past.push_back({session.text, session.selection, field.spans});
-    field.future.clear();
-    field.spans = std::move(spans);
-    ++session.revision;
+    if (!field.applyStyle(std::move(spans))) return {};
     ComponentWrite write(*this, *find(id));
     return field.writeDraft(write);
 }
