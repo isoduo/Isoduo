@@ -324,51 +324,51 @@ Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<Option
         });
 }
 Result DropdownHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result DropdownHandle::open() const {
-    return detail::execute({ui_, lifetime_, id_}, DropdownModule::open());
+    return detail::execute(*this, DropdownModule::open());
 }
 Result DropdownHandle::cancel() const {
-    return detail::execute({ui_, lifetime_, id_}, DropdownModule::cancel());
+    return detail::execute(*this, DropdownModule::cancel());
 }
 Result DropdownHandle::focus() const {
-    return detail::execute({ui_, lifetime_, id_}, DropdownModule::focus());
+    return detail::execute(*this, DropdownModule::focus());
 }
 Result DropdownHandle::focus(OptionValue value) const {
-    return detail::execute({ui_, lifetime_, id_}, DropdownModule::focusItem(value));
+    return detail::execute(*this, DropdownModule::focusItem(value));
 }
 Result DropdownHandle::enable(bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"DropdownHandle::enable",
+    return detail::execute(*this, detail::Operation{"DropdownHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
-    return detail::execute({ui_, lifetime_, id_}, DropdownModule::setItems(options));
+    return detail::execute(*this, DropdownModule::setItems(options));
 }
 Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::sourceOperation<DropdownHandle>(source));
+    return detail::execute(*this, detail::sourceOperation<DropdownHandle>(source));
 }
 Result DropdownHandle::connectImmediate(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<DropdownHandle>(std::move(write), true));
+    return detail::execute(*this, detail::fieldWriteOperation<DropdownHandle>(std::move(write), true));
 }
 Result DropdownHandle::connectConfirmed(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<DropdownHandle>(std::move(write), false));
+    return detail::execute(*this, detail::fieldWriteOperation<DropdownHandle>(std::move(write), false));
 }
 Result DropdownHandle::confirm() const {
-    return detail::execute({ui_, lifetime_, id_}, DropdownModule::confirm());
+    return detail::execute(*this, DropdownModule::confirm());
 }
 Result DropdownHandle::useLatest() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<DropdownHandle>("DropdownHandle::useLatest"));
+    return detail::execute(*this, detail::useLatestOperation<DropdownHandle>("DropdownHandle::useLatest"));
 }
 Result DropdownHandle::select(OptionValue value) const {
-    return detail::execute({ui_, lifetime_, id_}, DropdownModule::select(value));
+    return detail::execute(*this, DropdownModule::select(value));
 }
 Query<ComponentSnapshot> DropdownHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 Query<std::optional<OptionValue>> DropdownHandle::draft() const {
-    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
+    return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
         return {Status::ok, {}, DropdownModule::at(c).connection.value};
     });

@@ -108,19 +108,19 @@ Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
     return detail::add<ButtonHandle>(state_.get(), ComponentKind::button, std::move(config), "Ui::addButton");
 }
 Result ButtonHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result ButtonHandle::invoke() const {
-    return detail::execute({ui_, lifetime_, id_}, ButtonModule::invoke());
+    return detail::execute(*this, ButtonModule::invoke());
 }
 Result ButtonHandle::focus() const {
-    return detail::execute({ui_, lifetime_, id_}, ButtonModule::focus());
+    return detail::execute(*this, ButtonModule::focus());
 }
 Result ButtonHandle::bind(std::function<Result()> action) const {
-    return detail::execute({ui_, lifetime_, id_}, ButtonModule::bind(action));
+    return detail::execute(*this, ButtonModule::bind(action));
 }
 Result ButtonHandle::enable(bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"ButtonHandle::enable",
+    return detail::execute(*this, detail::Operation{"ButtonHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
@@ -130,7 +130,7 @@ Query<bool> ButtonHandle::executing() const {
     return {Status::ok, {}, snapshot.value->executing};
 }
 Query<ComponentSnapshot> ButtonHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 }
 #include "component_wall.hpp"

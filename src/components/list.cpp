@@ -366,34 +366,34 @@ Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> it
         });
 }
 Result ListHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::sourceOperation<ListHandle>(source));
+    return detail::execute(*this, detail::sourceOperation<ListHandle>(source));
 }
 Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
-    return detail::execute({ui_, lifetime_, id_}, ListModule::connectImmediate(write));
+    return detail::execute(*this, ListModule::connectImmediate(write));
 }
 Result ListHandle::select(OptionValue value) const {
-    return detail::execute({ui_, lifetime_, id_}, ListModule::select(value));
+    return detail::execute(*this, ListModule::select(value));
 }
 Result ListHandle::focus(OptionValue value) const {
     // focus(item) on a dead handle answers without text.
-    return detail::execute({ui_, lifetime_, id_}, ListModule::focusItem(value), detail::goneWithoutText);
+    return detail::execute(*this, ListModule::focusItem(value), detail::goneWithoutText);
 }
 Result ListHandle::setItems(std::vector<OptionItem> items) const {
-    return detail::execute({ui_, lifetime_, id_}, ListModule::setItems(items));
+    return detail::execute(*this, ListModule::setItems(items));
 }
 Result ListHandle::focus() const {
-    return detail::execute({ui_, lifetime_, id_}, ListModule::focus());
+    return detail::execute(*this, ListModule::focus());
 }
 Result ListHandle::enable(bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"ListHandle::enable",
+    return detail::execute(*this, detail::Operation{"ListHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Query<ComponentSnapshot> ListHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 }
 #include "component_wall.hpp"

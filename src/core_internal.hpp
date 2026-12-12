@@ -194,6 +194,9 @@ public:
             return apply(write);
         }
     }
+    // The parts of a typed handle, borrowed from it: each kind befriends UiState, so they are read here and nowhere else.
+    template <class Handle>
+    static HandleRef partsOf(const Handle& handle) { return {handle.ui_, handle.lifetime_, handle.id_}; }
     // The liveness preamble of every typed handle operation, for the parts of a handle (detail::HandleRef). `component`: the
     // handle is a component's, whose removal pending at the safe point it answers as gone. `mutating`: the operation changes
     // something, so it needs the UI to accept changes (R is a Result).
@@ -229,7 +232,7 @@ private:
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operateHandle(const Handle& handle, Body&& body, std::u16string_view gone,
                            std::string_view where, bool capture) {
-        return operateRef(HandleRef{handle.ui_, handle.lifetime_, handle.id_}, std::is_constructible_v<ComponentHandle, Handle>,
+        return operateRef(partsOf(handle), std::is_constructible_v<ComponentHandle, Handle>,
                           std::is_same_v<R, Result>, std::forward<Body>(body), gone, where, capture);
     }
 public:

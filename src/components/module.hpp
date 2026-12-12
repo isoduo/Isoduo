@@ -8,7 +8,7 @@
 //      that declaration: its check step takes the component context's read layer (const ComponentRead&), its apply step the
 //      write layer (ComponentWrite&), which ADR 0022's "validate everything before changing anything" makes a type guarantee.
 //   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the foundation (detail::execute, handing it
-//      {ui_, lifetime_, id_}), a creation is detail::add, which admits and makes the component and names itself with a literal.
+//      the handle itself, *this), a creation is detail::add, which admits and makes the component and names itself with a literal.
 //   4. The ComponentType class, handed to the registry by a function declared below.
 // The foundation keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the
 // reference. What two types do alike is a header beside their modules (pages.hpp: tabs and the navigation list).

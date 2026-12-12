@@ -174,31 +174,31 @@ Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {
                                                    "Ui::addDrawingArea", unsupported);
 }
 Result DrawingAreaHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result DrawingAreaHandle::onDraw(std::function<Result(const DrawingEnvironment&)> draw) const {
-    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::onDraw(draw));
+    return detail::execute(*this, DrawingAreaModule::onDraw(draw));
 }
 Result DrawingAreaHandle::onFrame(std::function<Result(const FrameInfo&)> callback) const {
-    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::onFrame(callback));
+    return detail::execute(*this, DrawingAreaModule::onFrame(callback));
 }
 Result DrawingAreaHandle::requestFrame() const {
-    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::requestFrame());
+    return detail::execute(*this, DrawingAreaModule::requestFrame());
 }
 Result DrawingAreaHandle::cancelFrame() const {
-    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::cancelFrame());
+    return detail::execute(*this, DrawingAreaModule::cancelFrame());
 }
 Result DrawingAreaHandle::requestRedraw() const {
-    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::requestRedraw());
+    return detail::execute(*this, DrawingAreaModule::requestRedraw());
 }
 Result DrawingAreaHandle::enable(bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::enable(enabled));
+    return detail::execute(*this, DrawingAreaModule::enable(enabled));
 }
 Query<DrawingContent> DrawingAreaHandle::content() const {
-    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) { return DrawingAreaModule::content(c); });
+    return detail::inquire(*this, [&](const detail::ComponentRead& c) { return DrawingAreaModule::content(c); });
 }
 Query<ComponentSnapshot> DrawingAreaHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 }
 #include "component_wall.hpp"

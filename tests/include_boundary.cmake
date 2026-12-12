@@ -58,6 +58,16 @@ foreach(path IN LISTS restrictedFiles)
   check_includes("${path}" "${path}")
 endforeach()
 
+# A module hands the foundation its whole handle (*this); it never reads the handle's Ui pointer itself (ADR 0024). The
+# compiler cannot refuse that, since a handle's members are the handle's own, so the name is refused here.
+foreach(path IN LISTS moduleFiles)
+  file(STRINGS "${SOURCE_DIR}/${path}" uses REGEX "(^|[^A-Za-z0-9_])ui_([^A-Za-z0-9_]|$)")
+  if(uses)
+    list(LENGTH uses useCount)
+    message(FATAL_ERROR "A component module names a handle's ui_ (${useCount} lines): ${path}")
+  endif()
+endforeach()
+
 # Each module file ends with the compiler's half of the wall, so that a module added later cannot skip it.
 foreach(path IN LISTS moduleFiles)
   if(path MATCHES "\\.cpp$")

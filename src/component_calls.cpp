@@ -5,6 +5,20 @@
 #include "core_internal.hpp"
 
 namespace isoduo::detail {
+template <class Handle> HandleRef::HandleRef(const Handle& handle) : HandleRef(UiState::partsOf(handle)) {}
+template HandleRef::HandleRef(const ButtonHandle&);
+template HandleRef::HandleRef(const CheckboxHandle&);
+template HandleRef::HandleRef(const DrawingAreaHandle&);
+template HandleRef::HandleRef(const DropdownHandle&);
+template HandleRef::HandleRef(const LabelHandle&);
+template HandleRef::HandleRef(const ListHandle&);
+template HandleRef::HandleRef(const NavigationListHandle&);
+template HandleRef::HandleRef(const ProgressHandle&);
+template HandleRef::HandleRef(const RadioGroupHandle&);
+template HandleRef::HandleRef(const SliderHandle&);
+template HandleRef::HandleRef(const TabsHandle&);
+template HandleRef::HandleRef(const TextFieldHandle&);
+
 // The foundation's side of every call: a friend of UiState, so the free functions below need no friendship of their own.
 struct ComponentCalls {
     static Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {

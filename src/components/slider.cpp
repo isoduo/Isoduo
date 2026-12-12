@@ -294,10 +294,10 @@ Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
         });
 }
 Result SliderHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result SliderHandle::onBlur(std::function<void()> callback) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"SliderHandle::onBlur",
+    return detail::execute(*this, detail::Operation{"SliderHandle::onBlur",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [&](detail::ComponentWrite& c) -> Result {
             c.onBlur(std::move(callback));
@@ -305,35 +305,35 @@ Result SliderHandle::onBlur(std::function<void()> callback) const {
         }});
 }
 Result SliderHandle::setValue(int value) const {
-    return detail::execute({ui_, lifetime_, id_}, SliderModule::setValue(value));
+    return detail::execute(*this, SliderModule::setValue(value));
 }
 Result SliderHandle::useLatest() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<SliderHandle>("SliderHandle::useLatest"));
+    return detail::execute(*this, detail::useLatestOperation<SliderHandle>("SliderHandle::useLatest"));
 }
 Result SliderHandle::focus() const {
-    return detail::execute({ui_, lifetime_, id_}, SliderModule::focus());
+    return detail::execute(*this, SliderModule::focus());
 }
 Result SliderHandle::enable(bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, SliderModule::enable(enabled));
+    return detail::execute(*this, SliderModule::enable(enabled));
 }
 Result SliderHandle::connectSource(Source<int> source) const {
     // The engine reads and validates the initial value before the semantic capture, then runs the shared declaration.
-    return detail::connectSliderSource({ui_, lifetime_, id_}, std::move(source));
+    return detail::connectSliderSource(*this, std::move(source));
 }
 Result SliderHandle::connectImmediate(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<SliderHandle>(std::move(write), true));
+    return detail::execute(*this, detail::fieldWriteOperation<SliderHandle>(std::move(write), true));
 }
 Result SliderHandle::connectConfirmed(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<SliderHandle>(std::move(write), false));
+    return detail::execute(*this, detail::fieldWriteOperation<SliderHandle>(std::move(write), false));
 }
 Result SliderHandle::confirm() const {
-    return detail::execute({ui_, lifetime_, id_}, SliderModule::confirm());
+    return detail::execute(*this, SliderModule::confirm());
 }
 Query<ComponentSnapshot> SliderHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 Query<int> SliderHandle::draft() const {
-    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<int> {
+    return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<int> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
         return {Status::ok, {}, SliderModule::fieldAt(c).value};
     });
