@@ -207,15 +207,20 @@ public:
         auto* state = alive ? handle.ui_ : nullptr;
         return detail::publicBoundary(state, [&]() -> R {
             OperationScope operation(capture ? state : nullptr);
-            if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
+            // A read can look up its component to construct the context before its own access check.
+            const bool owner = ownedByCallingThread(state);
+            if (alive && component && !owner) {
+                R answer{};
+                answer.status = Status::wrongThread;
+                answer.message = u"Operation requires the UI thread";
+                return answer;
+            }
+            if (owner && state->stopped()) {
                 R answer{};
                 answer.status = Status::failed;
                 return answer;
             }
-            bool pending = false;
-            if (component)
-                pending = alive && std::this_thread::get_id() == state->owner_ && state->removalPending(handle.id_);
-            if (!alive || pending) {
+            if (!alive || (component && state->removalPending(handle.id_))) {
                 R answer;
                 answer.status = Status::notFound;
                 answer.message = std::u16string(gone);
