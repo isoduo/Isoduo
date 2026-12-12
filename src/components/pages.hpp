@@ -2,9 +2,7 @@
 // What the two paged component types, tabs and the navigation list, share: the state of their pages, the operations on
 // pages, their description and their input. Each module says what its public functions are called. Both reach the shared
 // UI foundation only through the component context (ADR 0024): a check step takes the read layer, an apply step the write
-// layer. Which component holds which page is the foundation's to keep (reached through the layers); what a
-// page holds, and which one is active, is the state defined here, which the foundation stores and reads back only where
-// it must (the removal of a member, a page's visibility, the page a semantic node reports).
+// layer. The foundation keeps each member's owner and page index. It asks this module about the page itself.
 #include "module.hpp"
 #include <functional>
 #include <stdexcept>
@@ -33,16 +31,22 @@ struct PageModule {
         return static_cast<std::size_t>(it - state.pages.begin());  // pages.size(): unknown
     }
     // The pages of a component known to have them; a missing state is an internal framework error.
-    static const PagesState& pagesOf(const ComponentRead& c) {
-        const auto* state = c.state<PagesState>();
+    template <class Layer> static auto& pagesOf(Layer& c) {
+        auto* state = c.template state<PagesState>();
         if (!state) throw std::logic_error("Component has no pages");
         return *state;
     }
-    static PagesState& pagesOf(ComponentWrite& c) {
-        auto* state = c.state<PagesState>();
-        if (!state) throw std::logic_error("Component has no pages");
-        return *state;
+    static std::size_t memberCount(ComponentRead::Instance c) {
+        std::size_t members = 0;
+        if (const auto* state = c.state<PagesState>())
+            for (const auto& page : state->pages) members += page.members.size();
+        return members;
     }
+    static void removeMember(ComponentWrite::Instance c, std::size_t index, const Id& id) {
+        std::erase(pagesOf(c).pages[index].members, id);
+    }
+    static bool active(ComponentRead::Instance c, std::size_t index) { return pagesOf(c).active == index; }
+    static const OptionValue& value(ComponentRead::Instance c, std::size_t index) { return pagesOf(c).pages[index].value; }
     // ---- Operations. Synchronous steps borrow the caller's arguments so declaring them cannot allocate.
     // The tabs' bound action keeps nullopt by value and looks up the keyboard candidate when it runs.
     using PageTarget = std::optional<std::reference_wrapper<const OptionValue>>;

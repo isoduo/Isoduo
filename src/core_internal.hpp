@@ -32,6 +32,7 @@ namespace isoduo {
 class Desktop;
 struct RenderDiagnostic;
 namespace detail {
+struct TextFieldWrite;
 inline const char* stopReasonCode(StopReasonKind kind) noexcept {
     return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
 }
@@ -251,7 +252,7 @@ public:
     bool drawingsPending() const;
     // Whether any drawing area, in id order, answers true, and each of them in turn (drawing.cpp).
     template <class Predicate> bool anyDrawing(Predicate predicate) const;
-    template <class Visit> void eachDrawing(Visit visit) const;
+    template <class Visit> void eachDrawing(Visit visit);
     // Keeps the message in diagnostics() and sends it to the platform's debug output.
     void recordDiagnostic(const std::string& message);
     Query<ComponentSnapshot> handleDescribe(std::string_view id);
@@ -349,14 +350,16 @@ public:
     // The typed handle of the component with this id, which must exist.
     template <class Handle> Handle handleFor(std::string_view id) { return Handle(this, componentLifetime(id), std::string(id)); }
     // The state a component's type keeps for it; null when the component has none of this class.
-    template <class State> State* instanceState(std::string_view id) {
+    ComponentWrite::Instance writeInstance(std::string_view id) {
         const auto entry = instances_.find(id);
-        return entry == instances_.end() ? nullptr : dynamic_cast<State*>(entry->second.state.get());
+        return ComponentWrite::Instance(entry == instances_.end() ? nullptr : entry->second.state.get());
     }
-    template <class State> const State* instanceState(std::string_view id) const {
+    ComponentRead::Instance readInstance(std::string_view id) const {
         const auto entry = instances_.find(id);
-        return entry == instances_.end() ? nullptr : dynamic_cast<const State*>(entry->second.state.get());
+        return ComponentRead::Instance(entry == instances_.end() ? nullptr : entry->second.state.get());
     }
+    template <class State> State* instanceState(std::string_view id) { return writeInstance(id).state<State>(); }
+    template <class State> const State* instanceState(std::string_view id) const { return readInstance(id).state<State>(); }
     // A pointer press arms its component with the row under the press (and that row's value); the release over the
     // same component then reaches pointerUp of its type. A key press arms the component for the release of Space.
     void armPointer(const Id& id, std::optional<std::size_t> option = std::nullopt, std::optional<OptionValue> value = std::nullopt) {
@@ -374,7 +377,7 @@ public:
     UiState& operator=(const UiState&)=delete;
     const std::vector<Component>& components() const { return components_; }
     // Internal inspection seam for reclamation regressions.
-    std::array<std::size_t, 9> storageCounts() const;  // core.cpp, which knows the pages' state
+    std::array<std::size_t, 9> storageCounts() const;
     Component* find(std::string_view id);
     const Component* find(std::string_view id) const;
     Result validateCreationId(std::string_view id) const;
@@ -748,8 +751,7 @@ private:
     Id activeDialog_;
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
-    // The field state behind a field's handle, by handle kind (field_connection.hpp pairs a kind with what its instance record
-    // keeps). Null when the component has none.
+    // Each field module names its connection in FieldKind. Null when the component has none.
     template <class Handle> auto* fieldOf(std::string_view id) {
         if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
             return textState(id);
@@ -871,8 +873,8 @@ private:
     const WordBreaker& dictionary() const { return wordBreaker_ ? *wordBreaker_ : systemIcuBreaker(); }
     Words wordsOf(const TextFieldState& field) const;
     // The semantic tree's reads of a text field's words and paragraphs (text_editing.cpp): no diagnostic, no operation scope.
-    template <class Value> using TextReading = Value (*)(const ComponentRead&, const TextFieldState&, unsigned offset);
-    template <class Value> Query<Value> textAnswer(std::string_view id, unsigned offset, TextReading<Value> read);
+    template <class Value> using TextFieldReading = Value (*)(const ComponentRead&, const TextFieldState&, unsigned offset);
+    template <class Value> Query<Value> textAnswer(std::string_view id, unsigned offset, TextFieldReading<Value> read);
     ClickSettings clickSettings_;
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
@@ -892,7 +894,7 @@ private:
                              std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                              std::optional<Selection> undoSelection = {});
     Result commitStyle(std::string_view id, TextFieldState& field, std::vector<StyleSpan> spans);
-    Result submitField(std::string_view id, TextFieldState& field, const TextWrite& write, bool command);
+    Result submitField(std::string_view id, TextFieldState& field, const TextFieldWrite& write, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out

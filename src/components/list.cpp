@@ -1,7 +1,7 @@
 // The list component type module (module.hpp says what a module holds).
 #include "module.hpp"
 #include "../appearance_calls.hpp"
-#include "../field_connection.hpp"
+#include "list_state.hpp"
 
 namespace isoduo {
 namespace detail {

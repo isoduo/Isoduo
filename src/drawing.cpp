@@ -31,22 +31,22 @@ bool validDrawingRect(DipRect rect) {
 // Whether any drawing area, in id order, answers true; and each of them in turn.
 template <class Predicate> bool UiState::anyDrawing(Predicate predicate) const {
     for (const auto& [id, instance] : instances_)
-        if (auto* area = dynamic_cast<DrawingAreaState*>(instance.state.get()); area && predicate(id, *area)) return true;
+        if (const auto* area = ComponentRead::Instance(instance.state.get()).state<DrawingAreaState>();
+            area && predicate(id, *area)) return true;
     return false;
 }
-template <class Visit> void UiState::eachDrawing(Visit visit) const {
-    anyDrawing([&](const Id& id, DrawingAreaState& area) { visit(id, area); return false; });
+template <class Visit> void UiState::eachDrawing(Visit visit) {
+    for (auto& [id, instance] : instances_)
+        if (auto* area = ComponentWrite::Instance(instance.state.get()).state<DrawingAreaState>()) visit(id, *area);
 }
 
 // ---- Every drawing area of the UI environment.
 void UiState::invalidateDrawings() {
-    eachDrawing([](const Id&, DrawingAreaState& area) {
-        if (area.draw) area.content.pending = true;
-    });
+    eachDrawing([](const Id&, DrawingAreaState& area) { area.invalidate(); });
 }
 
 bool UiState::drawingsPending() const {
-    return anyDrawing([](const Id&, const DrawingAreaState& area) { return area.draw && area.content.pending; });
+    return anyDrawing([](const Id&, const DrawingAreaState& area) { return area.pending(); });
 }
 
 void UiState::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
@@ -55,16 +55,15 @@ void UiState::arrangeDrawing(const Placement& placement, const Appearance& appea
     auto& area = *entry;
     const auto bounds = placement.bounds;
 #ifndef NDEBUG
-    if (bounds.h == 0 && !area.diagnosedHeight) {
-        area.diagnosedHeight = true;
+    if (bounds.h == 0 && area.diagnoseHeight()) {
         recordDiagnostic(placement.id + " needs layout::drawingArea with a positive height");
     }
 #endif
-    if (!area.draw || stopped() || rendererFailed_) return;
+    if (!area.hasDrawing() || stopped() || rendererFailed_) return;
     DipSize size{bounds.w / scale, bounds.h / scale};
-    if (area.scale != scale || area.content.size != size) area.content.pending = true;
+    const bool pending = area.needsDrawing(size, scale);
     auto visible = intersect(bounds, placement.clip);
-    if (windowHidden_ || !area.content.pending || visible.w <= 0 || visible.h <= 0) return;
+    if (windowHidden_ || !pending || visible.w <= 0 || visible.h <= 0) return;
 
     DrawingEnvironment env;
     env.motionPreference_ = motionPreference();
@@ -88,57 +87,29 @@ void UiState::arrangeDrawing(const Placement& placement, const Appearance& appea
         bool& drawing;
         ~EndDrawing() { drawing = false; }
     } endDrawing{drawing_};
-    if (auto answer = callApplication(Contain{}, std::array<bool*, 0>{}, [&] { return area.draw.get()(env); }))
+    if (auto answer = callApplication(Contain{}, std::array<bool*, 0>{}, [&] { return area.paint(env); }))
         result = std::move(*answer);
     else
         result.status = Status::failed;
     if (callbackFailed || stopped()) result.status = Status::failed;
-    area.scale = scale;
-    area.content = {result ? DrawingStatus::drawn : DrawingStatus::failed, false, size, {}};
-    area.primitives.clear();
+    area.finishDrawing(result ? DrawingStatus::drawn : DrawingStatus::failed, size, scale);
     if (!result) {
         recordDiagnostic(placement.id + " drawing failed");
         return;
     }
-    area.content.commands = std::move(*commands);
-    commands.reset();
-    // Preserve the original corners when a rounded shape extends beyond the clip.
-    // Leave integer headroom for edge differences and translation into client coordinates.
-    auto edge = [scale](double dip) {
-        constexpr double limit = std::numeric_limits<int>::max() / 4;
-        return static_cast<int>(std::clamp(std::round(dip * scale), -limit, limit));
-    };
-    auto flatten = [&](auto& visit, const std::vector<DrawingCommand>& list, Rect clip) -> void {
-        for (const auto& command : list) {
-            auto r = command.rect;
-            int left = edge(r.x), top = edge(r.y);
-            Rect rect{left, top, edge(double(r.x) + r.w) - left, edge(double(r.y) + r.h) - top};
-            auto visibleRect = intersect(rect, clip);
-            if (visibleRect.w <= 0 || visibleRect.h <= 0) continue;
-            if (command.kind == DrawingCommandKind::clip) {
-                visit(visit, command.children, visibleRect);
-            } else if (command.kind == DrawingCommandKind::drawText) {
-                auto layout = layoutDrawingText(measure, placement.textSize, scale, command.text, command.style, r.w);
-                layout.x = std::round(double(r.x) * scale);
-                layout.y = std::round(double(r.y) * scale);
-                area.primitives.push_back({rect, visibleRect, 0, command.color, command.opacity, std::move(layout)});
-            } else {
-                int radius = std::min({edge(command.radius), rect.w / 2, rect.h / 2});
-                area.primitives.push_back({radius ? rect : visibleRect, clip, radius, command.color, command.opacity});
-            }
-        }
-    };
-    flatten(flatten, area.content.commands, {0, 0, bounds.w, bounds.h});
+    area.retain(commands, bounds, [&](const DrawingCommand& command) {
+        return layoutDrawingText(measure, placement.textSize, scale, command.text, command.style, command.rect.w);
+    });
 }
 
 bool UiState::hasFrameRequests() const {
-    return anyDrawing([](const Id&, const DrawingAreaState& area) { return area.request != 0; });
+    return anyDrawing([](const Id&, const DrawingAreaState& area) { return area.requested(); });
 }
 
 bool UiState::framesReady() const {
     if (stopped() || windowHidden_ || rendererFailed_) return false;
     return anyDrawing([&](const Id& id, const DrawingAreaState& area) {
-        return (area.admitted || area.request) && semanticBounds_.contains(id);
+        return area.framePending() && semanticBounds_.contains(id);
     });
 }
 
@@ -147,22 +118,19 @@ Result UiState::dispatchFrames() {
     if (!framesReady()) return {};
     std::vector<std::pair<std::uint64_t, Id>> batch;
     eachDrawing([&](const Id& id, DrawingAreaState& area) {
-        if (!area.request || !semanticBounds_.contains(id)) return;
-        area.admitted = std::exchange(area.request, 0);
-        batch.emplace_back(area.admitted, id);
+        if (area.requested() && semanticBounds_.contains(id)) batch.emplace_back(area.admitFrame(), id);
     });
     std::sort(batch.begin(), batch.end());
     dispatchingFrames_ = true;
     for (const auto& [ticket, id] : batch) {
         auto* area = instanceState<DrawingAreaState>(id);
-        if (!area || area->admitted != ticket || removalPending(id)) continue;
+        if (!area || !area->admittedFrame(ticket) || removalPending(id)) continue;
         if (windowHidden_ || rendererFailed_ || !semanticBounds_.contains(id)) {
-            area->request = std::exchange(area->admitted, 0);
+            area->deferFrame();
             continue;
         }
         std::weak_ptr<void> lifetime = componentLifetime(id);
-        auto callback = area->frame.get();
-        area->admitted = 0;
+        auto callback = area->takeFrame();
         Result result;
         if (auto answer = callApplication(Stop{"dispatchFrames: frame callback"}, std::array<bool*, 0>{},
                                           [&] { return (*callback)({frameTime_, motionPreference()}); }))
@@ -170,7 +138,7 @@ Result UiState::dispatchFrames() {
         if (stopped()) break;
         if (!result) {
             // The callback may have removed the area: look it up again.
-            if (auto* current = instanceState<DrawingAreaState>(id); current && !lifetime.expired()) current->request = 0;
+            if (auto* current = instanceState<DrawingAreaState>(id); current && !lifetime.expired()) current->discardRequest();
             recordDiagnostic(id + " frame callback failed");
         }
     }

@@ -19,16 +19,17 @@
 // The type receives each component as a detail::Component: the application's ComponentConfig plus its
 // ComponentKind.
 //
-// A type that applications configure from code has its own module, one file holding its state, its handle operations,
-// Ui::addX and its type class: see components/module.hpp (components/checkbox.cpp is the reference). Besides that file it
+// A type that applications configure from code has its own module holding its state, handle operations, Ui::addX and
+// type class (see components/module.hpp and components/checkbox.cpp). Besides its implementation it
 // needs only (names follow CODING_STANDARDS.md, "public names": one word for the enumerator, the addX suffix and the
 // handle prefix):
 //   - in include/isoduo/core.hpp: its ComponentKind enumerator, its typed XxxHandle class, the ComponentHandle variant
 //     and Ui::addX;
 //   - its registration: the factory declared in components/module.hpp, its line in types() and its source file in CMakeLists.txt (the
 //     handle needs no friend line: it hands the foundation its parts, detail::execute in component_calls.hpp);
-//   - for a writable field, also its connection kind (FieldKind in field_connection.hpp, instantiated in field_connection.cpp), through which the
-//     shared engine finds it, and, if it can join a confirmation group, ConfirmField in include/isoduo/core.hpp;
+//   - for a writable field, its FieldKind and FieldPolicy in components/<type>_state.hpp and a FieldConnection
+//     instantiation in field_connection.cpp. A field that can join a confirmation group also belongs in ConfirmField
+//     in include/isoduo/core.hpp;
 //   - a Role in include/isoduo/semantics.hpp and its UIA and AT-SPI mappings, only if no existing Role fits.
 // Instance state needs nothing more: UiState holds it, ends its subscriptions and destroys it.
 // A type that is created as data (UiState constructor, TestProbe::seedTestComponents) needs none of this but its ComponentKind

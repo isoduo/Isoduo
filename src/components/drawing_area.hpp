@@ -1,7 +1,7 @@
 #pragma once
 // The state of a drawing area: the drawing module (drawing_area.cpp) keeps and changes it through the component context, and
 // the shared UI foundation (drawing.cpp) visits every drawing area's state to arrange, draw and deliver frames.
-#include "../core_types.hpp"
+#include "../component_context.hpp"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -33,5 +33,39 @@ struct DrawingAreaState final : InstanceState {
     std::vector<DrawingPrimitive> primitives;
     float scale = 0;
     bool diagnosedHeight = false;
+
+    void invalidate() { if (draw) content.pending = true; }
+    bool pending() const { return draw && content.pending; }
+    bool diagnoseHeight() { return !std::exchange(diagnosedHeight, true); }
+    bool hasDrawing() const { return bool(draw); }
+    bool needsDrawing(DipSize size, float nextScale) {
+        if (scale != nextScale || content.size != size) content.pending = true;
+        return content.pending;
+    }
+    Result paint(const DrawingEnvironment& env) { return draw.get()(env); }
+    void finishDrawing(DrawingStatus status, DipSize size, float nextScale) {
+        scale = nextScale;
+        content = {status, false, size, {}};
+        primitives.clear();
+    }
+    void retain(std::shared_ptr<std::vector<DrawingCommand>>& commands, Rect bounds,
+                StepRef<DrawingTextLayout(const DrawingCommand&)> layoutText);
+
+    // A new request made during a batch belongs to the next one. The batch's ticket may be cancelled
+    // or deferred before its turn, and the callback may replace itself while running.
+    bool requested() const { return request != 0; }
+    bool framePending() const { return admitted || request; }
+    std::uint64_t admitFrame() {
+        admitted = std::exchange(request, 0);
+        return admitted;
+    }
+    bool admittedFrame(std::uint64_t ticket) const { return admitted == ticket; }
+    void deferFrame() { request = std::exchange(admitted, 0); }
+    auto takeFrame() {
+        auto callback = frame.get();
+        admitted = 0;
+        return callback;
+    }
+    void discardRequest() { request = 0; }
 };
 }

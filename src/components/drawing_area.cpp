@@ -3,9 +3,44 @@
 #include "module.hpp"
 #include "drawing_area.hpp"
 #include <cmath>
+#include <limits>
 
 namespace isoduo {
 namespace detail {
+void DrawingAreaState::retain(std::shared_ptr<std::vector<DrawingCommand>>& commands, Rect bounds,
+                              StepRef<DrawingTextLayout(const DrawingCommand&)> layoutText) {
+    content.commands = std::move(*commands);
+    commands.reset();
+    // Preserve the original corners when a rounded shape extends beyond the clip.
+    // Leave integer headroom for edge differences and translation into client coordinates.
+    const float pixelScale = scale;
+    auto edge = [pixelScale](double dip) {
+        constexpr double limit = std::numeric_limits<int>::max() / 4;
+        return static_cast<int>(std::clamp(std::round(dip * pixelScale), -limit, limit));
+    };
+    auto flatten = [&](auto& visit, const std::vector<DrawingCommand>& list, Rect clip) -> void {
+        for (const auto& command : list) {
+            auto r = command.rect;
+            int left = edge(r.x), top = edge(r.y);
+            Rect rect{left, top, edge(double(r.x) + r.w) - left, edge(double(r.y) + r.h) - top};
+            auto visibleRect = intersect(rect, clip);
+            if (visibleRect.w <= 0 || visibleRect.h <= 0) continue;
+            if (command.kind == DrawingCommandKind::clip) {
+                visit(visit, command.children, visibleRect);
+            } else if (command.kind == DrawingCommandKind::drawText) {
+                auto layout = layoutText(command);
+                layout.x = std::round(double(r.x) * pixelScale);
+                layout.y = std::round(double(r.y) * pixelScale);
+                primitives.push_back({rect, visibleRect, 0, command.color, command.opacity, std::move(layout)});
+            } else {
+                int radius = std::min({edge(command.radius), rect.w / 2, rect.h / 2});
+                primitives.push_back({radius ? rect : visibleRect, clip, radius, command.color, command.opacity});
+            }
+        }
+    };
+    flatten(flatten, content.commands, {0, 0, bounds.w, bounds.h});
+}
+
 template <> struct TypeModule<DrawingAreaHandle> {
     using State = DrawingAreaState;
     // ---- Operations. Each declaration borrows its arguments until it has run.

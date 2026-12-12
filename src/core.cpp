@@ -1,5 +1,9 @@
 #include "core_internal.hpp"
 #include "field_connection.hpp"
+#include "components/checkbox_state.hpp"
+#include "components/dropdown_state.hpp"
+#include "components/radio_group_state.hpp"
+#include "components/slider_state.hpp"
 #include "components/pages.hpp"
 #include "components/text_field_state.hpp"
 #include "menu_ids.hpp"
@@ -161,22 +165,10 @@ detail::UiState::OperationScope::~OperationScope() noexcept(false) {
         }
     }
 }
-// The pages of a paged component (tabs, a navigation list) that holds members; a missing state is an internal framework error.
-static detail::PagesState& pagesOf(detail::UiState& ui, std::string_view id) {
-    auto* state = ui.instanceState<detail::PagesState>(id);
-    if (!state) throw std::logic_error("Component has no pages");
-    return *state;
-}
-static const detail::PagesState& pagesOf(const detail::UiState& ui, std::string_view id) {
-    const auto* state = ui.instanceState<detail::PagesState>(id);
-    if (!state) throw std::logic_error("Component has no pages");
-    return *state;
-}
 std::array<std::size_t, 9> detail::UiState::storageCounts() const {
     std::size_t members = 0;
     for (const auto& [id, instance] : instances_)
-        if (const auto* state = dynamic_cast<const PagesState*>(instance.state.get()))
-            for (const auto& page : state->pages) members += page.members.size();
+        members += PageModule::memberCount(ComponentRead::Instance(instance.state.get()));
     return {components_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
             tooltips_.size(), instances_.size(),
             confirmationMembers_.size(), pendingRemovals_.size()};
@@ -266,8 +258,7 @@ void detail::UiState::commitRemovals() {
         if (tooltipHover_ == id) tooltipHover_.clear();
         for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
         if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-            auto& members = pagesOf(*this, member->second.first).pages[member->second.second].members;
-            std::erase(members, id);
+            PageModule::removeMember(writeInstance(member->second.first), member->second.second, id);
             pageMembers_.erase(member);
         }
         if (auto group = confirmationMembers_.find(id); group != confirmationMembers_.end()) {
@@ -953,7 +944,7 @@ Result detail::UiState::focusError(const Id& id) {
     OperationScope operation(this);
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
         const Id owner = member->second.first;
-        auto page = pagesOf(*this, owner).pages[member->second.second].value;
+        auto page = PageModule::value(readInstance(owner), member->second.second);
         if (auto result = runOperation(owner, CallChannel::semantic, PageModule::activate(page, {})); !result) return result;
     }
     return focus(id);
@@ -1141,7 +1132,8 @@ Result detail::UiState::available(std::string_view id, bool ignoreRendererFailur
     auto control = find(id);
     if (!control || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
     if (rendererFailed_ && !ignoreRendererFailure) return {Status::rendererFailed, u"Renderer failed"};
-    if (auto member = pageMembers_.find(id); member != pageMembers_.end() && pagesOf(*this, member->second.first).active != member->second.second)
+    if (auto member = pageMembers_.find(id); member != pageMembers_.end() &&
+        !PageModule::active(readInstance(member->second.first), member->second.second))
         return {Status::hidden, u"Page is hidden"};
     if (control->page == "dialog" && (!modal_ || (dialogMember(id) && (activeDialog_.empty() || std::find(dialogs_.at(activeDialog_).members.begin(), dialogs_.at(activeDialog_).members.end(), id) == dialogs_.at(activeDialog_).members.end())))) return {Status::hidden, u"Dialog is closed"};
     if (!control->enabled) return {Status::disabled, u"Action is disabled"};
@@ -1197,23 +1189,7 @@ Result detail::UiState::validateTextValue(std::string_view id, std::u16string_vi
 Result detail::UiState::commitReplacement(std::string_view id, TextFieldState& field, unsigned first, unsigned last, unsigned length,
                                           std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                                           std::optional<Selection> undoSelection) {
-    auto& session = field.session;
-    const auto caret = first + length;
-    // Typed or plain-pasted text takes the typing style; inserted spans (a rich paste, a rich value) bring their own.
-    std::vector<StyleSpan> nextSpans;
-    if (field.rich) {
-        nextSpans = detail::spliceSpans(field.spans, first, last - first, length,
-                                          insertedSpans ? *insertedSpans : detail::uniformSpans(length, field.insertionStyle(first, last)));
-    }
-    if (next == session.text && nextSpans == field.spans) { session.select(caret, caret); return {}; }
-    field.startDraft();
-    field.past.push_back({session.text, undoSelection.value_or(session.selection), field.spans});
-    field.future.clear();
-    session.text = std::move(next);
-    field.spans = std::move(nextSpans);
-    field.typing.reset();
-    ++session.revision;
-    session.select(caret, caret);
+    if (!field.applyReplacement(first, last, length, std::move(next), insertedSpans, undoSelection)) return {};
     ComponentWrite write(*this, *find(id));
     return field.writeDraft(write);
 }
@@ -2118,7 +2094,7 @@ std::string detail::UiState::semanticPage(std::string_view id) const {
     if (c->page == "dialog") return "modal";
     auto it = pageMembers_.find(id);
     if (it == pageMembers_.end()) return "shared";
-    return pagesOf(*this, it->second.first).pages[it->second.second].value.id;
+    return PageModule::value(readInstance(it->second.first), it->second.second).id;
 }
 Query<NodeSnapshot> detail::UiState::semanticGet(const NodeRef& ref) {
     auto& u = *this;

@@ -188,8 +188,17 @@ public:
     AppearanceCalls appearanceCalls(const Appearance& appearance) const;
     // The focus ring's thickness in physical pixels (layout reserves at least this much around whatever a ring frames).
     int focusRingWidth(const Appearance& appearance, float scale) const;
-    // ---- The state the component's type keeps for it; null when it has none of this class.
-    template <class State> const State* state() const { return dynamic_cast<const State*>(instance()); }
+    // The state-only part of each layer can also be borrowed during a registry visit. It needs no copy of the id,
+    // cannot call application code and, on the read side, needs no writable UI environment.
+    class Instance {
+    public:
+        explicit Instance(const InstanceState* state) : state_(state) {}
+        template <class State> const State* state() const { return dynamic_cast<const State*>(state_); }
+    private:
+        const InstanceState* state_;
+    };
+    // The state the component's type keeps for it, null when it has none of this class.
+    template <class State> const State* state() const { return Instance(instance()).state<State>(); }
     // ---- The application's data source. A read that throws stops the UI environment (ADR 0022): nullopt then.
     template <class T> std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
         std::optional<T> value;
@@ -220,7 +229,14 @@ public:
     using ComponentRead::state;
     // ---- Change the component.
     Component& component() noexcept { return writable_; }
-    template <class State> State* state() { return dynamic_cast<State*>(instance()); }
+    class Instance {
+    public:
+        explicit Instance(InstanceState* state) : state_(state) {}
+        template <class State> State* state() { return dynamic_cast<State*>(state_); }
+    private:
+        InstanceState* state_;
+    };
+    template <class State> State* state() { return Instance(instance()).state<State>(); }
     // The typed handle of the component, which every handle of that type compares equal to. Its operations change the
     // component, so the read layer makes none.
     template <class Handle> Handle handle();

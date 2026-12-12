@@ -12,15 +12,13 @@
 
 namespace isoduo {
 namespace detail {
-using TextModule = TypeModule<TextFieldHandle>;
+using TextFieldModule = TypeModule<TextFieldHandle>;
 
 TextFieldState* UiState::textState(std::string_view id) {
-    auto* state = instanceState<TextFieldState::Instance>(id);
-    return state ? &state->connection : nullptr;
+    return TextFieldState::from(writeInstance(id));
 }
 const TextFieldState* UiState::textState(std::string_view id) const {
-    const auto* state = instanceState<TextFieldState::Instance>(id);
-    return state ? &state->connection : nullptr;
+    return TextFieldState::from(readInstance(id));
 }
 bool UiState::textComposing(std::string_view id) const {
     const auto* field = textState(id);
@@ -34,17 +32,17 @@ Words UiState::wordsOf(const TextFieldState& field) const {
 Result UiState::setValue(std::string_view id, std::u16string value) {
     const Id target(id);
     return detail::publicBoundary(this, [&] {
-        return runOperation(target, CallChannel::semantic, TextModule::setValue(value));
+        return runOperation(target, CallChannel::semantic, TextFieldModule::setValue(value));
     }, "TextFieldHandle::setValue");
 }
 Result UiState::setRichValue(std::string_view id, RichText value) {
     const Id target(id);
     Query<RichText> normal;
     return detail::publicBoundary(this, [&] {
-        return runOperation(target, CallChannel::semantic, TextModule::setRichValue(value, normal));
+        return runOperation(target, CallChannel::semantic, TextFieldModule::setRichValue(value, normal));
     }, "TextFieldHandle::setRichValue");
 }
-Result UiState::submitField(std::string_view id, TextFieldState& field, const TextWrite& write, bool command) {
+Result UiState::submitField(std::string_view id, TextFieldState& field, const TextFieldWrite& write, bool command) {
     auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetime(id), Id(id)), field.session.text, field.origin};
     const auto* rich = std::get_if<RichTextWrite>(&write.callback);
     std::optional<Change<TextFieldHandle, RichText>> richChange;
@@ -74,46 +72,38 @@ void UiState::replaceRich(std::string_view id, RichText rich) {
     auto* state = textState(id);
     if (!component || !state || !validTextValue(*component, rich.text)) throw std::invalid_argument("Invalid owner refresh");
     if (composing_ == component->id) compositionCancel();
-    auto& field = *state;
-    field.session.cancelComposition();
-    if (field.session.text != rich.text || field.spans != rich.spans) ++field.session.revision;
-    field.session.text = std::move(rich.text);
-    field.spans = field.rich ? std::move(rich.spans) : std::vector<StyleSpan>{};
-    field.typing.reset();
-    field.session.select(field.session.selection.anchor, field.session.selection.caret);
-    field.past.clear(); field.future.clear(); field.offset = 0; field.offsetTextSize = 0; field.offsetAnchor = 0;
-    field.multi.first = field.multi.anchor = 0; field.multi.caret = ~0u; field.multi.pendingFirst.reset();  // show the caret afresh
+    state->refresh(std::move(rich));
 }
 
 // ---- The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
 template <class Value>
-Query<Value> UiState::textAnswer(std::string_view id, unsigned offset, TextReading<Value> read) {
+Query<Value> UiState::textAnswer(std::string_view id, unsigned offset, TextFieldReading<Value> read) {
     if (auto access = configurationAccess(id, true); !access) return {access.status, std::move(access.message), std::nullopt};
     const ComponentRead component(*this, *find(id));
     const UsageError usage{*this, {}, id, CallChannel::semantic};
-    if (auto result = TextModule::positionAccess(component, offset, usage); !result)
+    if (auto result = TextFieldModule::positionAccess(component, offset, usage); !result)
         return {result.status, std::move(result.message), std::nullopt};
-    return {Status::ok, {}, read(component, *TextModule::state(component), offset)};
+    return {Status::ok, {}, read(component, *TextFieldModule::state(component), offset)};
 }
 Query<TextSpan> UiState::wordAt(std::string_view id, unsigned offset) {
-    return textAnswer<TextSpan>(id, offset, TextModule::word);
+    return textAnswer<TextSpan>(id, offset, TextFieldModule::word);
 }
 Query<TextSpan> UiState::paragraphAt(std::string_view id, unsigned offset) {
-    return textAnswer<TextSpan>(id, offset, TextModule::paragraph);
+    return textAnswer<TextSpan>(id, offset, TextFieldModule::paragraph);
 }
 Query<unsigned> UiState::wordStop(std::string_view id, unsigned offset, bool forward) {
-    return textAnswer<unsigned>(id, offset, forward ? TextModule::stopAfter : TextModule::stopBefore);
+    return textAnswer<unsigned>(id, offset, forward ? TextFieldModule::stopAfter : TextFieldModule::stopBefore);
 }
 // The pointer's multi-click.
 Result UiState::doubleClick(std::string_view id, unsigned offset) {
     const Id target(id);
     return runOperation(target, CallChannel::semantic,
-                        TextModule::selectUnit("TextFieldHandle::doubleClick", offset, TextModule::Unit::word, true));
+                        TextFieldModule::selectUnit("TextFieldHandle::doubleClick", offset, TextFieldModule::Unit::word, true));
 }
 Result UiState::tripleClick(std::string_view id, unsigned offset) {
     const Id target(id);
     return runOperation(target, CallChannel::semantic,
-                        TextModule::selectUnit("TextFieldHandle::tripleClick", offset, TextModule::Unit::paragraph, true));
+                        TextFieldModule::selectUnit("TextFieldHandle::tripleClick", offset, TextFieldModule::Unit::paragraph, true));
 }
 
 // ---- Editing and clipboard: select, undo, redo, paste, copy and cut.
@@ -130,7 +120,7 @@ std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak) {
 // the semantic channel, so no usage diagnostic. Each copies the id, which may be the focus that a callback moves.
 Result UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
     const Id target(id);
-    return performDeclared(target, TextModule::select(anchor, caret));
+    return performDeclared(target, TextFieldModule::select(anchor, caret));
 }
 Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
     OperationScope operation(this);
@@ -141,22 +131,22 @@ Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned car
 }
 Result UiState::travel(std::string_view id, bool forward) {
     const Id target(id);
-    return performDeclared(target, TextModule::travel(forward));
+    return performDeclared(target, TextFieldModule::travel(forward));
 }
 Result UiState::undo(std::string_view id) { return travel(id, false); }
 Result UiState::redo(std::string_view id) { return travel(id, true); }
 Result UiState::paste(std::string_view id, std::u16string_view text) {
     const Id target(id);
     std::optional<std::u16string> insertion, next;
-    return performDeclared(target, TextModule::paste(text, insertion, next));
+    return performDeclared(target, TextFieldModule::paste(text, insertion, next));
 }
 Result UiState::copy(std::string_view id) {
     const Id target(id);
-    return performDeclared(target, TextModule::copy());
+    return performDeclared(target, TextFieldModule::copy());
 }
 Result UiState::cut(std::string_view id) {
     const Id target(id);
-    return performDeclared(target, TextModule::cut());
+    return performDeclared(target, TextFieldModule::cut());
 }
 
 // ---- The clipboard: the application's or the host's synchronous one, or the host's asynchronous one.
@@ -233,25 +223,19 @@ Result UiState::completeClipboard(ClipboardDelivery delivery) {
 // ---- Style and color. For no typed handle (the semantic tree, Ctrl+B/I/U and the context menu): the semantic channel.
 Result UiState::setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change) {
     const Id target(id);
-    return performDeclared(target, TextModule::setStyle(begin, end, change));
+    return performDeclared(target, TextFieldModule::setStyle(begin, end, change));
 }
 Result UiState::toggleStyle(std::string_view id, StyleAttribute attribute) {
     const Id target(id);
-    return performDeclared(target, TextModule::toggleStyle(attribute));
+    return performDeclared(target, TextFieldModule::toggleStyle(attribute));
 }
 Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
     const Id target(id);
-    return performDeclared(target, TextModule::setTypingStyle(style));
+    return performDeclared(target, TextFieldModule::setTypingStyle(style));
 }
 Result UiState::commitStyle(std::string_view id, TextFieldState& field, std::vector<StyleSpan> spans) {
     OperationScope operation(this);
-    if (spans == field.spans) return {};
-    auto& session = field.session;
-    field.startDraft();
-    field.past.push_back({session.text, session.selection, field.spans});
-    field.future.clear();
-    field.spans = std::move(spans);
-    ++session.revision;
+    if (!field.applyStyle(std::move(spans))) return {};
     ComponentWrite write(*this, *find(id));
     return field.writeDraft(write);
 }

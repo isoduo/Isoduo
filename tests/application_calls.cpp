@@ -2,6 +2,8 @@
 // event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
 // lowered again.
 #include "check.hpp"
+#include "components/checkbox_state.hpp"
+#include "components/list_state.hpp"
 #include "components/pages.hpp"
 #include "components/text_field_state.hpp"
 #include "core_internal.hpp"
