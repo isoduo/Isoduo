@@ -13,9 +13,9 @@ namespace detail {
 // layout regions point to.
 struct LabelState final : InstanceState {
     std::function<std::u16string()> read;
-    std::function<void()> disconnect;
+    StoredCallback<std::function<void()>> disconnect;
     ScrollState scroll;
-    void unsubscribe() override { if (disconnect) disconnect(); }
+    void unsubscribe() override { if (disconnect) disconnect.get()(); }
 };
 template <> struct TypeModule<LabelHandle> {
     using State = LabelState;
@@ -37,11 +37,11 @@ template <> struct TypeModule<LabelHandle> {
         if (!state) throw std::logic_error("Component has no label state");
         if (subscribe) {
             auto changed = c.sourceNotification();
-            return c.replaceSource(state->read, state->disconnect, std::move(read),
+            return c.replaceSource(state->read, state->disconnect.get(), std::move(read),
                                    [&](const auto&) { return subscribe(changed); });
         }
         state->read = std::move(read);
-        return c.unsubscribe(std::exchange(state->disconnect, {}), "bindText: unsubscribe");
+        return c.unsubscribe(std::exchange(state->disconnect.get(), {}), "bindText: unsubscribe");
     }
     static auto connectReader(std::function<std::u16string()>& read) {
         return Operation{"LabelHandle::connectSource",

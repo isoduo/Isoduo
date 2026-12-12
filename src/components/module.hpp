@@ -4,6 +4,8 @@
 //      and destroys it at removal and destruction. A field's state is FieldInstance<its connection> (field_connection.hpp), or a
 //      class derived from it when the type keeps more (dropdown.cpp, list.cpp, slider.cpp).
 //      The module needs no map in UiState and no removal code; adopt() only if it refuses a component supplied as data.
+//      A callback the state keeps is a StoredCallback and its source an InstalledSource (core_types.hpp), so that a check
+//      step, which sees the state as const, cannot run or take one.
 //   2. TypeModule<XxxHandle>: the type's operations. Each operation is declared once (detail::Operation) and both channels run
 //      that declaration: its check step takes the component context's read layer (const ComponentRead&), its apply step the
 //      write layer (ComponentWrite&), which ADR 0022's "validate everything before changing anything" makes a type guarantee.

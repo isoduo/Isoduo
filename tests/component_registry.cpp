@@ -5,7 +5,9 @@
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "components/drawing_area.hpp"
 #include "components/pages.hpp"
+#include "components/text_field_state.hpp"
 #include "test_probe.hpp"
 #include "fake_measure.hpp"
 #include "check.hpp"
@@ -350,6 +352,40 @@ static_assert(RequestsReveal<detail::ComponentWrite> && ArmsPointer<detail::Comp
 // component it names.
 using PageMember = decltype(detail::PagesState::pages)::value_type;
 static_assert(std::is_same_v<decltype(PageMember::members), std::vector<Id>>, "The page state holds member handles, which change components");
+// The same state holds the callbacks that write or notify. A check step sees a state as const and must neither run one nor
+// take it out to run later; it may ask whether there is one, and read the data source.
+static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead&>().state<detail::PagesState>()), const detail::PagesState*>);
+// Whether what was found in a state gives the callback itself: as it is, or through get().
+template <class Found, class Callback> concept Gives = std::is_constructible_v<Callback, Found> || requires(Found found) { found.get(); };
+#define ISODUO_FOUND(State, member) decltype((std::declval<State&>().member))
+#define ISODUO_KEPT(State, member, Callback)                                                                               \
+    static_assert(!Gives<ISODUO_FOUND(const State, member), Callback>, #State "::" #member " is reachable from a check step"); \
+    static_assert(Gives<ISODUO_FOUND(State, member), Callback>);                                                          \
+    static_assert(std::is_constructible_v<bool, ISODUO_FOUND(const State, member)>)
+using PageChange = std::function<void(OptionValue, OptionValue)>;
+using Draw = std::function<Result(const DrawingEnvironment&)>;
+using FrameCallback = std::shared_ptr<std::function<Result(const FrameInfo&)>>;
+using CheckboxWrite = std::function<Result(const Change<CheckboxHandle>&)>;
+using Disconnect = std::function<void()>;
+ISODUO_KEPT(detail::PagesState, changed, PageChange);
+ISODUO_KEPT(detail::DrawingAreaState, draw, Draw);
+ISODUO_KEPT(detail::DrawingAreaState, frame, FrameCallback);
+ISODUO_KEPT(detail::CheckboxConnection, immediate, CheckboxWrite);
+ISODUO_KEPT(detail::CheckboxConnection, confirmed, CheckboxWrite);
+ISODUO_KEPT(detail::CheckboxConnection, disconnect, Disconnect);
+ISODUO_KEPT(detail::TextFieldState, immediate, detail::TextWrite);
+ISODUO_KEPT(detail::TextFieldState, confirmed, detail::TextWrite);
+ISODUO_KEPT(detail::TextFieldState, disconnect, Disconnect);
+#undef ISODUO_KEPT
+#undef ISODUO_FOUND
+// A copy of a connection would be one a check step may change, so there is none.
+static_assert(!std::is_copy_constructible_v<detail::CheckboxConnection> && !std::is_copy_constructible_v<detail::TextFieldState>);
+// Reading the source is a check step's to do; subscribing to it is not.
+template <class Connection> concept ReadsSource = requires(const Connection& c) { c.source.read(); };
+template <class Connection> concept SubscribesSource = requires(const Connection& c) { c.source.subscribe; };
+static_assert(ReadsSource<detail::CheckboxConnection> && ReadsSource<detail::TextFieldState>);
+static_assert(!SubscribesSource<detail::CheckboxConnection> && !SubscribesSource<detail::TextFieldState>);
+static_assert(!std::is_constructible_v<Source<bool>, decltype((std::declval<const detail::CheckboxConnection&>().source))>);
 struct LayeredState final : detail::InstanceState {
     int stored = 3;
     std::function<int()> source;

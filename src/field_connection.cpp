@@ -92,7 +92,7 @@ Result FieldConnection<Value, Handle, Write>::writeDraft(ComponentWrite& compone
     UiState::OperationScope operation(&ui);
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         if (this->immediate && !this->submitting)
-            return ui.submitField(id, static_cast<TextFieldState&>(*this), this->immediate, false);
+            return ui.submitField(id, static_cast<TextFieldState&>(*this), this->immediate.get(), false);
     }
     return ui.notify();
 }
@@ -152,7 +152,7 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
     // another source does not destroy the reader that is running.
     if (next.read) next.read = [read = std::make_shared<decltype(next.read)>(std::move(next.read))] { return (*read)(); };
     auto changed = ui.sourceNotification(ui.componentLifetime(id), id, &UiState::fieldSourceChanged<Handle>);
-    if (auto result = component.replaceSource(source, this->disconnect, std::move(next),
+    if (auto result = component.replaceSource(source, this->disconnect.get(), std::move(next),
                                               [&](const auto& s) { return s.subscribe(changed); }); !result)
         return result;
     this->connected = false;
@@ -170,7 +170,7 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
     } else {
     UiState& ui = UiState::foundationOf(component);
     const auto result = ui.callApplication(Stop{where}, std::array{&this->submitting},
-                                           [&] { return this->immediate(change); });
+                                           [&] { return this->immediate.get()(change); });
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
     return *result;
@@ -193,7 +193,7 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
     if (ui.invalidate_) ui.invalidate_();
     if (!immediate || submitting) return ui.notify();
     const auto result = ui.callApplication(Stop{"writeImmediately"}, std::array{&submitting},
-                                           [&] { return immediate(change); });
+                                           [&] { return immediate.get()(change); });
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
     if (*result) { origin = change.value; ui.setError(id, u""); }
@@ -218,11 +218,11 @@ Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& compo
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        return ui.submitField(id, static_cast<TextFieldState&>(*this), confirmed, true);
+        return ui.submitField(id, static_cast<TextFieldState&>(*this), confirmed.get(), true);
     } else {
         Change<Handle> change{component.handle<Handle>(), this->value, origin};
         const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&submitting, &ui.invoking_},
-                                               [&] { return confirmed(change); });
+                                               [&] { return confirmed.get()(change); });
         if (!result) return {Status::failed, u"Modification failed"};
         if (ui.stopped()) return {Status::failed, {}};
         if (*result) { origin = change.value; ui.setError(id, u""); }

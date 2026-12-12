@@ -88,7 +88,7 @@ void UiState::arrangeDrawing(const Placement& placement, const Appearance& appea
         bool& drawing;
         ~EndDrawing() { drawing = false; }
     } endDrawing{drawing_};
-    if (auto answer = callApplication(Contain{}, std::array<bool*, 0>{}, [&] { return area.draw(env); }))
+    if (auto answer = callApplication(Contain{}, std::array<bool*, 0>{}, [&] { return area.draw.get()(env); }))
         result = std::move(*answer);
     else
         result.status = Status::failed;
@@ -161,7 +161,7 @@ Result UiState::dispatchFrames() {
             continue;
         }
         std::weak_ptr<void> lifetime = componentLifetime(id);
-        auto callback = area->frame;
+        auto callback = area->frame.get();
         area->admitted = 0;
         Result result;
         if (auto answer = callApplication(Stop{"dispatchFrames: frame callback"}, std::array<bool*, 0>{},

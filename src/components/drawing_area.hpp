@@ -26,8 +26,8 @@ struct DrawingPrimitive {
 };
 // The callbacks, the retained drawing and the frame request. There is no source subscription to end.
 struct DrawingAreaState final : InstanceState {
-    std::function<Result(const DrawingEnvironment&)> draw;
-    std::shared_ptr<std::function<Result(const FrameInfo&)>> frame;  // shared: a running callback may replace itself
+    StoredCallback<std::function<Result(const DrawingEnvironment&)>> draw;
+    StoredCallback<std::shared_ptr<std::function<Result(const FrameInfo&)>>> frame;  // shared: a running callback may replace itself
     std::uint64_t request = 0, admitted = 0;  // tickets of the frame asked for and of the one in the running batch
     DrawingContent content;
     std::vector<DrawingPrimitive> primitives;

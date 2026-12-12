@@ -304,8 +304,8 @@ public:
     // What a source calls when its value changed; it reads the value again through the component's own handling.
     std::function<void()> sourceNotification();
     // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
-    template <class Installed, class Subscribe>
-    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
+    template <class Installed, class Next, class Subscribe>
+    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Next source, Subscribe&& subscribe) {
         return replaceSubscription(disconnect, [&] { return std::function<void()>(subscribe(std::as_const(source))); },
                                    [&] { installed = std::move(source); });
     }

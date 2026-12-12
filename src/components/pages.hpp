@@ -23,7 +23,7 @@ struct PagesState final : InstanceState {
     std::vector<StoredPage> pages;
     std::size_t active = 0, candidate = 0;
     bool switching = false;
-    std::function<void(OptionValue, OptionValue)> changed;
+    StoredCallback<std::function<void(OptionValue, OptionValue)>> changed;
 };
 
 struct PageModule {
@@ -74,7 +74,7 @@ struct PageModule {
                 auto old = t.pages[t.active].value;
                 t.active = t.candidate = next;
                 c.refreshTooltips();
-                if (t.changed && !c.callApplication("activateTab: notify", [&] { t.changed(old, chosen); }))
+                if (t.changed && !c.callApplication("activateTab: notify", [&] { t.changed.get()(old, chosen); }))
                     return {Status::failed, u"Page change notification failed"};
                 c.invalidate();
                 return {};

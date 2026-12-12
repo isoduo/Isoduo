@@ -91,8 +91,8 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     bool connected = false;            // the source has delivered a valid value
     bool submitting = false;           // a write of this field is running
     bool confirmationMember = false;   // a confirmation group's button writes it
-    Write immediate{}, confirmed{};
-    std::function<void()> disconnect;
+    StoredCallback<Write> immediate, confirmed;
+    StoredCallback<std::function<void()>> disconnect;
     // How the value gets written: an immediate or a confirmed write, or a confirmation group.
     bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
     // What every change of the value needs (the "can be written" rule): a source and a write timing.
@@ -103,7 +103,7 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     }
     // Whether the field may join a confirmation group: a source and no write timing yet.
     bool joinable() const { return connected && !hasWriteTiming(); }
-    Source<Read> source;
+    InstalledSource<Read> source;
     Value sourceValue{}, origin{};  // the latest source value, the value the draft started from
     FieldPolicy<Handle> policy{};   // with what it needs of this component to judge a source value
     // While the policy refuses the source's value: the error the field showed before, to put back.
@@ -162,7 +162,7 @@ struct TextFieldState;
 // subscription ends with the component.
 template <class Connection> struct FieldInstance : InstanceState {
     Connection connection;
-    void unsubscribe() override { if (connection.disconnect) connection.disconnect(); }
+    void unsubscribe() override { if (connection.disconnect) connection.disconnect.get()(); }
 };
 
 // The connection a field kind keeps, by handle kind (the one place that pairs a kind with what its instance record keeps).

@@ -8,9 +8,9 @@ namespace detail {
 template <> struct TypeModule<ProgressHandle> {
     // ---- State: the read-only source and its subscription.
     struct State final : InstanceState {
-        Source<int> source;
-        std::function<void()> disconnect;
-        void unsubscribe() override { if (disconnect) disconnect(); }
+        InstalledSource<int> source;
+        StoredCallback<std::function<void()>> disconnect;
+        void unsubscribe() override { if (disconnect) disconnect.get()(); }
     };
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
     // declaration borrows its arguments until it has run. A progress bar offers the semantic tree no action, so only the
@@ -26,7 +26,7 @@ template <> struct TypeModule<ProgressHandle> {
                 auto* state = c.state<State>();
                 if (!state) throw std::logic_error("Component has no progress state");
                 auto changed = c.sourceNotification();
-                if (auto r = c.replaceSource(state->source, state->disconnect, std::move(source),
+                if (auto r = c.replaceSource(state->source, state->disconnect.get(), std::move(source),
                         [&](const auto& next) { return next.subscribe(changed); }); !r) return r;
                 c.invalidate();
                 return {};
