@@ -37,6 +37,27 @@ Rect rowOf(const Frame& frame, std::string_view id) {
     return {};
 }
 
+void commandPressFollowsFocusAfterBlur() {
+    auto ui = test::createUi();
+    auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    auto a = test::requireValue(ui->addButton({.id = "a"}));
+    auto b = test::requireValue(ui->addButton({.id = "b"}));
+    int callsA = 0, callsB = 0;
+    check(bool(a.bind([&] { ++callsA; return Result{}; })) && bool(b.bind([&] { ++callsB; return Result{}; })),
+          "both buttons have actions");
+    check(bool(field.focus()) && bool(field.onBlur([&] { b.focus(); })), "the focused field redirects focus to B on blur");
+    auto& host = core(*ui);
+    check(bool(host.pointerDown("a")) && bool(host.pointerUp("a")), "press and release A");
+    check(host.focused() == "b", "B keeps focus after release");
+    check(callsA == 0 && callsB == 0, "releasing over A invokes neither button after blur moved focus to B");
+
+    check(bool(field.focus()) && bool(host.pointerDown("a")) && bool(host.pointerUp("b")), "release over B instead");
+    check(host.focused() == "b" && callsA == 0 && callsB == 1, "the redirected press armed B");
+    check(bool(host.keyDown({Key::space})) && bool(host.keyUp(Key::space)) && bool(host.keyDown({Key::enter})),
+          "Space and Enter reach the focused command");
+    check(host.focused() == "b" && callsA == 0 && callsB == 3, "each key invokes B once");
+}
+
 void menuTakesEveryPointerActionWhileOpen() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
@@ -178,6 +199,7 @@ void anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar() {
 
 int main() {
     const test::Case cases[] = {
+        {"command press follows focus after blur", commandPressFollowsFocusAfterBlur},
         {"the open menu takes every pointer action", menuTakesEveryPointerActionWhileOpen},
         {"a right click opens the menu at the line under the pointer", rightClickOpensTheMenuAtTheLineUnderThePointer},
         {"a held thumb follows the pointer", thumbFollowsThePointer},
