@@ -150,28 +150,28 @@ Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages
         [&pages](const detail::ComponentRead& c) { return TabsModule::validPages(c, pages); });
 }
 Result TabsHandle::activate(OptionValue page) const {
-    return detail::execute({ui_, lifetime_, id_}, TabPages::activate(std::move(page), TabsModule::activateName));
+    return detail::execute(*this, TabPages::activate(std::move(page), TabsModule::activateName));
 }
 Result TabsHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::execute({ui_, lifetime_, id_}, TabPages::addMember(std::move(page), std::move(component)));
+    return detail::execute(*this, TabPages::addMember(std::move(page), std::move(component)));
 }
 Result TabsHandle::focus() const {
-    return detail::execute({ui_, lifetime_, id_}, TabPages::focus(TabsModule::focusName));
+    return detail::execute(*this, TabPages::focus(TabsModule::focusName));
 }
 Result TabsHandle::focus(OptionValue page) const {
-    return detail::execute({ui_, lifetime_, id_}, TabPages::focusPage(std::move(page), TabsModule::focusName));
+    return detail::execute(*this, TabPages::focusPage(std::move(page), TabsModule::focusName));
 }
 Result TabsHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, TabPages::enablePage(std::move(page), enabled));
+    return detail::execute(*this, TabPages::enablePage(std::move(page), enabled));
 }
 Result TabsHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::execute({ui_, lifetime_, id_}, TabPages::onPageChange(callback, "TabsHandle::onPageChange"));
+    return detail::execute(*this, TabPages::onPageChange(callback, "TabsHandle::onPageChange"));
 }
 Query<ComponentSnapshot> TabsHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 Query<OptionValue> TabsHandle::active() const {
-    return detail::inquire({ui_, lifetime_, id_}, [](const detail::ComponentRead& c) { return TabPages::active(c); });
+    return detail::inquire(*this, [](const detail::ComponentRead& c) { return TabPages::active(c); });
 }
 }
 #include "component_wall.hpp"

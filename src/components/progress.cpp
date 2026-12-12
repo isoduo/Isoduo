@@ -92,13 +92,13 @@ Query<ProgressHandle> Ui::addProgress(ComponentConfig config) {
     return detail::add<ProgressHandle>(state_.get(), ComponentKind::progress, std::move(config), "Ui::addProgress");
 }
 Result ProgressHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result ProgressHandle::connectSource(Source<int> source) const {
-    return detail::execute({ui_, lifetime_, id_}, ProgressModule::connectSource(source));
+    return detail::execute(*this, ProgressModule::connectSource(source));
 }
 Query<ComponentSnapshot> ProgressHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 }
 #include "component_wall.hpp"

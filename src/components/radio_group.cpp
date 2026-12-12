@@ -216,42 +216,42 @@ Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<Op
         });
 }
 Result RadioGroupHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result RadioGroupHandle::select(OptionValue value) const {
-    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::select(value));
+    return detail::execute(*this, RadioGroupModule::select(value));
 }
 Result RadioGroupHandle::useLatest() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<RadioGroupHandle>("RadioGroupHandle::useLatest"));
+    return detail::execute(*this, detail::useLatestOperation<RadioGroupHandle>("RadioGroupHandle::useLatest"));
 }
 Result RadioGroupHandle::focus() const {
-    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::focus());
+    return detail::execute(*this, RadioGroupModule::focus());
 }
 Result RadioGroupHandle::enable(bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"RadioGroupHandle::enable",
+    return detail::execute(*this, detail::Operation{"RadioGroupHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Result RadioGroupHandle::enableOption(OptionValue value, bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::enableOption(value, enabled));
+    return detail::execute(*this, RadioGroupModule::enableOption(value, enabled));
 }
 Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::sourceOperation<RadioGroupHandle>(source));
+    return detail::execute(*this, detail::sourceOperation<RadioGroupHandle>(source));
 }
 Result RadioGroupHandle::connectImmediate(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<RadioGroupHandle>(std::move(write), true));
+    return detail::execute(*this, detail::fieldWriteOperation<RadioGroupHandle>(std::move(write), true));
 }
 Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<RadioGroupHandle>(std::move(write), false));
+    return detail::execute(*this, detail::fieldWriteOperation<RadioGroupHandle>(std::move(write), false));
 }
 Result RadioGroupHandle::confirm() const {
-    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::confirm());
+    return detail::execute(*this, RadioGroupModule::confirm());
 }
 Query<ComponentSnapshot> RadioGroupHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 Query<std::optional<OptionValue>> RadioGroupHandle::draft() const {
-    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
+    return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
         return {Status::ok, {}, RadioGroupModule::field(c).value};
     });

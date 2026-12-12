@@ -161,28 +161,28 @@ Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::v
         [&pages, &initial, &index](const detail::ComponentRead& c) { return NavigationModule::validPages(c, pages, initial, index); });
 }
 Result NavigationListHandle::select(OptionValue page) const {
-    return detail::execute({ui_, lifetime_, id_}, NavigationPages::activate(std::move(page), NavigationModule::selectName));
+    return detail::execute(*this, NavigationPages::activate(std::move(page), NavigationModule::selectName));
 }
 Result NavigationListHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::execute({ui_, lifetime_, id_}, NavigationPages::addMember(std::move(page), std::move(component)));
+    return detail::execute(*this, NavigationPages::addMember(std::move(page), std::move(component)));
 }
 Result NavigationListHandle::focus() const {
-    return detail::execute({ui_, lifetime_, id_}, NavigationPages::focus(NavigationModule::focusName));
+    return detail::execute(*this, NavigationPages::focus(NavigationModule::focusName));
 }
 Result NavigationListHandle::focus(OptionValue page) const {
-    return detail::execute({ui_, lifetime_, id_}, NavigationPages::focusPage(std::move(page), NavigationModule::focusName));
+    return detail::execute(*this, NavigationPages::focusPage(std::move(page), NavigationModule::focusName));
 }
 Result NavigationListHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::execute({ui_, lifetime_, id_}, NavigationPages::enablePage(std::move(page), enabled));
+    return detail::execute(*this, NavigationPages::enablePage(std::move(page), enabled));
 }
 Result NavigationListHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::execute({ui_, lifetime_, id_}, NavigationPages::onPageChange(callback, "NavigationListHandle::onPageChange"));
+    return detail::execute(*this, NavigationPages::onPageChange(callback, "NavigationListHandle::onPageChange"));
 }
 Query<ComponentSnapshot> NavigationListHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 Query<OptionValue> NavigationListHandle::selected() const {
-    return detail::inquire({ui_, lifetime_, id_}, [](const detail::ComponentRead& c) { return NavigationPages::active(c); });
+    return detail::inquire(*this, [](const detail::ComponentRead& c) { return NavigationPages::active(c); });
 }
 }
 #include "component_wall.hpp"

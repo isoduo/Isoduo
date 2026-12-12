@@ -276,50 +276,50 @@ Query<LabelHandle> Ui::addLabel(ComponentConfig config) {
     return detail::add<LabelHandle>(state_.get(), ComponentKind::label, std::move(config), "Ui::addLabel");
 }
 Result LabelHandle::remove() const {
-    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
+    return detail::execute(*this, detail::removeOperation());
 }
 Result LabelHandle::connectSource(std::function<std::u16string()> read) const {
-    return detail::execute({ui_, lifetime_, id_}, LabelModule::connectReader(read));
+    return detail::execute(*this, LabelModule::connectReader(read));
 }
 Result LabelHandle::connectSource(Source<std::u16string> source) const {
-    return detail::execute({ui_, lifetime_, id_}, LabelModule::connectSource(source));
+    return detail::execute(*this, LabelModule::connectSource(source));
 }
 Result LabelHandle::setWritingMode(WritingMode mode) const {
-    return detail::execute({ui_, lifetime_, id_}, LabelModule::setWritingMode(mode));
+    return detail::execute(*this, LabelModule::setWritingMode(mode));
 }
 Query<WritingMode> LabelHandle::writingMode() const {
-    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<WritingMode> {
+    return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WritingMode> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
         return {Status::ok, {}, c.component().writingMode};
     });
 }
 Result LabelHandle::setVerticalDigits(int digits) const {
-    return detail::execute({ui_, lifetime_, id_}, LabelModule::setVerticalDigits(digits));
+    return detail::execute(*this, LabelModule::setVerticalDigits(digits));
 }
 Query<int> LabelHandle::verticalDigits() const {
-    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<int> {
+    return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<int> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
         return {Status::ok, {}, c.component().verticalDigits};
     });
 }
 Result LabelHandle::setTextAlign(TextAlign align) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setTextAlign", align));
+    return detail::execute(*this, detail::textFlowOperation("setTextAlign", align));
 }
 Query<TextAlign> LabelHandle::textAlign() const { return semanticProperty(describe(), &ComponentSnapshot::textAlign); }
 Result LabelHandle::setJustifyMethod(JustifyMethod method) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setJustifyMethod", method));
+    return detail::execute(*this, detail::textFlowOperation("setJustifyMethod", method));
 }
 Query<JustifyMethod> LabelHandle::justifyMethod() const { return semanticProperty(describe(), &ComponentSnapshot::justifyMethod); }
 Result LabelHandle::setLineSpacing(double multiple) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setLineSpacing", multiple));
+    return detail::execute(*this, detail::textFlowOperation("setLineSpacing", multiple));
 }
 Query<double> LabelHandle::lineSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::lineSpacing); }
 Result LabelHandle::setParagraphSpacing(int dip) const {
-    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setParagraphSpacing", dip));
+    return detail::execute(*this, detail::textFlowOperation("setParagraphSpacing", dip));
 }
 Query<int> LabelHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
 Query<ComponentSnapshot> LabelHandle::describe() const {
-    return detail::describeOf({ui_, lifetime_, id_});
+    return detail::describeOf(*this);
 }
 }
 #include "component_wall.hpp"

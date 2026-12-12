@@ -1,12 +1,11 @@
 #pragma once
 // The calls a component module's typed handle and its Ui::addX make into the shared UI foundation (ADR 0024). A handle
-// method names no UiState: it hands the foundation the parts of its handle (HandleRef) and a declared operation, and the
-// foundation runs it. The operation's steps are type-erased (ErasedOperation), so no template here needs the definition of
-// UiState; everything is defined in component_calls.cpp.
+// method names no UiState: it hands the foundation its whole handle (*this, seen there as a HandleRef) and a declared
+// operation, and the foundation runs it. The operation's steps are type-erased (ErasedOperation), so no template here
+// needs the definition of UiState; everything is defined in component_calls.cpp.
 //
-// A handle's base is private and befriends only UiState, so the parts a handle hands over are read where the handle's own
-// member is running, as `detail::execute({ui_, lifetime_, id_}, operation)`. The UiState pointer is opaque to the module:
-// it can be passed on and nothing else.
+// A handle's base is private and befriends only its own kind and UiState, so the foundation reads the parts
+// (UiState::partsOf) and a module never names them: `detail::execute(*this, operation)`.
 #include "component_context.hpp"
 #include <memory>
 #include <source_location>
@@ -34,12 +33,28 @@ bool validOptionIds(const std::vector<OptionItem>& items);
 inline constexpr std::u16string_view componentGone = u"Component no longer exists";
 inline constexpr std::u16string_view goneWithoutText = u"";
 
-// The parts of a typed handle the foundation needs to run an operation on its component.
-struct HandleRef {
-    UiState* ui;
-    const std::weak_ptr<void>& lifetime;
-    const std::string& id;
+struct ComponentCalls;
+// The parts of a typed handle the foundation needs to run an operation on its component. It borrows them: it lives no
+// longer than the handle, and a handle is never copied to make one. A module can make one only from a whole handle, and
+// reads nothing from it.
+class HandleRef {
+public:
+    // A component's typed handle. Defined, and instantiated for each component kind, in component_calls.cpp.
+    template <class Handle> HandleRef(const Handle& handle);
+private:
+    friend class UiState;
+    friend struct ComponentCalls;
+    HandleRef(UiState* state, const std::weak_ptr<void>& alive, const std::string& target) : ui_(state), lifetime_(alive), id_(target) {}
+    UiState* ui_;
+    const std::weak_ptr<void>& lifetime_;
+    const std::string& id_;
 };
+// Checked by every module's compile: code outside HandleRef's friends cannot name its UiState pointer. It is checked here,
+// not in component_wall.hpp, because nothing under src/components/ may name ui_ (CTest include_boundary).
+namespace wall {
+template <class T> inline constexpr bool exposesUiPointer = requires(T& value) { value.ui_; };
+}
+static_assert(!wall::exposesUiPointer<HandleRef>, "A component module can read the UiState pointer out of a HandleRef (ADR 0024)");
 
 // A typed handle's declared operation: liveness, then the executor on its component (check, semantic capture, check again,
 // apply). `gone` is what a handle of a removed component answers (the usual text unless the operation says otherwise).
