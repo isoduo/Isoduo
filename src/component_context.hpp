@@ -11,11 +11,11 @@
 // "Read-only" is about capability, not C++ const. Reading a data source calls application code, whose exception can stop
 // the UI environment (ADR 0022), so the read layer keeps a writable UiState reference inside; what limits it is the set
 // of methods it offers. The check step of an operation receives only the read layer, so a use error is found before
-// anything changes; the apply step receives the write layer (see Operation in core_internal.hpp).
+// anything changes; the apply step receives the write layer (see Operation below).
 //
 // Only the shared UI foundation makes these. This header names UiState and never defines it, and neither does any header a
-// module includes: a module's translation unit sees UiState as an incomplete type, which the compiler enforces and the
-// CTest include_boundary and component_wall check (ADR 0024). Everything that needs UiState is defined in
+// module includes. Each module includes component_wall.hpp to check that UiState is incomplete. The include_boundary
+// test checks the include graph and requires that header (ADR 0024). Everything that needs UiState is defined in
 // component_context.cpp and component_calls.cpp; what a layer does with application code, an operation or a source is
 // type-erased here, so the templates a module instantiates never need UiState.
 #include "appearance_calls.hpp"
@@ -290,7 +290,6 @@ public:
         OperationHold hold(*this);
         return std::forward<Body>(body)();
     }
-    // error is not a diagnostic, as with a semantic request (ADR 0022).
     // Binds the component's action. `failureKind` says what a throwing action means.
     void bind(Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
     // Binds an action that runs the declared operation `make()` returns, as a semantic request does.

@@ -5,7 +5,7 @@
 namespace isoduo {
 namespace detail {
 std::optional<OptionValue> FieldPolicy<DropdownHandle>::shown(const std::optional<OptionValue>& value) const {
-    const bool enabled = value && std::any_of(options.begin(), options.end(), [&](const auto& option) {
+    const bool enabled = value && std::any_of(items.begin(), items.end(), [&](const auto& option) {
         return option.enabled && option.value == *value;
     });
     return enabled ? value : std::nullopt;
@@ -30,14 +30,14 @@ template <> struct TypeModule<DropdownHandle> {
         throw std::logic_error("Component has no dropdown state");
     }
     static const OptionItem* item(const State& state, const OptionValue& value) {
-        const auto& options = state.connection.policy.options;
-        const auto it = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.value == value; });
-        return it == options.end() ? nullptr : &*it;
+        const auto& items = state.connection.policy.items;
+        const auto it = std::find_if(items.begin(), items.end(), [&](const auto& o) { return o.value == value; });
+        return it == items.end() ? nullptr : &*it;
     }
     static std::optional<PopupParts> popup(ComponentWrite& c) {
         auto* state = c.state<State>();
         if (!state) return std::nullopt;
-        return PopupParts{state->scroll, state->reveal, state->candidate, state->connection.policy.options.size()};
+        return PopupParts{state->scroll, state->reveal, state->candidate, state->connection.policy.items.size()};
     }
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
     // declaration borrows its value, items or handle until it has run.
@@ -72,12 +72,12 @@ template <> struct TypeModule<DropdownHandle> {
                 if (auto r = c.focus(); !r) return r;
                 c.openPopup();
                 const auto& value = state.connection.value;
-                const auto& options = state.connection.policy.options;
-                auto current = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.enabled && value && o.value == *value; });
-                if (current == options.end()) current = std::find_if(options.begin(), options.end(), [](const auto& o) { return o.enabled; });
+                const auto& items = state.connection.policy.items;
+                auto current = std::find_if(items.begin(), items.end(), [&](const auto& o) { return o.enabled && value && o.value == *value; });
+                if (current == items.end()) current = std::find_if(items.begin(), items.end(), [](const auto& o) { return o.enabled; });
                 state.reveal = true;
                 state.scroll.offset = 0;
-                state.candidate = current == options.end() ? std::nullopt : std::optional<OptionValue>(current->value);
+                state.candidate = current == items.end() ? std::nullopt : std::optional<OptionValue>(current->value);
                 c.invalidate();
                 return {};
             }};
@@ -156,26 +156,26 @@ template <> struct TypeModule<DropdownHandle> {
             if (key.key == Key::home) direction = 1;
             if (key.key == Key::end) direction = -1;
             if (!direction) return {};
-            const auto& options = state.connection.policy.options;
-            int n = static_cast<int>(options.size()), index = direction > 0 ? -1 : n;
+            const auto& items = state.connection.policy.items;
+            int n = static_cast<int>(items.size()), index = direction > 0 ? -1 : n;
             if (key.key != Key::home && key.key != Key::end)
-                for (int i = 0; i < n; ++i) if (state.candidate && options[i].value == *state.candidate) { index = i; break; }
+                for (int i = 0; i < n; ++i) if (state.candidate && items[i].value == *state.candidate) { index = i; break; }
             state.reveal = true;
             for (int i = index + direction; i >= 0 && i < n; i += direction)
-                if (options[i].enabled) { state.candidate = options[i].value; break; }
+                if (items[i].enabled) { state.candidate = items[i].value; break; }
             c.invalidate();
             return {};
         });
     }
     // A press on a row of the open popup records that row's value; the release chooses it only over the same row.
     static void pointerDown(ComponentWrite& c, std::optional<std::size_t> option) {
-        const auto& options = at(c).connection.policy.options;
-        c.armPointer(option, c.popupOpen() && option && *option < options.size() ? std::optional<OptionValue>(options[*option].value) : std::nullopt);
+        const auto& items = at(c).connection.policy.items;
+        c.armPointer(option, c.popupOpen() && option && *option < items.size() ? std::optional<OptionValue>(items[*option].value) : std::nullopt);
     }
     static Result pointerUp(ComponentWrite& c, const PointerRelease& release) {
-        const auto& options = at(c).connection.policy.options;
+        const auto& items = at(c).connection.policy.items;
         if (release.pressedValue) {
-            if (!c.popupOpen() || !release.option || *release.option >= options.size() || options[*release.option].value != *release.pressedValue) return {};
+            if (!c.popupOpen() || !release.option || *release.option >= items.size() || items[*release.option].value != *release.pressedValue) return {};
             c.closePopup();
             return choose(c, *release.pressedValue);
         }
@@ -194,7 +194,7 @@ template <> struct TypeModule<DropdownHandle> {
             [&items](ComponentWrite& c) -> Result {
                 auto& state = at(c);
                 auto& field = state.connection;
-                field.policy.options = std::move(items);
+                field.policy.items = std::move(items);
                 field.value = field.policy.shown(field.value);
                 state.candidate = field.policy.shown(state.candidate);
                 c.invalidate();
@@ -218,7 +218,7 @@ public:
         const auto& f = state->connection;
         s.sourceConflict = diverged(f.connected, f.origin, f.sourceValue, f.value);
         s.expanded = c.popupOpen(); s.candidate = state->candidate;
-        for (const auto& option : f.policy.options) {
+        for (const auto& option : f.policy.items) {
             bool selected = f.value && *f.value == option.value;
             s.items.push_back({option.value, option.label, option.enabled, selected});
             if (selected) s.value = option.label;
@@ -318,7 +318,7 @@ const ComponentType& dropdownType() {
 using DropdownModule = detail::TypeModule<DropdownHandle>;
 Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<OptionItem> items) {
     return detail::add<DropdownHandle>(state_.get(), ComponentKind::dropdown, std::move(config), "Ui::addDropdown",
-        [&items](detail::ComponentWrite& c) { DropdownModule::at(c).connection.policy.options = std::move(items); },
+        [&items](detail::ComponentWrite& c) { DropdownModule::at(c).connection.policy.items = std::move(items); },
         [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
@@ -343,8 +343,8 @@ Result DropdownHandle::enable(bool enabled) const {
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
-Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
-    return detail::execute(*this, DropdownModule::setItems(options));
+Result DropdownHandle::setItems(std::vector<OptionItem> items) const {
+    return detail::execute(*this, DropdownModule::setItems(items));
 }
 Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) const {
     return detail::execute(*this, detail::sourceOperation<DropdownHandle>(source));

@@ -45,13 +45,13 @@ template <> struct FieldPolicy<RadioGroupHandle> {
     static constexpr std::string_view readSite = "optionSourceChanged: read";
     static constexpr std::string_view sourceConnection = "RadioGroupHandle::connectSource";
     static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> options{};  // the radio group's options
+    std::vector<OptionItem> items{};  // the radio group's items
 };
 template <> struct FieldPolicy<DropdownHandle> {
     static constexpr std::string_view readSite = "dropdownSourceChanged: read";
     static constexpr std::string_view sourceConnection = "DropdownHandle::connectSource";
     static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> options{};  // the dropdown's items
+    std::vector<OptionItem> items{};  // the dropdown's items
     std::optional<OptionValue> shown(const std::optional<OptionValue>& value) const;  // empty unless an enabled item
 };
 template <> struct FieldPolicy<SliderHandle> {
