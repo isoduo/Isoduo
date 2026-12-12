@@ -43,28 +43,19 @@ Result UiState::setRichValue(std::string_view id, RichText value) {
     }, "TextFieldHandle::setRichValue");
 }
 Result UiState::submitField(std::string_view id, TextFieldState& field, const TextFieldWrite& write, bool command) {
-    auto change = Change<TextFieldHandle>{TextFieldHandle(this, componentLifetime(id), Id(id)), field.session.text, field.origin};
-    const auto* rich = std::get_if<RichTextWrite>(&write.callback);
-    std::optional<Change<TextFieldHandle, RichText>> richChange;
-    if (rich) {
-        richChange.emplace(Change<TextFieldHandle, RichText>{
-            std::move(change.field), RichText{std::move(change.value), field.spans},
-            RichText{std::move(change.origin), field.originSpans}});
-    }
-    const auto* plain = std::get_if<PlainTextWrite>(&write.callback);
-    const auto result = callApplication(Stop{"submitField: write"},
-                                        std::array{&field.submitting, command ? &invoking_ : nullptr},
-                                        [&] { return rich ? (*rich)(*richChange) : (*plain)(change); });
-    if (!result) return {Status::failed, u"Modification failed"};
-    if (stopped()) return {Status::failed, {}};
-    if (*result) {
-        field.origin = rich ? std::move(richChange->value.text) : std::move(change.value);
-        field.originSpans = field.spans;
-        setError(id, u"");
-    }
-    else { setError(id, result->message); if (command) focus(id); }
-    auto notification = notify();
-    return notification ? *result : notification;
+    return field.submit(handleFor<TextFieldHandle>(id), write, [&](auto invokeWrite, auto accept) -> Result {
+        const auto result = callApplication(Stop{"submitField: write"},
+                                            std::array{&field.submitting, command ? &invoking_ : nullptr}, invokeWrite);
+        if (!result) return {Status::failed, u"Modification failed"};
+        if (stopped()) return {Status::failed, {}};
+        if (*result) {
+            accept();
+            setError(id, u"");
+        }
+        else { setError(id, result->message); if (command) focus(id); }
+        auto notification = notify();
+        return notification ? *result : notification;
+    });
 }
 void UiState::replaceRich(std::string_view id, RichText rich) {
     OperationScope operation(this);

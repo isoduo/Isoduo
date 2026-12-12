@@ -71,6 +71,26 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
     std::uint64_t typingMoves = 0;
     std::vector<NamedColor> colors;
 
+    // Prepare the change before the application call. Only an accepted write advances the origin.
+    template <class Submit>
+    Result submit(TextFieldHandle handle, const TextFieldWrite& write, Submit submitWrite) {
+        auto change = Change<TextFieldHandle>{std::move(handle), session.text, origin};
+        const auto* richWrite = std::get_if<RichTextWrite>(&write.callback);
+        std::optional<Change<TextFieldHandle, RichText>> richChange;
+        if (richWrite) {
+            richChange.emplace(Change<TextFieldHandle, RichText>{
+                std::move(change.field), RichText{std::move(change.value), spans},
+                RichText{std::move(change.origin), originSpans}});
+        }
+        const auto* plainWrite = std::get_if<PlainTextWrite>(&write.callback);
+        auto invokeWrite = [&] { return richWrite ? (*richWrite)(*richChange) : (*plainWrite)(change); };
+        auto accept = [&] {
+            origin = richWrite ? std::move(richChange->value.text) : std::move(change.value);
+            originSpans = spans;
+        };
+        return submitWrite(invokeWrite, accept);
+    }
+
     // Following a source resets undo and redo, and reveals the caret afresh.
     void refresh(RichText&& value) {
         session.cancelComposition();
