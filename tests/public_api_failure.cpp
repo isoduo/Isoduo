@@ -66,6 +66,41 @@ void creationReturnsFailureWithoutAllocating() {
           "A later creation returns a usable environment");
 }
 
+void drawingConfigFailureStaysInsideCreation() {
+    auto ui = test::createUi();
+    ComponentConfig config{.id = "drawing", .checked = true};
+    const auto result = [&] {
+        RejectAllocations reject(0, true);
+        return ui->addDrawingArea(std::move(config));
+    }();
+    check(rejectedAllocations == 1 && result.status == Status::failed && !result.get(),
+          "Building the unsupported configuration message can fail inside creation");
+    check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+          "An allocation failure during drawing validation stops the UI");
+}
+
+// Fail each allocation in turn, including the preparation of the page check and the return of a handle
+// with an ID too long for inline storage. The allocation count depends on the standard library.
+void navigationCreationContainsAllocationFailures() {
+    for (int allowed = 0; ; ++allowed) {
+        auto ui = test::createUi();
+        ComponentConfig config{.id = std::string(120, 'n')};
+        std::vector<NavigationPage> pages{{{"one"}, u"One", true, {}}};
+        OptionValue initial{"one"};
+        const auto result = [&] {
+            RejectAllocations reject(allowed, true);
+            return ui->addNavigationList(std::move(config), std::move(pages), std::move(initial));
+        }();
+        if (rejectedAllocations == 0) {
+            check(allowed > 0 && result && result.get() && !ui->stopReason(), "The navigation list can be created");
+            return;
+        }
+        check(result.status == Status::failed && !result.get(), "Failed creation returns no navigation list");
+        check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+              "A failed allocation in navigation list creation stops the UI");
+    }
+}
+
 void queryAccessChecksStatusAndPresence() {
     const Query<int> failed{Status::failed, {}, {}};
     const Query<int> empty;
@@ -3808,6 +3843,8 @@ int main() {
     };
     const test::Case allocationCases[] = {
         {"UI allocation failure", creationReturnsFailureWithoutAllocating},
+        {"Drawing configuration allocation failure", drawingConfigFailureStaysInsideCreation},
+        {"Navigation list creation allocation failures", navigationCreationContainsAllocationFailures},
         {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
         {"Rich write preparation is internal", richWritePreparationIsInternal},
         {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},

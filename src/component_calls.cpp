@@ -67,37 +67,23 @@ struct ComponentCalls {
         }, componentGone, Policy::sourceConnection, false);
     }
     static Query<ComponentHandle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
-                                      Result extra, const Setup& setup, const Check& check) {
-        return publicBoundary(state, [&]() -> Query<ComponentHandle> {
-            Component component(kind, std::move(config));
-            if (auto admitted = admitCreation(*state, component, operation, std::move(extra)); !admitted)
-                return {admitted.status, std::move(admitted.message), std::nullopt};
-            if (check) {
-                // Only after admission: the application's data are checked against this UI's components, on its thread.
-                if (auto valid = check(ComponentRead(*state, component)); !valid) {
-                    auto refused = state->rejectUsage(operation, std::move(valid.message), component.id);
-                    return {refused.status, std::move(refused.message), std::nullopt};
-                }
+                                      ConfigCheck configCheck, const Setup& setup, const Check& check) {
+        Component component(kind, std::move(config));
+        auto admitted = admitCreation(*state, component, operation, configCheck ? configCheck(component) : Result{});
+        if (!admitted) return {admitted.status, std::move(admitted.message), std::nullopt};
+        if (check) {
+            if (auto valid = check(ComponentRead(*state, component)); !valid) {
+                auto refused = state->rejectUsage(operation, std::move(valid.message), component.id);
+                return {refused.status, std::move(refused.message), std::nullopt};
             }
-            UiState::CreationScope scope(*state, component);
-            const Id id = state->addInstance(std::move(component));
-            if (setup) {
-                ComponentWrite write(*state, *state->find(id));
-                setup(write);
-            }
-            return {Status::ok, {}, state->typedHandle(*state->find(id))};
-        }, operation);
-    }
-    static Query<ComponentHandle> addChecked(UiState* state, ComponentKind kind, ComponentConfig config,
-                                             std::string_view operation, const std::function<Result(const Component&)>& check) {
-        return publicBoundary(state, [&]() -> Query<ComponentHandle> {
-            Component component(kind, std::move(config));
-            if (auto admitted = admitCreation(*state, component, operation, check(component)); !admitted)
-                return {admitted.status, std::move(admitted.message), std::nullopt};
-            UiState::CreationScope scope(*state, component);
-            const Id id = state->addInstance(std::move(component));
-            return {Status::ok, {}, state->typedHandle(*state->find(id))};
-        }, operation);
+        }
+        UiState::CreationScope scope(*state, component);
+        const Id id = state->addInstance(std::move(component));
+        if (setup) {
+            ComponentWrite write(*state, *state->find(id));
+            setup(write);
+        }
+        return {Status::ok, {}, state->typedHandle(*state->find(id))};
     }
 };
 Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {
@@ -117,11 +103,7 @@ Result connectSliderSource(const HandleRef& handle, Source<int> source) {
     return ComponentCalls::connectSliderSource(handle, std::move(source));
 }
 Query<ComponentHandle> addComponent(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
-                                    Result extra, const Setup& setup, const Check& check) {
-    return ComponentCalls::add(state, kind, std::move(config), operation, std::move(extra), setup, check);
-}
-Query<ComponentHandle> addCheckedComponent(UiState* state, ComponentKind kind, ComponentConfig config,
-                                           std::string_view operation, const std::function<Result(const Component&)>& check) {
-    return ComponentCalls::addChecked(state, kind, std::move(config), operation, check);
+                                    ConfigCheck configCheck, const Setup& setup, const Check& check) {
+    return ComponentCalls::add(state, kind, std::move(config), operation, configCheck, setup, check);
 }
 }

@@ -7,6 +7,7 @@
 // A handle's base is private and befriends only its own kind and UiState, so the foundation reads the parts
 // (UiState::partsOf) and a module never names them: `detail::execute(*this, operation)`.
 #include "component_context.hpp"
+#include "public_operation.hpp"
 #include <memory>
 #include <source_location>
 #include <string>
@@ -99,34 +100,28 @@ R inquire(const HandleRef& handle, Body&& body, std::u16string_view gone = compo
 // capture and then runs the shared declaration.
 Result connectSliderSource(const HandleRef& handle, Source<int> source);
 
-// ---- Creation: the body of every Ui::addXxx. The checks every creation makes, then the type's own `check` of what the
-// application passed (the read layer of the component about to be made; a refusal is a usage error naming `operation`), then
-// the component and its instance record, then `setup` (the type's own start, such as binding the checkbox's toggle) with the
-// component's write layer, then the typed handle.
+// Creation checks the configuration during admission, then checks application data against the UI on its thread.
+// Setup runs only after the component and its instance have been installed.
+using ConfigCheck = Result (*)(const Component&);
 using Setup = std::function<void(ComponentWrite&)>;
 using Check = std::function<Result(const ComponentRead&)>;
-// `extra` is the answer to a rule of the type's own for what a configuration may hold (a slider's range).
 Query<ComponentHandle> addComponent(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
-                                    Result extra, const Setup& setup, const Check& check);
-// The same for a type whose rule for what a configuration may hold needs the component: `check` answers it.
-Query<ComponentHandle> addCheckedComponent(UiState* state, ComponentKind kind, ComponentConfig config,
-                                           std::string_view operation, const std::function<Result(const Component&)>& check);
-template <class Handle> Query<Handle> typedQuery(Query<ComponentHandle> created) {
-    if (!created) return {created.status, std::move(created.message), std::nullopt};
-    return {Status::ok, {}, std::get<Handle>(*created.value)};
+                                    ConfigCheck configCheck, const Setup& setup, const Check& check);
+
+// Keep the original callables until the boundary is active: converting a captured lambda to std::function can allocate.
+// The boundary also covers extracting the typed handle from the result.
+template <class Handle, class SetupStep = Setup, class CheckStep = Check>
+Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
+                  SetupStep setup = {}, CheckStep check = {}, ConfigCheck configCheck = nullptr) {
+    return publicBoundary(state, [&]() -> Query<Handle> {
+        auto created = addComponent(state, kind, std::move(config), operation, configCheck, setup, check);
+        if (!created) return {created.status, std::move(created.message), std::nullopt};
+        return {Status::ok, {}, std::get<Handle>(std::move(*created.value))};
+    }, operation);
 }
 template <class Handle>
-Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation, Setup setup = {},
-                  Check check = {}) {
-    return typedQuery<Handle>(addComponent(state, kind, std::move(config), operation, Result{}, setup, check));
-}
-template <class Handle>
-Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation, Result extra,
-                  Setup setup = {}, Check check = {}) {
-    return typedQuery<Handle>(addComponent(state, kind, std::move(config), operation, std::move(extra), setup, check));
-}
-template <class Handle, class Check>
-Query<Handle> addChecked(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation, Check check) {
-    return typedQuery<Handle>(addCheckedComponent(state, kind, std::move(config), operation, check));
+Query<Handle> addChecked(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
+                         ConfigCheck check) {
+    return add<Handle>(state, kind, std::move(config), operation, {}, {}, check);
 }
 }

@@ -169,9 +169,8 @@ const ComponentType& drawingAreaType() {
 // ---- The public interface: creation and the typed handle.
 using DrawingAreaModule = detail::TypeModule<DrawingAreaHandle>;
 Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {
-    const Result unsupported = DrawingAreaModule::supported(config);
-    return detail::add<DrawingAreaHandle>(state_.get(), ComponentKind::drawingArea, std::move(config),
-                                                   "Ui::addDrawingArea", unsupported);
+    return detail::addChecked<DrawingAreaHandle>(state_.get(), ComponentKind::drawingArea, std::move(config),
+        "Ui::addDrawingArea", [](const detail::Component& component) { return DrawingAreaModule::supported(component); });
 }
 Result DrawingAreaHandle::remove() const {
     return detail::execute(*this, detail::removeOperation());
