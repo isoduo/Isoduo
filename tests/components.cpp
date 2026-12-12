@@ -586,6 +586,31 @@ void handleQueriesReportExpiry() {
           label.describe().status == Status::notFound, "Expired queries return an explicit error");
 }
 
+void workerReadsAreRejectedBeforeComponentLookup() {
+    auto ui = test::createUi();
+    auto field = test::requireValue(ui->addTextField({.id = "field", .value = u"hello"}));
+    auto label = test::requireValue(ui->addLabel({.id = "label"}));
+    auto& host = detail::access(*ui);
+    // Keep both handles live, but make a premature lookup miss deterministically. The owner
+    // leaves the records untouched from thread creation until join.
+    auto& fieldId = host.find("field")->id;
+    auto& labelId = host.find("label")->id;
+    fieldId.clear();
+    labelId.clear();
+    Status mode{}, word{}, snapshot{};
+    std::thread worker([&] {
+        mode = label.writingMode().status;
+        word = field.wordAt(0).status;
+        snapshot = label.describe().status;
+    });
+    worker.join();
+    fieldId = "field";
+    labelId = "label";
+    check(mode == Status::wrongThread, "Inquiry rejects the worker before looking up the label");
+    check(word == Status::wrongThread, "Declared read rejects the worker before looking up the field");
+    check(snapshot == Status::wrongThread, "Description rejects the worker before looking up the label");
+}
+
 void configurationRequiresUiThread() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto field = ui.addTextField({.id = "thread.field"}).value.value();
@@ -1924,6 +1949,7 @@ int main() {
         {"Public text operations obey restrictions", publicTextOperationsObeyRestrictions},
         {"Handle queries report expiry", handleQueriesReportExpiry},
         {"Configuration requires UI thread", configurationRequiresUiThread},
+        {"Worker reads are rejected before component lookup", workerReadsAreRejectedBeforeComponentLookup},
         {"G11 confirmation action cannot be replaced", groupActionCannotBeReplaced},
         {"G10 unconnected text rejects edits", unconnectedTextRejectsEdits},
         {"G10 standalone confirmed connection", ungroupedConfirmedConnectionWritesOnlyOnConfirm},

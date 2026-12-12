@@ -528,6 +528,8 @@ void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
     check(bool(field.focus()), "the field starts focused");
     auto read = detail::readOf(detail::access(ui), "original");
     check(read && read->focused() && read->text() == u"hello", "the context starts on the original field");
+    check(read->focusable() && read->hasMenu(), "the field accepts focus and has a built-in menu");
+    check(bool(ui.addContextMenu(field, {}, MenuMode::off)), "disable just the original field's menu");
 
     const std::function<bool()> addButtons = [&] {
         for (int i = 0; i < 64; ++i)
@@ -537,6 +539,8 @@ void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
     check(read->readSource(addButtons, "add buttons") == true, "the source added all buttons");
     check(read->focused(), "the original field is still focused after the source ran");
     check(read->text() == u"hello", "the context still reads the original field's text");
+    check(!read->hasMenu(), "the original field's menu stays disabled");
+    check(bool(read->focusable()), "the original field still accepts focus");
 }
 
 void theReadLayerReadsTheSourceAsApplicationCode() {
