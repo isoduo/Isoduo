@@ -85,7 +85,8 @@ void navigationCreationContainsAllocationFailures() {
     for (int allowed = 0; ; ++allowed) {
         auto ui = test::createUi();
         ComponentConfig config{.id = std::string(120, 'n')};
-        std::vector<NavigationPage> pages{{{"one"}, u"One", true, {}}};
+        std::vector<NavigationPage> pages;
+        pages.push_back({{"one"}, u"One", true, {}});
         OptionValue initial{"one"};
         const auto result = [&] {
             RejectAllocations reject(allowed, true);
