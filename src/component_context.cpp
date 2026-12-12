@@ -14,7 +14,10 @@ std::optional<ComponentRead> readOf(UiState& ui, std::string_view id) {
 std::optional<ComponentSnapshot> ComponentRead::describe() const { return ui_.describe(id_); }
 Result ComponentRead::available(bool ignoreRendererFailure) const { return ui_.available(id_, ignoreRendererFailure); }
 Result ComponentRead::configurationAccess(bool readOnly) const { return ui_.configurationAccess(id_, readOnly); }
-Result ComponentRead::focusable() const { return ui_.focusable(component_); }
+Result ComponentRead::focusable() const {
+    if (const auto* current = ui_.find(id_)) return ui_.focusable(*current);
+    return {Status::notFound, std::u16string(componentGone)};
+}
 Result ComponentRead::invocable() const { return ui_.invocable(id_); }
 std::weak_ptr<void> ComponentRead::lifetime() const { return ui_.componentLifetime(id_); }
 bool ComponentRead::hasAction() const { return ui_.hasAction(id_); }
@@ -45,7 +48,10 @@ const ValueDrag* ComponentRead::valueDrag() const {
     return ui_.sliderDrag_ && ui_.sliderDrag_->id == id_ ? &*ui_.sliderDrag_ : nullptr;
 }
 std::optional<double> ComponentRead::animatedRatio() const { return ui_.sliderAnimatedRatio(id_); }
-bool ComponentRead::hasMenu() const { return ui_.hasMenu(component_); }
+bool ComponentRead::hasMenu() const {
+    const auto* current = ui_.find(id_);
+    return current && ui_.hasMenu(*current);
+}
 bool ComponentRead::rendererFailed() const { return ui_.rendererFailed(); }
 Result ComponentRead::availableOption(const OptionValue& value) const { return ui_.availableOption(id_, value); }
 std::optional<Id> ComponentRead::idOf(const ComponentHandle& handle) const { return ui_.layoutId(handle); }
