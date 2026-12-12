@@ -1,5 +1,6 @@
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "components/text_field_state.hpp"
 #include "menu_ids.hpp"
 #include <algorithm>
 #include <set>
@@ -37,7 +38,7 @@ bool detail::UiState::hasMenu(const Component& control) const {
     }
     return false;
 }
-std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& target) const {
+std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& target) {
     std::vector<MenuEntry> raw;
     const auto* control = find(target);
     if (!control) return raw;
@@ -47,7 +48,7 @@ std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& t
     auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
     if (mode == MenuMode::append && componentType(control->kind).hasBuiltinMenu()) {
         const bool clipboardText = menu_ && menu_->target == target && menu_->clipboardText;
-        componentType(control->kind).builtinMenuEntries(*this, *control, clipboardText, raw);
+        componentType(control->kind).builtinMenuEntries(ComponentRead(*this, *control), clipboardText, raw);
     }
     if (attachment != menuAttachments_.end()) {
         if (!raw.empty() && !attachment->second.items.empty()) separator();
@@ -66,14 +67,14 @@ std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& t
         if (entries[i].separator) entries[i].id = "separator:" + std::to_string(i);
     return entries;
 }
-std::optional<detail::UiState::MenuView> detail::UiState::menuView() const {
+std::optional<detail::UiState::MenuView> detail::UiState::menuView() {
     if (!menu_) return std::nullopt;
     MenuView view;
     view.target = menu_->target; view.item = menu_->item; view.at = menu_->at;
     view.entries = menuEntries(view.target); view.highlighted = menu_->highlighted;
     view.anchorItem = view.item;
     if (!view.anchorItem)
-        if (const auto* control = find(view.target)) view.anchorItem = componentType(control->kind).menuCursor(*this, *control);
+        if (auto* control = find(view.target)) view.anchorItem = componentType(control->kind).menuCursor(ComponentRead(*this, *control));
     return view;
 }
 Result detail::UiState::validateMenuItems(const std::vector<MenuItem>& items) const {
@@ -116,16 +117,16 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
                                   std::optional<unsigned> textOffset) {
     OperationScope operation(this);
     if (auto r = available(id); !r) return r;
-    const auto* control = find(id);
+    auto* control = find(id);
     if (!hasMenu(*control)) return {Status::notSupported, u"Component has no context menu"};
     if (dispatching_) return {Status::busy, u"An operation is already in progress"};
     if (!composing_.empty()) return {Status::busy, u"Finish or cancel text composition first"};
     // Opened from the keyboard, a list hands the application its current row without selecting it.
     const auto& type = componentType(control->kind);
     bool selectRow = item.has_value();
-    if (!item && !at) item = type.menuCursor(*this, *control);
+    if (!item && !at) item = type.menuCursor(ComponentRead(*this, *control));
     if (item)
-        if (auto r = type.checkMenuItem(*this, *control, *item); !r) return r;
+        if (auto r = type.checkMenuItem(ComponentRead(*this, *control), *item); !r) return r;
     const Id target(id);
     menu_.reset();
     closePopup();
@@ -143,7 +144,8 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     }
     if (item && selectRow) {
         // The row is selected first; a list that cannot be written still hands the row to the application.
-        type.menuRowChosen(*this, target, *item);
+        ComponentWrite chosen(*this, *find(target));  // the focus move above may have moved the component
+        type.menuRowChosen(chosen, *item);
         if (auto r = available(target); !r) return r;
     }
     OpenMenu menu;
@@ -163,7 +165,7 @@ Result detail::UiState::menuPointerOpen(std::string_view id, std::optional<std::
     if (!hasMenu(*find(id))) return {Status::notSupported, u"Component has no context menu"};
     std::optional<OptionValue> item;
     if (option)
-        if (auto row = componentType(find(id)->kind).menuRow(*this, *find(id), *option)) {
+        if (auto row = componentType(find(id)->kind).menuRow(ComponentRead(*this, *find(id)), *option)) {
             if (!*row) return {row->status, row->message};
             item = row->value;
         }
@@ -234,9 +236,10 @@ Result detail::UiState::menuExecute(std::string_view itemId) {
     return std::move(*result);
 }
 Result detail::UiState::menuRunBuiltin(const Id& target, std::string_view command) {
-    const auto* control = find(target);
+    auto* control = find(target);
     if (!control) return {Status::notFound, u"Menu item not found"};
-    return componentType(control->kind).runBuiltinMenu(*this, target, command);
+    ComponentWrite component(*this, *control);
+    return componentType(control->kind).runBuiltinMenu(component, command);
 }
 Result detail::UiState::menuKeyDown(KeyPress key) {
     OperationScope operation(this);
@@ -302,16 +305,16 @@ Result detail::UiState::menuText(std::u16string_view text) {
 }
 Result detail::UiState::deleteSelection(std::string_view id) {
     OperationScope operation(this);
-    Field* field = nullptr;
+    TextFieldState* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
     if (field->session.begin() == field->session.end()) return {};
     return replaceSelection(id, *field, u"");
 }
-Query<MenuSnapshot> detail::UiState::menuInfo() const {
+Query<MenuSnapshot> detail::UiState::menuInfo() {
     if (!menu_) return {Status::hidden, u"Context menu is closed", std::nullopt};
     if (auto r = configurationAccess(menu_->target, true); !r) return {r.status, r.message, std::nullopt};
     MenuSnapshot info;
-    info.target = const_cast<UiState*>(this)->layoutHandle(menu_->target);
+    info.target = layoutHandle(menu_->target);
     info.item = menu_->item;
     for (auto& entry : menuEntries(menu_->target))
         info.items.push_back({entry.id, entry.label, entry.enabled, entry.separator, entry.id == menu_->highlighted, entry.accessKey, entry.hint});
@@ -362,7 +365,7 @@ std::optional<Query<NodeSnapshot>> detail::UiState::menuNode(const NodeRef& ref)
     }
     return Query<NodeSnapshot>{Status::ok, {}, std::move(node)};
 }
-std::optional<std::vector<NodeRef>> detail::UiState::menuChildren(const NodeRef& parent) const {
+std::optional<std::vector<NodeRef>> detail::UiState::menuChildren(const NodeRef& parent) {
     if (!menu_ || parent.item || parent.id != detail::makeMenuNodeId(menu_->target)) return std::nullopt;
     std::vector<NodeRef> children;
     for (const auto& entry : menuEntries(menu_->target)) children.push_back({parent.id, OptionValue{entry.id}});

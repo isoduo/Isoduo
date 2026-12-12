@@ -5,6 +5,9 @@
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
+#include "components/drawing_area.hpp"
+#include "components/pages.hpp"
+#include "components/text_field_state.hpp"
 #include "test_probe.hpp"
 #include "fake_measure.hpp"
 #include "check.hpp"
@@ -13,6 +16,7 @@
 #include <iterator>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 #include <sstream>
 using namespace isoduo;
 using test::check;
@@ -227,19 +231,19 @@ public:
     mutable std::optional<std::size_t> pressedOption, releasedPressedOption, releasedOption;
     std::string_view name() const override { return "stepper"; }
     Role role() const override { return Role::slider; }
-    ComponentHandle handle(detail::UiState& ui, const detail::Component& control) const override { return ui.typedHandle<ButtonHandle>(control); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
-    bool handlesKey(const detail::UiState&, const detail::Component&, KeyPress key) const override { return key.key == Key::up || key.key == Key::down; }
-    Result keyDown(detail::UiState&, KeyPress key) const override { ++keyPresses; lastKey = key.key; return {}; }
-    bool ignoresPress(const detail::UiState&, const detail::Component&, std::optional<std::size_t> option) const override { return option == 5u; }
-    void pointerDown(detail::UiState& ui, const detail::Component& control, std::optional<std::size_t> option) const override {
-        ++presses; pressedOption = option; ui.armPointer(control.id, option);
+    bool handlesKey(const detail::ComponentRead&, KeyPress key) const override { return key.key == Key::up || key.key == Key::down; }
+    Result keyDown(detail::ComponentWrite&, KeyPress key) const override { ++keyPresses; lastKey = key.key; return {}; }
+    bool ignoresPress(const detail::ComponentRead&, std::optional<std::size_t> option) const override { return option == 5u; }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t> option) const override {
+        ++presses; pressedOption = option; c.armPointer(option);
     }
-    Result pointerUp(detail::UiState&, const detail::PointerRelease& release) const override {
+    Result pointerUp(detail::ComponentWrite&, const detail::PointerRelease& release) const override {
         ++releases; releasedPressedOption = release.pressedOption; releasedOption = release.option; return {};
     }
-    void describe(const detail::UiState&, const detail::Component&, ComponentSnapshot& s) const override { s.numericValue = value; s.range = SliderRange{0, 10, 1}; }
+    void describe(const detail::ComponentRead&, ComponentSnapshot& s) const override { s.numericValue = value; s.range = SliderRange{0, 10, 1}; }
     void verbs(const detail::VerbContext& context, std::vector<Verb>& out) const override {
         ComponentType::verbs(context, out);
         if (!context.item) out.push_back(Verb::setValue);
@@ -286,6 +290,607 @@ void aRegisteredTypeTakesPartInKeysPointerAndSemantics() {
     check(stepper.presses == 1 && stepper.releases == 1 && host.focused() == "sink", "an ignored press neither focuses nor arms");
 }
 
+// A component type written only against the component context (ADR 0024): every question reaches it through the read layer
+// and every change through the write layer, so it never sees a UiState. Its state is defined here, not by the framework.
+// The two layers differ by capability, and the compiler keeps them apart: the read layer cannot change the component or
+// ask for a shared service, the write layer is a read layer that can.
+template <class Layer> concept Looks = requires(Layer& c) { c.describe(); c.available(); c.hasAction(); c.shortcut(); };
+template <class Layer> concept Focuses = requires(Layer& c) { c.focus(); };
+template <class Layer> concept Invokes = requires(Layer& c) { c.invoke(); };
+template <class Layer> concept Enables = requires(Layer& c) { c.enable(true); };
+template <class Layer> concept Invalidates = requires(Layer& c) { c.invalidate(); };
+template <class Layer> concept Removes = requires(Layer& c) { c.removeSelf(); };
+template <class Layer> concept Relabels = requires(Layer& c) { c.component().label = u""; };
+static_assert(std::is_base_of_v<detail::ComponentRead, detail::ComponentWrite>);
+static_assert(!std::is_convertible_v<detail::ComponentRead, detail::ComponentWrite>);
+static_assert(Looks<const detail::ComponentRead> && Looks<detail::ComponentWrite>);
+static_assert(!Focuses<const detail::ComponentRead> && !Invokes<const detail::ComponentRead> && !Enables<const detail::ComponentRead>);
+static_assert(!Invalidates<const detail::ComponentRead> && !Removes<const detail::ComponentRead>);
+static_assert(!Relabels<detail::ComponentRead> && !Relabels<const detail::ComponentWrite>);
+static_assert(Focuses<detail::ComponentWrite> && Invokes<detail::ComponentWrite> && Enables<detail::ComponentWrite>);
+static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite> && Relabels<detail::ComponentWrite>);
+// Neither layer hands a module the way past it (ADR 0024). The read layer makes no typed handle, whose operations change the
+// component, not even through the type's own dispatch; only the write layer does. No context or usage error shows the
+// UI environment behind it, and deriving from a layer reaches neither that nor the component's mutable state.
+template <class Layer> concept MakesHandles = requires(Layer& c) { c.template handle<ButtonHandle>(); };
+template <class Layer> concept DispatchesHandles = requires(const detail::ComponentType& type, Layer& c) { type.handle(c); };
+template <class Context> concept ExposesUi = requires(Context& c) { c.ui; };
+template <class Context> concept OpensFoundation = requires(Context& c) { foundationOf(c); };
+template <class Layer> struct Derived : Layer {
+    template <class Self> static constexpr bool reachesUi = requires(Self& self) { self.ui_; };
+    template <class Self> static constexpr bool reachesInstance = requires(Self& self) { self.instance(); };
+};
+using DerivedRead = Derived<detail::ComponentRead>;
+static_assert(!MakesHandles<const detail::ComponentRead> && !MakesHandles<detail::ComponentRead>);
+static_assert(MakesHandles<detail::ComponentWrite> && !MakesHandles<const detail::ComponentWrite>);
+static_assert(!DispatchesHandles<const detail::ComponentRead> && !DispatchesHandles<detail::ComponentWrite>);
+static_assert(!ExposesUi<const detail::ComponentLayout> && !ExposesUi<detail::ComponentPaint>);
+static_assert(!ExposesUi<const detail::VerbContext> && !ExposesUi<const detail::PerformContext>);
+static_assert(!ExposesUi<const detail::UsageError>);
+static_assert(!OpensFoundation<const detail::ComponentRead> && !OpensFoundation<detail::ComponentWrite>);
+static_assert(!OpensFoundation<const detail::ComponentLayout> && !OpensFoundation<detail::ComponentPaint>);
+static_assert(!OpensFoundation<const detail::VerbContext> && !OpensFoundation<const detail::PerformContext>);
+static_assert(!DerivedRead::reachesUi<DerivedRead> && !DerivedRead::reachesInstance<DerivedRead>);
+// What a container asks and does about its members and the overlays around it (#319): the read layer answers, only the
+// write layer changes anything.
+template <class Layer> concept AsksAboutOthers = requires(Layer& c, const Id& id, const ComponentHandle& handle, const OptionValue& value) {
+    c.idOf(handle); c.exists(id); c.removalPending(id); c.inPage(id); c.inDialog(id); c.hasError(id);
+    c.availableOption(value); c.focusInPage(std::size_t{0}); c.hasMenu(); c.rendererFailed();
+};
+template <class Layer> concept HoldsMembers = requires(Layer& c, const Id& id) { c.holdPageMember(id, std::size_t{0}); };
+template <class Layer> concept PullsFocus = requires(Layer& c) { c.pullFocus(); };
+template <class Layer> concept ClosesOverlays = requires(Layer& c) { c.closeOverlays(); c.refreshTooltips(); };
+template <class Layer> concept RequestsReveal = requires(Layer& c) { c.requestReveal(); };
+template <class Layer> concept ArmsPointer = requires(Layer& c) { c.armPointer(std::optional<std::size_t>{}); };
+template <class Layer> concept CallsApplication = requires(Layer& c) { c.callApplication("where", [] {}); };
+static_assert(AsksAboutOthers<const detail::ComponentRead> && AsksAboutOthers<detail::ComponentWrite>);
+static_assert(!HoldsMembers<const detail::ComponentRead> && !PullsFocus<const detail::ComponentRead> && !ClosesOverlays<const detail::ComponentRead>);
+static_assert(!RequestsReveal<const detail::ComponentRead> && !ArmsPointer<const detail::ComponentRead> && !CallsApplication<const detail::ComponentRead>);
+static_assert(HoldsMembers<detail::ComponentWrite> && PullsFocus<detail::ComponentWrite> && ClosesOverlays<detail::ComponentWrite>);
+static_assert(RequestsReveal<detail::ComponentWrite> && ArmsPointer<detail::ComponentWrite> && CallsApplication<detail::ComponentWrite>);
+// The read layer also sees the pages' state, so that state keeps each member's ID and no handle: a handle changes the
+// component it names.
+using PageMember = decltype(detail::PagesState::pages)::value_type;
+static_assert(std::is_same_v<decltype(PageMember::members), std::vector<Id>>, "The page state holds member handles, which change components");
+// The same state holds the callbacks that write or notify. A check step sees a state as const and must neither run one nor
+// take it out to run later; it may ask whether there is one, and read the data source.
+static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead&>().state<detail::PagesState>()), const detail::PagesState*>);
+// Whether what was found in a state gives the callback itself: as it is, or through get().
+template <class Found, class Callback> concept Gives = std::is_constructible_v<Callback, Found> || requires(Found found) { found.get(); };
+#define ISODUO_FOUND(State, member) decltype((std::declval<State&>().member))
+#define ISODUO_KEPT(State, member, Callback)                                                                               \
+    static_assert(!Gives<ISODUO_FOUND(const State, member), Callback>, #State "::" #member " is reachable from a check step"); \
+    static_assert(Gives<ISODUO_FOUND(State, member), Callback>);                                                          \
+    static_assert(std::is_constructible_v<bool, ISODUO_FOUND(const State, member)>)
+using PageChange = std::function<void(OptionValue, OptionValue)>;
+using Draw = std::function<Result(const DrawingEnvironment&)>;
+using FrameCallback = std::shared_ptr<std::function<Result(const FrameInfo&)>>;
+using CheckboxWrite = std::function<Result(const Change<CheckboxHandle>&)>;
+using Disconnect = std::function<void()>;
+ISODUO_KEPT(detail::PagesState, changed, PageChange);
+ISODUO_KEPT(detail::DrawingAreaState, draw, Draw);
+ISODUO_KEPT(detail::DrawingAreaState, frame, FrameCallback);
+ISODUO_KEPT(detail::CheckboxConnection, immediate, CheckboxWrite);
+ISODUO_KEPT(detail::CheckboxConnection, confirmed, CheckboxWrite);
+ISODUO_KEPT(detail::CheckboxConnection, disconnect, Disconnect);
+ISODUO_KEPT(detail::TextFieldState, immediate, detail::TextWrite);
+ISODUO_KEPT(detail::TextFieldState, confirmed, detail::TextWrite);
+ISODUO_KEPT(detail::TextFieldState, disconnect, Disconnect);
+#undef ISODUO_KEPT
+#undef ISODUO_FOUND
+// A copy of a connection would be one a check step may change, so there is none.
+static_assert(!std::is_copy_constructible_v<detail::CheckboxConnection> && !std::is_copy_constructible_v<detail::TextFieldState>);
+// Reading the source is a check step's to do; subscribing to it is not.
+template <class Connection> concept ReadsSource = requires(const Connection& c) { c.source.read(); };
+template <class Connection> concept SubscribesSource = requires(const Connection& c) { c.source.subscribe; };
+static_assert(ReadsSource<detail::CheckboxConnection> && ReadsSource<detail::TextFieldState>);
+static_assert(!SubscribesSource<detail::CheckboxConnection> && !SubscribesSource<detail::TextFieldState>);
+static_assert(!std::is_constructible_v<Source<bool>, decltype((std::declval<const detail::CheckboxConnection&>().source))>);
+struct LayeredState final : detail::InstanceState {
+    int stored = 3;
+    std::function<int()> source;
+};
+class Layered final : public detail::ComponentType {
+public:
+    mutable int keyPresses = 0, presses = 0, applied = 0;
+    mutable bool pending = false;
+    mutable std::string pressedId;
+    mutable std::vector<std::string> handlesKeyAsked;
+    std::string_view name() const override { return "layered"; }
+    Role role() const override { return Role::slider; }
+    std::unique_ptr<detail::InstanceState> createState(const detail::Component&) const override { return std::make_unique<LayeredState>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+    bool handlesKey(const detail::ComponentRead& c, KeyPress key) const override {
+        handlesKeyAsked.push_back(c.id());
+        return key.key == Key::up;
+    }
+    Result keyDown(detail::ComponentWrite& c, KeyPress) const override {
+        ++keyPresses;
+        c.state<LayeredState>()->stored += 1;
+        c.invalidate();
+        return {};
+    }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t>) const override { ++presses; pressedId = c.id(); }
+    void describe(const detail::ComponentRead& c, ComponentSnapshot& s) const override {
+        const auto* state = c.state<LayeredState>();
+        s.numericValue = state->stored;
+        s.range = SliderRange{0, 10, 1};
+        if (state->source) {
+            const auto read = c.readSource(state->source, "Layered::describe: read");
+            if (read) s.numericValue = *read;
+        }
+    }
+    void describeAdmissions(const detail::ComponentRead& c, const ComponentSnapshot&, std::vector<detail::Admission>& out) const override {
+        if (c.hasAction()) out.push_back(detail::Admission::activate);
+    }
+    std::optional<std::u16string> displayText(const detail::ComponentRead& c) const override { return c.component().label + u"!"; }
+    void describeNode(const detail::ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
+        if (ref.item) return;
+        if (const auto chord = c.shortcut()) n.acceleratorKey = std::u16string(1, chord->letter) + (chord->ctrl ? u" with Ctrl" : u"");
+    }
+    bool confirmPending(const detail::ComponentRead&) const override { return pending; }
+    void verbs(const detail::VerbContext& context, std::vector<Verb>& out) const override {
+        ComponentType::verbs(context, out);
+        if (context.item) return;
+        if (context.read().hasAction() && context.admits(detail::Admission::activate)) out.push_back(Verb::invoke);
+        out.push_back(Verb::setValue);
+    }
+    // The check step sees the read layer and can refuse; the apply step sees the write layer and changes the component.
+    auto setValue(int number) const {
+        return detail::Operation{"Layered::setValue",
+            [number](const detail::ComponentRead& c, const detail::UsageError& usage) -> Result {
+                if (auto access = c.available(); !access) return access;
+                if (number < 0 || number > 10) return usage(u"The value is outside the range");
+                return {};
+            },
+            [this, number](detail::ComponentWrite& c) -> Result {
+                ++applied;
+                c.state<LayeredState>()->stored = number;
+                c.invalidate();
+                return {};
+            }};
+    }
+    std::optional<Result> perform(const detail::PerformContext& context) const override {
+        if (context.verb != Verb::setValue || context.ref.item) return std::nullopt;
+        const auto* number = std::get_if<int>(&context.argument);
+        if (!number) return context.invalidArgument();
+        auto write = context.write();
+        return write.perform(setValue(*number));
+    }
+};
+constexpr auto layeredKind = static_cast<ComponentKind>(102);
+
+void aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics() {
+    Layered layered;
+    detail::ScopedComponentType registration(layeredKind, layered);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
+    // The framework asks the context forms of the type: handle, description, display text.
+    check(std::holds_alternative<ButtonHandle>(host.layoutHandle("layered")), "the handle comes from the context");
+    auto node = ui.semantics().get({"layered"});
+    check(node && test::requireValue(node).numericValue == 3 && test::requireValue(node).range, "the description reads the state the type defined");
+    check(host.text("layered") == u"Layered!", "the display text comes from the context");
+    // Keys: the type reads its component to decide, then changes it through the write layer.
+    check(bool(host.focus("layered")), "the type can be focused");
+    host.keyDown({.key = Key::up});
+    check(layered.keyPresses == 1 && layered.handlesKeyAsked == std::vector<std::string>{"layered"}, "the key reaches the type with its component");
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 4, "the write layer changed the state the type holds");
+    host.keyDown({.key = Key::down});
+    check(layered.keyPresses == 1, "a key the type leaves is not delivered");
+    // Pointer.
+    check(bool(host.pointerDown("layered")) && layered.presses == 1 && layered.pressedId == "layered", "the press reaches the type with its component");
+    // Verbs and node properties that depend on facts only the read layer reports.
+    const auto offers = [&](Verb verb) {
+        const auto verbs = test::requireValue(ui.semantics().get({"layered"})).verbs;
+        return std::find(verbs.begin(), verbs.end(), verb) != verbs.end();
+    };
+    check(!offers(Verb::invoke), "without an action the type offers no invoke verb");
+    auto button = std::get<ButtonHandle>(host.layoutHandle("layered"));
+    check(bool(button.bind([] { return Result{}; })), "an action is bound");
+    check(offers(Verb::invoke), "with an action it does");
+    check(bool(ui.addShortcut({.letter = u'K', .ctrl = true}, button, host.layoutHandle("layered"))), "shortcut registered");
+    check(test::requireValue(ui.semantics().get({"layered"})).acceleratorKey == u"K with Ctrl", "the node reads the shortcut through the context");
+    check(!offers(Verb::confirm), "nothing waits for confirmation");
+    layered.pending = true;
+    check(offers(Verb::confirm), "a pending confirmation is asked of the type through the context");
+}
+
+void anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer() {
+    Layered layered;
+    detail::ScopedComponentType registration(layeredKind, layered);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
+    // Through the semantic channel: a refused value changes nothing and runs no apply step, with no diagnostic.
+    const auto diagnostics = ui.diagnostics().size();
+    check(ui.semantics().perform({"layered"}, Verb::setValue, 99).status == Status::invalidValue && layered.applied == 0, "the check step refuses before anything changes");
+    check(ui.diagnostics().size() == diagnostics, "a semantic request reports no usage diagnostic");
+    check(bool(ui.semantics().perform({"layered"}, Verb::setValue, 9)) && layered.applied == 1, "an accepted value is applied once");
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 9, "the apply step changed the state");
+    // Through a typed handle: the same two steps, and a use error is a diagnostic.
+    auto button = std::get<ButtonHandle>(host.layoutHandle("layered"));
+    const auto refused = detail::UiState::execute(button, layered.setValue(-1));
+    check(refused.status == Status::invalidValue && layered.applied == 1, "a refused typed call applies nothing");
+    check(ui.diagnostics().size() == diagnostics + 1, "a typed call reports the use error");
+    check(bool(detail::UiState::execute(button, layered.setValue(2))) && layered.applied == 2, "an accepted typed call applies");
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 2, "and the state changed");
+    // A removed component is answered by the executor before either step runs.
+    check(bool(button.remove()), "the component is removed");
+    const auto gone = detail::UiState::execute(button, layered.setValue(3));
+    check(gone.status == Status::notFound && layered.applied == 2, "a handle of a removed component runs neither step");
+}
+
+void theReadLayerReadsTheSourceAsApplicationCode() {
+    Layered layered;
+    detail::ScopedComponentType registration(layeredKind, layered);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
+    auto* state = host.instanceState<LayeredState>("layered");
+    check(state != nullptr, "the framework keeps the state the type created");
+    state->source = [] { return 8; };
+    check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 8, "the source is read through the read layer");
+    state->source = []() -> int { throw std::runtime_error("source failed"); };
+    check(!ui.semantics().get({"layered"}) && host.stopped(), "a source that throws stops the UI environment (ADR 0022), though the layer is read-only");
+}
+
+// What the selection types (radio group, dropdown, list, slider) ask of the shared UI foundation, through the same two layers
+// (ADR 0024): the options they may offer, the popup, the row the pointer armed, the menu rows, the value drag and the
+// animation of their own thumb. The read layer only asks; the write layer also changes.
+template <class Layer> concept AsksOptions = requires(Layer& c) {
+    c.availableOption(OptionValue{}); c.popupOpen(); c.armed(); c.motionEnabled(); c.valueDrag(); c.animatedRatio();
+};
+template <class Layer> concept ArmsThePointer = requires(Layer& c) { c.armPointer(); };
+template <class Layer> concept SetsError = requires(Layer& c) { c.setError(std::u16string()); };
+template <class Layer> concept Notifies = requires(Layer& c) { c.notify(); };
+template <class Layer> concept ControlsItsPopup = requires(Layer& c) { c.openPopup(); c.closePopup(); };
+template <class Layer> concept Animates = requires(Layer& c) { c.animate(0.0, 1.0); c.cancelAnimation(); };
+template <class Layer> concept RevealsItself = requires(Layer& c) { c.requestReveal(); };
+template <class Layer> concept ObservesBlur = requires(Layer& c) { c.onBlur(std::function<void()>{}); };
+template <class Layer> concept RunsInput = requires(Layer& c) { c.scoped([] { return 1; }); };
+static_assert(AsksOptions<const detail::ComponentRead> && AsksOptions<detail::ComponentWrite>);
+static_assert(!ArmsThePointer<const detail::ComponentRead> && !SetsError<const detail::ComponentRead> && !Notifies<const detail::ComponentRead>);
+static_assert(!ControlsItsPopup<const detail::ComponentRead> && !Animates<const detail::ComponentRead> && !RevealsItself<const detail::ComponentRead>);
+static_assert(!ObservesBlur<const detail::ComponentRead> && !RunsInput<const detail::ComponentRead>);
+static_assert(ArmsThePointer<detail::ComponentWrite> && SetsError<detail::ComponentWrite> && Notifies<detail::ComponentWrite>);
+static_assert(ControlsItsPopup<detail::ComponentWrite> && Animates<detail::ComponentWrite> && RevealsItself<detail::ComponentWrite>);
+static_assert(ObservesBlur<detail::ComponentWrite> && RunsInput<detail::ComponentWrite>);
+
+struct ChoosingState final : detail::InstanceState {
+    ScrollState scroll;
+    bool reveal = false;
+    std::optional<OptionValue> candidate;
+    mutable std::vector<std::string> events;
+};
+class Choosing final : public detail::ComponentType {
+public:
+    mutable bool live = true;
+    mutable std::vector<int> dragXs;
+    std::string_view name() const override { return "choosing"; }
+    Role role() const override { return Role::dropdown; }
+    bool opensPopup() const override { return true; }
+    bool hasRowCursor() const override { return true; }
+    std::unique_ptr<detail::InstanceState> createState(const detail::Component&) const override { return std::make_unique<ChoosingState>(); }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+    std::optional<detail::PopupParts> popup(detail::ComponentWrite& c) const override {
+        auto* state = c.state<ChoosingState>();
+        state->events.push_back("popup");
+        return detail::PopupParts{state->scroll, state->reveal, state->candidate, 2};
+    }
+    Result focusArrived(detail::ComponentWrite& c) const override { c.state<ChoosingState>()->events.push_back("focus"); return {}; }
+    bool handlesKey(const detail::ComponentRead&, KeyPress) const override { return true; }
+    Result keyDown(detail::ComponentWrite& c, KeyPress key) const override {
+        if (key.key == Key::enter) c.openPopup();
+        if (key.key == Key::down) c.closePopup();
+        if (key.key == Key::space) { c.setError(u"wrong"); c.requestReveal(); (void)c.notify(); c.invalidate(); }
+        return {};
+    }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t> option) const override {
+        c.armPointer(option, option ? std::optional<OptionValue>(OptionValue{"row" + std::to_string(*option)}) : std::nullopt);
+    }
+    Result pointerUp(detail::ComponentWrite& c, const detail::PointerRelease& release) const override {
+        c.state<ChoosingState>()->events.push_back("up:" + release.pressedValue.value_or(OptionValue{"none"}).id);
+        return {};
+    }
+    std::optional<OptionValue> menuCursor(const detail::ComponentRead&) const override { return OptionValue{"cursor"}; }
+    Result checkMenuItem(const detail::ComponentRead& c, const OptionValue& item) const override {
+        c.state<ChoosingState>()->events.push_back("check:" + item.id);
+        return {};
+    }
+    void menuRowChosen(detail::ComponentWrite& c, const OptionValue& item) const override {
+        c.state<ChoosingState>()->events.push_back("chosen:" + item.id);
+    }
+    std::optional<Query<OptionValue>> menuRow(const detail::ComponentRead&, std::size_t option) const override {
+        return Query<OptionValue>{Status::ok, {}, OptionValue{"row" + std::to_string(option)}};
+    }
+    bool beginValueDrag(detail::ComponentWrite& c, const Placement&, int, float) const override {
+        c.state<ChoosingState>()->events.push_back("begin");
+        return true;
+    }
+    Result valueDragMoved(detail::ComponentWrite& c) const override {
+        dragXs.push_back(c.valueDrag()->x);
+        return {};
+    }
+    void valueDragEnded(detail::ComponentWrite& c, const detail::ValueDrag& drag, bool release) const override {
+        c.state<ChoosingState>()->events.push_back(release ? "released" : "interrupted");
+        if (release && drag.held) c.animate(0.25, 0.75);
+    }
+    bool transitionLive(const detail::InstanceState*) const override { return live; }
+};
+constexpr auto choosingKind = static_cast<ComponentKind>(103);
+
+void aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags() {
+    Choosing choosing;
+    detail::ScopedComponentType registration(choosingKind, choosing);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{choosingKind, {.id = "choosing", .label = u"Choosing"}}});
+    const auto events = [&] { return host.instanceState<ChoosingState>("choosing")->events; };
+    const auto has = [&](const std::string& event) {
+        const auto all = events(); return std::find(all.begin(), all.end(), event) != all.end();
+    };
+    // The focus arrives at the type through the write layer.
+    check(bool(host.focus("choosing")) && has("focus"), "the type is told the focus arrived");
+    // A key reaches the type's write layer, which opens and closes the popup and answers the shared services for itself.
+    check(bool(host.keyDown({.key = Key::enter})) && host.popupOpen("choosing"), "the type opens its own popup");
+    check(host.popupParts("choosing").has_value() && has("popup"), "the popup parts come from the type");
+    check(bool(host.keyDown({.key = Key::down})) && !host.popupOpen("choosing"), "the type closes its own popup");
+    check(bool(host.keyDown({.key = Key::space})), "the type sets its error, asks for a reveal and notifies");
+    // A press arms the row and its value; the release comes back to the type with them.
+    check(bool(host.pointerDown("choosing", 1u)) && bool(host.pointerUp("choosing", 1u)) && has("up:row1"), "the release carries the armed row's value");
+    // The context menu asks the type for its cursor row, checks a row and hands it a chosen row.
+    MenuItem mine;
+    mine.id = "mine";
+    mine.label = u"Mine";
+    check(bool(ui.addContextMenu(host.layoutHandle("choosing"), {mine}, MenuMode::replace)), "a menu is attached");
+    check(bool(host.openMenu("choosing", std::nullopt, OptionValue{"picked"})) && has("check:picked") && has("chosen:picked"), "the menu checks a row and the type is handed the chosen one");
+    host.closeMenu();
+    check(bool(host.menuPointerOpen("choosing", 3u, std::nullopt, MenuPosition{1, 1})), "the menu opens for the pointer's row");
+    check(has("check:row3") && has("chosen:row3"), "the pointer's row came from the type");
+    host.closeMenu();
+    // A value drag: the type begins it, the foundation keeps its record and the type is told each move and the end.
+    Placement pressed;
+    pressed.id = "choosing";
+    check(host.beginValueDrag(pressed, 10, 1.f), "the type begins a value drag");
+    check(bool(host.pointerDown("choosing")), "the press arms the component");
+    check(bool(host.sliderPointerDown("choosing", 40, {20, 0, 100, 10})) && !choosing.dragXs.empty() && choosing.dragXs.back() == 40, "the first move reaches the type with the drag record");
+    check(bool(host.sliderPointer("choosing", 90)) && choosing.dragXs.back() == 90, "a later move does too");
+    host.animationTime([] { return std::chrono::steady_clock::time_point{}; });
+    check(bool(host.pointerUp("choosing")) && has("released"), "the release ends the drag");
+    check(host.sliderAnimatedRatio("choosing").has_value() && host.animationRunning(), "the type's own animation runs while its transition is live");
+    choosing.live = false;
+    check(!host.sliderAnimatedRatio("choosing") && !host.animationRunning(), "a transition the type calls stale is not live");
+}
+
+// A type written against the component context that asks about other components, takes a press apart in both layers and
+// asks the foundation for a reveal. Everything it learns it records, so the test reads what the context answered.
+class Asker final : public detail::ComponentType {
+public:
+    mutable ComponentHandle member;                  // the component the questions are about
+    mutable std::vector<std::string> log;
+    mutable std::optional<std::size_t> releasedRow;
+    mutable bool applicationRan = false, applicationReturned = false;
+    mutable std::function<void()> application;
+    std::string_view name() const override { return "asker"; }
+    Role role() const override { return Role::label; }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+    bool ignoresPress(const detail::ComponentRead& c, std::optional<std::size_t> option) const override {
+        log.push_back("ignores " + c.id());
+        return option == std::optional<std::size_t>{1};
+    }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t> option) const override { c.armPointer(option); }
+    Result pointerUp(detail::ComponentWrite& c, const detail::PointerRelease& release) const override {
+        log.push_back("up " + c.id() + " " + release.id);
+        releasedRow = release.option;
+        c.invalidate();
+        return {};
+    }
+    Result keyDown(detail::ComponentWrite& c, KeyPress key) const override {
+        if (key.key == Key::right) { c.requestReveal(); return {}; }
+        if (key.key == Key::left) { applicationReturned = c.callApplication("Asker::keyDown: application", application); return {}; }
+        const auto other = c.idOf(member);
+        const auto ask = [&](const char* what, bool answer) { log.push_back(std::string(what) + (answer ? " yes" : " no")); };
+        ask("identified", other.has_value());
+        if (!other) return {};
+        ask("exists", c.exists(*other));
+        ask("pending", c.removalPending(*other));
+        ask("inPage", c.inPage(*other));
+        ask("inDialog", c.inDialog(*other));
+        ask("hasError", c.hasError(*other));
+        ask("focusInPage", c.focusInPage(0));
+        ask("menu", c.hasMenu());
+        ask("rendererFailed", c.rendererFailed());
+        log.push_back(std::string("option ") + std::to_string(int(c.availableOption({"x"}).status)));
+        return {};
+    }
+};
+constexpr auto askerKind = static_cast<ComponentKind>(103);
+
+void aTypeAsksAboutOtherComponentsThroughTheContext() {
+    Asker asker;
+    detail::ScopedComponentType registration(askerKind, asker);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .label = u"Asker"}}});
+    auto page = ui.addButton({.id = "page"}).value.value();
+    auto loose = ui.addButton({.id = "loose"}).value.value();
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {page}}}).value.value();
+    check(bool(host.focus("asker")), "the asker takes the focus");
+    asker.member = loose;
+    host.keyDown({.key = Key::up});
+    check(asker.log == std::vector<std::string>({"identified yes", "exists yes", "pending no", "inPage no", "inDialog no", "hasError no",
+                                                "focusInPage no", "menu no", "rendererFailed no", "option 0"}),
+          "a component of no page or dialog is asked about through the read layer");
+    asker.log.clear();
+    asker.member = page;
+    check(bool(host.setError("page", u"Wrong")), "the member has an error");
+    host.keyDown({.key = Key::up});
+    check(asker.log[0] == "identified yes" && asker.log[3] == "inPage yes" && asker.log[5] == "hasError yes", "a member of a page with an error is told so");
+    asker.log.clear();
+    auto elsewhere = test::createUi();
+    asker.member = test::requireValue(elsewhere->addButton({.id = "foreign"}));
+    host.keyDown({.key = Key::up});
+    check(asker.log == std::vector<std::string>({"identified no"}), "a component of another UI has no id here");
+}
+void aTypeTakesAPressThroughTheContextForms() {
+    Asker asker;
+    detail::ScopedComponentType registration(askerKind, asker);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .label = u"Asker"}}});
+    auto sink = ui.addButton({.id = "sink"}).value.value();
+    check(bool(sink.focus()), "the focus starts elsewhere");
+    check(bool(host.pointerDown("asker", 1)) && host.focused() == "sink", "a press the type ignores neither focuses nor arms");
+    check(asker.log == std::vector<std::string>({"ignores asker"}), "the type was asked through the read layer");
+    check(bool(host.pointerDown("asker", 2)) && host.focused() == "asker", "a press it takes focuses it");
+    check(bool(host.pointerUp("asker", 3)) && asker.releasedRow == std::optional<std::size_t>{3}, "the release reaches the type with the write layer");
+    check(asker.log.back() == "up asker asker", "naming the component armed by the press");
+}
+void aTypeAsksTheFoundationForRevealAndRunsApplicationCode() {
+    Asker asker;
+    detail::ScopedComponentType registration(askerKind, asker);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .label = u"Asker"}}});
+    std::vector<std::string> revealed;
+    host.onReveal([&](const std::string& id) { revealed.push_back(id); });
+    check(bool(host.focus("asker")), "the asker takes the focus");
+    host.keyDown({.key = Key::right});
+    check(revealed == std::vector<std::string>({"asker"}), "the write layer asks the host to reveal the component itself");
+    asker.application = [&] { asker.applicationRan = true; };
+    host.keyDown({.key = Key::left});
+    check(asker.applicationRan && asker.applicationReturned && !host.stopped(), "application code runs and its return is reported");
+    asker.application = []() { throw std::runtime_error("application failed"); };
+    host.keyDown({.key = Key::left});
+    check(!asker.applicationReturned && host.stopped(), "application code that throws stops the UI environment (ADR 0022)");
+}
+
+// What the two paged types (tabs and the navigation list) ask of the shared UI foundation, pinned through public and host
+// seams: the membership of components in pages, the focus and the overlays around a page change, and the press on a row.
+void activatingAPageFinishesTheEditAndClosesTheMenu() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto field = ui.addTextField({.id = "edit"}).value.value();
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {field}}, {{"b"}, u"B", true, {}}}).value.value();
+    check(bool(host.focus("edit")) && host.focused() == "edit", "the member of the active page holds the focus");
+    check(bool(host.openMenu("edit", MenuPosition{5, 5}, std::nullopt)) && host.menuOpen(), "its menu is open");
+    check(bool(tabs.activate({"b"})) && host.focused() == "tabs", "a page change takes the focus from a member of the page it leaves");
+    check(!host.menuOpen(), "and closes the open menu");
+    check(field.focus().status == Status::hidden, "the member is hidden with its page");
+}
+void focusingAPageAsksTheHostToRevealIt() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {}}, {{"b"}, u"B", true, {}}}).value.value();
+    auto nav = ui.addNavigationList({.id = "nav"}, {{{"a"}, u"A", true, {}}, {{"b"}, u"B", true, {}}}, {"a"}).value.value();
+    std::vector<std::string> revealed;
+    host.onReveal([&](const std::string& id) { revealed.push_back(id); });
+    check(bool(tabs.focus({"b"})) && test::requireValue(tabs.describe()).candidate == OptionValue{"b"}, "a page takes the candidate");
+    check(bool(nav.focus({"b"})) && test::requireValue(nav.describe()).candidate == OptionValue{"b"}, "so does a row");
+    check(revealed == std::vector<std::string>({"tabs", "nav"}), "each asks the host to reveal its component");
+    check(tabs.focus({"missing"}).status == Status::invalidValue && revealed.size() == 2, "an unknown page reveals nothing");
+}
+void aRemovedMemberLeavesItsPage() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto kept = ui.addButton({.id = "kept"}).value.value();
+    auto leaving = ui.addButton({.id = "leaving"}).value.value();
+    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {kept, leaving}}, {{"b"}, u"B", true, {}}}).value.value();
+    const auto before = host.storageCounts();
+    check(bool(leaving.remove()), "the member is removed");
+    const auto after = host.storageCounts();
+    check(after[1] + 1 == before[1] && after[2] + 1 == before[2], "its page keeps neither the membership nor the handle");
+    check(kept.invoke().status != Status::hidden, "the other member stays on the active page");
+    auto other = ui.addButton({.id = "other"}).value.value();
+    check(bool(tabs.addMember({"b"}, other)) && other.invoke().status == Status::hidden, "a new member joins a page that is not active");
+    check(tabs.addMember({"b"}, kept).status == Status::invalidValue, "a member of a page cannot join another");
+}
+void aNavigationListIgnoresAPressOnADisabledRow() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto button = ui.addButton({.id = "button"}).value.value();
+    auto nav = ui.addNavigationList({.id = "nav"}, {{{"a"}, u"A", true, {}}, {{"b"}, u"B", false, {}}, {{"c"}, u"C", true, {}}}, {"a"}).value.value();
+    check(bool(button.focus()), "the focus starts on the button");
+    check(bool(host.pointerDown("nav", 1)) && host.focused() == "button", "a press on a disabled row neither focuses nor arms");
+    check(bool(host.pointerDown("nav", 2)) && host.focused() == "nav", "a press on an enabled row focuses the list");
+    check(bool(host.pointerUp("nav", 2)) && test::requireValue(nav.selected()) == OptionValue{"c"}, "its release selects the row");
+    host.keyDown({.key = Key::home});
+    check(test::requireValue(nav.selected()) == OptionValue{"a"}, "Home selects the first enabled row");
+}
+
+// What the text and drawing modules need of the context, in the same two layers: they read what they show and who has the
+// focus, and only the write layer keeps a configuration, takes a scroll position or asks the host for frames.
+template <class Layer> concept Shows = requires(Layer& c) { c.text(); c.focused(); c.rendererFailed(); c.errorOf("target"); };
+template <class Layer> concept KeepsConfiguration = requires(Layer& c) { c.setError(u""); c.setReadOnly(true); c.storeTextFlow(1); };
+template <class Layer> concept TakesScroll = requires(Layer& c) { c.clearVerticalScroll(); c.unsubscribe({}, ""); };
+template <class Layer> concept AsksForFrames = requires(Layer& c) { c.scheduleFrames(); c.nextFrameRequest(); };
+static_assert(Shows<const detail::ComponentRead> && Shows<detail::ComponentWrite>);
+static_assert(!KeepsConfiguration<const detail::ComponentRead> && !TakesScroll<const detail::ComponentRead> && !AsksForFrames<const detail::ComponentRead>);
+static_assert(KeepsConfiguration<detail::ComponentWrite> && TakesScroll<detail::ComponentWrite> && AsksForFrames<detail::ComponentWrite>);
+// A text field's editing rules are what the read layer checks; changing its content, view and clipboard is the write layer's.
+template <class Layer> concept ChecksText = requires(Layer& c, const detail::TextFieldState*& field) {
+    c.dictionary(); c.writableText(field, ""); c.writableRichText(field, ""); c.validateTextValue(u"", ""); c.namedColor("red");
+};
+template <class Layer> concept EditsText = requires(Layer& c, TextFieldView& view) {
+    c.commitReplacement(0, 0, 0, std::u16string{}, nullptr); c.replaceRange(0, 0, u"", nullptr); c.commitStyle({});
+    c.writeSelection(detail::ClipboardAction::copy); c.pasteClipboard(); c.deleteSelection(); c.editKey(KeyPress{});
+    c.replaceRich(RichText{}); c.scrollLinesTo(0); c.settleLines(view, 0, 0); c.setBlurCallback({});
+};
+static_assert(ChecksText<const detail::ComponentRead> && ChecksText<detail::ComponentWrite>);
+static_assert(!EditsText<const detail::ComponentRead> && EditsText<detail::ComponentWrite>);
+// A type with a built-in context menu, a keyboard anchor and a refusal of data it cannot hold, written against the context.
+class Menued final : public detail::ComponentType {
+public:
+    mutable std::vector<std::string> asked, ran;
+    mutable bool clipboardAsked = false;
+    std::string_view name() const override { return "menued"; }
+    Role role() const override { return Role::slider; }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
+    void adopt(const detail::Component& c) const override {
+        if (c.label == u"refused") throw std::invalid_argument("The menued type refuses this label");
+    }
+    bool hasBuiltinMenu() const override { return true; }
+    void builtinMenuEntries(const detail::ComponentRead& c, bool clipboardText, std::vector<detail::MenuEntry>& out) const override {
+        asked.push_back(c.id());
+        clipboardAsked = clipboardText;
+        out.push_back({"isoduo.menued", c.component().label, u"Ctrl+G", true, false, u'G'});
+    }
+    Result runBuiltinMenu(detail::ComponentWrite& c, std::string_view command) const override {
+        ran.push_back(c.id() + ":" + std::string(command));
+        c.invalidate();
+        return {};
+    }
+    std::optional<Rect> keyboardAnchor(const detail::ComponentRead& c, const Placement&, const std::optional<OptionValue>&, int rowInset) const override {
+        return Rect{static_cast<int>(c.component().label.size()), rowInset, 0, 4};
+    }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
+};
+constexpr auto menuedKind = static_cast<ComponentKind>(103);
+
+void aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals() {
+    Menued menued;
+    detail::ScopedComponentType registration(menuedKind, menued);
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    bool refused = false;
+    try { detail::TestProbe::seedTestComponents(host, {{menuedKind, {.id = "bad", .label = u"refused"}}}); }
+    catch (const std::invalid_argument&) { refused = true; }
+    check(refused, "the type refuses data it cannot hold, without a UiState");
+    detail::TestProbe::seedTestComponents(host, {{menuedKind, {.id = "menued", .label = u"Menued"}}});
+    const auto target = std::get<ButtonHandle>(host.layoutHandle("menued"));
+    check(bool(ui.openContextMenu(target)), "a type with a built-in menu opens it");
+    const auto menu = ui.contextMenu();
+    check(menu && test::requireValue(menu).items.size() == 1 && test::requireValue(menu).items[0].id == "isoduo.menued" &&
+          test::requireValue(menu).items[0].label == u"Menued" && test::requireValue(menu).items[0].accessKey == u'G',
+          "the entries come from the type, which asked through the read layer");
+    check(menued.asked.size() >= 1 && menued.asked.front() == "menued", "the type was asked about its own component");
+    check(bool(ui.invokeMenuItem("isoduo.menued")), "an item of the built-in menu runs");
+    check(menued.ran == std::vector<std::string>{"menued:isoduo.menued"}, "the command reaches the type with the component the menu opened on");
+    Placement placed;
+    placed.id = "menued"; placed.kind = menuedKind;
+    const auto anchor = detail::keyboardAnchorOf(host, placed, std::nullopt, 6);
+    check(anchor && anchor->x == 6 && anchor->y == 6 && anchor->h == 4, "the keyboard anchor comes from the type through the read layer");
+    Placement gone;
+    gone.id = "gone"; gone.kind = menuedKind;
+    check(!detail::keyboardAnchorOf(host, gone, std::nullopt, 0), "a component that is gone has no anchor");
+}
+
 // The one expectation of what each built-in type calls itself: the id of its component in Everything, its ComponentKind and its name. The
 // registry table and the diagnostics (which name the type of an ID that is taken again) are both checked against it.
 struct BuiltIn { const char* component; ComponentKind kind; const char* name; };
@@ -327,6 +932,18 @@ int main(int argc, char** argv) {
         {"confirm verb of every built-in type", confirmVerbOfEveryBuiltInType},
         {"built-in types name themselves", builtInTypesNameThemselves},
         {"a registered type takes part in keys, pointer and semantics", aRegisteredTypeTakesPartInKeysPointerAndSemantics},
+        {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
+        {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
+        {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
+        {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
+        {"a type asks about other components through the context", aTypeAsksAboutOtherComponentsThroughTheContext},
+        {"a type takes a press through the context forms", aTypeTakesAPressThroughTheContextForms},
+        {"a type asks the foundation for a reveal and runs application code", aTypeAsksTheFoundationForRevealAndRunsApplicationCode},
+        {"activating a page finishes the edit and closes the menu", activatingAPageFinishesTheEditAndClosesTheMenu},
+        {"focusing a page asks the host to reveal it", focusingAPageAsksTheHostToRevealIt},
+        {"a removed member leaves its page", aRemovedMemberLeavesItsPage},
+        {"a navigation list ignores a press on a disabled row", aNavigationListIgnoresAPressOnADisabledRow},
+        {"a type written against the component context supplies its menu, anchor and refusals", aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals},
 #ifndef NDEBUG
         {"debug names in diagnostics", debugNamesInDiagnostics},
 #endif

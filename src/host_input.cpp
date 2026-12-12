@@ -8,6 +8,7 @@ Result HostInput::pointerUp(std::string_view id, std::optional<std::size_t> opti
 void HostInput::pointerPressed() { ui_.pointerPressed(); }
 void HostInput::cancelPointer() { ui_.cancelPointer(); }
 Result HostInput::sliderPointer(const Id& id, int x) { return ui_.sliderPointer(id, x); }
+bool HostInput::beginValueDrag(const Placement& placement, int x, float scale) { return ui_.beginValueDrag(placement, x, scale); }
 Result HostInput::textPointerDown(std::string_view id, TextHit caret, unsigned cell, int x, int y, bool extend) {
     return ui_.textPointerDown(id, caret, cell, x, y, extend);
 }

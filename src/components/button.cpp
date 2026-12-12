@@ -5,53 +5,51 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<ButtonHandle> {
-    // ---- Operations. Each declaration borrows its id or action until it has run.
-    static auto invoke(const Id& id) {
+template <> struct TypeModule<ButtonHandle> {
+    // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
+    // declaration borrows its action until it has run.
+    static auto invoke() {
         return Operation{"ButtonHandle::invoke",
-            [&id](UiState& ui, const UsageError&) { return ui.invocable(id); },
-            [&id](UiState& ui) { return ui.invoke(id); }};
+            [](const ComponentRead& c, const UsageError&) { return c.invocable(); },
+            [](ComponentWrite& c) { return c.invoke(); }};
     }
-    static auto focus(const Id& id) {
+    static auto focus() {
         return Operation{"ButtonHandle::focus",
-            [&id](UiState& ui, const UsageError&) -> Result {
-                if (auto access = ui.available(id); !access) return access;
-                return ui.focusable(*ui.find(id));
+            [](const ComponentRead& c, const UsageError&) -> Result {
+                if (auto access = c.available(); !access) return access;
+                return c.focusable();
             },
-            [&id](UiState& ui) { return ui.focus(id); }};
+            [](ComponentWrite& c) { return c.focus(); }};
     }
-    static auto bind(const Id& id, Action& action) {
+    static auto bind(std::function<Result()>& action) {
         return Operation{"ButtonHandle::bind",
-            [&id, &action](UiState& ui, const UsageError& usage) -> Result {
-                if (auto r = ui.configurationAccess(id); !r) return r;
+            [&action](const ComponentRead& c, const UsageError& usage) -> Result {
+                if (auto r = c.configurationAccess(); !r) return r;
                 if (!action) return usage(u"An action is required");
-                if (ui.confirmationMembers_.contains(id)) return usage(u"Confirmation action cannot be rebound");
+                if (c.inConfirmationGroup()) return usage(u"Confirmation action cannot be rebound");
                 return {};
             },
-            [&id, &action](UiState& ui) -> Result {
-                ui.faultPoint(FaultPoint::buttonBind);
-                ui.bind(id, std::move(action));
+            [&action](ComponentWrite& c) -> Result {
+                c.faultPoint(FaultPoint::buttonBind);
+                c.bind(std::move(action));
                 return {};
             }};
     }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the button has none.
-    static std::optional<Result> perform(UiState& ui, const Id& id, Verb verb) {
-        const ButtonHandle button(&ui, ui.componentLifetime(id), id);
-        if (verb == Verb::invoke) return ui.performDeclared(button.id_, invoke(button.id_));
-        if (verb == Verb::focus) return ui.performDeclared(button.id_, focus(button.id_));
+    static std::optional<Result> perform(ComponentWrite& c, Verb verb) {
+        if (verb == Verb::invoke) return c.perform(invoke());
+        if (verb == Verb::focus) return c.perform(focus());
         return std::nullopt;
     }
     // The first shortcut bound to the button, as the semantic tree spells it; empty without one.
-    static std::u16string accelerator(const UiState& ui, std::string_view id) {
+    static std::u16string accelerator(const ComponentRead& c) {
         std::u16string text;
-        for (const auto& binding : ui.shortcuts_) {
-            if (binding.target != id) continue;
-            const auto& chord = binding.chord;
-            if (chord.ctrl) text += u"Ctrl+";
-            if (chord.shift) text += u"Shift+";
-            if (chord.letter) text += chord.letter;
+        if (const auto chord = c.shortcut()) {
+            if (chord->ctrl) text += u"Ctrl+";
+            if (chord->shift) text += u"Shift+";
+            if (chord->letter) text += chord->letter;
             else {
-                switch (chord.key) {
+                switch (chord->key) {
                 case Key::enter: text += u"Enter"; break;
                 case Key::space: text += u"Space"; break;
                 case Key::left: text += u"Left"; break;
@@ -67,40 +65,35 @@ template <> struct UiState::TypeModule<ButtonHandle> {
                 default: break;
                 }
             }
-            break;
         }
         return text;
-    }
-    static ButtonHandle create(UiState& ui, Component component) {
-        CreationScope scope(ui, component);
-        const Id id = ui.addInstance(std::move(component));
-        return ButtonHandle(&ui, ui.componentLifetime(id), id);
     }
 };
 
 namespace {
-using Module = UiState::TypeModule<ButtonHandle>;
+using Module = TypeModule<ButtonHandle>;
 using S = ComponentState;
 class Button final : public Command {
 public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::executing}); }
-    void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
-    void describeNode(const UiState& ui, const Component& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
-        if (!ref.item) n.acceleratorKey += Module::accelerator(ui, c.id);
+    void describeAdmissions(const ComponentRead&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
+    void describeNode(const ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
+        if (!ref.item) n.acceleratorKey += Module::accelerator(c);
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         ComponentType::verbs(c, out);
-        if (!c.item && c.ui.hasAction(c.component.id) && c.admits(Admission::activate)) out.push_back(Verb::invoke);
+        if (!c.item && c.read().hasAction() && c.admits(Admission::activate)) out.push_back(Verb::invoke);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
-        if (!c.ref.item) return Module::perform(c.ui, c.ref.id, c.verb);
-        return std::nullopt;
+        if (c.ref.item) return std::nullopt;
+        auto write = c.write();
+        return Module::perform(write, c.verb);
     }
     std::string_view name() const override { return "button"; }
     Role role() const override { return Role::button; }
-    bool handlesKey(const UiState&, const Component&, KeyPress key) const override { return plainKey(key) && (key.key == Key::enter || key.key == Key::space); }
-    Result keyDown(UiState& ui, KeyPress key) const override { return commandKeyDown(ui, key); }
-    void pointerDown(UiState& ui, const Component&, std::optional<std::size_t>) const override { commandPointerDown(ui); }
+    bool handlesKey(const ComponentRead&, KeyPress key) const override { return plainKey(key) && (key.key == Key::enter || key.key == Key::space); }
+    Result keyDown(ComponentWrite& c, KeyPress key) const override { return commandKeyDown(c, key); }
+    void pointerDown(ComponentWrite& c, std::optional<std::size_t>) const override { commandPointerDown(c); }
 };
 }
 const ComponentType& buttonType() {
@@ -110,32 +103,26 @@ const ComponentType& buttonType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using ButtonModule = detail::UiState::TypeModule<ButtonHandle>;
+using ButtonModule = detail::TypeModule<ButtonHandle>;
 Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
-    constexpr std::string_view operation = "Ui::addButton";
-    return detail::publicBoundary(state_.get(), [&]() -> Query<ButtonHandle> {
-        detail::Component component(ComponentKind::button, std::move(config));
-        if (auto admitted = detail::admitCreation(*state_, component, operation); !admitted)
-            return {admitted.status, std::move(admitted.message), std::nullopt};
-        return {Status::ok, {}, ButtonModule::create(*state_, std::move(component))};
-    }, operation);
+    return detail::add<ButtonHandle>(state_.get(), ComponentKind::button, std::move(config), "Ui::addButton");
 }
 Result ButtonHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute(*this, detail::removeOperation());
 }
 Result ButtonHandle::invoke() const {
-    return detail::UiState::execute(*this, ButtonModule::invoke(id_));
+    return detail::execute(*this, ButtonModule::invoke());
 }
 Result ButtonHandle::focus() const {
-    return detail::UiState::execute(*this, ButtonModule::focus(id_));
+    return detail::execute(*this, ButtonModule::focus());
 }
 Result ButtonHandle::bind(std::function<Result()> action) const {
-    return detail::UiState::execute(*this, ButtonModule::bind(id_, action));
+    return detail::execute(*this, ButtonModule::bind(action));
 }
 Result ButtonHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, detail::Operation{"ButtonHandle::enable",
-        [this](detail::UiState& ui, const detail::UsageError&) { return ui.configurationAccess(id_); },
-        [this, enabled](detail::UiState& ui) -> Result { ui.enable(id_, enabled); return {}; }});
+    return detail::execute(*this, detail::Operation{"ButtonHandle::enable",
+        [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
+        [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Query<bool> ButtonHandle::executing() const {
     const auto snapshot = describe();
@@ -143,6 +130,7 @@ Query<bool> ButtonHandle::executing() const {
     return {Status::ok, {}, snapshot.value->executing};
 }
 Query<ComponentSnapshot> ButtonHandle::describe() const {
-    return detail::UiState::operate(*this, [&]() -> Query<ComponentSnapshot> { return ui_->handleDescribe(id_); });
+    return detail::describeOf(*this);
 }
 }
+#include "component_wall.hpp"

@@ -8,7 +8,15 @@
 // takes (handlesKey, keyDown) and its press and release (pointerDown, pointerUp); its part of the semantic tree
 // (describe, describeAdmissions, describeNode, verbs, perform); and the host, layout and menu questions at the end of
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
-// same way. The type receives each component as a detail::Component: the application's ComponentConfig plus its
+// same way. A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
+// never through a UiState: the questions that take a ComponentRead (handlesKey, describe, describeAdmissions,
+// displayText, describeNode, confirmPending, ignoresPress), the input that takes a ComponentWrite (keyDown, pointerDown,
+// pointerUp), and the layout, paint, verb and perform contexts, which hand out a layer through read() and write(). handle
+// takes a HandleIssuer, which only the foundation makes. A type with a
+// popup, rows, a context menu or a value drag asks the same way (popup, focusArrived, keyboardAnchor, beginValueDrag, menuCursor,
+// checkMenuItem, menuRowChosen, menuRow). No form of the type's questions takes a UiState: a type that overrides one is
+// written against the context, and its translation unit sees UiState as an incomplete type.
+// The type receives each component as a detail::Component: the application's ComponentConfig plus its
 // ComponentKind.
 //
 // A type that applications configure from code has its own module, one file holding its state, its handle operations,
@@ -17,10 +25,10 @@
 // handle prefix):
 //   - in include/isoduo/core.hpp: its ComponentKind enumerator, its typed XxxHandle class, the ComponentHandle variant
 //     and Ui::addX;
-//   - its registration: the factory declared in components/module.hpp, its line in types(), the handle's friend line in
-//     UiState (core_internal.hpp) and its source file in CMakeLists.txt;
-//   - for a writable field, also its connection and line in UiState::fieldOf (core_internal.hpp), through which the shared
-//     engine finds it, and, if it can join a confirmation group, ConfirmField in include/isoduo/core.hpp;
+//   - its registration: the factory declared in components/module.hpp, its line in types() and its source file in CMakeLists.txt (the
+//     handle needs no friend line: it hands the foundation its parts, detail::execute in component_calls.hpp);
+//   - for a writable field, also its connection kind (FieldKind in field_connection.hpp, instantiated in field_connection.cpp), through which the
+//     shared engine finds it, and, if it can join a confirmation group, ConfirmField in include/isoduo/core.hpp;
 //   - a Role in include/isoduo/semantics.hpp and its UIA and AT-SPI mappings, only if no existing Role fits.
 // Instance state needs nothing more: UiState holds it, ends its subscriptions and destroys it.
 // A type that is created as data (UiState constructor, TestProbe::seedTestComponents) needs none of this but its ComponentKind
@@ -30,6 +38,7 @@
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
+#include "component_context.hpp"
 #include "core_types.hpp"
 #include <map>
 #include <memory>
@@ -39,19 +48,31 @@
 #include <vector>
 
 namespace isoduo::detail {
+// The four contexts below keep the UiState behind them to themselves (ADR 0024): a module reaches the shared UI
+// foundation through the layer a context hands out.
 struct ComponentLayout {
-    UiState& ui;
+    ComponentLayout(UiState& state, const Component& placed, const Appearance& look, LayoutMeasure& textMeasure,
+                    Placement& out, int availableWidth, float renderScale, bool settles = true)
+        : component(placed), appearance(look), measure(textMeasure), placement(out), width(availableWidth),
+          scale(renderScale), settle(settles), ui_(state) {}
     const Component& component;
     const Appearance& appearance;
     LayoutMeasure& measure;
     Placement& placement;
     int width;
     float scale;
-    bool settle = true; // measurement probes must not change persistent view state
+    bool settle; // measurement probes must not change persistent view state
     int drawingHeight = 0;
     int verticalHeight = 0; // physical pixels given by layout::verticalText; 0 = columns never wrap
     // The appearance's sizes and texts for the density in force now.
     ComponentPresentation presentation() const;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
+    ComponentRead read() const;
+    // The write layer, for what arranging settles in the component's own persistent view state (a scroll position, an offset).
+    ComponentWrite write() const;
+private:
+    friend class UiState;
+    UiState& ui_;
 };
 enum class PaintRole : unsigned { content = 0, focusIndicator = 1, caret = 2, selection = 4, composition = 8, errorText = 16, errorIndicator = 32, hover = 64 };
 constexpr PaintRole operator|(PaintRole a, PaintRole b) {
@@ -62,7 +83,6 @@ public:
     ComponentPaint(UiState& state, const Placement& item, const ComponentSnapshot& semantic,
                    const Appearance& look, float renderScale, bool activeWindow);
     virtual ~ComponentPaint() = default;
-    UiState& ui;
     const Placement& placement;
     const ComponentSnapshot& semantics;
     const Appearance& appearance;
@@ -70,6 +90,8 @@ public:
     bool windowFocused;
     // The appearance's sizes and texts for the density in force now.
     ComponentPresentation presentation() const;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
+    ComponentRead read() const;
     // The only source of paint colors: the appearance's palette for the current theme variant,
     // with the Ui's palette overrides applied.
     Palette palette() const;
@@ -123,6 +145,8 @@ public:
     // The same in a bold and/or italic face. A painter that has no such faces draws the text plain.
     virtual void styledText(std::u16string_view value, int pixels, FontStyle style, int x, int y, Color color) { (void)style; text(value, pixels, x, y, color); }
 private:
+    friend class UiState;
+    UiState& ui_;
     unsigned char overlayAlpha_ = 255;
 };
 // Type-level applicability, independent of any instance's current semantic state.
@@ -138,27 +162,42 @@ enum class Admission { focus, activate, select, copy, edit, cut, paste, undo, re
 // Internal admission categories never cross the public snapshot boundary.
 // What a type needs to say which verbs one semantic node offers; the component and item are enabled, not hidden and not behind a modal.
 struct VerbContext {
-    const UiState& ui;
+    VerbContext(UiState& state, const Component& asked, const ComponentSnapshot& described,
+                const std::vector<Admission>& admitted, bool isItem)
+        : component(asked), semantics(described), admissions(admitted), item(isItem), ui_(state) {}
     const Component& component;
     const ComponentSnapshot& semantics;
     const std::vector<Admission>& admissions;
     bool item;                                             // the node is one item of the component
     bool admits(Admission admission) const;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
+    ComponentRead read() const;
+private:
+    friend class UiState;
+    UiState& ui_;
 };
 // One semantic verb arriving at a type. invalidArgument() is the common answer for a verb whose argument does not fit.
 struct PerformContext {
-    UiState& ui;
+    PerformContext(UiState& state, const NodeRef& target, Verb asked, const Argument& given, const NodeSnapshot& snapshot,
+                   std::function<Result()> refusal)
+        : ref(target), verb(asked), argument(given), node(snapshot), invalidArgument(std::move(refusal)), ui_(state) {}
     const NodeRef& ref;
     Verb verb;
     const Argument& argument;
     const NodeSnapshot& node;
     std::function<Result()> invalidArgument;
+    // The component context (component_context.hpp) a module reaches the shared UI foundation through.
+    ComponentWrite write() const;
+private:
+    friend class UiState;
+    UiState& ui_;
 };
 class ComponentType {
 public:
     virtual ~ComponentType() = default;
     virtual bool supportsState(ComponentState state) const { return state == ComponentState::normal; }
-    virtual ComponentHandle handle(UiState&, const Component&) const = 0;
+    // The typed handle of a component.
+    virtual ComponentHandle handle(const HandleIssuer&) const;
     // ---- Identity and creation rules. The defaults are what a type with nothing special says.
     // The name diagnostics use ("custom" for a type that does not name itself).
     virtual std::string_view name() const { return "custom"; }
@@ -178,63 +217,74 @@ public:
     virtual bool needsName() const { return true; }
     // ---- Input.
     // Whether the focused component takes this key itself (keyDown runs) or leaves it to the application's shortcuts.
-    virtual bool handlesKey(const UiState&, const Component&, KeyPress key) const { return !key.ctrl || !key.letter; }
-    virtual Result keyDown(UiState&, KeyPress) const { return {}; }
+    virtual bool handlesKey(const ComponentRead&, KeyPress key) const { return !key.ctrl || !key.letter; }
+    // The key goes to the focused component, which is the one given.
+    virtual Result keyDown(ComponentWrite&, KeyPress) const { return {}; }
     // A press on this row of the component is ignored altogether (no focus change either).
-    virtual bool ignoresPress(const UiState&, const Component&, std::optional<std::size_t> /*option*/) const { return false; }
-    virtual void pointerDown(UiState&, const Component&, std::optional<std::size_t> /*option*/) const {}
+    virtual bool ignoresPress(const ComponentRead&, std::optional<std::size_t> /*option*/) const { return false; }
+    virtual void pointerDown(ComponentWrite&, std::optional<std::size_t> /*option*/) const {}
     // The release over the armed component; the default invokes the component's action.
-    virtual Result pointerUp(UiState&, const PointerRelease&) const;
+    virtual Result pointerUp(ComponentWrite&, const PointerRelease&) const;
     // ---- ComponentSnapshot.
     // Fills the type's part of the component's description (values, options, conflicts) and, afterwards, its internal admission categories.
-    virtual void describe(const UiState&, const Component&, ComponentSnapshot&) const {}
-    virtual void describeAdmissions(const UiState&, const Component&, const ComponentSnapshot&, std::vector<Admission>&) const {}
+    virtual void describe(const ComponentRead&, ComponentSnapshot&) const {}
+    virtual void describeAdmissions(const ComponentRead&, const ComponentSnapshot&, std::vector<Admission>&) const {}
     // The text the component shows when it is not the component's own value (nullopt: component.value).
-    virtual std::optional<std::u16string> displayText(const UiState&, const Component&) const { return std::nullopt; }
+    virtual std::optional<std::u16string> displayText(const ComponentRead&) const { return std::nullopt; }
     // The type's own node properties (accelerators, selection, writing mode, text selection...).
-    virtual void describeNode(const UiState&, const Component&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot&) const {}
+    virtual void describeNode(const ComponentRead&, const ComponentSnapshot&, const NodeRef&, NodeSnapshot&) const {}
     // The verbs of the node, in order. The default offers focus and the context menu where the component admits them.
     virtual void verbs(const VerbContext&, std::vector<Verb>&) const;
     // A verb arriving at the component or one of its items; nullopt: not this type's verb.
     virtual std::optional<Result> perform(const PerformContext&) const { return std::nullopt; }
     // The component has a confirmed write waiting for its confirm verb: the node lists Verb::confirm and performs it through the
     // typed handle's confirm(). A type whose operations run on the executor performs the verb itself, on the semantic channel.
-    virtual bool confirmPending(const UiState&, const Component&) const { return false; }
+    virtual bool confirmPending(const ComponentRead&) const { return false; }
     // ---- What the layout, the host and the context menu ask a type.
     // Refuses (it throws) a component supplied as data (the UiState constructor, the test seam) that the type cannot hold.
-    virtual void adopt(UiState&, const Component&) const {}
+    virtual void adopt(const Component&) const {}
     // The state a new component of this type keeps in its instance record (null: none). Called once per component at
-    // creation; UiState::instanceState<State>(id) reads it back. At the removal safe point UiState ends its subscriptions
+    // creation; ComponentRead::state<State>() reads it back. At the removal safe point UiState ends its subscriptions
     // (InstanceState::unsubscribe) and destroys it, and does the same for every component left when it is destroyed.
     virtual std::unique_ptr<InstanceState> createState(const Component&) const { return nullptr; }
     // The type opens a popup that holds its items (a dropdown): the popup owns the wheel and a press outside it closes it, its
     // items show no bounds while it is closed and start no tooltip.
     virtual bool opensPopup() const { return false; }
     // The parts of that popup for one component; nullopt: the component has none.
-    virtual std::optional<PopupParts> popup(UiState&, std::string_view /*id*/) const { return std::nullopt; }
+    virtual std::optional<PopupParts> popup(ComponentWrite&) const { return std::nullopt; }
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a
     // press does not move the row under the pointer, and the keyboard menu hangs from the current row.
     virtual bool hasRowCursor() const { return false; }
     // The component has just taken the focus, before anything is told about it (a list places its entry cursor). A failed
     // result is the answer of the focus move.
-    virtual Result focusArrived(UiState&, const Id&) const { return {}; }
+    virtual Result focusArrived(ComponentWrite&) const { return {}; }
     // Associated labels (name, description, error) are drawn inside the placement and share its semantic bounds.
     virtual bool labelsInPlacement() const { return false; }
     // The type's focus indicator shows while the component is focused even without keyboard cues (an editable text field).
     virtual bool focusAlwaysVisible(const ComponentSnapshot&) const { return false; }
     // Where a keyboard-opened context menu hangs; nullopt: from the component's visible box.
-    virtual std::optional<Rect> keyboardAnchor(UiState&, const Placement&, const std::optional<OptionValue>&, int /*rowInset*/) const { return std::nullopt; }
-    // A pointer press starts a value drag (a slider); true when it did.
-    virtual bool beginValueDrag(UiState&, const Placement&, int /*x*/, float /*scale*/) const { return false; }
+    virtual std::optional<Rect> keyboardAnchor(const ComponentRead&, const Placement&, const std::optional<OptionValue>&, int /*rowInset*/) const { return std::nullopt; }
+    // A pointer press starts a value drag (a slider); true when it did. The shared UI foundation keeps the drag (ValueDrag) and
+    // tells the type of each move and of the end; the thumb's own animation is the type's (animate, transitionLive).
+    virtual bool beginValueDrag(ComponentWrite&, const Placement&, int /*x*/, float /*scale*/) const { return false; }
+    // The pointer of a value drag moved: the drag record (ComponentRead::valueDrag) holds the pointer, the press and the track.
+    virtual Result valueDragMoved(ComponentWrite&) const { return {}; }
+    // The drag ended: `release` is the release of the button, false an interruption (capture loss, a focus move, a new press).
+    virtual void valueDragEnded(ComponentWrite&, const ValueDrag&, bool /*release*/) const {}
+    // Whether a running animation of the component still goes to what the component shows now; a stale one is not live. The
+    // state is the type's own record (createState), null for a component that has none; this is asked without a context
+    // because the host asks whether any animation runs from a const view.
+    virtual bool transitionLive(const InstanceState*) const { return true; }
     // Context menu: a built-in menu (the editing commands of a text field) and the rows a menu can be opened for.
     virtual bool acceptsContextMenu() const { return true; }
     virtual bool hasBuiltinMenu() const { return false; }
-    virtual void builtinMenuEntries(const UiState&, const Component&, bool /*clipboardText*/, std::vector<MenuEntry>&) const {}
-    virtual Result runBuiltinMenu(UiState&, const std::string&, std::string_view) const { return {Status::notFound, u"Menu item not found"}; }
-    virtual std::optional<OptionValue> menuCursor(const UiState&, const Component&) const { return std::nullopt; }
-    virtual Result checkMenuItem(const UiState&, const Component&, const OptionValue&) const { return {Status::invalidValue, u"Only lists support specifying an item"}; }
-    virtual void menuRowChosen(UiState&, const std::string&, const OptionValue&) const {}
-    virtual std::optional<Query<OptionValue>> menuRow(const UiState&, const Component&, std::size_t /*option*/) const { return std::nullopt; }
+    virtual void builtinMenuEntries(const ComponentRead&, bool /*clipboardText*/, std::vector<MenuEntry>&) const {}
+    // The command of the built-in menu runs for the component the menu was opened on, which is the one given.
+    virtual Result runBuiltinMenu(ComponentWrite&, std::string_view /*command*/) const { return {Status::notFound, u"Menu item not found"}; }
+    virtual std::optional<OptionValue> menuCursor(const ComponentRead&) const { return std::nullopt; }
+    virtual Result checkMenuItem(const ComponentRead&, const OptionValue&) const { return {Status::invalidValue, u"Only lists support specifying an item"}; }
+    virtual void menuRowChosen(ComponentWrite&, const OptionValue&) const {}
+    virtual std::optional<Query<OptionValue>> menuRow(const ComponentRead&, std::size_t /*option*/) const { return std::nullopt; }
     virtual void arrange(ComponentLayout&) const = 0;
     virtual void paint(ComponentPaint&) const = 0;
     // A negative width means the component shares its row's remaining space.
@@ -249,10 +299,11 @@ public:
 };
 // The press protocol of a command-like type (a button): Enter runs the component's action, Space arms it for the key
 // release, a pointer press arms it for the release over the same component. The release itself is ComponentType::pointerUp's
-// default, which invokes the action.
-Result commandKeyDown(UiState& ui, KeyPress key);
-void commandPointerDown(UiState& ui);
+// default, which invokes the action. (commandKeyDown and commandPointerDown, declared in component_context.hpp, take the
+// component's write layer: the key or press goes to the given component.)
 const ComponentType& componentType(ComponentKind kind);
+// Where the type of the placed component says a keyboard-opened menu hangs (ComponentType::keyboardAnchor); nullopt: it says nothing.
+std::optional<Rect> keyboardAnchorOf(UiState& state, const Placement& target, const std::optional<OptionValue>& item, int rowInset);
 inline bool revealsRowCursor(ComponentKind kind, Key key) {
     switch (key) {
     case Key::up: case Key::down: case Key::left: case Key::right: case Key::home: case Key::end:
@@ -267,7 +318,7 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot);
 const ComponentType* findComponentType(ComponentKind kind);
 // The focus ring's thickness in physical pixels for these settings. Layout reserves at least this much room
 // around whatever a ring frames, whether or not the component is focused, so focus never moves anything.
-int focusRingWidth(const UiState& ui, const Appearance& appearance, float scale);
+int focusRingWidth(UiState& ui, const Appearance& appearance, float scale);
 // Text flow (#80), in physical pixels. A row is what one display line occupies: the font's line height
 // times the line spacing (never less than the line height). The paragraph gap is the extra space after
 // a paragraph ended by an LF, scaled from DIP, never rounded up to a pixel when it is 0.

@@ -1,185 +1,216 @@
 #pragma once
-// What the two paged component types, tabs and the navigation list, share: the operations on pages, their description
-// and their input. Both keep a UiState::PagesState per instance; each module says what its public functions are called.
+// What the two paged component types, tabs and the navigation list, share: the state of their pages, the operations on
+// pages, their description and their input. Each module says what its public functions are called. Both reach the shared
+// UI foundation only through the component context (ADR 0024): a check step takes the read layer, an apply step the write
+// layer. Which component holds which page is the foundation's to keep (reached through the layers); what a
+// page holds, and which one is active, is the state defined here, which the foundation stores and reads back only where
+// it must (the removal of a member, a page's visibility, the page a semantic node reports).
 #include "module.hpp"
+#include <stdexcept>
 
 namespace isoduo::detail {
-struct UiState::PageModule {
+// A page as the state keeps it: its members by ID only. The read layer sees this state, and the handles of the
+// application's TabPage would let it change the components they name.
+struct StoredPage {
+    OptionValue value;
+    std::u16string label;
+    bool enabled = true;
+    std::vector<Id> members;
+};
+// The instance state of tabs and of a navigation list: the pages with the active one, the keyboard candidate and the page
+// change callback.
+struct PagesState final : InstanceState {
+    std::vector<StoredPage> pages;
+    std::size_t active = 0, candidate = 0;
+    bool switching = false;
+    StoredCallback<std::function<void(OptionValue, OptionValue)>> changed;
+};
+
+struct PageModule {
     static std::size_t indexOf(const PagesState& state, const OptionValue& page) {
         const auto it = std::find_if(state.pages.begin(), state.pages.end(), [&](const auto& p) { return p.value == page; });
         return static_cast<std::size_t>(it - state.pages.begin());  // pages.size(): unknown
     }
-    // ---- Operations. Each declaration borrows its arguments until it has run; `name` is the public function's.
+    // The pages of a component known to have them; a missing state is an internal framework error.
+    static const PagesState& pagesOf(const ComponentRead& c) {
+        const auto* state = c.state<PagesState>();
+        if (!state) throw std::logic_error("Component has no pages");
+        return *state;
+    }
+    static PagesState& pagesOf(ComponentWrite& c) {
+        auto* state = c.state<PagesState>();
+        if (!state) throw std::logic_error("Component has no pages");
+        return *state;
+    }
+    // ---- Operations. Each declaration keeps its arguments until it has run; `name` is the public function's.
+    // A page of nullopt is the keyboard candidate, which the tabs' bound action activates.
+    static const OptionValue& target(const PagesState& state, const std::optional<OptionValue>& page) {
+        return page ? *page : state.pages[state.candidate].value;
+    }
     // activate is the tabs' activate and the navigation list's select.
-    static auto activate(const Id& id, const OptionValue& page, std::string_view name) {
+    static auto activate(std::optional<OptionValue> page, std::string_view name) {
         return Operation{name,
-            [&id, &page](UiState& ui, const UsageError& usage) -> Result {
-                if (auto r = ui.availableOption(id, page); !r) return r;
-                const auto& t = ui.pagesAt(id);
+            [page](const ComponentRead& c, const UsageError& usage) -> Result {
+                const auto& t = pagesOf(c);
+                const auto& value = target(t, page);
+                if (auto r = c.availableOption(value); !r) return r;
                 if (t.switching) return {Status::busy, u"Page change is already in progress"};
-                const auto index = indexOf(t, page);
+                const auto index = indexOf(t, value);
                 if (index == t.pages.size()) return usage(u"Unknown page");
                 if (!t.pages[index].enabled) return {Status::disabled, u"Page is disabled"};
                 return {};
             },
-            [&id, &page](UiState& ui) -> Result {
-                auto& t = ui.pagesAt(id);
-                const auto next = indexOf(t, page);
+            [page](ComponentWrite& c) -> Result {
+                auto& t = pagesOf(c);
+                const OptionValue chosen = target(t, page);
+                const auto next = indexOf(t, chosen);
                 t.switching = true;
                 struct SwitchingGuard { bool& flag; ~SwitchingGuard() { flag = false; } } guard{t.switching};
                 if (next == t.active) { t.candidate = next; return {}; }
                 // Finish an edit while its page is still admitted.
-                if (auto member = ui.pageMembers_.find(ui.focus_);
-                    member != ui.pageMembers_.end() && member->second.first == id && member->second.second == t.active)
-                    if (auto r = ui.moveFocus(id); !r) return r;
-                ui.closePopup();
-                ui.closeMenu();
+                if (c.focusInPage(t.active))
+                    if (auto r = c.pullFocus(); !r) return r;
+                c.closeOverlays();
                 auto old = t.pages[t.active].value;
                 t.active = t.candidate = next;
-                ui.refreshTooltips();
-                if (t.changed && !ui.callApplication(Stop{"activateTab: notify"}, std::array<bool*, 0>{},
-                                                     [&] { t.changed(old, page); }))
+                c.refreshTooltips();
+                if (t.changed && !c.callApplication("activateTab: notify", [&] { t.changed.get()(old, chosen); }))
                     return {Status::failed, u"Page change notification failed"};
-                ui.invalidate();
+                c.invalidate();
                 return {};
             }};
     }
     // The host's own input (a key, a click, going to an error): the same declaration, with no usage diagnostics.
-    static Result activateByInput(UiState& ui, const Id& id, OptionValue page) {
-        return ui.runOperation(id, CallChannel::semantic, activate(id, page, {}));
+    static Result activateByInput(ComponentWrite& c, OptionValue page) {
+        return c.runAsInput(activate(std::move(page), {}));
     }
-    static auto focusPage(const Id& id, const OptionValue& page, std::string_view name) {
+    static auto focusPage(OptionValue page, std::string_view name) {
         return Operation{name,
-            [&id, &page](UiState& ui, const UsageError& usage) -> Result {
-                if (auto r = ui.availableOption(id, page); !r) return r;
-                const auto& t = ui.pagesAt(id);
+            [page](const ComponentRead& c, const UsageError& usage) -> Result {
+                if (auto r = c.availableOption(page); !r) return r;
+                const auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
                 if (index == t.pages.size()) return usage(u"Unknown page");
                 if (!t.pages[index].enabled) return {Status::disabled, {}};
                 return {};
             },
-            [&id, &page](UiState& ui) -> Result {
-                auto& t = ui.pagesAt(id);
+            [page](ComponentWrite& c) -> Result {
+                auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
-                if (auto r = ui.focus(id); !r) return r;
+                if (auto r = c.focus(); !r) return r;
                 // Blur callbacks can change page admission while focus moves.
-                if (auto r = ui.availableOption(id, page); !r) return r;
+                if (auto r = c.availableOption(page); !r) return r;
                 if (!t.pages[index].enabled) return {Status::disabled, {}};
                 t.candidate = index;
-                if (ui.revealRequested_) ui.revealRequested_(id);
-                ui.invalidate();
+                c.requestReveal();
+                c.invalidate();
                 return {};
             }};
     }
-    static auto focus(const Id& id, std::string_view name) {
+    static auto focus(std::string_view name) {
         return Operation{name,
-            [&id](UiState& ui, const UsageError&) -> Result {
-                if (auto access = ui.available(id); !access) return access;
-                return ui.focusable(*ui.find(id));
+            [](const ComponentRead& c, const UsageError&) -> Result {
+                if (auto access = c.available(); !access) return access;
+                return c.focusable();
             },
-            [&id](UiState& ui) { return ui.focus(id); }};
+            [](ComponentWrite& c) { return c.focus(); }};
     }
-    static auto enablePage(const Id& id, const OptionValue& page, bool enabled) {
+    static auto enablePage(OptionValue page, bool enabled) {
         return Operation{"enablePage",
-            [&id, &page, enabled](UiState& ui, const UsageError& usage) -> Result {
-                if (auto r = ui.configurationAccess(id); !r) return r;
-                const auto& t = ui.pagesAt(id);
+            [page, enabled](const ComponentRead& c, const UsageError& usage) -> Result {
+                if (auto r = c.configurationAccess(); !r) return r;
+                const auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
                 if (index == t.pages.size()) return usage(u"Unknown page");
                 if (!enabled && index == t.active) return usage(u"Active page cannot be disabled");
                 return {};
             },
-            [&id, &page, enabled](UiState& ui) -> Result {
-                auto& t = ui.pagesAt(id);
+            [page, enabled](ComponentWrite& c) -> Result {
+                auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
                 t.pages[index].enabled = enabled;
                 if (!enabled && index == t.candidate) t.candidate = t.active;
-                ui.invalidate();
+                c.invalidate();
                 return {};
             }};
     }
-    static auto addMember(const Id& id, const OptionValue& page, const ComponentHandle& component) {
+    static auto addMember(OptionValue page, ComponentHandle component) {
         return Operation{"addMember",
-            [&id, &page, &component](UiState& ui, const UsageError& usage) -> Result {
-                if (auto r = ui.configurationAccess(id); !r) return r;
-                const auto member = ui.layoutId(component);
-                if (!member || !ui.find(*member) || ui.removalPending(*member) || ui.pageMembers_.contains(*member) ||
-                    ui.dialogMember(*member))
+            [page, component](const ComponentRead& c, const UsageError& usage) -> Result {
+                if (auto r = c.configurationAccess(); !r) return r;
+                const auto member = c.idOf(component);
+                if (!member || !c.exists(*member) || c.removalPending(*member) || c.inPage(*member) || c.inDialog(*member))
                     return usage(u"The member must be live in this UI and belong to no page or dialog");
-                const auto& t = ui.pagesAt(id);
+                const auto& t = pagesOf(c);
                 if (indexOf(t, page) == t.pages.size()) return usage(u"Unknown page");
                 return {};
             },
-            [&id, &page, &component](UiState& ui) -> Result {
-                auto& t = ui.pagesAt(id);
+            [page, component](ComponentWrite& c) -> Result {
+                auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
-                const auto member = *ui.layoutId(component);
-                t.pages[index].members.push_back(component);
-                ui.pageMembers_.emplace(member, std::make_pair(id, index));
-                ui.invalidate();
+                const auto member = *c.idOf(component);
+                t.pages[index].members.push_back(member);
+                c.holdPageMember(member, index);
+                c.invalidate();
                 return {};
             }};
     }
-    static auto onPageChange(const Id& id, std::function<void(OptionValue, OptionValue)>& callback,
-                             std::string_view name) {
+    static auto onPageChange(std::function<void(OptionValue, OptionValue)>& callback, std::string_view name) {
         return Operation{name,
-            [&id](UiState& ui, const UsageError&) { return ui.configurationAccess(id); },
-            [&id, &callback](UiState& ui) -> Result { ui.pagesAt(id).changed = std::move(callback); return {}; }};
+            [](const ComponentRead& c, const UsageError&) { return c.configurationAccess(); },
+            [&callback](ComponentWrite& c) -> Result { pagesOf(c).changed = std::move(callback); return {}; }};
     }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the pages have none.
-    static std::optional<Result> perform(UiState& ui, const NodeRef& ref, Verb verb, std::string_view activateName,
+    static std::optional<Result> perform(ComponentWrite& c, const NodeRef& ref, Verb verb, std::string_view activateName,
                                          std::string_view focusName) {
-        const Id id = ref.id;  // a callback may change the caller's reference
         if (ref.item) {
             const OptionValue page = *ref.item;
-            if (verb == Verb::select) return ui.performDeclared(id, activate(id, page, activateName));
-            if (verb == Verb::focus) return ui.performDeclared(id, focusPage(id, page, focusName));
+            if (verb == Verb::select) return c.perform(activate(page, activateName));
+            if (verb == Verb::focus) return c.perform(focusPage(page, focusName));
         } else if (verb == Verb::focus) {
-            return ui.performDeclared(id, focus(id, focusName));
+            return c.perform(focus(focusName));
         }
         return std::nullopt;
     }
-    // ---- Creation, once the type has accepted the pages: the instance, its members and its first page.
-    static Id add(UiState& ui, Component component, std::vector<TabPage> pages, std::size_t initial) {
-        Id id = ui.addInstance(std::move(component));
-        for (std::size_t i = 0; i < pages.size(); ++i)
-            for (const auto& handle : pages[i].members) ui.pageMembers_.emplace(*ui.layoutId(handle), std::make_pair(id, i));
-        auto& state = ui.pagesAt(id);
-        state.pages = std::move(pages);
+    // ---- Creation, once the type has accepted the pages: the component's members and its first page.
+    static void start(ComponentWrite& c, std::vector<TabPage> pages, std::size_t initial) {
+        auto& state = pagesOf(c);
+        for (std::size_t i = 0; i < pages.size(); ++i) {
+            auto& page = pages[i];
+            StoredPage stored{std::move(page.value), std::move(page.label), page.enabled, {}};
+            for (const auto& handle : page.members) {
+                stored.members.push_back(*c.idOf(handle));
+                c.holdPageMember(stored.members.back(), i);
+            }
+            state.pages.push_back(std::move(stored));
+        }
         state.active = state.candidate = initial;
-        return id;
     }
     // ---- Queries and description.
-    static Query<OptionValue> active(const UiState& ui, const Id& id) {
-        if (auto r = ui.configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-        const auto& t = ui.pagesAt(id);
+    static Query<OptionValue> active(const ComponentRead& c) {
+        if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
+        const auto& t = pagesOf(c);
         return {Status::ok, {}, t.pages.at(t.active).value};
     }
     // The candidate, the options with their error marks, the selected page's label.
-    static void describe(const UiState& ui, std::string_view id, ComponentSnapshot& s) {
-        const auto* t = ui.instanceState<PagesState>(id);
+    static void describe(const ComponentRead& c, ComponentSnapshot& s) {
+        const auto* t = c.state<PagesState>();
         if (!t || t->pages.empty()) return;  // a navigation list supplied as data has no pages
         s.candidate = t->pages[t->candidate].value;
         for (std::size_t i = 0; i < t->pages.size(); ++i) {
             const auto& page = t->pages[i];
             bool invalid = false;
-            for (const auto& member : page.members) {
-                auto memberId = ui.layoutId(member);
-                if (memberId) {
-                    auto error = ui.errors_.find(*memberId);
-                    if (error != ui.errors_.end() && !error->second.empty()) { invalid = true; break; }
-                }
-            }
+            for (const auto& member : page.members)
+                if (c.hasError(member)) { invalid = true; break; }
             s.items.push_back({page.value, page.label, page.enabled, i == t->active, invalid});
             if (i == t->active) s.value = page.label;
         }
     }
     // ---- Input. A release over the page the press armed selects it.
-    static Result release(UiState& ui, const Id& id, std::optional<std::size_t> pressed,
-                          std::optional<std::size_t> released) {
-        const auto& pages = ui.pagesAt(id).pages;
+    static Result release(ComponentWrite& c, std::optional<std::size_t> pressed, std::optional<std::size_t> released) {
+        const auto& pages = pagesOf(c).pages;
         if (!pressed || pressed != released || *released >= pages.size()) return {};
-        return activateByInput(ui, id, pages[*released].value);
+        return activateByInput(c, pages[*released].value);
     }
 };
 }

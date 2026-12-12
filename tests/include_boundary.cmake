@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 # Readers of the UI environment that work through a narrow interface. UiState is only a name to them: none of
-# these files may include core_internal.hpp, which defines it, directly or through another header.
+# these files may include core_internal.hpp, which defines it, directly or through another header, and none of the
+# headers they reach may define UiState. The component type modules (everything under src/components/) are readers too
+# (ADR 0024); the compiler checks the same wall on each module, with component_wall.hpp.
 set(restrictedFiles
   src/host_session.hpp
   src/host_session.cpp
@@ -10,6 +12,12 @@ set(restrictedFiles
   src/semantic_tree.cpp
   src/uia_provider.cpp
   src/linux_accessibility.cpp)
+file(GLOB moduleFiles RELATIVE "${SOURCE_DIR}" "${SOURCE_DIR}/src/components/*")
+list(APPEND restrictedFiles ${moduleFiles})
+list(LENGTH moduleFiles moduleCount)
+if(moduleCount LESS 13)
+  message(FATAL_ERROR "Found only ${moduleCount} files under src/components/; the component modules are missing")
+endif()
 
 # Follows the includes of `path` (relative to SOURCE_DIR); `chain` is how the check got there.
 function(check_includes path chain)
@@ -20,6 +28,9 @@ function(check_includes path chain)
   set_property(GLOBAL APPEND PROPERTY checkedFiles "${path}")
   file(READ "${SOURCE_DIR}/${path}" content)
   string(REGEX REPLACE "//[^\n]*" "" content "${content}")
+  if(content MATCHES "(class|struct)[ \t\n]+UiState[ \t\n]*(final[ \t\n]*)?[:{]")
+    message(FATAL_ERROR "A restricted reader reaches a definition of UiState:\n  ${chain}")
+  endif()
   string(REGEX MATCHALL "#[ \t]*include[ \t]*[\"<][^\">\n]+[\">]" directives "${content}")
   cmake_path(GET path PARENT_PATH directory)
   foreach(directive IN LISTS directives)
@@ -45,4 +56,24 @@ foreach(path IN LISTS restrictedFiles)
     message(FATAL_ERROR "Restricted file is missing: ${path}")
   endif()
   check_includes("${path}" "${path}")
+endforeach()
+
+# A module hands the foundation its whole handle (*this); it never reads the handle's Ui pointer itself (ADR 0024). The
+# compiler cannot refuse that, since a handle's members are the handle's own, so the name is refused here.
+foreach(path IN LISTS moduleFiles)
+  file(STRINGS "${SOURCE_DIR}/${path}" uses REGEX "(^|[^A-Za-z0-9_])ui_([^A-Za-z0-9_]|$)")
+  if(uses)
+    list(LENGTH uses useCount)
+    message(FATAL_ERROR "A component module names a handle's ui_ (${useCount} lines): ${path}")
+  endif()
+endforeach()
+
+# Each module file ends with the compiler's half of the wall, so that a module added later cannot skip it.
+foreach(path IN LISTS moduleFiles)
+  if(path MATCHES "\\.cpp$")
+    file(READ "${SOURCE_DIR}/${path}" content)
+    if(NOT content MATCHES "#include \"component_wall\\.hpp\"")
+      message(FATAL_ERROR "A component module does not include component_wall.hpp: ${path}")
+    endif()
+  endif()
 endforeach()
