@@ -668,12 +668,12 @@ class FeedType final : public detail::ComponentType {
 public:
     explicit FeedType(Feed& source) : feed(source) {}
     Feed& feed;
-    ComponentHandle handle(detail::UiState& ui, const detail::Component& component) const override { return ui.typedHandle<ButtonHandle>(component); }
+    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
     std::unique_ptr<detail::InstanceState> createState(const detail::Component& component) const override {
         return std::make_unique<FeedState>(feed, component.id);
     }
-    void describe(detail::UiState& ui, const detail::Component& component, ComponentSnapshot& snapshot) const override {
-        if (const auto* state = ui.instanceState<FeedState>(component.id)) snapshot.numericValue = state->seen;
+    void describe(const detail::ComponentRead& c, ComponentSnapshot& snapshot) const override {
+        if (const auto* state = c.state<FeedState>()) snapshot.numericValue = state->seen;
     }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint&) const override {}

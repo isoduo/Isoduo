@@ -12,7 +12,7 @@
 
 namespace isoduo {
 namespace detail {
-using TextModule = UiState::TypeModule<TextFieldHandle>;
+using TextModule = TypeModule<TextFieldHandle>;
 
 TextFieldState* UiState::textState(std::string_view id) {
     auto* state = instanceState<TextFieldState::Instance>(id);
@@ -252,7 +252,8 @@ Result UiState::commitStyle(std::string_view id, TextFieldState& field, std::vec
     field.future.clear();
     field.spans = std::move(spans);
     ++session.revision;
-    return field.writeDraft(*this, id);
+    ComponentWrite write(*this, *find(id));
+    return field.writeDraft(write);
 }
 std::optional<Color> UiState::namedColor(std::string_view id, std::string_view name) const {
     auto* state = textState(id);

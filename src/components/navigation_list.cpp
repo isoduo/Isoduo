@@ -5,7 +5,7 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<NavigationListHandle> {
+template <> struct TypeModule<NavigationListHandle> {
     // ---- State: the pages, with the selected one, the keyboard candidate and the page change callback.
     using State = PagesState;
     // ---- Operations. The rest are the pages' own, under these names where a name is the type's.
@@ -60,7 +60,7 @@ template <> struct UiState::TypeModule<NavigationListHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<NavigationListHandle>;
+using Module = TypeModule<NavigationListHandle>;
 using Pages = PageModule;
 using S = ComponentState;
 class NavigationList final : public ComponentType {
@@ -150,38 +150,39 @@ const ComponentType& navigationListType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using NavigationModule = detail::UiState::TypeModule<NavigationListHandle>;
+using NavigationModule = detail::TypeModule<NavigationListHandle>;
 using NavigationPages = detail::PageModule;
 Query<NavigationListHandle> Ui::addNavigationList(ComponentConfig config, std::vector<NavigationPage> pages,
                                                   OptionValue initial) {
     std::size_t index = 0;  // the initial page, found by the check and used by the start
-    return detail::UiState::add<NavigationListHandle>(state_.get(), ComponentKind::navigationList, std::move(config),
+    return detail::add<NavigationListHandle>(state_.get(), ComponentKind::navigationList, std::move(config),
         "Ui::addNavigationList",
         [&pages, &index](detail::ComponentWrite& c) { NavigationPages::start(c, std::move(pages), index); },
         [&pages, &initial, &index](const detail::ComponentRead& c) { return NavigationModule::validPages(c, pages, initial, index); });
 }
 Result NavigationListHandle::select(OptionValue page) const {
-    return detail::UiState::execute(*this, NavigationPages::activate(std::move(page), NavigationModule::selectName));
+    return detail::execute({ui_, lifetime_, id_}, NavigationPages::activate(std::move(page), NavigationModule::selectName));
 }
 Result NavigationListHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::execute(*this, NavigationPages::addMember(std::move(page), std::move(component)));
+    return detail::execute({ui_, lifetime_, id_}, NavigationPages::addMember(std::move(page), std::move(component)));
 }
 Result NavigationListHandle::focus() const {
-    return detail::UiState::execute(*this, NavigationPages::focus(NavigationModule::focusName));
+    return detail::execute({ui_, lifetime_, id_}, NavigationPages::focus(NavigationModule::focusName));
 }
 Result NavigationListHandle::focus(OptionValue page) const {
-    return detail::UiState::execute(*this, NavigationPages::focusPage(std::move(page), NavigationModule::focusName));
+    return detail::execute({ui_, lifetime_, id_}, NavigationPages::focusPage(std::move(page), NavigationModule::focusName));
 }
 Result NavigationListHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::execute(*this, NavigationPages::enablePage(std::move(page), enabled));
+    return detail::execute({ui_, lifetime_, id_}, NavigationPages::enablePage(std::move(page), enabled));
 }
 Result NavigationListHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::UiState::execute(*this, NavigationPages::onPageChange(callback, "NavigationListHandle::onPageChange"));
+    return detail::execute({ui_, lifetime_, id_}, NavigationPages::onPageChange(callback, "NavigationListHandle::onPageChange"));
 }
 Query<ComponentSnapshot> NavigationListHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 Query<OptionValue> NavigationListHandle::selected() const {
-    return detail::UiState::inquire(*this, [](const detail::ComponentRead& c) { return NavigationPages::active(c); });
+    return detail::inquire({ui_, lifetime_, id_}, [](const detail::ComponentRead& c) { return NavigationPages::active(c); });
 }
 }
+#include "component_wall.hpp"

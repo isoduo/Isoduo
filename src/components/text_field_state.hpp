@@ -2,7 +2,7 @@
 // The state of a text field, which the text field module (text_field.cpp) keeps and changes through the component context
 // and the shared UI foundation (core.cpp, text_editing.cpp) works on: the keyboard, the context menu, the pointer, the
 // clipboard and the semantic tree all read and edit it.
-#include "../core_internal.hpp"
+#include "../field_connection.hpp"
 #include "../rich_text.hpp"
 #include "../word_break.hpp"
 
@@ -11,8 +11,8 @@ namespace isoduo::detail {
 struct TextHistoryEntry { std::u16string text; Selection selection; std::vector<StyleSpan> spans; };
 // The state of a text field, in its instance record until the removal safe point. The data connection holds the source and
 // the write timing; the draft is the edit session's text, and a rich field adds its styles.
-struct TextFieldState : UiState::FieldConnection<std::u16string, TextFieldHandle, TextWrite> {
-    using Instance = UiState::FieldInstance<TextFieldState>;
+struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextWrite> {
+    using Instance = FieldInstance<TextFieldState>;
     EditSession session;
     std::vector<TextHistoryEntry> past, future;  // field history; never shared between fields
     float offset = 0;

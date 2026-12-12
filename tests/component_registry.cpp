@@ -228,19 +228,19 @@ public:
     mutable std::optional<std::size_t> pressedOption, releasedPressedOption, releasedOption;
     std::string_view name() const override { return "stepper"; }
     Role role() const override { return Role::slider; }
-    ComponentHandle handle(detail::UiState& ui, const detail::Component& control) const override { return ui.typedHandle<ButtonHandle>(control); }
+    ComponentHandle handle(const detail::ComponentRead& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
-    bool handlesKey(const detail::UiState&, const detail::Component&, KeyPress key) const override { return key.key == Key::up || key.key == Key::down; }
-    Result keyDown(detail::UiState&, KeyPress key) const override { ++keyPresses; lastKey = key.key; return {}; }
-    bool ignoresPress(const detail::UiState&, const detail::Component&, std::optional<std::size_t> option) const override { return option == 5u; }
-    void pointerDown(detail::UiState& ui, const detail::Component& control, std::optional<std::size_t> option) const override {
-        ++presses; pressedOption = option; ui.armPointer(control.id, option);
+    bool handlesKey(const detail::ComponentRead&, KeyPress key) const override { return key.key == Key::up || key.key == Key::down; }
+    Result keyDown(detail::ComponentWrite&, KeyPress key) const override { ++keyPresses; lastKey = key.key; return {}; }
+    bool ignoresPress(const detail::ComponentRead&, std::optional<std::size_t> option) const override { return option == 5u; }
+    void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t> option) const override {
+        ++presses; pressedOption = option; c.armPointer(option);
     }
-    Result pointerUp(detail::UiState&, const detail::PointerRelease& release) const override {
+    Result pointerUp(detail::ComponentWrite&, const detail::PointerRelease& release) const override {
         ++releases; releasedPressedOption = release.pressedOption; releasedOption = release.option; return {};
     }
-    void describe(detail::UiState&, const detail::Component&, ComponentSnapshot& s) const override { s.numericValue = value; s.range = SliderRange{0, 10, 1}; }
+    void describe(const detail::ComponentRead&, ComponentSnapshot& s) const override { s.numericValue = value; s.range = SliderRange{0, 10, 1}; }
     void verbs(const detail::VerbContext& context, std::vector<Verb>& out) const override {
         ComponentType::verbs(context, out);
         if (!context.item) out.push_back(Verb::setValue);

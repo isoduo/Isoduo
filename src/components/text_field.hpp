@@ -4,11 +4,12 @@
 //
 // An operation here is declared once, as module.hpp says: its check step takes the read layer of the component context, its
 // apply step the write layer.
+#include "module.hpp"
 #include "text_field_state.hpp"
 #include "../field_connection.hpp"
 
 namespace isoduo::detail {
-template <> struct UiState::TypeModule<TextFieldHandle> {
+template <> struct TypeModule<TextFieldHandle> {
     using State = TextFieldState::Instance;
     using Unit = TextFieldState::UnitDrag::Unit;
     // The state of a component known to be a text field; a missing one is an internal framework error.
@@ -25,7 +26,7 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
         return usage.channel == CallChannel::typed ? usage.operation : std::string_view{};
     }
     // The text flow operations (alignment, justification and spacing), shared with labels (module.hpp).
-    template <class Value> static auto flow(std::string_view name, const Id& id, Value value) { return textFlowOperation(name, id, value); }
+    template <class Value> static auto flow(std::string_view name, Value value) { return textFlowOperation(name, value); }
     // ---- The basic operations: focus and owner configuration. Each declaration borrows its arguments until it has run.
     static auto focus() {
         return Operation{"TextFieldHandle::focus",
@@ -392,7 +393,7 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
     }
     // The typed reads run through the executor, whose apply step leaves the answer in `value`.
     template <class Value>
-    static Query<Value> ask(const TextFieldHandle& handle, std::string_view name, unsigned offset, Reading<Value> read) {
+    static Query<Value> ask(const HandleRef& handle, std::string_view name, unsigned offset, Reading<Value> read) {
         Value value{};
         return executeRead(handle, value, Operation{name,
             [offset](const ComponentRead& c, const UsageError& usage) { return positionAccess(c, offset, usage); },
@@ -427,8 +428,8 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
             }};
     }
     // The engine's write connection of this field, after the checks of the field's own.
-    static auto connectWrite(const TextFieldHandle& handle, PlainTextWrite write, bool immediate) {
-        return checkedWriteOperation(handle, TextWrite{std::move(write)}, immediate, {},
+    static auto connectWrite(PlainTextWrite write, bool immediate) {
+        return checkedWriteOperation<TextFieldHandle>(TextWrite{std::move(write)}, immediate, {},
             [immediate](const ComponentRead& c, const UsageError&) -> Result {
                 const auto* text = state(c);
                 if (text && text->rich)
@@ -437,12 +438,12 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
                 return {};
             });
     }
-    static auto connectRichWrite(const TextFieldHandle& handle, RichTextWrite write, bool immediate) {
+    static auto connectRichWrite(RichTextWrite write, bool immediate) {
         const bool provided = static_cast<bool>(write);
         // A missing callback is diagnosed, and the operation named, as this function; everything else as the engine's.
         const std::string_view name = provided ? std::string_view{}
             : immediate ? "TextFieldHandle::connectRichImmediate" : "TextFieldHandle::connectRichConfirmed";
-        return checkedWriteOperation(handle, TextWrite{std::move(write)}, immediate, name,
+        return checkedWriteOperation<TextFieldHandle>(TextWrite{std::move(write)}, immediate, name,
             [provided](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
                 const auto* text = state(c);
@@ -451,6 +452,6 @@ template <> struct UiState::TypeModule<TextFieldHandle> {
                 return {};
             });
     }
-    static auto confirm(const TextFieldHandle& handle) { return confirmOperation(handle, "TextFieldHandle::confirm"); }
+    static auto confirm() { return confirmOperation<TextFieldHandle>("TextFieldHandle::confirm"); }
 };
 }

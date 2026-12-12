@@ -5,7 +5,7 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<TabsHandle> {
+template <> struct TypeModule<TabsHandle> {
     // ---- State: the pages, with the active one, the keyboard candidate and the page change callback.
     using State = PagesState;
     // ---- Operations. The rest are the pages' own, under these names where a name is the type's.
@@ -42,7 +42,7 @@ template <> struct UiState::TypeModule<TabsHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<TabsHandle>;
+using Module = TypeModule<TabsHandle>;
 using Pages = PageModule;
 using S = ComponentState;
 class Tabs final : public ComponentType {
@@ -139,10 +139,10 @@ const ComponentType& tabsType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using TabsModule = detail::UiState::TypeModule<TabsHandle>;
+using TabsModule = detail::TypeModule<TabsHandle>;
 using TabPages = detail::PageModule;
 Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages) {
-    return detail::UiState::add<TabsHandle>(state_.get(), ComponentKind::tabs, std::move(config), "Ui::addTabs",
+    return detail::add<TabsHandle>(state_.get(), ComponentKind::tabs, std::move(config), "Ui::addTabs",
         [&pages](detail::ComponentWrite& c) {
             TabPages::start(c, std::move(pages), 0);
             c.bindOperation(StopReasonKind::internalError, [] { return TabPages::activate(std::nullopt, {}); });
@@ -150,27 +150,28 @@ Query<TabsHandle> Ui::addTabs(ComponentConfig config, std::vector<TabPage> pages
         [&pages](const detail::ComponentRead& c) { return TabsModule::validPages(c, pages); });
 }
 Result TabsHandle::activate(OptionValue page) const {
-    return detail::UiState::execute(*this, TabPages::activate(std::move(page), TabsModule::activateName));
+    return detail::execute({ui_, lifetime_, id_}, TabPages::activate(std::move(page), TabsModule::activateName));
 }
 Result TabsHandle::addMember(OptionValue page, ComponentHandle component) const {
-    return detail::UiState::execute(*this, TabPages::addMember(std::move(page), std::move(component)));
+    return detail::execute({ui_, lifetime_, id_}, TabPages::addMember(std::move(page), std::move(component)));
 }
 Result TabsHandle::focus() const {
-    return detail::UiState::execute(*this, TabPages::focus(TabsModule::focusName));
+    return detail::execute({ui_, lifetime_, id_}, TabPages::focus(TabsModule::focusName));
 }
 Result TabsHandle::focus(OptionValue page) const {
-    return detail::UiState::execute(*this, TabPages::focusPage(std::move(page), TabsModule::focusName));
+    return detail::execute({ui_, lifetime_, id_}, TabPages::focusPage(std::move(page), TabsModule::focusName));
 }
 Result TabsHandle::enablePage(OptionValue page, bool enabled) const {
-    return detail::UiState::execute(*this, TabPages::enablePage(std::move(page), enabled));
+    return detail::execute({ui_, lifetime_, id_}, TabPages::enablePage(std::move(page), enabled));
 }
 Result TabsHandle::onPageChange(std::function<void(OptionValue, OptionValue)> callback) const {
-    return detail::UiState::execute(*this, TabPages::onPageChange(callback, "TabsHandle::onPageChange"));
+    return detail::execute({ui_, lifetime_, id_}, TabPages::onPageChange(callback, "TabsHandle::onPageChange"));
 }
 Query<ComponentSnapshot> TabsHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 Query<OptionValue> TabsHandle::active() const {
-    return detail::UiState::inquire(*this, [](const detail::ComponentRead& c) { return TabPages::active(c); });
+    return detail::inquire({ui_, lifetime_, id_}, [](const detail::ComponentRead& c) { return TabPages::active(c); });
 }
 }
+#include "component_wall.hpp"

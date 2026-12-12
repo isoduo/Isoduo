@@ -1211,7 +1211,8 @@ Result detail::UiState::commitReplacement(std::string_view id, TextFieldState& f
     field.typing.reset();
     ++session.revision;
     session.select(caret, caret);
-    return field.writeDraft(*this, id);
+    ComponentWrite write(*this, *find(id));
+    return field.writeDraft(write);
 }
 bool detail::UiState::isRich(std::string_view id) const {
     auto* state = textState(id);

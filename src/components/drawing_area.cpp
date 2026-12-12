@@ -1,12 +1,12 @@
 // The drawing area component type module (module.hpp says what a module holds). Its state is in drawing_area.hpp. The
-// UiState members that visit every drawing area and the drawing environment are the shared UI foundation's (drawing.cpp).
+// code that visits every drawing area and the drawing environment is the shared UI foundation's (drawing.cpp).
 #include "module.hpp"
 #include "drawing_area.hpp"
 #include <cmath>
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<DrawingAreaHandle> {
+template <> struct TypeModule<DrawingAreaHandle> {
     using State = DrawingAreaState;
     // ---- Operations. Each declaration borrows its arguments until it has run.
     // `readOnly` operations only ask for work, so a failed renderer does not refuse them.
@@ -109,7 +109,7 @@ template <> struct UiState::TypeModule<DrawingAreaHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<DrawingAreaHandle>;
+using Module = TypeModule<DrawingAreaHandle>;
 using S = ComponentState;
 class DrawingArea final : public ComponentType {
 public:
@@ -167,37 +167,38 @@ const ComponentType& drawingAreaType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using DrawingAreaModule = detail::UiState::TypeModule<DrawingAreaHandle>;
+using DrawingAreaModule = detail::TypeModule<DrawingAreaHandle>;
 Query<DrawingAreaHandle> Ui::addDrawingArea(ComponentConfig config) {
     const Result unsupported = DrawingAreaModule::supported(config);
-    return detail::UiState::add<DrawingAreaHandle>(state_.get(), ComponentKind::drawingArea, std::move(config),
+    return detail::add<DrawingAreaHandle>(state_.get(), ComponentKind::drawingArea, std::move(config),
                                                    "Ui::addDrawingArea", unsupported);
 }
 Result DrawingAreaHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result DrawingAreaHandle::onDraw(std::function<Result(const DrawingEnvironment&)> draw) const {
-    return detail::UiState::execute(*this, DrawingAreaModule::onDraw(draw));
+    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::onDraw(draw));
 }
 Result DrawingAreaHandle::onFrame(std::function<Result(const FrameInfo&)> callback) const {
-    return detail::UiState::execute(*this, DrawingAreaModule::onFrame(callback));
+    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::onFrame(callback));
 }
 Result DrawingAreaHandle::requestFrame() const {
-    return detail::UiState::execute(*this, DrawingAreaModule::requestFrame());
+    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::requestFrame());
 }
 Result DrawingAreaHandle::cancelFrame() const {
-    return detail::UiState::execute(*this, DrawingAreaModule::cancelFrame());
+    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::cancelFrame());
 }
 Result DrawingAreaHandle::requestRedraw() const {
-    return detail::UiState::execute(*this, DrawingAreaModule::requestRedraw());
+    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::requestRedraw());
 }
 Result DrawingAreaHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, DrawingAreaModule::enable(enabled));
+    return detail::execute({ui_, lifetime_, id_}, DrawingAreaModule::enable(enabled));
 }
 Query<DrawingContent> DrawingAreaHandle::content() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) { return DrawingAreaModule::content(c); });
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) { return DrawingAreaModule::content(c); });
 }
 Query<ComponentSnapshot> DrawingAreaHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 }
+#include "component_wall.hpp"

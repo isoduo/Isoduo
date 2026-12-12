@@ -13,7 +13,7 @@
 namespace isoduo {
 namespace detail {
 namespace {
-using Module = UiState::TypeModule<TextFieldHandle>;
+using Module = TypeModule<TextFieldHandle>;
 using S = ComponentState;
 Rect offset(Rect rect, Rect origin) { return {rect.x + origin.x, rect.y + origin.y, rect.w, rect.h}; }
 // The focus ring of a text field is drawn at the edge of its surface, so whatever the surface holds (the editor and, in an
@@ -184,7 +184,7 @@ public:
         if (!context.ref.item && isFlowVerb(context.verb)) {
             const auto flow = [&](std::string_view name, const auto* value) -> Result {
                 if (!value) return context.invalidArgument();
-                return c.perform(Module::flow(name, id, *value));
+                return c.perform(Module::flow(name, *value));
             };
             if (context.verb == Verb::setTextAlign) return flow("setTextAlign", std::get_if<TextAlign>(&context.argument));
             if (context.verb == Verb::setJustifyMethod)
@@ -219,8 +219,7 @@ public:
             if (context.verb == Verb::focus) return c.perform(Module::focus());
             // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
             if (context.verb == Verb::confirm && Module::field(c).confirmed) {
-                const auto text = c.handle<TextFieldHandle>();
-                return c.perform(Module::confirm(text));
+                return c.perform(Module::confirm());
             }
             if (context.verb == Verb::setValue) {
                 // An edit for no typed handle: the declaration takes its own copy of the value.
@@ -512,7 +511,7 @@ public:
 }
 // The state of a component known to be a text field; a missing one is an internal framework error.
 inline const TextFieldState& textOf(const ComponentRead& c) {
-    if (const auto* state = UiState::TypeModule<TextFieldHandle>::state(c)) return *state;
+    if (const auto* state = TypeModule<TextFieldHandle>::state(c)) return *state;
     throw std::logic_error("Component has no field state");
 }
 const ComponentType& textFieldType() {
@@ -522,41 +521,41 @@ const ComponentType& textFieldType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using TextFieldModule = detail::UiState::TypeModule<TextFieldHandle>;
+using TextFieldModule = detail::TypeModule<TextFieldHandle>;
 Query<TextFieldHandle> Ui::addTextField(ComponentConfig config) {
-    return detail::UiState::addChecked<TextFieldHandle>(state_.get(), ComponentKind::textField, std::move(config), "Ui::addTextField",
+    return detail::addChecked<TextFieldHandle>(state_.get(), ComponentKind::textField, std::move(config), "Ui::addTextField",
         [](const detail::Component& component) {
             return detail::validTextField(component)
                 ? Result{} : Result{Status::invalidValue, u"config.value, config.visibleLines, or config.rich is invalid for the text field"};
         });
 }
 Result TextFieldHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result TextFieldHandle::focus() const {
-    return detail::UiState::execute(*this, TextFieldModule::focus());
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::focus());
 }
 Result TextFieldHandle::onBlur(std::function<void()> callback) const {
-    return detail::UiState::execute(*this, TextFieldModule::onBlur(callback));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::onBlur(callback));
 }
 Result TextFieldHandle::setError(std::u16string message) const {
-    return detail::UiState::execute(*this, TextFieldModule::setError(message));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setError(message));
 }
 Result TextFieldHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, TextFieldModule::enable(enabled));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::enable(enabled));
 }
 Result TextFieldHandle::readOnly(bool isReadOnly) const {
-    return detail::UiState::execute(*this, TextFieldModule::readOnly(isReadOnly));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::readOnly(isReadOnly));
 }
 Result TextFieldHandle::setValue(std::u16string value) const {
-    return detail::UiState::execute(*this, TextFieldModule::setValue(value));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setValue(value));
 }
 Result TextFieldHandle::setRichValue(RichText value) const {
     Query<RichText> normal;
-    return detail::UiState::execute(*this, TextFieldModule::setRichValue(value, normal));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setRichValue(value, normal));
 }
 Query<RichText> TextFieldHandle::richValue() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<RichText> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<RichText> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         const auto& field = detail::textOf(c);
         if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
@@ -564,56 +563,56 @@ Query<RichText> TextFieldHandle::richValue() const {
     });
 }
 Result TextFieldHandle::resetToSource() const {
-    return detail::UiState::execute(*this, TextFieldModule::resetToSource());
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::resetToSource());
 }
 Result TextFieldHandle::connectSource(Source<std::u16string> source) const {
     TextFieldModule::AnySource next(std::move(source));
-    return detail::UiState::execute(*this, TextFieldModule::connectSource(next));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::connectSource(next));
 }
 Result TextFieldHandle::connectRichSource(Source<RichText> source) const {
     TextFieldModule::AnySource next(std::move(source));
-    return detail::UiState::execute(*this, TextFieldModule::connectSource(next));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::connectSource(next));
 }
 Result TextFieldHandle::connectImmediate(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectWrite(*this, std::move(write), true));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::connectWrite(std::move(write), true));
 }
 Result TextFieldHandle::connectConfirmed(std::function<Result(const Change<TextFieldHandle>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectWrite(*this, std::move(write), false));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::connectWrite(std::move(write), false));
 }
 Result TextFieldHandle::connectRichImmediate(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectRichWrite(*this, std::move(write), true));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::connectRichWrite(std::move(write), true));
 }
 Result TextFieldHandle::connectRichConfirmed(std::function<Result(const Change<TextFieldHandle, RichText>&)> write) const {
-    return detail::UiState::execute(*this, TextFieldModule::connectRichWrite(*this, std::move(write), false));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::connectRichWrite(std::move(write), false));
 }
 Result TextFieldHandle::confirm() const {
-    return detail::UiState::execute(*this, TextFieldModule::confirm(*this));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::confirm());
 }
 Result TextFieldHandle::useLatest() const {
-    return detail::UiState::execute(*this, detail::UiState::useLatestOperation(*this, "TextFieldHandle::useLatest"));
+    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<TextFieldHandle>("TextFieldHandle::useLatest"));
 }
 Query<bool> TextFieldHandle::sourceConflict() const { return semanticProperty(describe(), &ComponentSnapshot::sourceConflict); }
 Query<ComponentSnapshot> TextFieldHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 Query<std::u16string> TextFieldHandle::draft() const { return semanticProperty(describe(), &ComponentSnapshot::value); }
 
 // ---- The typed handle's layout, scroll and word members.
 Result TextFieldHandle::setVisibleLines(unsigned lines) const {
-    return detail::UiState::execute(*this, TextFieldModule::setVisibleLines(lines));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setVisibleLines(lines));
 }
 Query<unsigned> TextFieldHandle::visibleLines() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<unsigned> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
         return {Status::ok, {}, c.component().visibleLines};
     });
 }
 Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {
-    return detail::UiState::execute(*this, TextFieldModule::setScrollLine(firstVisibleLine));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setScrollLine(firstVisibleLine));
 }
 Query<unsigned> TextFieldHandle::scrollLine() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<unsigned> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
         const auto& m = detail::textOf(c).multi;
@@ -621,99 +620,99 @@ Query<unsigned> TextFieldHandle::scrollLine() const {
     });
 }
 Result TextFieldHandle::setTextAlign(TextAlign align) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setTextAlign", id_, align));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setTextAlign", align));
 }
 Query<TextAlign> TextFieldHandle::textAlign() const { return semanticProperty(describe(), &ComponentSnapshot::textAlign); }
 Result TextFieldHandle::setJustifyMethod(JustifyMethod method) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setJustifyMethod", id_, method));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setJustifyMethod", method));
 }
 Query<JustifyMethod> TextFieldHandle::justifyMethod() const { return semanticProperty(describe(), &ComponentSnapshot::justifyMethod); }
 Result TextFieldHandle::setLineSpacing(double multiple) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setLineSpacing", id_, multiple));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setLineSpacing", multiple));
 }
 Query<double> TextFieldHandle::lineSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::lineSpacing); }
 Result TextFieldHandle::setParagraphSpacing(int dip) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setParagraphSpacing", id_, dip));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setParagraphSpacing", dip));
 }
 Query<int> TextFieldHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
 Result TextFieldHandle::setWordSegmentation(WordSegmentation mode) const {
-    return detail::UiState::execute(*this, TextFieldModule::setWordSegmentation(mode));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setWordSegmentation(mode));
 }
 Query<WordSegmentation> TextFieldHandle::wordSegmentation() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         return {Status::ok, {}, detail::textOf(c).segmentation};
     });
 }
 Query<WordSegmentation> TextFieldHandle::wordSegmentationInUse() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         const auto& field = detail::textOf(c);
         return {Status::ok, {}, detail::segmentationInUse(field.session.text, field.segmentation, c.dictionary())};
     });
 }
 Query<TextSpan> TextFieldHandle::wordAt(unsigned offset) const {
-    return TextFieldModule::ask<TextSpan>(*this, "TextFieldHandle::wordAt", offset, TextFieldModule::word);
+    return TextFieldModule::ask<TextSpan>({ui_, lifetime_, id_}, "TextFieldHandle::wordAt", offset, TextFieldModule::word);
 }
 Query<TextSpan> TextFieldHandle::paragraphAt(unsigned offset) const {
-    return TextFieldModule::ask<TextSpan>(*this, "TextFieldHandle::paragraphAt", offset, TextFieldModule::paragraph);
+    return TextFieldModule::ask<TextSpan>({ui_, lifetime_, id_}, "TextFieldHandle::paragraphAt", offset, TextFieldModule::paragraph);
 }
 Query<unsigned> TextFieldHandle::nextWordStop(unsigned offset) const {
-    return TextFieldModule::ask<unsigned>(*this, "TextFieldHandle::nextWordStop", offset, TextFieldModule::stopAfter);
+    return TextFieldModule::ask<unsigned>({ui_, lifetime_, id_}, "TextFieldHandle::nextWordStop", offset, TextFieldModule::stopAfter);
 }
 Query<unsigned> TextFieldHandle::previousWordStop(unsigned offset) const {
-    return TextFieldModule::ask<unsigned>(*this, "TextFieldHandle::previousWordStop", offset, TextFieldModule::stopBefore);
+    return TextFieldModule::ask<unsigned>({ui_, lifetime_, id_}, "TextFieldHandle::previousWordStop", offset, TextFieldModule::stopBefore);
 }
 Result TextFieldHandle::selectWord(unsigned offset) const {
-    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::selectUnit(
         "TextFieldHandle::selectWord", offset, TextFieldModule::Unit::word, false));
 }
 Result TextFieldHandle::selectParagraph(unsigned offset) const {
-    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::selectUnit(
         "TextFieldHandle::selectParagraph", offset, TextFieldModule::Unit::paragraph, false));
 }
 Result TextFieldHandle::doubleClick(unsigned offset) const {
-    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::selectUnit(
         "TextFieldHandle::doubleClick", offset, TextFieldModule::Unit::word, true));
 }
 Result TextFieldHandle::tripleClick(unsigned offset) const {
-    return detail::UiState::execute(*this, TextFieldModule::selectUnit(
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::selectUnit(
         "TextFieldHandle::tripleClick", offset, TextFieldModule::Unit::paragraph, true));
 }
 
 // ---- The typed handle's editing and clipboard operations.
 Result TextFieldHandle::select(unsigned anchor, unsigned caret) const {
-    return detail::UiState::execute(*this, TextFieldModule::select(anchor, caret));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::select(anchor, caret));
 }
 Result TextFieldHandle::undo() const {
-    return detail::UiState::execute(*this, TextFieldModule::travel(false));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::travel(false));
 }
 Result TextFieldHandle::redo() const {
-    return detail::UiState::execute(*this, TextFieldModule::travel(true));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::travel(true));
 }
 Result TextFieldHandle::paste(std::u16string_view text) const {
     std::optional<std::u16string> insertion, next;
-    return detail::UiState::execute(*this, TextFieldModule::paste(text, insertion, next));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::paste(text, insertion, next));
 }
 Result TextFieldHandle::copy() const {
-    return detail::UiState::execute(*this, TextFieldModule::copy());
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::copy());
 }
 Result TextFieldHandle::cut() const {
-    return detail::UiState::execute(*this, TextFieldModule::cut());
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::cut());
 }
 
 // ---- Style and color. Only a rich text field (Component::rich) has them; the others answer notSupported.
 Result TextFieldHandle::setStyle(unsigned begin, unsigned end, StyleChange change) const {
-    return detail::UiState::execute(*this, TextFieldModule::setStyle(begin, end, change));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setStyle(begin, end, change));
 }
 Result TextFieldHandle::toggleStyle(StyleAttribute attribute) const {
-    return detail::UiState::execute(*this, TextFieldModule::toggleStyle(attribute));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::toggleStyle(attribute));
 }
 Result TextFieldHandle::applyStyle(StyleChange change) const {
-    return detail::UiState::execute(*this, TextFieldModule::applyStyle(change));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::applyStyle(change));
 }
 Query<TextStyle> TextFieldHandle::typingStyle() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<TextStyle> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<TextStyle> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         const auto& field = detail::textOf(c);
         if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
@@ -721,13 +720,13 @@ Query<TextStyle> TextFieldHandle::typingStyle() const {
     });
 }
 Result TextFieldHandle::setTypingStyle(TextStyle style) const {
-    return detail::UiState::execute(*this, TextFieldModule::setTypingStyle(style));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setTypingStyle(style));
 }
 Result TextFieldHandle::setColors(std::vector<NamedColor> colors) const {
-    return detail::UiState::execute(*this, TextFieldModule::setColors(colors));
+    return detail::execute({ui_, lifetime_, id_}, TextFieldModule::setColors(colors));
 }
 Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::vector<NamedColor>> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<std::vector<NamedColor>> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         const auto& field = detail::textOf(c);
         if (!field.rich) return {Status::notSupported, u"Not a rich text field", std::nullopt};
@@ -735,3 +734,4 @@ Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
     });
 }
 }
+#include "component_wall.hpp"

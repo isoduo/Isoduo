@@ -1,26 +1,34 @@
 #pragma once
 // What a component type module is made of. A module is one file, src/components/<type>.cpp, holding all one type owns:
-//   1. State: what each instance keeps. The type creates it (ComponentType::createState); UiState ends its subscriptions
-//      and destroys it at removal and destruction. A field's state is UiState::FieldInstance<its connection>, or a class
-//      derived from it when the type keeps more (dropdown.cpp, list.cpp, slider.cpp).
+//   1. State: what each instance keeps. The type creates it (ComponentType::createState); the foundation ends its subscriptions
+//      and destroys it at removal and destruction. A field's state is FieldInstance<its connection> (field_connection.hpp), or a
+//      class derived from it when the type keeps more (dropdown.cpp, list.cpp, slider.cpp).
 //      The module needs no map in UiState and no removal code; adopt() only if it refuses a component supplied as data.
-//   2. detail::UiState::TypeModule<XxxHandle>: the type's operations. Each operation is declared once (detail::Operation)
-//      and both channels run that declaration: its check step takes the component context's read layer
-//      (const ComponentRead&), its apply step the write layer (ComponentWrite&). The button, checkbox, progress, radio group,
-//      dropdown, list, slider, tabs and navigation list modules are written so; the others still take a UiState and move over
-//      in turn (ADR 0024).
-//   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the executor (UiState::execute); a creation is
-//      UiState::add, which admits and makes the component and names itself with a literal.
+//   2. TypeModule<XxxHandle>: the type's operations. Each operation is declared once (detail::Operation) and both channels run
+//      that declaration: its check step takes the component context's read layer (const ComponentRead&), its apply step the
+//      write layer (ComponentWrite&), which ADR 0022's "validate everything before changing anything" makes a type guarantee.
+//   3. The XxxHandle members and Ui::addXxx. A handle operation runs through the foundation (detail::execute, handing it
+//      {ui_, lifetime_, id_}), a creation is detail::add, which admits and makes the component and names itself with a literal.
 //   4. The ComponentType class, handed to the registry by a function declared below.
-// UiState keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the reference.
-// What two types do alike is a header beside their modules (pages.hpp: tabs and the navigation list).
+// The foundation keeps only the registry of instances, lifecycle, focus and the removal safe point. checkbox.cpp is the
+// reference. What two types do alike is a header beside their modules (pages.hpp: tabs and the navigation list).
+//
+// A module, and every header it includes, sees UiState as an incomplete type (ADR 0024): it names no UiState member, it is
+// not a friend of it, and nothing it includes defines it. That is enforced three ways: the compiler (component_wall.hpp is
+// compiled after each module), the include graph (CTest include_boundary) and this header, which includes none of
+// core_internal.hpp.
 // This header holds what modules share with each other; what it only declares is defined in component_type.cpp.
+#include "../component_calls.hpp"
 #include "../component_type.hpp"
-#include "../core_internal.hpp"
+#include "../layout_measure.hpp"
+#include <set>
 #include <algorithm>
 #include <initializer_list>
 
 namespace isoduo::detail {
+// One per component type that has its own module, specialized in the module's file.
+template <class Handle> struct TypeModule;
+
 // ---- The type objects of the modules, for types() in component_type.cpp.
 const ComponentType& buttonType();
 const ComponentType& checkboxType();
@@ -35,9 +43,8 @@ const ComponentType& navigationListType();
 const ComponentType& tabsType();
 const ComponentType& textFieldType();
 
-// ---- The removal every handle's remove() runs. The executor hands the component to both steps, so the id is not needed;
-// the parameter stays until every module has stopped passing it.
-inline auto UiState::removeOperation(const Id&) {
+// ---- The removal every handle's remove() runs. The executor hands the component to both steps, so no id is needed.
+inline auto removeOperation() {
     return Operation{"removeComponent",
         [](const ComponentRead& c, const UsageError& usage) -> Result {
             if (auto r = c.configurationAccess(); !r) return r;
@@ -51,9 +58,7 @@ inline auto UiState::removeOperation(const Id&) {
 }
 
 // ---- The text flow operations of labels and text fields, each declared once; `name` is the public setter's.
-// The executor hands the component to both steps, so the id is not needed; the parameter stays until every module has
-// stopped passing it.
-template <class Value> auto UiState::textFlowOperation(std::string_view name, const Id&, Value value) {
+template <class Value> auto textFlowOperation(std::string_view name, Value value) {
     return Operation{name,
         [value](const ComponentRead& c, const UsageError& usage) -> Result {
             if (auto r = c.configurationAccess(); !r) return r;

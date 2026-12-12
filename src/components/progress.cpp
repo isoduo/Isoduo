@@ -5,7 +5,7 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<ProgressHandle> {
+template <> struct TypeModule<ProgressHandle> {
     // ---- State: the read-only source and its subscription.
     struct State final : InstanceState {
         Source<int> source;
@@ -35,7 +35,7 @@ template <> struct UiState::TypeModule<ProgressHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<ProgressHandle>;
+using Module = TypeModule<ProgressHandle>;
 class Progress final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
@@ -87,17 +87,18 @@ const ComponentType& progressType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using ProgressModule = detail::UiState::TypeModule<ProgressHandle>;
+using ProgressModule = detail::TypeModule<ProgressHandle>;
 Query<ProgressHandle> Ui::addProgress(ComponentConfig config) {
-    return detail::UiState::add<ProgressHandle>(state_.get(), ComponentKind::progress, std::move(config), "Ui::addProgress");
+    return detail::add<ProgressHandle>(state_.get(), ComponentKind::progress, std::move(config), "Ui::addProgress");
 }
 Result ProgressHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result ProgressHandle::connectSource(Source<int> source) const {
-    return detail::UiState::execute(*this, ProgressModule::connectSource(source));
+    return detail::execute({ui_, lifetime_, id_}, ProgressModule::connectSource(source));
 }
 Query<ComponentSnapshot> ProgressHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 }
+#include "component_wall.hpp"

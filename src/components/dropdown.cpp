@@ -11,7 +11,7 @@ std::optional<OptionValue> FieldPolicy<DropdownHandle>::shown(const std::optiona
     return enabled ? value : std::nullopt;
 }
 
-template <> struct UiState::TypeModule<DropdownHandle> {
+template <> struct TypeModule<DropdownHandle> {
     // ---- State: the data connection, whose policy holds the items, and the popup's own: the candidate row and its
     // scrolling. The connection's value is the draft, which is what the closed box shows.
     struct State final : FieldInstance<DropdownConnection> {
@@ -118,7 +118,7 @@ template <> struct UiState::TypeModule<DropdownHandle> {
                 return {};
             }};
     }
-    static auto confirm(const DropdownHandle& handle) { return confirmOperation(handle, "DropdownHandle::confirm"); }
+    static auto confirm() { return confirmOperation<DropdownHandle>("DropdownHandle::confirm"); }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the dropdown has none.
     static std::optional<Result> perform(ComponentWrite& c, const NodeRef& ref, Verb verb) {
         if (ref.item) {
@@ -132,8 +132,7 @@ template <> struct UiState::TypeModule<DropdownHandle> {
         if (verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
         if (verb == Verb::confirm && at(c).connection.confirmed) {
-            const auto drop = c.handle<DropdownHandle>();
-            return c.perform(confirm(drop));
+            return c.perform(confirm());
         }
         return std::nullopt;
     }
@@ -205,7 +204,7 @@ template <> struct UiState::TypeModule<DropdownHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<DropdownHandle>;
+using Module = TypeModule<DropdownHandle>;
 using S = ComponentState;
 class Dropdown final : public ComponentType {
 public:
@@ -316,62 +315,63 @@ const ComponentType& dropdownType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using DropdownModule = detail::UiState::TypeModule<DropdownHandle>;
+using DropdownModule = detail::TypeModule<DropdownHandle>;
 Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<OptionItem> items) {
-    return detail::UiState::add<DropdownHandle>(state_.get(), ComponentKind::dropdown, std::move(config), "Ui::addDropdown",
+    return detail::add<DropdownHandle>(state_.get(), ComponentKind::dropdown, std::move(config), "Ui::addDropdown",
         [&items](detail::ComponentWrite& c) { DropdownModule::at(c).connection.policy.options = std::move(items); },
         [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
 }
 Result DropdownHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result DropdownHandle::open() const {
-    return detail::UiState::execute(*this, DropdownModule::open());
+    return detail::execute({ui_, lifetime_, id_}, DropdownModule::open());
 }
 Result DropdownHandle::cancel() const {
-    return detail::UiState::execute(*this, DropdownModule::cancel());
+    return detail::execute({ui_, lifetime_, id_}, DropdownModule::cancel());
 }
 Result DropdownHandle::focus() const {
-    return detail::UiState::execute(*this, DropdownModule::focus());
+    return detail::execute({ui_, lifetime_, id_}, DropdownModule::focus());
 }
 Result DropdownHandle::focus(OptionValue value) const {
-    return detail::UiState::execute(*this, DropdownModule::focusItem(value));
+    return detail::execute({ui_, lifetime_, id_}, DropdownModule::focusItem(value));
 }
 Result DropdownHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, detail::Operation{"DropdownHandle::enable",
+    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"DropdownHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Result DropdownHandle::setItems(std::vector<OptionItem> options) const {
-    return detail::UiState::execute(*this, DropdownModule::setItems(options));
+    return detail::execute({ui_, lifetime_, id_}, DropdownModule::setItems(options));
 }
 Result DropdownHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::execute(*this, detail::UiState::sourceOperation(*this, source));
+    return detail::execute({ui_, lifetime_, id_}, detail::sourceOperation<DropdownHandle>(source));
 }
 Result DropdownHandle::connectImmediate(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), true));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<DropdownHandle>(std::move(write), true));
 }
 Result DropdownHandle::connectConfirmed(std::function<Result(const Change<DropdownHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), false));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<DropdownHandle>(std::move(write), false));
 }
 Result DropdownHandle::confirm() const {
-    return detail::UiState::execute(*this, DropdownModule::confirm(*this));
+    return detail::execute({ui_, lifetime_, id_}, DropdownModule::confirm());
 }
 Result DropdownHandle::useLatest() const {
-    return detail::UiState::execute(*this, detail::UiState::useLatestOperation(*this, "DropdownHandle::useLatest"));
+    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<DropdownHandle>("DropdownHandle::useLatest"));
 }
 Result DropdownHandle::select(OptionValue value) const {
-    return detail::UiState::execute(*this, DropdownModule::select(value));
+    return detail::execute({ui_, lifetime_, id_}, DropdownModule::select(value));
 }
 Query<ComponentSnapshot> DropdownHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 Query<std::optional<OptionValue>> DropdownHandle::draft() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
         return {Status::ok, {}, DropdownModule::at(c).connection.value};
     });
 }
 }
+#include "component_wall.hpp"

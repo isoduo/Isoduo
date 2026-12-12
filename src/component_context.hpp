@@ -13,26 +13,95 @@
 // of methods it offers. The check step of an operation receives only the read layer, so a use error is found before
 // anything changes; the apply step receives the write layer (see Operation in core_internal.hpp).
 //
-// Only the shared UI foundation makes these. This header names UiState and never defines it, so a reader that must not
-// see inside it (layout.cpp, semantic_tree.cpp) can include it. The members that need UiState are defined in
-// component_context.cpp; the member templates are defined at the end of core_internal.hpp, which the foundation and the
-// modules that have not yet moved to the context include.
+// Only the shared UI foundation makes these. This header names UiState and never defines it, and neither does any header a
+// module includes: a module's translation unit sees UiState as an incomplete type, which the compiler enforces and the
+// CTest include_boundary and component_wall check (ADR 0024). Everything that needs UiState is defined in
+// component_context.cpp and component_calls.cpp; what a layer does with application code, an operation or a source is
+// type-erased here, so the templates a module instantiates never need UiState.
 #include "appearance_calls.hpp"
 #include "core_types.hpp"
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace isoduo::detail {
 class ComponentType;
-enum class FaultPoint;
-template <class Validate, class Apply> struct Operation;
-struct UsageError;
 class WordBreaker;       // word_break.hpp
-struct TextFieldState;  // components/text_field.hpp
+struct TextFieldState;  // components/text_field_state.hpp
+// The places in the UI environment's own code paths where a test can make an internal step throw.
+enum class FaultPoint { buttonBind };  // ButtonHandle::bind, after validation and before the action is stored
 // What the clipboard does with a text field's selection (the state the pending request keeps, too).
 enum class ClipboardAction { copy, cut, paste };
+// How a request reached an operation. Only a typed handle call reports a usage error as a diagnostic (ADR 0022); the
+// semantic tree and the host's own input actions get the same invalidValue result without one.
+enum class CallChannel { typed, semantic };
+// Given to an operation's validation, which answers a usage error with `return usage(u"...");`.
+struct UsageError {
+    UiState& ui;
+    std::string_view operation, component;
+    CallChannel channel;
+    Result operator()(std::u16string message) const;  // defined in core.cpp
+};
+class ComponentRead;
 class ComponentWrite;
+// The UiState behind a layer, for the shared UI foundation's own code (component_context.cpp, component_calls.cpp,
+// field_connection.cpp, component_type.cpp). A module can call it and gets a reference to an incomplete type.
+UiState& foundationOf(const ComponentRead& component);
+// One public operation, declared once: its name, a validate step and an apply step. The executor (runOperation in
+// core_internal.hpp) is the only caller of the two steps. Validate takes
+// `Result (const ComponentRead&, const UsageError&)`, so it can only look, and apply takes `Result (ComponentWrite&)` (ADR
+// 0024). The name is what the usage diagnostic and an internal stop report, so it is a literal and reads the same on every
+// platform.
+template <class Validate, class Apply> struct Operation {
+    std::string_view name;
+    Validate validate;  // changes nothing; it runs again after a semantic capture
+    Apply apply;        // runs once, after validation succeeded
+};
+template <class Validate, class Apply> Operation(std::string_view, Validate, Apply) -> Operation<Validate, Apply>;
+// A borrowed callable of signature R(Args...): two pointers, so making one allocates nothing and cannot fail. Whoever holds it
+// must not outlive what it was made from.
+template <class Signature> class StepRef;
+template <class R, class... Args> class StepRef<R(Args...)> {
+public:
+    template <class F> requires (!std::is_same_v<std::remove_cvref_t<F>, StepRef>)
+    StepRef(F&& step) noexcept  // NOLINT(google-explicit-constructor)
+        : object_(const_cast<void*>(static_cast<const void*>(&step))),
+          call_([](void* object, Args... args) -> R { return (*static_cast<std::remove_reference_t<F>*>(object))(std::forward<Args>(args)...); }) {}
+    R operator()(Args... args) const { return call_(object_, std::forward<Args>(args)...); }
+private:
+    void* object_;
+    R (*call_)(void*, Args...);
+};
+// An Operation with its two steps type-erased and borrowed: what a module hands the shared UI foundation, which runs it
+// without the module naming UiState. Making one allocates nothing (an allocation failure belongs to the foundation's boundary,
+// not to the module's call), so it borrows the Operation it was made from, which must live until the call returns.
+struct ErasedOperation {
+    using Validate = StepRef<Result(const ComponentRead&, const UsageError&)>;
+    using Apply = StepRef<Result(ComponentWrite&)>;
+    std::string_view name;
+    Validate validate;
+    Apply apply;
+    template <class V, class A>
+    ErasedOperation(Operation<V, A>&& operation) noexcept  // NOLINT(google-explicit-constructor): every declaration converts
+        : name(operation.name), validate(operation.validate), apply(operation.apply) {}
+    template <class V, class A>
+    ErasedOperation(Operation<V, A>& operation) noexcept  // NOLINT(google-explicit-constructor)
+        : name(operation.name), validate(operation.validate), apply(operation.apply) {}
+};
+// The same with owned steps, for an operation that is kept and run later (a button's press).
+struct OwnedOperation {
+    using Validate = std::function<Result(const ComponentRead&, const UsageError&)>;
+    using Apply = std::function<Result(ComponentWrite&)>;
+    std::string_view name;
+    Validate validate;
+    Apply apply;
+    template <class V, class A>
+    OwnedOperation(Operation<V, A> operation)  // NOLINT(google-explicit-constructor)
+        : name(operation.name), validate(std::move(operation.validate)), apply(std::move(operation.apply)) {}
+};
 // The press protocol of a command-like type (component_type.hpp); the layer lets these two reach UiState.
 Result commandKeyDown(ComponentWrite& component, KeyPress key);
 void commandPointerDown(ComponentWrite& component);
@@ -69,9 +138,12 @@ public:
     bool inConfirmationGroup() const;   // a confirmation group's button writes this component
     bool referencedByDialog() const;    // a dialog is made of it or names it
     bool dispatching() const;           // an operation is running now
+    bool invoking() const;              // a press is running the component's action now
     std::optional<Shortcut> shortcut() const;   // the first shortcut bound to this component
     bool hasMenu() const;               // a context menu can open on this component
     bool rendererFailed() const;
+    // Ends when the component is removed; an operation that runs application code takes it first and asks after.
+    std::weak_ptr<void> lifetime() const;
     // Whether an operation on one of the component's options may run now (a modal's block spares a disabled option's answer).
     Result availableOption(const OptionValue& value) const;
     // A container component (pages, a dialog's members) asks about the components it would hold, which are not itself.
@@ -117,10 +189,19 @@ public:
     // ---- The state the component's type keeps for it; null when it has none of this class.
     template <class State> const State* state() const { return dynamic_cast<const State*>(instance()); }
     // ---- The application's data source. A read that throws stops the UI environment (ADR 0022): nullopt then.
-    template <class T> std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const;
+    template <class T> std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
+        std::optional<T> value;
+        if (!readApplication(where, [&] { value.emplace(read()); })) return std::nullopt;
+        return value;
+    }
     // ---- The typed handle of the component, which every handle of that type compares equal to.
     template <class Handle> Handle handle() const;
+    // The UI environment has stopped (ADR 0022).
+    bool stopped() const;
 protected:
+    // Calls application code that stops the UI environment when it throws; false when it did, or the environment had stopped
+    // before or stopped during the call.
+    bool readApplication(std::string_view where, const std::function<void()>& call) const;
     InstanceState* instance() const;
     UiState& ui_;
     const Component& component_;
@@ -128,6 +209,7 @@ protected:
 private:
     friend class UiState;
     friend class ComponentType;
+    friend UiState& foundationOf(const ComponentRead& component);
 };
 
 class ComponentWrite : public ComponentRead {
@@ -187,7 +269,9 @@ public:
     void holdPageMember(const Id& member, std::size_t page);
     // Runs application code on the component's behalf. True when it returned; a throw stops the UI environment (ADR 0022)
     // naming `where`, and the answer is false.
-    template <class Call> bool callApplication(std::string_view where, Call&& call);
+    template <class Call> bool callApplication(std::string_view where, Call&& call) {
+        return runApplication(where, [&] { static_cast<void>(call()); });
+    }
     Result notify();             // tell the application what changed
     void openPopup();            // the component's popup opens (any other closes)
     void closePopup();           // the component's popup closes when it is the open one
@@ -199,26 +283,50 @@ public:
     // The application's callback for when the component loses the focus; empty clears it.
     void onBlur(std::function<void()> callback);
     // Runs `body` as part of one operation: what it changes (a removal) commits after it returns.
-    template <class Body> auto scoped(Body&& body);
+    template <class Body> auto scoped(Body&& body) {
+        OperationHold hold(*this);
+        return std::forward<Body>(body)();
+    }
     // error is not a diagnostic, as with a semantic request (ADR 0022).
     // Binds the component's action. `failureKind` says what a throwing action means.
     void bind(Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
     // Binds an action that runs the declared operation `make()` returns, as a semantic request does.
-    template <class Make> void bindOperation(StopReasonKind failureKind, Make make);
+    void bindOperation(StopReasonKind failureKind, std::function<OwnedOperation()> make);
     // Runs the operation as the host's own input does (a key, a click, going to an error): the semantic channel, so a use
     // error is the same invalidValue result with no diagnostic. perform() is the public entry; this is for input already inside.
-    template <class Validate, class Apply> Result runAsInput(Operation<Validate, Apply> operation);
+    Result runAsInput(ErasedOperation operation);
     // Runs the operation as a semantic request for this component (ADR 0022: check, then apply).
-    template <class Validate, class Apply> Result perform(Operation<Validate, Apply> operation);
+    Result perform(ErasedOperation operation);
     // ---- The application's source: how an incoming value is subscribed and installed.
     // What a source calls when its value changed; it reads the value again through the component's own handling.
     std::function<void()> sourceNotification();
     // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
     template <class Installed, class Subscribe>
-    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe);
+    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
+        return replaceSubscription(disconnect, [&] { return std::function<void()>(subscribe(std::as_const(source))); },
+                                   [&] { installed = std::move(source); });
+    }
     // ---- Test fault injection (UiState::injectedFault_): the named step throws once when armed.
     void faultPoint(FaultPoint point);
 private:
+    // Runs application code that stops the UI environment when it throws; false when it did.
+    bool runApplication(std::string_view where, const std::function<void()>& call);
+    // The steps of replaceSource, which names no source type: `subscribe` runs in a containing call, and `install` runs once
+    // it worked.
+    Result replaceSubscription(std::function<void()>& disconnect, const std::function<std::function<void()>()>& subscribe,
+                               const std::function<void()>& install);
+    // Keeps one operation scope open while it lives: what the component changes (a removal) commits after the outermost
+    // returns.
+    class OperationHold {
+    public:
+        explicit OperationHold(ComponentWrite& component);
+        ~OperationHold() noexcept(false);
+        OperationHold(const OperationHold&) = delete;
+        OperationHold& operator=(const OperationHold&) = delete;
+    private:
+        struct Scope;
+        Scope* scope_;
+    };
     friend class UiState;
     friend class ComponentType;
     friend Result commandKeyDown(ComponentWrite& component, KeyPress key);

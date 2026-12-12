@@ -4,7 +4,7 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<CheckboxHandle> {
+template <> struct TypeModule<CheckboxHandle> {
     // ---- State: the data connection. Its value is the draft, which is what the box shows.
     using State = FieldInstance<CheckboxConnection>;
     static const CheckboxConnection* connection(const ComponentRead& c) {
@@ -44,22 +44,21 @@ template <> struct UiState::TypeModule<CheckboxHandle> {
             },
             [](ComponentWrite& c) { return c.focus(); }};
     }
-    static auto confirm(const CheckboxHandle& handle) { return confirmOperation(handle, "CheckboxHandle::confirm"); }
+    static auto confirm() { return confirmOperation<CheckboxHandle>("CheckboxHandle::confirm"); }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the checkbox has none.
     static std::optional<Result> perform(ComponentWrite& c, Verb verb) {
         if (verb == Verb::toggle) return c.perform(toggle());
         if (verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
         if (verb == Verb::confirm && field(c).confirmed) {
-            const auto box = c.handle<CheckboxHandle>();
-            return c.perform(confirm(box));
+            return c.perform(confirm());
         }
         return std::nullopt;
     }
 };
 
 namespace {
-using Module = UiState::TypeModule<CheckboxHandle>;
+using Module = TypeModule<CheckboxHandle>;
 using S = ComponentState;
 class Checkbox final : public Command {
 public:
@@ -135,47 +134,48 @@ const ComponentType& checkboxType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using CheckboxModule = detail::UiState::TypeModule<CheckboxHandle>;
+using CheckboxModule = detail::TypeModule<CheckboxHandle>;
 Query<CheckboxHandle> Ui::addCheckbox(ComponentConfig config) {
-    return detail::UiState::add<CheckboxHandle>(state_.get(), ComponentKind::checkbox, std::move(config), "Ui::addCheckbox",
+    return detail::add<CheckboxHandle>(state_.get(), ComponentKind::checkbox, std::move(config), "Ui::addCheckbox",
         [](detail::ComponentWrite& c) { c.bindOperation(StopReasonKind::internalError, [] { return CheckboxModule::toggle(); }); });
 }
 Result CheckboxHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result CheckboxHandle::toggle() const {
-    return detail::UiState::execute(*this, CheckboxModule::toggle());
+    return detail::execute({ui_, lifetime_, id_}, CheckboxModule::toggle());
 }
 Result CheckboxHandle::useLatest() const {
-    return detail::UiState::execute(*this, detail::UiState::useLatestOperation(*this, "CheckboxHandle::useLatest"));
+    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<CheckboxHandle>("CheckboxHandle::useLatest"));
 }
 Result CheckboxHandle::focus() const {
-    return detail::UiState::execute(*this, CheckboxModule::focus());
+    return detail::execute({ui_, lifetime_, id_}, CheckboxModule::focus());
 }
 Result CheckboxHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, detail::Operation{"CheckboxHandle::enable",
+    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"CheckboxHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Result CheckboxHandle::connectSource(Source<bool> source) const {
-    return detail::UiState::execute(*this, detail::UiState::sourceOperation(*this, source));
+    return detail::execute({ui_, lifetime_, id_}, detail::sourceOperation<CheckboxHandle>(source));
 }
 Result CheckboxHandle::connectImmediate(std::function<Result(const Change<CheckboxHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), true));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<CheckboxHandle>(std::move(write), true));
 }
 Result CheckboxHandle::connectConfirmed(std::function<Result(const Change<CheckboxHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), false));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<CheckboxHandle>(std::move(write), false));
 }
 Result CheckboxHandle::confirm() const {
-    return detail::UiState::execute(*this, CheckboxModule::confirm(*this));
+    return detail::execute({ui_, lifetime_, id_}, CheckboxModule::confirm());
 }
 Query<ComponentSnapshot> CheckboxHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 Query<bool> CheckboxHandle::draft() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<bool> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<bool> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
         return {Status::ok, {}, CheckboxModule::field(c).value};
     });
 }
 }
+#include "component_wall.hpp"

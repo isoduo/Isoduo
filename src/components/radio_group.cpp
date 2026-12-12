@@ -4,7 +4,7 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<RadioGroupHandle> {
+template <> struct TypeModule<RadioGroupHandle> {
     // ---- State: the data connection, whose value is the selected option; its policy holds the options.
     using State = FieldInstance<RadioConnection>;
     static const RadioConnection* connection(const ComponentRead& c) {
@@ -69,7 +69,7 @@ template <> struct UiState::TypeModule<RadioGroupHandle> {
             },
             [](ComponentWrite& c) { return c.focus(); }};
     }
-    static auto confirm(const RadioGroupHandle& handle) { return confirmOperation(handle, "RadioGroupHandle::confirm"); }
+    static auto confirm() { return confirmOperation<RadioGroupHandle>("RadioGroupHandle::confirm"); }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the radio group has none. select is a
     // verb of an option, focus and confirm are verbs of the group.
     static std::optional<Result> perform(ComponentWrite& c, const std::optional<OptionValue>& item, Verb verb) {
@@ -81,15 +81,14 @@ template <> struct UiState::TypeModule<RadioGroupHandle> {
         if (verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
         if (verb == Verb::confirm && field(c).confirmed) {
-            const auto radio = c.handle<RadioGroupHandle>();
-            return c.perform(confirm(radio));
+            return c.perform(confirm());
         }
         return std::nullopt;
     }
 };
 
 namespace {
-using Module = UiState::TypeModule<RadioGroupHandle>;
+using Module = TypeModule<RadioGroupHandle>;
 using S = ComponentState;
 class RadioGroup final : public ComponentType {
 public:
@@ -208,53 +207,54 @@ const ComponentType& radioGroupType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using RadioGroupModule = detail::UiState::TypeModule<RadioGroupHandle>;
+using RadioGroupModule = detail::TypeModule<RadioGroupHandle>;
 Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<OptionItem> items) {
-    return detail::UiState::add<RadioGroupHandle>(state_.get(), ComponentKind::radioGroup, std::move(config), "Ui::addRadioGroup",
+    return detail::add<RadioGroupHandle>(state_.get(), ComponentKind::radioGroup, std::move(config), "Ui::addRadioGroup",
         [&items](detail::ComponentWrite& c) { RadioGroupModule::field(c).policy.options = std::move(items); },
         [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
 }
 Result RadioGroupHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result RadioGroupHandle::select(OptionValue value) const {
-    return detail::UiState::execute(*this, RadioGroupModule::select(value));
+    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::select(value));
 }
 Result RadioGroupHandle::useLatest() const {
-    return detail::UiState::execute(*this, detail::UiState::useLatestOperation(*this, "RadioGroupHandle::useLatest"));
+    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<RadioGroupHandle>("RadioGroupHandle::useLatest"));
 }
 Result RadioGroupHandle::focus() const {
-    return detail::UiState::execute(*this, RadioGroupModule::focus());
+    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::focus());
 }
 Result RadioGroupHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, detail::Operation{"RadioGroupHandle::enable",
+    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"RadioGroupHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Result RadioGroupHandle::enableOption(OptionValue value, bool enabled) const {
-    return detail::UiState::execute(*this, RadioGroupModule::enableOption(value, enabled));
+    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::enableOption(value, enabled));
 }
 Result RadioGroupHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::execute(*this, detail::UiState::sourceOperation(*this, source));
+    return detail::execute({ui_, lifetime_, id_}, detail::sourceOperation<RadioGroupHandle>(source));
 }
 Result RadioGroupHandle::connectImmediate(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), true));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<RadioGroupHandle>(std::move(write), true));
 }
 Result RadioGroupHandle::connectConfirmed(std::function<Result(const Change<RadioGroupHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), false));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<RadioGroupHandle>(std::move(write), false));
 }
 Result RadioGroupHandle::confirm() const {
-    return detail::UiState::execute(*this, RadioGroupModule::confirm(*this));
+    return detail::execute({ui_, lifetime_, id_}, RadioGroupModule::confirm());
 }
 Query<ComponentSnapshot> RadioGroupHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 Query<std::optional<OptionValue>> RadioGroupHandle::draft() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
         return {Status::ok, {}, RadioGroupModule::field(c).value};
     });
 }
 }
+#include "component_wall.hpp"

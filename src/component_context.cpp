@@ -7,6 +7,7 @@
 #include <algorithm>
 
 namespace isoduo::detail {
+UiState& foundationOf(const ComponentRead& component) { return component.ui_; }
 std::optional<ComponentRead> readOf(UiState& ui, std::string_view id) {
     if (const auto* component = ui.find(id)) return ComponentRead(ui, *component);
     return std::nullopt;
@@ -16,6 +17,7 @@ Result ComponentRead::available(bool ignoreRendererFailure) const { return ui_.a
 Result ComponentRead::configurationAccess(bool readOnly) const { return ui_.configurationAccess(id_, readOnly); }
 Result ComponentRead::focusable() const { return ui_.focusable(component_); }
 Result ComponentRead::invocable() const { return ui_.invocable(id_); }
+std::weak_ptr<void> ComponentRead::lifetime() const { return ui_.componentLifetime(id_); }
 bool ComponentRead::hasAction() const { return ui_.hasAction(id_); }
 bool ComponentRead::inConfirmationGroup() const { return ui_.confirmationMembers_.contains(id_); }
 bool ComponentRead::referencedByDialog() const {
@@ -25,6 +27,13 @@ bool ComponentRead::referencedByDialog() const {
     });
 }
 bool ComponentRead::dispatching() const { return ui_.dispatching_; }
+bool ComponentRead::invoking() const { return ui_.invoking_; }
+bool ComponentRead::stopped() const { return ui_.stopped(); }
+bool ComponentRead::readApplication(std::string_view where, const std::function<void()>& call) const {
+    if (ui_.stopped()) return false;
+    const auto answered = ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call);
+    return answered && !ui_.stopped();
+}
 std::optional<Shortcut> ComponentRead::shortcut() const {
     for (const auto& binding : ui_.shortcuts_)
         if (binding.target == id_) return binding.chord;
@@ -188,4 +197,59 @@ std::function<void()> ComponentWrite::sourceNotification() {
     return ui_.sourceNotification(ui_.componentLifetime(id()), id());
 }
 void ComponentWrite::faultPoint(FaultPoint point) { ui_.faultPoint(point); }
+bool ComponentWrite::runApplication(std::string_view where, const std::function<void()>& call) {
+    return bool(ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call));
+}
+Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
+                                           const std::function<std::function<void()>()>& subscribe,
+                                           const std::function<void()>& install) {
+    // Reserve cleanup ownership before subscribe can synchronously stop the UI.
+    std::list<std::function<void()>> subscription(1);
+    auto subscribed = ui_.callApplication(Contain{}, std::array<bool*, 0>{}, subscribe);
+    if (!subscribed) return {Status::failed, u"Subscription failed"};
+    subscription.front() = std::move(*subscribed);
+    if (ui_.stopped()) {
+        if (subscription.front()) ui_.deferredDisconnects_.splice(ui_.deferredDisconnects_.end(), subscription);
+        return {Status::failed, {}};
+    }
+    auto previous = std::exchange(disconnect, std::move(subscription.front()));
+    install();
+    // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
+    if (previous && !ui_.callApplication(Stop{"replaceSource: unsubscribe"}, std::array<bool*, 0>{}, previous))
+        return {Status::failed, u"Unsubscription failed"};
+    return ui_.stopped() ? Result{Status::failed, {}} : Result{};
+}
+struct ComponentWrite::OperationHold::Scope {
+    UiState::OperationScope scope;
+    explicit Scope(UiState& ui) : scope(&ui) {}
+};
+ComponentWrite::OperationHold::OperationHold(ComponentWrite& component) : scope_(new Scope(component.ui_)) {}
+ComponentWrite::OperationHold::~OperationHold() noexcept(false) { delete scope_; }
+Result ComponentWrite::runAsInput(ErasedOperation operation) {
+    const Id self = id();  // as in perform()
+    return ui_.runOperation(self, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
+}
+void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<OwnedOperation()> make) {
+    ui_.bind(id(), [&ui = ui_, id = id(), make = std::move(make)] {
+        auto operation = make();
+        return ui.runOperation(id, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
+    }, failureKind);
+}
+Result ComponentWrite::perform(ErasedOperation operation) {
+    const Id self = id();  // a callback may add components, which moves the record id() refers to
+    return ui_.performDeclared(self, Operation{operation.name, operation.validate, operation.apply});
+}
+template <class Handle> Handle ComponentRead::handle() const { return ui_.handleFor<Handle>(id_); }
+template ButtonHandle ComponentRead::handle<ButtonHandle>() const;
+template CheckboxHandle ComponentRead::handle<CheckboxHandle>() const;
+template DrawingAreaHandle ComponentRead::handle<DrawingAreaHandle>() const;
+template DropdownHandle ComponentRead::handle<DropdownHandle>() const;
+template LabelHandle ComponentRead::handle<LabelHandle>() const;
+template ListHandle ComponentRead::handle<ListHandle>() const;
+template NavigationListHandle ComponentRead::handle<NavigationListHandle>() const;
+template ProgressHandle ComponentRead::handle<ProgressHandle>() const;
+template RadioGroupHandle ComponentRead::handle<RadioGroupHandle>() const;
+template SliderHandle ComponentRead::handle<SliderHandle>() const;
+template TabsHandle ComponentRead::handle<TabsHandle>() const;
+template TextFieldHandle ComponentRead::handle<TextFieldHandle>() const;
 }

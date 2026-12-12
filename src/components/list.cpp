@@ -5,7 +5,7 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<ListHandle> {
+template <> struct TypeModule<ListHandle> {
     // ---- State: the data connection, which only writes immediately and keeps no draft (its policy holds the items), and
     // the entry cursor.
     struct State final : FieldInstance<ListConnection> {
@@ -127,13 +127,14 @@ template <> struct UiState::TypeModule<ListHandle> {
                 auto& state = stateOf(c);
                 auto& field = state.connection;
                 const auto list = c.handle<ListHandle>();
+                const auto alive = c.lifetime();
                 std::optional<OptionValue> selected;
                 if (field.immediate && field.source.read) {
                     // A write still reports the live selection immediately before it runs.
                     const auto read = field.source.read;
                     auto latest = c.readSource(read, "ListHandle::setItems: read");
                     if (!latest) return {Status::failed, {}};
-                    if (list.lifetime_.expired()) return {Status::notFound, std::u16string(componentGone)};
+                    if (alive.expired()) return {Status::notFound, std::u16string(componentGone)};
                     if (auto access = c.configurationAccess(); !access) return access;
                     selected = std::move(*latest);
                 }
@@ -199,7 +200,7 @@ template <> struct UiState::TypeModule<ListHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<ListHandle>;
+using Module = TypeModule<ListHandle>;
 using S = ComponentState;
 class List final : public ComponentType {
     static std::u16string rowText(const OptionSnapshot& item, const ComponentPresentation& presentation) {
@@ -356,42 +357,43 @@ const ComponentType& listType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using ListModule = detail::UiState::TypeModule<ListHandle>;
+using ListModule = detail::TypeModule<ListHandle>;
 Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> items) {
-    return detail::UiState::add<ListHandle>(state_.get(), ComponentKind::list, std::move(config), "Ui::addList",
+    return detail::add<ListHandle>(state_.get(), ComponentKind::list, std::move(config), "Ui::addList",
         [&items](detail::ComponentWrite& c) { ListModule::stateOf(c).connection.policy.items = std::move(items); },
         [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
 }
 Result ListHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result ListHandle::connectSource(Source<std::optional<OptionValue>> source) const {
-    return detail::UiState::execute(*this, detail::UiState::sourceOperation(*this, source));
+    return detail::execute({ui_, lifetime_, id_}, detail::sourceOperation<ListHandle>(source));
 }
 Result ListHandle::connectImmediate(std::function<Result(const Change<ListHandle>&)> write) const {
-    return detail::UiState::execute(*this, ListModule::connectImmediate(write));
+    return detail::execute({ui_, lifetime_, id_}, ListModule::connectImmediate(write));
 }
 Result ListHandle::select(OptionValue value) const {
-    return detail::UiState::execute(*this, ListModule::select(value));
+    return detail::execute({ui_, lifetime_, id_}, ListModule::select(value));
 }
 Result ListHandle::focus(OptionValue value) const {
     // focus(item) on a dead handle answers without text.
-    return detail::UiState::execute(*this, ListModule::focusItem(value), detail::UiState::goneWithoutText);
+    return detail::execute({ui_, lifetime_, id_}, ListModule::focusItem(value), detail::goneWithoutText);
 }
 Result ListHandle::setItems(std::vector<OptionItem> items) const {
-    return detail::UiState::execute(*this, ListModule::setItems(items));
+    return detail::execute({ui_, lifetime_, id_}, ListModule::setItems(items));
 }
 Result ListHandle::focus() const {
-    return detail::UiState::execute(*this, ListModule::focus());
+    return detail::execute({ui_, lifetime_, id_}, ListModule::focus());
 }
 Result ListHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, detail::Operation{"ListHandle::enable",
+    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"ListHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
 Query<ComponentSnapshot> ListHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 }
+#include "component_wall.hpp"

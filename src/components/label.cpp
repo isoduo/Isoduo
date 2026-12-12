@@ -17,7 +17,7 @@ struct LabelState final : InstanceState {
     ScrollState scroll;
     void unsubscribe() override { if (disconnect) disconnect(); }
 };
-template <> struct UiState::TypeModule<LabelHandle> {
+template <> struct TypeModule<LabelHandle> {
     using State = LabelState;
     // The text the label shows instead of its own value; nullopt: the value.
     static std::optional<std::u16string> shownText(const ComponentRead& c) {
@@ -27,7 +27,7 @@ template <> struct UiState::TypeModule<LabelHandle> {
         return std::nullopt;
     }
     // ---- Operations. Each declaration borrows its arguments until it has run. All are owner configuration. The text flow
-    // ones are shared with text fields (UiState::textFlowOperation).
+    // ones are shared with text fields (detail::textFlowOperation, components/module.hpp).
     // With `subscribe`, the owner's notifications ask for a repaint until the Ui ends or the label is bound again;
     // binding again cancels the previous subscription once the new one exists (replaceSource: a throwing subscribe keeps
     // the old binding).
@@ -108,7 +108,7 @@ template <> struct UiState::TypeModule<LabelHandle> {
         if (!isFlowVerb(context.verb)) return std::nullopt;
         const auto flow = [&](std::string_view name, const auto* value) -> Result {
             if (!value) return context.invalidArgument();
-            return c.perform(textFlowOperation(name, id, *value));
+            return c.perform(textFlowOperation(name, *value));
         };
         if (context.verb == Verb::setTextAlign) return flow("setTextAlign", std::get_if<TextAlign>(&context.argument));
         if (context.verb == Verb::setJustifyMethod) return flow("setJustifyMethod", std::get_if<JustifyMethod>(&context.argument));
@@ -118,7 +118,7 @@ template <> struct UiState::TypeModule<LabelHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<LabelHandle>;
+using Module = TypeModule<LabelHandle>;
 // A label's text laid out with its alignment, line spacing and paragraph spacing. Lines carry the box
 // the glyphs occupy: x is where the (aligned) text starts, y its top inside the row, h the font's line
 // height. A left-aligned line keeps the full width as before; the others are as wide as their text.
@@ -271,54 +271,55 @@ const ComponentType& labelType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using LabelModule = detail::UiState::TypeModule<LabelHandle>;
+using LabelModule = detail::TypeModule<LabelHandle>;
 Query<LabelHandle> Ui::addLabel(ComponentConfig config) {
-    return detail::UiState::add<LabelHandle>(state_.get(), ComponentKind::label, std::move(config), "Ui::addLabel");
+    return detail::add<LabelHandle>(state_.get(), ComponentKind::label, std::move(config), "Ui::addLabel");
 }
 Result LabelHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result LabelHandle::connectSource(std::function<std::u16string()> read) const {
-    return detail::UiState::execute(*this, LabelModule::connectReader(read));
+    return detail::execute({ui_, lifetime_, id_}, LabelModule::connectReader(read));
 }
 Result LabelHandle::connectSource(Source<std::u16string> source) const {
-    return detail::UiState::execute(*this, LabelModule::connectSource(source));
+    return detail::execute({ui_, lifetime_, id_}, LabelModule::connectSource(source));
 }
 Result LabelHandle::setWritingMode(WritingMode mode) const {
-    return detail::UiState::execute(*this, LabelModule::setWritingMode(mode));
+    return detail::execute({ui_, lifetime_, id_}, LabelModule::setWritingMode(mode));
 }
 Query<WritingMode> LabelHandle::writingMode() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WritingMode> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<WritingMode> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
         return {Status::ok, {}, c.component().writingMode};
     });
 }
 Result LabelHandle::setVerticalDigits(int digits) const {
-    return detail::UiState::execute(*this, LabelModule::setVerticalDigits(digits));
+    return detail::execute({ui_, lifetime_, id_}, LabelModule::setVerticalDigits(digits));
 }
 Query<int> LabelHandle::verticalDigits() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<int> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<int> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
         return {Status::ok, {}, c.component().verticalDigits};
     });
 }
 Result LabelHandle::setTextAlign(TextAlign align) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setTextAlign", id_, align));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setTextAlign", align));
 }
 Query<TextAlign> LabelHandle::textAlign() const { return semanticProperty(describe(), &ComponentSnapshot::textAlign); }
 Result LabelHandle::setJustifyMethod(JustifyMethod method) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setJustifyMethod", id_, method));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setJustifyMethod", method));
 }
 Query<JustifyMethod> LabelHandle::justifyMethod() const { return semanticProperty(describe(), &ComponentSnapshot::justifyMethod); }
 Result LabelHandle::setLineSpacing(double multiple) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setLineSpacing", id_, multiple));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setLineSpacing", multiple));
 }
 Query<double> LabelHandle::lineSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::lineSpacing); }
 Result LabelHandle::setParagraphSpacing(int dip) const {
-    return detail::UiState::execute(*this, detail::UiState::textFlowOperation("setParagraphSpacing", id_, dip));
+    return detail::execute({ui_, lifetime_, id_}, detail::textFlowOperation("setParagraphSpacing", dip));
 }
 Query<int> LabelHandle::paragraphSpacing() const { return semanticProperty(describe(), &ComponentSnapshot::paragraphSpacing); }
 Query<ComponentSnapshot> LabelHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 }
+#include "component_wall.hpp"

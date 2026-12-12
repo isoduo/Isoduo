@@ -24,7 +24,7 @@ std::u16string_view FieldPolicy<SliderHandle>::refusal(int value) const {
     return snapSlider(range, value) == value ? std::u16string_view() : u"Source value is outside the slider's valid values";
 }
 
-template <> struct UiState::TypeModule<SliderHandle> {
+template <> struct TypeModule<SliderHandle> {
     // ---- State: the data connection, whose value is the draft the thumb shows, and where the thumb is sliding to.
     // heading: the value the thumb's running slide goes to (#75).
     struct State final : FieldInstance<SliderConnection> {
@@ -79,7 +79,7 @@ template <> struct UiState::TypeModule<SliderHandle> {
             [](const ComponentRead& c, const UsageError&) { return c.configurationAccess(); },
             [enabled](ComponentWrite& c) -> Result { c.enable(enabled); return {}; }};
     }
-    static auto confirm(const SliderHandle& handle) { return confirmOperation(handle, "SliderHandle::confirm"); }
+    static auto confirm() { return confirmOperation<SliderHandle>("SliderHandle::confirm"); }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the slider has none.
     static std::optional<Result> perform(const PerformContext& context) {
         auto c = context.write();
@@ -91,8 +91,7 @@ template <> struct UiState::TypeModule<SliderHandle> {
         if (context.verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
         if (context.verb == Verb::confirm && fieldAt(c).confirmed) {
-            const auto slider = c.handle<SliderHandle>();
-            return c.perform(confirm(slider));
+            return c.perform(confirm());
         }
         return std::nullopt;
     }
@@ -153,7 +152,7 @@ template <> struct UiState::TypeModule<SliderHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<SliderHandle>;
+using Module = TypeModule<SliderHandle>;
 using S = ComponentState;
 class Slider final : public ComponentType {
 public:
@@ -281,9 +280,9 @@ const ComponentType& sliderType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using SliderModule = detail::UiState::TypeModule<SliderHandle>;
+using SliderModule = detail::TypeModule<SliderHandle>;
 Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
-    return detail::UiState::add<SliderHandle>(state_.get(), ComponentKind::slider, std::move(config), "Ui::addSlider",
+    return detail::add<SliderHandle>(state_.get(), ComponentKind::slider, std::move(config), "Ui::addSlider",
         [range](detail::ComponentWrite& c) {
             auto& slider = SliderModule::fieldAt(c);
             slider.policy.range = range;
@@ -295,10 +294,10 @@ Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
         });
 }
 Result SliderHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result SliderHandle::onBlur(std::function<void()> callback) const {
-    return detail::UiState::execute(*this, detail::Operation{"SliderHandle::onBlur",
+    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"SliderHandle::onBlur",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [&](detail::ComponentWrite& c) -> Result {
             c.onBlur(std::move(callback));
@@ -306,37 +305,38 @@ Result SliderHandle::onBlur(std::function<void()> callback) const {
         }});
 }
 Result SliderHandle::setValue(int value) const {
-    return detail::UiState::execute(*this, SliderModule::setValue(value));
+    return detail::execute({ui_, lifetime_, id_}, SliderModule::setValue(value));
 }
 Result SliderHandle::useLatest() const {
-    return detail::UiState::execute(*this, detail::UiState::useLatestOperation(*this, "SliderHandle::useLatest"));
+    return detail::execute({ui_, lifetime_, id_}, detail::useLatestOperation<SliderHandle>("SliderHandle::useLatest"));
 }
 Result SliderHandle::focus() const {
-    return detail::UiState::execute(*this, SliderModule::focus());
+    return detail::execute({ui_, lifetime_, id_}, SliderModule::focus());
 }
 Result SliderHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, SliderModule::enable(enabled));
+    return detail::execute({ui_, lifetime_, id_}, SliderModule::enable(enabled));
 }
 Result SliderHandle::connectSource(Source<int> source) const {
     // The engine reads and validates the initial value before the semantic capture, then runs the shared declaration.
-    return detail::UiState::connectValidatedSource(*this, std::move(source));
+    return detail::connectSliderSource({ui_, lifetime_, id_}, std::move(source));
 }
 Result SliderHandle::connectImmediate(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), true));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<SliderHandle>(std::move(write), true));
 }
 Result SliderHandle::connectConfirmed(std::function<Result(const Change<SliderHandle>&)> write) const {
-    return detail::UiState::execute(*this, detail::UiState::fieldWriteOperation(*this, std::move(write), false));
+    return detail::execute({ui_, lifetime_, id_}, detail::fieldWriteOperation<SliderHandle>(std::move(write), false));
 }
 Result SliderHandle::confirm() const {
-    return detail::UiState::execute(*this, SliderModule::confirm(*this));
+    return detail::execute({ui_, lifetime_, id_}, SliderModule::confirm());
 }
 Query<ComponentSnapshot> SliderHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 Query<int> SliderHandle::draft() const {
-    return detail::UiState::inquire(*this, [&](const detail::ComponentRead& c) -> Query<int> {
+    return detail::inquire({ui_, lifetime_, id_}, [&](const detail::ComponentRead& c) -> Query<int> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
         return {Status::ok, {}, SliderModule::fieldAt(c).value};
     });
 }
 }
+#include "component_wall.hpp"

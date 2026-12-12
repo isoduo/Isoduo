@@ -5,9 +5,7 @@
 // A test-only type supplies its own geometry, painting, hit region and input policy.
 class TestComponent final : public isoduo::detail::ComponentType {
 public:
-    isoduo::ComponentHandle handle(isoduo::detail::UiState& ui, const isoduo::detail::Component& component) const override {
-        return ui.typedHandle<isoduo::ButtonHandle>(component);
-    }
+    isoduo::ComponentHandle handle(const isoduo::detail::ComponentRead& c) const override { return c.handle<isoduo::ButtonHandle>(); }
     void arrange(isoduo::detail::ComponentLayout& layout) const override {
         layout.placement.bounds = {0, 0, 80, 30};
         layout.placement.lines.push_back({{0, 0, 80, 20}, layout.component.value});
@@ -18,6 +16,6 @@ public:
     void paint(isoduo::detail::ComponentPaint& paint) const override {
         paint.fill(paint.placement.bounds, {17, 91, 173});
     }
-    isoduo::Result keyDown(isoduo::detail::UiState& ui, isoduo::KeyPress key) const override { return isoduo::detail::commandKeyDown(ui, key); }
-    void pointerDown(isoduo::detail::UiState& ui, const isoduo::detail::Component&, std::optional<std::size_t>) const override { isoduo::detail::commandPointerDown(ui); }
+    isoduo::Result keyDown(isoduo::detail::ComponentWrite& c, isoduo::KeyPress key) const override { return isoduo::detail::commandKeyDown(c, key); }
+    void pointerDown(isoduo::detail::ComponentWrite& c, std::optional<std::size_t>) const override { isoduo::detail::commandPointerDown(c); }
 };

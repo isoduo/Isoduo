@@ -5,7 +5,7 @@
 
 namespace isoduo {
 namespace detail {
-template <> struct UiState::TypeModule<ButtonHandle> {
+template <> struct TypeModule<ButtonHandle> {
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
     // declaration borrows its action until it has run.
     static auto invoke() {
@@ -21,7 +21,7 @@ template <> struct UiState::TypeModule<ButtonHandle> {
             },
             [](ComponentWrite& c) { return c.focus(); }};
     }
-    static auto bind(Action& action) {
+    static auto bind(std::function<Result()>& action) {
         return Operation{"ButtonHandle::bind",
             [&action](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.configurationAccess(); !r) return r;
@@ -71,7 +71,7 @@ template <> struct UiState::TypeModule<ButtonHandle> {
 };
 
 namespace {
-using Module = UiState::TypeModule<ButtonHandle>;
+using Module = TypeModule<ButtonHandle>;
 using S = ComponentState;
 class Button final : public Command {
 public:
@@ -103,24 +103,24 @@ const ComponentType& buttonType() {
 }
 
 // ---- The public interface: creation and the typed handle.
-using ButtonModule = detail::UiState::TypeModule<ButtonHandle>;
+using ButtonModule = detail::TypeModule<ButtonHandle>;
 Query<ButtonHandle> Ui::addButton(ComponentConfig config) {
-    return detail::UiState::add<ButtonHandle>(state_.get(), ComponentKind::button, std::move(config), "Ui::addButton");
+    return detail::add<ButtonHandle>(state_.get(), ComponentKind::button, std::move(config), "Ui::addButton");
 }
 Result ButtonHandle::remove() const {
-    return detail::UiState::execute(*this, detail::UiState::removeOperation(id_));
+    return detail::execute({ui_, lifetime_, id_}, detail::removeOperation());
 }
 Result ButtonHandle::invoke() const {
-    return detail::UiState::execute(*this, ButtonModule::invoke());
+    return detail::execute({ui_, lifetime_, id_}, ButtonModule::invoke());
 }
 Result ButtonHandle::focus() const {
-    return detail::UiState::execute(*this, ButtonModule::focus());
+    return detail::execute({ui_, lifetime_, id_}, ButtonModule::focus());
 }
 Result ButtonHandle::bind(std::function<Result()> action) const {
-    return detail::UiState::execute(*this, ButtonModule::bind(action));
+    return detail::execute({ui_, lifetime_, id_}, ButtonModule::bind(action));
 }
 Result ButtonHandle::enable(bool enabled) const {
-    return detail::UiState::execute(*this, detail::Operation{"ButtonHandle::enable",
+    return detail::execute({ui_, lifetime_, id_}, detail::Operation{"ButtonHandle::enable",
         [](const detail::ComponentRead& c, const detail::UsageError&) { return c.configurationAccess(); },
         [enabled](detail::ComponentWrite& c) -> Result { c.enable(enabled); return {}; }});
 }
@@ -130,6 +130,7 @@ Query<bool> ButtonHandle::executing() const {
     return {Status::ok, {}, snapshot.value->executing};
 }
 Query<ComponentSnapshot> ButtonHandle::describe() const {
-    return detail::UiState::describeOf(*this);
+    return detail::describeOf({ui_, lifetime_, id_});
 }
 }
+#include "component_wall.hpp"

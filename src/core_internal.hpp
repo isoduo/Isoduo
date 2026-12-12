@@ -7,8 +7,10 @@
 #include "isoduo/semantics.hpp"
 #include "animation.hpp"
 #include "appearance_calls.hpp"
+#include "component_calls.hpp"
 #include "component_context.hpp"
 #include "core_types.hpp"
+#include "field_connection.hpp"
 #include "layout_measure.hpp"
 #include "public_operation.hpp"
 #include "word_break.hpp"
@@ -30,12 +32,9 @@ namespace isoduo {
 class Desktop;
 struct RenderDiagnostic;
 namespace detail {
-std::u16string compositionText(const EditSession& session);
 inline const char* stopReasonCode(StopReasonKind kind) noexcept {
     return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
 }
-// The places in the UI environment's own code paths where a test can make an internal step throw.
-enum class FaultPoint { buttonBind };  // ButtonHandle::bind, after validation and before the action is stored
 // What callApplication does when application code throws (ADR 0022); every call site names one.
 struct Contain {};  // the UI environment keeps running; the caller answers with its own failed result
 struct Stop {       // the UI environment stops, recording the reason, `where` and the exception's message
@@ -50,103 +49,9 @@ struct StopAndRethrow {
     explicit StopAndRethrow(std::string_view site) : where(site) {}
     std::string_view where;
 };
-// How a request reached an operation. Only a typed handle call reports a usage error as a diagnostic (ADR 0022); the
-// semantic tree and the host's own input actions get the same invalidValue result without one.
-enum class CallChannel { typed, semantic };
-// Given to an operation's validation, which answers a usage error with `return usage(u"...");`.
-struct UsageError {
-    UiState& ui;
-    std::string_view operation, component;
-    CallChannel channel;
-    Result operator()(std::u16string message) const;  // defined in core.cpp
-};
-// One public operation, declared once: its name, a validate step and an apply step. The executor (UiState::execute,
-// UiState::runOperation) is the only caller of the two steps. A step takes either the UiState (the old interface, which
-// the modules not yet moved to the component context still use) or the component context (ADR 0024): validate takes
-// `Result (const ComponentRead&, const UsageError&)`, so it can only look, and apply takes `Result (ComponentWrite&)`. The name is what the usage
-// diagnostic and an internal stop report, so it is a literal and reads the same on every platform.
-template <class Validate, class Apply> struct Operation {
-    std::string_view name;
-    Validate validate;  // changes nothing; it runs again after a semantic capture
-    Apply apply;        // runs once, after validation succeeded
-};
-template <class Validate, class Apply> Operation(std::string_view, Validate, Apply) -> Operation<Validate, Apply>;
-// Pasted text with every line break (CRLF, CR or LF) written as `lineBreak`. Defined in text_editing.cpp.
-std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak);
-// What one field kind gives the data connection engine (UiState::FieldConnection). A source value is accepted and shown
-// as it is unless the policy says otherwise:
-// - `shown(value)` accepts the value but answers what the field shows for it, which may be empty. The value itself stays
-//   the source value and the one a draft starts from.
-// - `refusal(value)` refuses the value with a non-empty answer, which is the error the field shows.
-// Each policy also names its source connection and words the refusal of a source without read and subscribe.
-template <class Handle> struct FieldPolicy;
-// False for a kind that only writes immediately and keeps no draft: what it shows always comes from its source.
-template <class Handle> inline constexpr bool keepsDraft = true;
-template <> inline constexpr bool keepsDraft<ListHandle> = false;
-// What the policies of the option kinds share.
-inline constexpr std::u16string_view optionSourceRefusal = u"An option source requires read and subscribe";
-template <> struct FieldPolicy<ListHandle> {
-    static constexpr std::string_view readSite = "ListHandle::source: read";
-    static constexpr std::string_view sourceConnection = "ListHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> items{};  // the list's items
-};
-template <> struct FieldPolicy<CheckboxHandle> {
-    static constexpr std::string_view readSite = "boolSourceChanged: read";  // StopReason::where when read throws
-    static constexpr std::string_view sourceConnection = "CheckboxHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = u"A boolean source requires read and subscribe";
-};
-template <> struct FieldPolicy<RadioGroupHandle> {
-    static constexpr std::string_view readSite = "optionSourceChanged: read";
-    static constexpr std::string_view sourceConnection = "RadioGroupHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> options{};  // the radio group's options
-};
-template <> struct FieldPolicy<DropdownHandle> {
-    static constexpr std::string_view readSite = "dropdownSourceChanged: read";
-    static constexpr std::string_view sourceConnection = "DropdownHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = optionSourceRefusal;
-    std::vector<OptionItem> options{};  // the dropdown's items
-    std::optional<OptionValue> shown(const std::optional<OptionValue>& value) const;  // empty unless an enabled item
-};
-template <> struct FieldPolicy<SliderHandle> {
-    static constexpr std::string_view readSite = "numericSourceChanged: read";
-    static constexpr std::string_view sourceConnection = "SliderHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = u"A numeric source requires read and subscribe";
-    static constexpr std::string_view initialReadSite = "connectSource: slider read";  // FieldConnection::validateInitial
-    SliderRange range{};
-    std::u16string_view refusal(int value) const;  // outside the range or off its steps
-};
-template <> struct FieldPolicy<TextFieldHandle> {
-    static constexpr std::string_view readSite = "sourceChanged: text read";
-    static constexpr std::string_view richReadSite = "sourceChanged: rich read";  // a field created with Component::rich
-    static constexpr std::string_view sourceConnection = "TextFieldHandle::connectSource";
-    static constexpr std::u16string_view sourceRefusal = u"A text source requires read and subscribe";
-    static constexpr std::string_view richSourceConnection = "TextFieldHandle::connectRichSource";
-    static constexpr std::u16string_view richSourceRefusal = u"A rich text source requires read and subscribe";
-};
-// The write-back of a text field: a plain callback or, for a rich field, one that also takes the styles.
-using PlainTextWrite = std::function<Result(const Change<TextFieldHandle>&)>;
-using RichTextWrite = std::function<Result(const Change<TextFieldHandle, RichText>&)>;
-struct TextWrite {
-    std::variant<PlainTextWrite, RichTextWrite> callback;
-    explicit operator bool() const {
-        return std::visit([](const auto& write) { return bool(write); }, callback);
-    }
-};
-// The state of a text field (components/text_field.hpp).
-struct TextFieldState;
-// Whether a text field's initial value, visible lines and rich flag are admissible (the rule of Ui::addTextField and of a field supplied as data).
-bool validTextField(const Component& component);
-// A multi-line box is at least one line tall; the upper bound only keeps layout arithmetic sane.
-inline constexpr unsigned maxVisibleLines = 1000;
 // The checks every component creation makes, in order, then the type's own `extra` (the slider's range). A refusal is
 // diagnosed under `operation`, except where the UI environment itself admits no creation.
 Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
-// Whether a text field of this configuration can hold this text.
-bool validTextValue(const ComponentConfig& component, std::u16string_view text);
-// Whether items have distinct nonempty IDs, as every list of options needs.
-bool validOptionIds(const std::vector<OptionItem>& items);
 // UI-thread-owned controls addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -163,12 +68,12 @@ class UiState {
     friend class SemanticPanel;  // semantic_panel.hpp
     friend class ComponentRead;   // component_context.hpp: the two layers of the component context
     friend class ComponentWrite;
-    friend struct TextFieldState;  // components/text_field.hpp: its state derives from the data connection
+    // The shared UI foundation's own code, which reaches the state through the layers: the data connection engine
+    // (field_connection.cpp) and the calls a module's handle makes (component_calls.cpp).
+    template <class Value, class Handle, class Write> friend struct FieldConnection;
+    friend struct ComponentCalls;
 public:
     using Action = std::function<Result()>;
-    // One per component type that has its own module (src/components/module.hpp), specialized there. As a member of
-    // UiState it reaches the lifecycle, focus and engine internals without being named here.
-    template <class Handle> struct TypeModule;
     // Nest public operations and callbacks; structural changes commit after the outermost returns.
     class OperationScope {
     public:
@@ -234,9 +139,9 @@ public:
     // The notFound texts of a handle whose lifetime has ended. Each operation keeps the text it has always given (#94
     // decision 7): component handles, context menus and most others say componentGone, dialogs and tooltips uiGone,
     // and ListHandle::focus(OptionValue) answers without text (goneWithoutText).
-    static constexpr std::u16string_view componentGone = u"Component no longer exists";
+    static constexpr std::u16string_view componentGone = detail::componentGone;
     static constexpr std::u16string_view uiGone = u"UI no longer exists";
-    static constexpr std::u16string_view goneWithoutText = u"";
+    static constexpr std::u16string_view goneWithoutText = detail::goneWithoutText;
     // The one liveness preamble of every typed handle operation (#94). The body runs inside this Ui's operation scope; a
     // handle whose lifetime has ended (its Ui is gone, its component removed, a tooltip's source removed) runs nothing and
     // answers notFound with `gone`. R is the operation's own return type (Result or a Query). A typed handle operation
@@ -246,30 +151,20 @@ public:
                      std::source_location site = std::source_location::current()) {
         return operateHandle(handle, std::forward<Body>(body), gone, site.function_name(), true);
     }
-    // The same for a module's operation whose body runs a declaration itself (it owns the operation scope and starts
-    // capture after validation): a contained failure names `operation`.
+    // The same for a body that runs a declaration itself (it owns the operation scope and starts capture after validation): a
+    // contained failure names `operation`.
     template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
     static R operateNamed(const Handle& handle, std::string_view operation, Body&& body) {
         return operateHandle(handle, std::forward<Body>(body), componentGone, operation, false);
     }
-    // A typed handle's declared operation: liveness, then runOperation on its component.
+    // A typed handle's declared operation, for a handle the foundation owns or a test holds: liveness, then runOperation on its
+    // component. A component module's handle makes the same call through detail::execute (component_calls.hpp).
     // `gone` is what a handle of a removed component answers (the usual text unless the operation says otherwise).
     template <class Handle, class Validate, class Apply>
     static Result execute(const Handle& handle, Operation<Validate, Apply> operation, std::u16string_view gone = componentGone) {
         return operateHandle(handle, [&]() -> Result {
             return handle.ui_->runOperation(handle.id_, CallChannel::typed, std::move(operation));
         }, gone, operation.name, false);
-    }
-    // The same for a declared read: it answers a Query, with the value the apply step left in `answer`, and needs no
-    // access to change anything.
-    template <class Handle, class Value, class Validate, class Apply>
-    static Query<Value> executeRead(const Handle& handle, const Value& answer, Operation<Validate, Apply> operation) {
-        const auto name = operation.name;
-        return operateHandle(handle, [&]() -> Query<Value> {
-            auto result = handle.ui_->runOperation(handle.id_, CallChannel::typed, std::move(operation));
-            if (!result) return {result.status, std::move(result.message), std::nullopt};
-            return {Status::ok, {}, answer};
-        }, componentGone, name, false);
     }
     // The executor for a live component: validate, semantic capture, validate again, apply.
     template <class Validate, class Apply>
@@ -283,99 +178,30 @@ public:
     // component as it is now; a component that is gone answers as a removed one does.
     template <class Validate>
     Result validateStep(const Id& id, Validate& validate, const UsageError& usage) {
-        if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) {
-            return validate(*this, usage);
-        } else {
-            const Component* component = find(id);
-            if (!component) return {Status::notFound, std::u16string(componentGone)};
-            return validate(ComponentRead(*this, *component), usage);
-        }
+        const Component* component = find(id);
+        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        // A step of the foundation's own handles (context menus, dialogs, tooltips) takes the UI itself; a component's takes the layer.
+        if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) return validate(*this, usage);
+        else return validate(ComponentRead(*this, *component), usage);
     }
     template <class Apply>
     Result applyStep(const Id& id, Apply& apply) {
-        if constexpr (std::is_invocable_v<Apply&, UiState&>) {
-            return apply(*this);
-        } else {
-            Component* component = find(id);
-            if (!component) return {Status::notFound, std::u16string(componentGone)};
+        Component* component = find(id);
+        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        if constexpr (std::is_invocable_v<Apply&, UiState&>) return apply(*this);
+        else {
             ComponentWrite write(*this, *component);
             return apply(write);
         }
     }
-    // A typed handle's description, as the handle's describe() answers it; a handle's own describe() is this call.
-    template <class Handle>
-    static Query<ComponentSnapshot> describeOf(const Handle& handle, std::source_location site = std::source_location::current()) {
-        return operate(handle, [&]() -> Query<ComponentSnapshot> { return handle.ui_->handleDescribe(handle.id_); },
-                       componentGone, site);
-    }
-    // A typed handle's query about its component: `body` takes the read layer of the component context.
-    template <class Handle, class Body, class R = std::invoke_result_t<Body&, const ComponentRead&>>
-    static R inquire(const Handle& handle, Body&& body, std::u16string_view gone = componentGone,
-                     std::source_location site = std::source_location::current()) {
-        return operate(handle, [&]() -> R {
-            const Component* component = handle.ui_->find(handle.id_);
-            if (!component) throw std::logic_error("Component has no record");
-            return body(ComponentRead(*handle.ui_, *component));
-        }, gone, site);
-    }
-    // A typed handle's connectSource() for a kind whose engine validates the initial value (the slider): the engine reads and
-    // validates it before the semantic capture, then runs the shared declaration.
-    template <class Handle, class Value>
-    static Result connectValidatedSource(const Handle& handle, Source<Value> source) {
-        return operateNamed(handle, FieldPolicy<Handle>::sourceConnection, [&] {
-            return FieldConnection<Value, Handle>::connectSource(*handle.ui_, handle, std::move(source));
-        });
-    }
-    // The body of every Ui::addXxx: the checks every creation makes, then the type's own `check` of what the application passed
-    // (the read layer of the component about to be made; a refusal is a usage error naming `operation`), then the component and
-    // its instance record, then `setup` (the type's own start, such as binding the checkbox's toggle) with the component's write
-    // layer, then the typed handle.
-    struct Unchecked {};
-    template <class Handle, class Setup = void (*)(ComponentWrite&), class Check = Unchecked>
-    static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
-                             Setup setup = [](ComponentWrite&) {}, Check check = {}) {
-        return add<Handle>(state, kind, std::move(config), operation, Result{}, std::move(setup), std::move(check));
-    }
-    // The same for a type whose rule for what a configuration may hold needs the component: `check` answers it (admitCreation).
-    template <class Handle, class Check>
-    static Query<Handle> addChecked(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation, Check check) {
-        return publicBoundary(state, [&]() -> Query<Handle> {
-            Component component(kind, std::move(config));
-            if (auto admitted = admitCreation(*state, component, operation, check(component)); !admitted)
-                return {admitted.status, std::move(admitted.message), std::nullopt};
-            CreationScope scope(*state, component);
-            const Id id = state->addInstance(std::move(component));
-            return {Status::ok, {}, state->handleFor<Handle>(id)};
-        }, operation);
-    }
-    // The same for a type with a rule of its own for what a configuration may hold: `extra` is the answer to it (admitCreation).
-    template <class Handle, class Setup = void (*)(ComponentWrite&), class Check = Unchecked>
-    static Query<Handle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
-                             Result extra, Setup setup = [](ComponentWrite&) {}, Check check = {}) {
-        return publicBoundary(state, [&]() -> Query<Handle> {
-            Component component(kind, std::move(config));
-            if (auto admitted = admitCreation(*state, component, operation, std::move(extra)); !admitted)
-                return {admitted.status, std::move(admitted.message), std::nullopt};
-            if constexpr (!std::is_same_v<Check, Unchecked>) {
-                // Only after admission: the application's data are checked against this UI's components, on its thread.
-                if (auto valid = check(ComponentRead(*state, component)); !valid) {
-                    auto refused = state->rejectUsage(operation, std::move(valid.message), component.id);
-                    return {refused.status, std::move(refused.message), std::nullopt};
-                }
-            }
-            CreationScope scope(*state, component);
-            const Id id = state->addInstance(std::move(component));
-            ComponentWrite write(*state, *state->find(id));
-            setup(write);
-            return {Status::ok, {}, state->handleFor<Handle>(id)};
-        }, operation);
-    }
-private:
-    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
-    static R operateHandle(const Handle& handle, Body&& body, std::u16string_view gone,
-                           std::string_view where, bool capture) {
-        const bool alive = !handle.lifetime_.expired();
-        auto* state = alive ? handle.ui_ : nullptr;
+    // The liveness preamble of every typed handle operation, for the parts of a handle (detail::HandleRef). `component`: the
+    // handle is a component's, whose removal pending at the safe point it answers as gone. `mutating`: the operation changes
+    // something, so it needs the UI to accept changes (R is a Result).
+    template <class Body, class R = std::invoke_result_t<Body&>>
+    static R operateRef(const HandleRef& handle, bool component, bool mutating, Body&& body, std::u16string_view gone,
+                        std::string_view where, bool capture) {
+        const bool alive = !handle.lifetime.expired();
+        auto* state = alive ? handle.ui : nullptr;
         return detail::publicBoundary(state, [&]() -> R {
             OperationScope operation(capture ? state : nullptr);
             if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
@@ -384,8 +210,8 @@ private:
                 return answer;
             }
             bool pending = false;
-            if constexpr (std::is_constructible_v<ComponentHandle, Handle>)
-                pending = alive && std::this_thread::get_id() == state->owner_ && state->removalPending(handle.id_);
+            if (component)
+                pending = alive && std::this_thread::get_id() == state->owner_ && state->removalPending(handle.id);
             if (!alive || pending) {
                 R answer;
                 answer.status = Status::notFound;
@@ -393,10 +219,18 @@ private:
                 return answer;
             }
             if constexpr (std::is_same_v<R, Result>) {
-                if (auto access = state->mutationAccess(); !access) return access;
+                if (mutating)
+                    if (auto access = state->mutationAccess(); !access) return access;
             }
             return body();
         }, where);
+    }
+private:
+    template <class Handle, class Body, class R = std::invoke_result_t<Body&>>
+    static R operateHandle(const Handle& handle, Body&& body, std::u16string_view gone,
+                           std::string_view where, bool capture) {
+        return operateRef(HandleRef{handle.ui_, handle.lifetime_, handle.id_}, std::is_constructible_v<ComponentHandle, Handle>,
+                          std::is_same_v<R, Result>, std::forward<Body>(body), gone, where, capture);
     }
 public:
     explicit UiState(std::vector<Component> components);
@@ -800,18 +634,6 @@ private:
         else return {Status::failed, {}, {}};
     }
     friend class ::isoduo::ContextMenuHandle;
-    friend class ::isoduo::TabsHandle;
-    friend class ::isoduo::NavigationListHandle;
-    friend class ::isoduo::TextFieldHandle;
-    friend class ::isoduo::ButtonHandle;
-    friend class ::isoduo::DrawingAreaHandle;
-    friend class ::isoduo::LabelHandle;
-    friend class ::isoduo::CheckboxHandle;
-    friend class ::isoduo::RadioGroupHandle;
-    friend class ::isoduo::SliderHandle;
-    friend class ::isoduo::ProgressHandle;
-    friend class ::isoduo::DropdownHandle;
-    friend class ::isoduo::ListHandle;
     friend class ::isoduo::DialogHandle;
     friend class ::isoduo::TooltipHandle;
     // The bodies of the public simulation operations; only Ui and SemanticPanel reach them.
@@ -834,115 +656,24 @@ private:
     std::vector<Component> components_;
     std::map<Id, std::uint64_t, std::less<>> semanticInstances_;
     std::uint64_t nextSemanticInstance_ = 0;
-    // Where a connection keeps its draft: in itself, except for a text field, whose edit session holds it.
-    template <class Value, class Handle> struct FieldDraft { Value value{}; };
-    template <class Value> struct FieldDraft<Value, TextFieldHandle> {};
-    // The data connection engine (ADR 0003, ADR 0004). It owns the read source, its subscription, the draft triple and
-    // the write-back, including the flag that marks a write in progress (submitting). A kind without a draft
-    // (keepsDraft) leaves value and origin unused and has no edit, confirm or useLatest. A field's public connect*,
-    // confirm and useLatest only call the engine.
-    template <class Value, class Handle, class Write = std::function<Result(const Change<Handle>&)>>
-    struct FieldConnection : FieldDraft<Value, Handle> {
-        // What the source reads: the field's value, except that a text field reads its text together with its styles.
-        using Read = std::conditional_t<std::is_same_v<Handle, TextFieldHandle>, RichText, Value>;
-        bool connected = false;            // the source has delivered a valid value
-        bool submitting = false;           // a write of this field is running
-        bool confirmationMember = false;   // a confirmation group's button writes it
-        Write immediate{}, confirmed{};
-        std::function<void()> disconnect;
-        // How the value gets written: an immediate or a confirmed write, or a confirmation group.
-        bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
-        // What every change of the value needs (the "can be written" rule): a source and a write timing.
-        bool writable() const { return connected && hasWriteTiming(); }
-        // Whether a write of this timing may be connected: a source, no group, and not the other timing.
-        bool acceptsWrite(bool immediateTiming) const {
-            return connected && !confirmationMember && !(immediateTiming ? bool(confirmed) : bool(immediate));
-        }
-        // Whether the field may join a confirmation group: a source and no write timing yet.
-        bool joinable() const { return connected && !hasWriteTiming(); }
-        Source<Read> source;
-        Value sourceValue{}, origin{};  // the latest source value, the value the draft started from
-        FieldPolicy<Handle> policy{};   // with what it needs of this component to judge a source value
-        // While the policy refuses the source's value: the error the field showed before, to put back.
-        std::optional<std::u16string> errorBeforeRefusal;
-        // For a field that validates its initial value when connecting: reads `next` once, before the caller's semantic
-        // capture and before anything changes, and reports a refused value as a usage error. connect() reads again.
-        static Result validateInitial(UiState& ui, const Handle& handle, const Source<Value>& next,
-                                      std::string_view operationName);
-        // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
-        Result connect(UiState& ui, const Id& id, Source<Read> next);
-        Result connect(ComponentWrite& component, Source<Read> next);
-        // Reads the source and reconciles, inside the caller's operation. A read that removed the component, or asked
-        // to, changes nothing; a refused value changes only the field's error, which the next accepted value restores.
-        void sourceChanged(UiState& ui, const Id& id);
-        // The handle's connectSource(): admits the source, validates the initial value where the policy refuses
-        // values, and connects. A text field declares its own (components/text_field.cpp).
-        static Result connectSource(UiState& ui, const Handle& handle, Source<Value> next);
-        // The handle's connectImmediate() and connectConfirmed().
-        static Result connectWrite(UiState& ui, const Handle& handle,
-                                   std::function<Result(const Change<Handle>&)> write, bool immediate);
-        // The immediate write of a kind without a draft, answering with the write's own result. The caller has admitted
-        // it and says where a throwing write stops the UI.
-        Result writeThrough(UiState& ui, std::string_view where, const Change<Handle>& change);
-        // The same for the component this connection belongs to, through its component context.
-        Result writeThrough(ComponentWrite& component, std::string_view where, const Change<Handle>& change);
-        // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
-        Result edit(UiState& ui, const Handle& handle, Value next);
-        // The same for the component this connection belongs to, through its component context.
-        Result edit(ComponentWrite& component, Value next);
-        // The two halves of a text field's edit, around the change its edit session makes to the draft: a new draft
-        // starts from the source value (an unaccepted one keeps its origin), and an immediate write runs afterwards.
-        void startDraft();
-        Result writeDraft(UiState& ui, std::string_view id);
-        Result writeDraft(ComponentWrite& component);
-        // A confirmation group's two halves of a write: the change record of the draft (a rich field's carries its
-        // styles), and, once the group's entry accepted the batch, that record's value as the new origin.
-        ConfirmFieldChange draftChange(const Handle& handle) const;
-        void acceptDraft(const ConfirmFieldChange& written);
-        // The handle's confirm() and useLatest(). Static: the field is looked up only after the semantic capture, which
-        // runs application code that may remove it.
-        static Result confirm(UiState& ui, const Handle& handle, std::string_view operationName);
-        static Result useLatest(UiState& ui, const Handle& handle, std::string_view operationName);
-    private:
-        // The value the field shows for a source value: the value itself unless the policy has `shown`.
-        Value shownFor(const Value& latest) const {
-            if constexpr (requires { policy.shown(latest); }) return policy.shown(latest);
-            else return latest;
-        }
-        // What a field kind answers for reconcile: whether it can hold a source value (a rich field puts it in its normal
-        // form), whether it has no draft, and how it takes the source value over as one.
-        bool admits(const UiState& ui, const Id& id, Read& latest) const;
-        bool clean() const;
-        void follow(UiState& ui, const Id& id);
-        // Without a draft the field follows the source; a draft, or a write in progress, is kept. Answers whether the
-        // value this connection shows changed; never for a text field, whose edit session holds it.
-        bool reconcile(UiState& ui, const Id& id, Read latest);
-    };
-    using CheckboxConnection = FieldConnection<bool, CheckboxHandle>;
-    // The instance state of a field type: its data connection (or a record derived from one), whose source
-    // subscription ends with the component.
-    template <class Connection> struct FieldInstance : InstanceState {
-        Connection connection;
-        void unsubscribe() override { if (connection.disconnect) connection.disconnect(); }
-    };
     // The source notification of a field the engine connects. The field is looked up only after the operation's
     // semantic capture, whose snapshot readers are application code that may remove it.
     template <class Handle> void fieldSourceChanged(const Id& id) {
         const std::weak_ptr<void> lifetime = componentLifetime(id);
         OperationScope operation(this);
-        if (!lifetime.expired() && !removalPending(id)) fieldAt<Handle>(id).sourceChanged(*this, id);
+        if (lifetime.expired() || removalPending(id)) return;
+        Component* component = find(id);
+        if (!component) throw std::logic_error("Component has no record");
+        ComponentWrite write(*this, *component);
+        fieldAt<Handle>(id).sourceChanged(write);
     }
     // The state of a text field, in its instance record until the removal safe point; null for any other component.
     // Defined in core.cpp, where the state is complete.
     TextFieldState* textState(std::string_view id);
     const TextFieldState* textState(std::string_view id) const;
-    using RadioConnection = FieldConnection<std::optional<OptionValue>, RadioGroupHandle>;
-    using DropdownConnection = FieldConnection<std::optional<OptionValue>, DropdownHandle>;
     // Which page of which paged component (tabs, a navigation list) holds a component: the owner's id and the page's index.
     // The pages themselves are the owner's instance state (components/pages.hpp); the foundation keeps only this membership.
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
-    // The connection's sourceValue is the selection the source last notified; reads that need the live one ask again.
-    using ListConnection = FieldConnection<std::optional<OptionValue>, ListHandle>;
     struct TooltipState {
         std::u16string text;
         unsigned delayMs = 500;
@@ -1004,30 +735,13 @@ private:
     Id activeDialog_;
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
-    using SliderConnection = FieldConnection<int, SliderHandle>;
-    // The field state behind a field's handle, by handle kind (the one place that pairs a kind with what its instance
-    // record keeps). Null when the component has none.
+    // The field state behind a field's handle, by handle kind (field_connection.hpp pairs a kind with what its instance record
+    // keeps). Null when the component has none.
     template <class Handle> auto* fieldOf(std::string_view id) {
-        if constexpr (std::is_same_v<Handle, CheckboxHandle>) {
-            auto* state = instanceState<FieldInstance<CheckboxConnection>>(id);
-            return state ? &state->connection : nullptr;
-        }
-        else if constexpr (std::is_same_v<Handle, TextFieldHandle>) return textState(id);
-        else if constexpr (std::is_same_v<Handle, RadioGroupHandle>) {
-            auto* state = instanceState<FieldInstance<RadioConnection>>(id);
-            return state ? &state->connection : nullptr;
-        }
-        else if constexpr (std::is_same_v<Handle, DropdownHandle>) {
-            auto* state = instanceState<FieldInstance<DropdownConnection>>(id);
-            return state ? &state->connection : nullptr;
-        }
-        else if constexpr (std::is_same_v<Handle, ListHandle>) {
-            auto* state = instanceState<FieldInstance<ListConnection>>(id);
-            return state ? &state->connection : nullptr;
-        }
-        else {
-            static_assert(std::is_same_v<Handle, SliderHandle>);
-            auto* state = instanceState<FieldInstance<SliderConnection>>(id);
+        if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+            return textState(id);
+        } else {
+            auto* state = instanceState<FieldInstance<ConnectionOf<Handle>>>(id);
             return state ? &state->connection : nullptr;
         }
     }
@@ -1044,21 +758,6 @@ private:
             (visit.template operator()<Handle>(), ...);
         }(static_cast<ConfirmField*>(nullptr));
     }
-    // The declarations behind the engine's operations and removal. Defined in field_connection.hpp and
-    // components/module.hpp. `field` returns the connection and is called only for a component that is still alive;
-    // `id`, `handle` and `source` outlive the operation.
-    template <class Handle, class Value> static auto sourceOperation(const Handle& handle, Source<Value>& source);
-    template <class FieldAccess, class Write> static auto fieldWriteOperation(const Id& id, FieldAccess field, Write write, bool immediate);
-    // The same through the handle, for a handle method that holds no UiState: the connection is looked up in the executor.
-    template <class Handle, class Write> static auto fieldWriteOperation(const Handle& handle, Write write, bool immediate);
-    // The same under `name` (empty: the engine's), with a check of the kind's own that runs before the engine's; it takes the
-    // read layer of the component context.
-    template <class Handle, class Write, class Check>
-    static auto checkedWriteOperation(const Handle& handle, Write write, bool immediate, std::string_view name, Check check);
-    template <class Handle> static auto confirmOperation(const Handle& handle, std::string_view name);
-    template <class Handle> static auto useLatestOperation(const Handle& handle, std::string_view name);
-    static auto removeOperation(const Id& id);
-    template <class Value> static auto textFlowOperation(std::string_view name, const Id& id, Value value);
     // What textFlowOperation asks and does, by property: alignment, justification, line and paragraph spacing.
     Result checkTextFlow(std::string_view id, TextAlign align, const UsageError& usage) const;
     Result checkTextFlow(std::string_view id, JustifyMethod method, const UsageError& usage) const;
@@ -1075,12 +774,6 @@ private:
         const auto name = operation.name;
         return detail::publicBoundary(this, [&] { return runOperation(id, CallChannel::semantic, std::move(operation)); }, name);
     }
-    // The connection swap of every connectSource that subscribes to the application's source (ADR 0003). The new
-    // source's subscribe runs first, before anything changes: if it throws, `installed` and `disconnect` keep the old
-    // source and its live subscription and the call fails without stopping the Ui. Only then is the old subscription
-    // cancelled and the new source installed. A notification the subscribe fires before returning sees the old source.
-    template <class Installed, class Subscribe>
-    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe);
     std::list<std::function<void()>> deferredDisconnects_;
     std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
                                              void (UiState::*changed)(const Id&) = nullptr);
@@ -1223,35 +916,6 @@ template<class Body> std::invoke_result_t<Body&> LayoutMeasure::invoke(const cha
 template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const char* where, Body&& body) const {
     if (isBuiltinAppearance(appearance_)) return body();
     return *ui_.callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
-}
-// The component context's member templates (component_context.hpp), which need UiState to be complete.
-template <class T> std::optional<T> ComponentRead::readSource(const std::function<T()>& read, std::string_view where) const {
-    return ui_.readSource(read, where);
-}
-template <class Call> bool ComponentWrite::callApplication(std::string_view where, Call&& call) {
-    return bool(ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, std::forward<Call>(call)));
-}
-template <class Validate, class Apply> Result ComponentWrite::runAsInput(Operation<Validate, Apply> operation) {
-    const Id self = id();  // as in perform()
-    return ui_.runOperation(self, CallChannel::semantic, std::move(operation));
-}
-template <class Handle> Handle ComponentRead::handle() const { return ui_.handleFor<Handle>(id_); }
-template <class Make> void ComponentWrite::bindOperation(StopReasonKind failureKind, Make make) {
-    ui_.bind(id(), [&ui = ui_, id = id(), make = std::move(make)] {
-        return ui.runOperation(id, CallChannel::semantic, make());
-    }, failureKind);
-}
-template <class Validate, class Apply> Result ComponentWrite::perform(Operation<Validate, Apply> operation) {
-    const Id self = id();  // a callback may add components, which moves the record id() refers to
-    return ui_.performDeclared(self, std::move(operation));
-}
-template <class Body> auto ComponentWrite::scoped(Body&& body) {
-    UiState::OperationScope scope(&ui_);
-    return std::forward<Body>(body)();
-}
-template <class Installed, class Subscribe>
-Result ComponentWrite::replaceSource(Installed& installed, std::function<void()>& disconnect, Installed source, Subscribe&& subscribe) {
-    return ui_.replaceSource(installed, disconnect, std::move(source), std::forward<Subscribe>(subscribe));
 }
 void outputStandaloneUsage(const char* message) noexcept;
 }
