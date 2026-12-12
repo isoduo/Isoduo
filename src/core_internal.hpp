@@ -203,8 +203,8 @@ public:
     template <class Body, class R = std::invoke_result_t<Body&>>
     static R operateRef(const HandleRef& handle, bool component, bool mutating, Body&& body, std::u16string_view gone,
                         std::string_view where, bool capture) {
-        const bool alive = !handle.lifetime.expired();
-        auto* state = alive ? handle.ui : nullptr;
+        const bool alive = !handle.lifetime_.expired();
+        auto* state = alive ? handle.ui_ : nullptr;
         return detail::publicBoundary(state, [&]() -> R {
             OperationScope operation(capture ? state : nullptr);
             if (state && std::this_thread::get_id() == state->owner_ && state->stopped()) {
@@ -214,7 +214,7 @@ public:
             }
             bool pending = false;
             if (component)
-                pending = alive && std::this_thread::get_id() == state->owner_ && state->removalPending(handle.id);
+                pending = alive && std::this_thread::get_id() == state->owner_ && state->removalPending(handle.id_);
             if (!alive || pending) {
                 R answer;
                 answer.status = Status::notFound;

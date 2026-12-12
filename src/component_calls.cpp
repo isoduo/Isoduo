@@ -23,42 +23,42 @@ template HandleRef::HandleRef(const TextFieldHandle&);
 struct ComponentCalls {
     static Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {
         return UiState::operateRef(handle, true, true, [&]() -> Result {
-            return handle.ui->runOperation(handle.id, CallChannel::typed,
+            return handle.ui_->runOperation(handle.id_, CallChannel::typed,
                                            Operation{operation.name, operation.validate, operation.apply});
         }, gone, operation.name, false);
     }
     static Result executeDeclaredRead(const HandleRef& handle, ErasedOperation operation) {
         const auto name = operation.name;
         return UiState::operateRef(handle, true, false, [&]() -> Result {
-            return handle.ui->runOperation(handle.id, CallChannel::typed,
+            return handle.ui_->runOperation(handle.id_, CallChannel::typed,
                                            Operation{operation.name, operation.validate, operation.apply});
         }, componentGone, name, false);
     }
     static Query<ComponentSnapshot> describeOf(const HandleRef& handle, std::source_location site) {
         return UiState::operateRef(handle, true, false, [&]() -> Query<ComponentSnapshot> {
-            return handle.ui->handleDescribe(handle.id);
+            return handle.ui_->handleDescribe(handle.id_);
         }, componentGone, site.function_name(), true);
     }
     static InquiryOutcome inquireOutcome(const HandleRef& handle, const std::function<Status(const ComponentRead&)>& body,
                                          std::u16string_view gone, std::string_view where) {
         return UiState::operateRef(handle, true, false, [&]() -> InquiryOutcome {
-            const Component* component = handle.ui->find(handle.id);
+            const Component* component = handle.ui_->find(handle.id_);
             if (!component) throw std::logic_error("Component has no record");
-            return {body(ComponentRead(*handle.ui, *component)), {}};
+            return {body(ComponentRead(*handle.ui_, *component)), {}};
         }, gone, where, true);
     }
     static Result connectSliderSource(const HandleRef& handle, Source<int> source) {
         using Policy = FieldPolicy<SliderHandle>;
         return UiState::operateRef(handle, true, true, [&]() -> Result {
-            UiState& ui = *handle.ui;
-            const auto& id = handle.id;
+            UiState& ui = *handle.ui_;
+            const auto& id = handle.id_;
             // The initial value is read before the semantic capture, and only for a source that is otherwise admitted.
             if (auto access = ui.configurationAccess(id); !access) return access;
             if (source.read && source.subscribe) {
                 const auto initial = ui.readSource(source.read, Policy::initialReadSite);
                 if (!initial) return {Status::failed, u"Source read failed"};
                 // Read is application code: it may have removed the component.
-                if (handle.lifetime.expired()) return {Status::notFound, std::u16string(componentGone)};
+                if (handle.lifetime_.expired()) return {Status::notFound, std::u16string(componentGone)};
                 if (auto access = ui.configurationAccess(id); !access) return access;
                 const auto refusal = ui.fieldAt<SliderHandle>(id).policy.refusal(*initial);
                 if (!refusal.empty()) return ui.rejectUsage(Policy::sourceConnection, std::u16string(refusal), id);

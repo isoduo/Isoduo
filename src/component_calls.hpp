@@ -36,7 +36,7 @@ inline constexpr std::u16string_view goneWithoutText = u"";
 struct ComponentCalls;
 // The parts of a typed handle the foundation needs to run an operation on its component. It borrows them: it lives no
 // longer than the handle, and a handle is never copied to make one. A module can make one only from a whole handle, and
-// reads nothing from it (component_wall.hpp checks that).
+// reads nothing from it.
 class HandleRef {
 public:
     // A component's typed handle. Defined, and instantiated for each component kind, in component_calls.cpp.
@@ -44,11 +44,17 @@ public:
 private:
     friend class UiState;
     friend struct ComponentCalls;
-    HandleRef(UiState* state, const std::weak_ptr<void>& alive, const std::string& target) : ui(state), lifetime(alive), id(target) {}
-    UiState* ui;
-    const std::weak_ptr<void>& lifetime;
-    const std::string& id;
+    HandleRef(UiState* state, const std::weak_ptr<void>& alive, const std::string& target) : ui_(state), lifetime_(alive), id_(target) {}
+    UiState* ui_;
+    const std::weak_ptr<void>& lifetime_;
+    const std::string& id_;
 };
+// Checked by every module's compile: code outside HandleRef's friends cannot name its UiState pointer. It is checked here,
+// not in component_wall.hpp, because nothing under src/components/ may name ui_ (CTest include_boundary).
+namespace wall {
+template <class T> inline constexpr bool exposesUiPointer = requires(T& value) { value.ui_; };
+}
+static_assert(!wall::exposesUiPointer<HandleRef>, "A component module can read the UiState pointer out of a HandleRef (ADR 0024)");
 
 // A typed handle's declared operation: liveness, then the executor on its component (check, semantic capture, check again,
 // apply). `gone` is what a handle of a removed component answers (the usual text unless the operation says otherwise).
