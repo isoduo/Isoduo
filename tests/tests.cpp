@@ -29,10 +29,13 @@ void coreBehavior(){
     check(name.setValue(std::u16string(1,0xd800)).status==Status::invalidValue,"Malformed UTF16 must fail");
     check(name.setValue(std::u16string(4097,u'x')).status==Status::invalidValue,"Oversize text must fail");
     check(test::requireValue(name.describe()).value==u"繁體中文","Rejected writes must preserve value");
-    auto* session=detail::access(ui).edit("name");session->select(1,3);session->startComposition();check(bool(session->updateComposition(u"測",1)), "Preedit update succeeds");
+    auto& host = detail::access(ui);
+    const auto* session = host.edit("name");
+    check(bool(name.focus()) && bool(name.select(1, 3)), "Select the composition range");
+    check(bool(host.compositionUpdate(u"\u6e2c", 1)), "Preedit update succeeds");
     check(test::requireValue(session->visible())==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
     check(name.setValue(u"x").status==Status::busy,"Semantic write must not interrupt composition");
-    session->cancelComposition();
+    check(bool(host.compositionCancel()), "Cancel the preedit through the host");
     check(session->text==u"繁體中文"&&session->selection.anchor==1&&session->selection.caret==3,"Cancel must retain committed text and selection");
     detail::access(ui).modal(true);
     check(run.invoke().status==Status::blockedByModal&&calls==0,"Modal must block commands");
@@ -45,7 +48,10 @@ void coreBehavior(){
     std::thread worker([&]{background=name.setValue(u"wrong").status;});worker.join();
     check(background==Status::wrongThread&&session->text==u"繁體中文","Wrong-thread mutation must fail before touching state");
     check(bool(name.setValue(u"A\U00020000B")),"Valid surrogate pair must succeed");
-    session->select(2,2);check(session->selection.caret==1,"Selection cannot split surrogate pair");
+    EditSession standalone = *session;
+    standalone.select(2, 2);
+    check(standalone.selection.caret == 1, "Selection cannot split surrogate pair");
+    check(name.select(2, 2).status == Status::invalidValue, "A field rejects a split surrogate pair");
     check(detail::access(ui).edit("name")==session,"Persistent edit identity must survive value changes");
     ui.onChange([&]{check(name.setValue(u"recursive").status==Status::busy,"Reentrant change must be rejected");});
     check(bool(name.setValue(u"new")),"Normal callback must finish");

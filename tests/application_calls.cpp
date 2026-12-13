@@ -2,6 +2,10 @@
 // event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
 // lowered again.
 #include "check.hpp"
+#include "components/checkbox_state.hpp"
+#include "components/list_state.hpp"
+#include "components/pages.hpp"
+#include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include <array>
 #include <stdexcept>
@@ -21,8 +25,8 @@ struct ApplicationCallProbe {
     static bool anyDialogTransitioning(Ui& ui, const char* id) {
         return access(ui).dialogs_.at(id).transitioning || access(ui).dialogTransitioning_;
     }
-    static bool switching(Ui& ui, const char* id) { return access(ui).pagesAt(id).switching; }
-    static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).items.size(); }
+    static bool switching(Ui& ui, const char* id) { return access(ui).instanceState<PagesState>(id)->switching; }
+    static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).policy.items.size(); }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
     static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }
     static std::size_t pendingFocus(Ui& ui) { return access(ui).pendingFocus_.size(); }
@@ -130,15 +134,19 @@ void textImmediateWrite() {
     check(!Probe::textSubmitting(*ui, "text") && !Probe::invoking(*ui), "No write remains in progress");
 }
 
-void textConfirmedWrite() {
+void textConfirmedWrite(bool rich) {
     auto ui = test::createUi();
-    auto text = test::requireValue(ui->addTextField({.id = "text"}));
-    check(bool(text.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect the source");
+    auto text = test::requireValue(ui->addTextField({.id = "text", .multiline = rich, .rich = rich}));
+    if (rich)
+        check(bool(text.connectRichSource({[] { return RichText{}; }, test::ignoreNotifications})), "Connect the rich source");
+    else
+        check(bool(text.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect the source");
     bool duringWrite = false;
-    check(bool(text.connectConfirmed([&](const Change<TextFieldHandle>&) -> Result {
+    auto write = [&](const auto&) -> Result {
         duringWrite = Probe::textSubmitting(*ui, "text") && Probe::invoking(*ui);
         failWrite();
-    })), "Connect the write");
+    };
+    check(bool(rich ? text.connectRichConfirmed(write) : text.connectConfirmed(write)), "Connect the write");
     check(bool(text.setValue(u"draft")), "Edit the draft");
     const auto result = text.confirm();
     check(result.status == Status::failed && result.message == u"Modification failed", "Confirm reports the failed write");
@@ -336,7 +344,8 @@ int main() {
         {"rethrown call", rethrownCall},
         {"immediate write", immediateWrite},
         {"text immediate write", textImmediateWrite},
-        {"text confirmed write", textConfirmedWrite},
+        {"text confirmed write", [] { textConfirmedWrite(false); }},
+        {"rich text confirmed write", [] { textConfirmedWrite(true); }},
         {"field confirmed write", fieldConfirmedWrite},
         {"list selection", listSelection},
         {"confirmation group", confirmationGroup},

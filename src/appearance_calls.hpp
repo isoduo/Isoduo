@@ -12,7 +12,7 @@ inline bool isBuiltinAppearance(const Appearance& appearance) noexcept {
 
 class AppearanceCalls {
 public:
-    AppearanceCalls(const Appearance& appearance, const UiState& ui) noexcept : appearance_(appearance), ui_(ui) {}
+    AppearanceCalls(const Appearance& appearance, UiState& ui) noexcept : appearance_(appearance), ui_(ui) {}
 
     std::string_view name() const;
     bool supports(const ThemeVariant& variant) const;
@@ -27,6 +27,6 @@ private:
     // Defined in core_internal.hpp, after UiState, and used only by appearance_calls.cpp.
     template<class Body> std::invoke_result_t<Body&> call(const char* where, Body&& body) const;
     const Appearance& appearance_;
-    const UiState& ui_;
+    UiState& ui_;
 };
 }

@@ -36,6 +36,27 @@ public:
     // Ends the state's source subscriptions. Called once, before destruction.
     virtual void unsubscribe() {}
 };
+// A callback a component's state keeps, for an apply step, an input handler or the shared UI foundation to run. A read
+// layer sees the state as const, from which it can only ask whether there is one: it can neither run it nor copy it out
+// (ADR 0024).
+template <class Callback> class StoredCallback {
+public:
+    StoredCallback() = default;
+    StoredCallback(const StoredCallback&) = delete;
+    StoredCallback& operator=(const StoredCallback&) = delete;
+    StoredCallback& operator=(Callback callback) { callback_ = std::move(callback); return *this; }
+    explicit operator bool() const { return static_cast<bool>(callback_); }
+    Callback& get() noexcept { return callback_; }
+private:
+    Callback callback_{};
+};
+// The data source a state has installed. Reading it is open to a read layer; subscribing is not, and the private base
+// gives out no Source to subscribe with.
+template <class T> class InstalledSource : private Source<T> {
+public:
+    using Source<T>::read;
+    InstalledSource& operator=(Source<T> source) { Source<T>::operator=(std::move(source)); return *this; }
+};
 // What the generic popup code (closing, layout, painting, semantic bounds) uses of a component whose type opens a popup
 // (ComponentType::popup). It refers into the component's instance state.
 struct PopupParts {
