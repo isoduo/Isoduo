@@ -22,7 +22,7 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
     const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
     std::string_view site = FieldPolicy<Handle>::readSite;
     if constexpr (std::is_same_v<Handle, TextFieldHandle>)
-        if (static_cast<const TextFieldState&>(*this).rich) site = FieldPolicy<Handle>::richReadSite;
+        if (static_cast<const TextFieldState&>(*this).isRich()) site = FieldPolicy<Handle>::richReadSite;
     const auto read = source.read;  // shares the reader (connect): read may connect another source
     auto latest = ui.readSource(read, site);
     // Checked before this record is touched again: read is application code.
@@ -53,7 +53,7 @@ template <class Value, class Handle, class Write>
 bool FieldConnection<Value, Handle, Write>::admits(const ComponentRead& component, Read& latest) const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         const auto& record = *UiState::foundationOf(component).find(component.id());
-        if (!static_cast<const TextFieldState&>(*this).rich) return validTextValue(record, latest.text);
+        if (!static_cast<const TextFieldState&>(*this).isRich()) return validTextValue(record, latest.text);
         auto normalized = normalizeRichValue(std::move(latest), record.maxLength);
         if (!normalized) return false;
         latest = std::move(*normalized.get());
@@ -63,31 +63,27 @@ bool FieldConnection<Value, Handle, Write>::admits(const ComponentRead& componen
 template <class Value, class Handle, class Write>
 bool FieldConnection<Value, Handle, Write>::clean() const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) return static_cast<const TextFieldState&>(*this).sourceMatches();
-    else return this->value == sourceValue;
+    else return this->value == this->sourceValue;
 }
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::follow(ComponentWrite& component) {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         auto& field = static_cast<TextFieldState&>(*this);
-        if (field.session.composing) return;  // text being composed is a draft too
-        origin = sourceValue;
-        field.originSpans = field.sourceSpans;
+        if (field.composing()) return;  // text being composed is a draft too
+        field.rememberSource();
         const Id id = component.id();
-        UiState::foundationOf(component).replaceRich(id, RichText{sourceValue, field.sourceSpans});
+        UiState::foundationOf(component).replaceRich(id, field.latestValue());
     } else {
-        this->value = shownFor(sourceValue);
-        origin = sourceValue;
+        this->value = shownFor(this->sourceValue);
+        this->origin = this->sourceValue;
     }
 }
 // A rich field's styles are part of the source value and of the origin.
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::startDraft() {
     if (!this->connected || this->submitting || !clean()) return;
-    origin = sourceValue;
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        auto& field = static_cast<TextFieldState&>(*this);
-        field.originSpans = field.sourceSpans;
-    }
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) static_cast<TextFieldState&>(*this).rememberSource();
+    else this->origin = this->sourceValue;
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::writeDraft(ComponentWrite& component) {
@@ -107,14 +103,13 @@ template <class Value, class Handle, class Write>
 bool FieldConnection<Value, Handle, Write>::reconcile(ComponentWrite& component, Read latest) {
     const bool untouched = !this->connected || clean();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        static_cast<TextFieldState&>(*this).sourceSpans = std::move(latest.spans);
-        sourceValue = std::move(latest.text);
-    } else sourceValue = std::move(latest);
+        static_cast<TextFieldState&>(*this).receive(std::move(latest));
+    } else this->sourceValue = std::move(latest);
     this->connected = true;
     bool changed = false;
     if constexpr (keepsDraft<Handle>) {
         if (!untouched || this->submitting) return false;
-        if constexpr (!std::is_same_v<Handle, TextFieldHandle>) changed = this->value != shownFor(sourceValue);
+        if constexpr (!std::is_same_v<Handle, TextFieldHandle>) changed = this->value != shownFor(this->sourceValue);
         follow(component);
     }
     return changed;
@@ -124,28 +119,19 @@ ConfirmFieldChange FieldConnection<Value, Handle, Write>::draftChange(const Hand
     if constexpr (!keepsDraft<Handle>) {
         throw std::logic_error("A list keeps no draft");
     } else if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        const auto& field = static_cast<const TextFieldState&>(*this);
-        if (field.rich)
-            return Change<TextFieldHandle, RichText>{handle, RichText{field.session.text, field.spans},
-                                                     RichText{origin, field.originSpans}};
-        return Change<TextFieldHandle>{handle, field.session.text, origin};
+        return static_cast<const TextFieldState&>(*this).changeFor(handle);
     } else {
-        return Change<Handle>{handle, this->value, origin};
+        return Change<Handle>{handle, this->value, this->origin};
     }
 }
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::acceptDraft(const ConfirmFieldChange& written) {
     if constexpr (!keepsDraft<Handle>) {
         static_cast<void>(written);
+    } else if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        static_cast<TextFieldState&>(*this).acceptChange(written);
     } else {
-        if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-            if (const auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&written)) {
-                origin = rich->value.text;
-                static_cast<TextFieldState&>(*this).originSpans = rich->value.spans;
-                return;
-            }
-        }
-        origin = std::get<Change<Handle>>(written).value;
+        this->origin = std::get<Change<Handle>>(written).value;
     }
 }
 template <class Value, class Handle, class Write>
@@ -191,17 +177,17 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
     // The write-back runs application code that may add components, which moves this one: keep its own copy of the id.
     const Id id = component.id();
     // A new draft starts from the source value; an unaccepted one keeps the origin it already has.
-    if (this->value == sourceValue && !this->submitting) origin = sourceValue;
+    if (this->value == this->sourceValue && !this->submitting) this->origin = this->sourceValue;
     this->value = std::move(next);
     // An immediate write runs now (unless one is already running); otherwise the change is only announced.
-    const Change<Handle> change{component.handle<Handle>(), this->value, origin};
+    const Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
     if (ui.invalidate_) ui.invalidate_();
     if (!immediate || submitting) return ui.notify();
     const auto result = ui.callApplication(Stop{"writeImmediately"}, std::array{&submitting},
                                            [&] { return immediate.get()(change); });
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
-    if (*result) { origin = change.value; ui.setError(id, u""); }
+    if (*result) { this->origin = change.value; ui.setError(id, u""); }
     else ui.setError(id, result->message);
     auto notification = ui.notify(); return notification ? *result : notification;
     }
@@ -213,7 +199,7 @@ Result FieldConnection<Value, Handle, Write>::checkConfirm(const ComponentRead& 
     if (auto access = component.available(); !access) return access;
     if (!confirmed) return usage(u"No confirmed write is connected");
     bool composing = false;
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) composing = static_cast<const TextFieldState&>(*this).session.composing;
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) composing = static_cast<const TextFieldState&>(*this).composing();
     if (submitting || composing || component.dispatching() || component.invoking())
         return {Status::busy, u"Operation is already executing"};
     return {};
@@ -225,12 +211,12 @@ Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& compo
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         return ui.submitField(id, static_cast<TextFieldState&>(*this), confirmed.get(), true);
     } else {
-        Change<Handle> change{component.handle<Handle>(), this->value, origin};
+        Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
         const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&submitting, &ui.invoking_},
                                                [&] { return confirmed.get()(change); });
         if (!result) return {Status::failed, u"Modification failed"};
         if (ui.stopped()) return {Status::failed, {}};
-        if (*result) { origin = change.value; ui.setError(id, u""); }
+        if (*result) { this->origin = change.value; ui.setError(id, u""); }
         else { ui.setError(id, result->message); ui.focus(id); }
         auto notification = ui.notify(); return notification ? *result : notification;
     }
@@ -248,27 +234,25 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
     const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         auto& field = static_cast<TextFieldState&>(*this);
-        auto latest = sourceValue;
-        auto latestSpans = field.sourceSpans;
+        auto latest = field.latestValue();
         const bool wasSubmitting = submitting;
         submitting = true;
-        auto result = field.rich ? ui.setRichValue(id, RichText{latest, latestSpans}) : ui.setValue(id, latest);
+        auto result = field.isRich() ? ui.setRichValue(id, latest) : ui.setValue(id, latest.text);
         submitting = wasSubmitting;
         if (result) {
-            origin = std::move(latest);
-            field.originSpans = std::move(latestSpans);
+            field.acceptValue(std::move(latest));
             ui.setError(id, u"");
         }
         return result;
     } else {
         if constexpr (std::is_same_v<Handle, DropdownHandle>) {
-            this->value = policy.shown(sourceValue);
-            origin = sourceValue;
+            this->value = policy.shown(this->sourceValue);
+            this->origin = this->sourceValue;
             if (ui.invalidate_) ui.invalidate_();
         } else {
             if constexpr (std::is_same_v<Handle, SliderHandle>)
-                if (this->value != sourceValue) ui.sliderLand(id);
-            this->value = origin = sourceValue;
+                if (this->value != this->sourceValue) ui.sliderLand(id);
+            this->value = this->origin = this->sourceValue;
         }
         ui.setError(id, u"");
         return ui.notify();

@@ -124,7 +124,7 @@ struct ValueDrag {
 
 class ComponentRead {
 public:
-    ComponentRead(UiState& ui, const Component& component) : ui_(ui), component_(component), id_(component.id) {}
+    ComponentRead(UiState& ui, const Component& component) : ui_(ui), component_(component), id_(component.id), kind_(component.kind) {}
     // ---- The component itself.
     // The component's record is the framework's and moves when application code adds a component: use it before running any,
     // and ask the layer (which keeps the component's id) for what is needed after.
@@ -150,18 +150,14 @@ public:
     std::weak_ptr<void> lifetime() const;
     // Whether an operation on one of the component's options may run now (a modal's block spares a disabled option's answer).
     Result availableOption(const OptionValue& value) const;
-    // A container component (pages, a dialog's members) asks about the components it would hold, which are not itself.
-    std::optional<Id> idOf(const ComponentHandle& handle) const;   // nullopt: not a component of this UI
-    bool exists(const Id& id) const;
-    bool removalPending(const Id& id) const;
-    bool inPage(const Id& id) const;            // a page of a paged component holds it
-    bool inDialog(const Id& id) const;
-    bool hasError(const Id& id) const;          // it shows an error message
+    // A paged component validates a prospective member by handle. Only an eligible handle yields an ID.
+    std::optional<Id> pageCandidate(const ComponentHandle& handle) const;
+    bool pageHasError(std::size_t page) const;  // an error on a member of this component's page
     // The focus rests on a component this one holds in `page`.
     bool focusInPage(std::size_t page) const;
     // ---- What the component shows and where the user is.
     std::u16string text() const;                        // the text it shows now: its reader's, its draft or its own value
-    std::u16string errorOf(std::string_view id) const;  // the error message component `id` shows; empty without one
+    std::u16string labelTargetError() const;           // only the target of this error label
     bool focused() const;                               // this component has the focus
     // ---- Text flow (labels and text fields): whether the component may take the value. A refusal is the Result the
     // executor reports; `usage` words a use error as the declared operation's own.
@@ -221,6 +217,7 @@ private:
     UiState& ui_;
     const Component& component_;
     Id id_;
+    ComponentKind kind_;
 };
 
 class ComponentWrite : public ComponentRead {
@@ -287,7 +284,7 @@ public:
     // A pointer press arms the component with the row under it; the release over the same component reaches its type.
     void armPointer(std::optional<std::size_t> option = std::nullopt, std::optional<OptionValue> value = std::nullopt);
     // The component holds `member` in its page `page` (a paged component's membership, kept by the foundation).
-    void holdPageMember(const Id& member, std::size_t page);
+    Id holdPageMember(const ComponentHandle& member, std::size_t page);
     // Runs application code on the component's behalf. True when it returned; a throw stops the UI environment (ADR 0022)
     // naming `where`, and the answer is false.
     template <class Call> bool callApplication(std::string_view where, Call&& call) {

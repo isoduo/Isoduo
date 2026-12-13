@@ -5,6 +5,7 @@
 #include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include <algorithm>
+#include <stdexcept>
 
 namespace isoduo::detail {
 std::optional<ComponentRead> readOf(UiState& ui, std::string_view id) {
@@ -54,22 +55,32 @@ bool ComponentRead::hasMenu() const {
 }
 bool ComponentRead::rendererFailed() const { return ui_.rendererFailed(); }
 Result ComponentRead::availableOption(const OptionValue& value) const { return ui_.availableOption(id_, value); }
-std::optional<Id> ComponentRead::idOf(const ComponentHandle& handle) const { return ui_.layoutId(handle); }
-bool ComponentRead::exists(const Id& id) const { return ui_.find(id) != nullptr; }
-bool ComponentRead::removalPending(const Id& id) const { return ui_.removalPending(id); }
-bool ComponentRead::inPage(const Id& id) const { return ui_.pageMembers_.contains(id); }
-bool ComponentRead::inDialog(const Id& id) const { return ui_.dialogMember(id); }
-bool ComponentRead::hasError(const Id& id) const {
-    const auto error = ui_.errors_.find(id);
-    return error != ui_.errors_.end() && !error->second.empty();
+std::optional<Id> ComponentRead::pageCandidate(const ComponentHandle& handle) const {
+    if (kind_ != ComponentKind::tabs && kind_ != ComponentKind::navigationList) return std::nullopt;
+    auto member = ui_.layoutId(handle);
+    if (!member || ui_.removalPending(*member) || ui_.pageMembers_.contains(*member)) return std::nullopt;
+    // Initial tabs may contain dialog members. Navigation lists and later additions exclude them.
+    const bool initialTabs = kind_ == ComponentKind::tabs && !ui_.instances_.contains(id_);
+    if (!initialTabs && (!ui_.find(*member) || ui_.dialogMember(*member))) return std::nullopt;
+    return member;
+}
+bool ComponentRead::pageHasError(std::size_t page) const {
+    for (const auto& [id, message] : ui_.errors_) {
+        if (message.empty()) continue;
+        const auto member = ui_.pageMembers_.find(id);
+        if (member != ui_.pageMembers_.end() && member->second.first == id_ && member->second.second == page) return true;
+    }
+    return false;
 }
 bool ComponentRead::focusInPage(std::size_t page) const {
     const auto member = ui_.pageMembers_.find(ui_.focus_);
     return member != ui_.pageMembers_.end() && member->second.first == id_ && member->second.second == page;
 }
 std::u16string ComponentRead::text() const { return ui_.text(id_); }
-std::u16string ComponentRead::errorOf(std::string_view id) const {
-    const auto shown = ui_.errors_.find(id);
+std::u16string ComponentRead::labelTargetError() const {
+    const auto* label = ui_.find(id_);
+    if (!label || label->kind != ComponentKind::label || label->labelKind != LabelKind::error) return {};
+    const auto shown = ui_.errors_.find(label->target);
     return shown == ui_.errors_.end() ? std::u16string{} : shown->second;
 }
 bool ComponentRead::focused() const { return ui_.focused() == id_; }
@@ -179,7 +190,13 @@ void ComponentWrite::requestReveal() {
 void ComponentWrite::armPointer(std::optional<std::size_t> option, std::optional<OptionValue> value) {
     ui_.armPointer(id(), option, std::move(value));
 }
-void ComponentWrite::holdPageMember(const Id& member, std::size_t page) { ui_.pageMembers_.emplace(member, std::make_pair(id(), page)); }
+Id ComponentWrite::holdPageMember(const ComponentHandle& member, std::size_t page) {
+    if (kind_ != ComponentKind::tabs && kind_ != ComponentKind::navigationList)
+        throw std::logic_error("Only a paged component can hold a page member");
+    auto key = ui_.layoutId(member).value();  // admitted by pageCandidate before applying
+    ui_.pageMembers_.emplace(key, std::make_pair(id(), page));
+    return key;
+}
 void ComponentWrite::invalidate() { ui_.invalidate(); }
 Result ComponentWrite::notify() { return ui_.notify(); }
 void ComponentWrite::openPopup() {

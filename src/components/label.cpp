@@ -21,7 +21,7 @@ template <> struct TypeModule<LabelHandle> {
     using State = LabelState;
     // The text the label shows instead of its own value; nullopt: the value.
     static std::optional<std::u16string> shownText(const ComponentRead& c) {
-        if (c.component().labelKind == LabelKind::error) return c.errorOf(c.component().target);
+        if (c.component().labelKind == LabelKind::error) return c.labelTargetError();
         const auto* state = c.state<State>();
         if (state && state->read) return c.readSource(state->read, "Label::displayText: read");
         return std::nullopt;

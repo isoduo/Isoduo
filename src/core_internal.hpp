@@ -399,7 +399,7 @@ public:
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     // Current display text: field content, or label text (bound provider wins over static value).
     std::u16string text(std::string_view id);
-    EditSession* edit(std::string_view id);
+    const EditSession* edit(std::string_view id);
     Result setValue(std::string_view id, std::u16string value);  // an edit of a text field, for no typed handle
     // Whether invoke would run the component's action now; invoke asks the same.
     Result invocable(std::string_view id) const;
@@ -871,7 +871,6 @@ private:
     Result applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload);
     std::shared_ptr<const WordBreaker> wordBreaker_;
     const WordBreaker& dictionary() const { return wordBreaker_ ? *wordBreaker_ : systemIcuBreaker(); }
-    Words wordsOf(const TextFieldState& field) const;
     // The semantic tree's reads of a text field's words and paragraphs (text_editing.cpp): no diagnostic, no operation scope.
     template <class Value> using TextFieldReading = Value (*)(const ComponentRead&, const TextFieldState&, unsigned offset);
     template <class Value> Query<Value> textAnswer(std::string_view id, unsigned offset, TextFieldReading<Value> read);

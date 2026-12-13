@@ -29,7 +29,10 @@ template <class Handle> inline constexpr bool keepsDraft = true;
 inline constexpr std::u16string_view optionSourceRefusal = u"An option source requires read and subscribe";
 
 // Where a connection keeps its draft: in itself, except for a text field, whose edit session holds it.
-template <class Value, class Handle> struct FieldDraft { using Read = Value; Value value{}; };
+template <class Value, class Handle> struct FieldDraft {
+    using Read = Value;
+    Value value{}, sourceValue{}, origin{};
+};
 
 template <class Value, class Handle, class Write = std::function<Result(const Change<Handle>&)>>
 struct FieldConnection : FieldDraft<Value, Handle> {
@@ -51,7 +54,6 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     // Whether the field may join a confirmation group: a source and no write timing yet.
     bool joinable() const { return connected && !hasWriteTiming(); }
     InstalledSource<Read> source;
-    Value sourceValue{}, origin{};  // the latest source value, the value the draft started from
     FieldPolicy<Handle> policy{};   // with what it needs of this component to judge a source value
     // While the policy refuses the source's value: the error the field showed before, to put back.
     std::optional<std::u16string> errorBeforeRefusal;

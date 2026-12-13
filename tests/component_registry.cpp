@@ -332,19 +332,43 @@ static_assert(!OpensFoundation<const detail::ComponentRead> && !OpensFoundation<
 static_assert(!OpensFoundation<const detail::ComponentLayout> && !OpensFoundation<detail::ComponentPaint>);
 static_assert(!OpensFoundation<const detail::VerbContext> && !OpensFoundation<const detail::PerformContext>);
 static_assert(!DerivedRead::reachesUi<DerivedRead> && !DerivedRead::reachesInstance<DerivedRead>);
-// What a container asks and does about its members and the overlays around it (#319): the read layer answers, only the
-// write layer changes anything.
-template <class Layer> concept AsksAboutOthers = requires(Layer& c, const Id& id, const ComponentHandle& handle, const OptionValue& value) {
-    c.idOf(handle); c.exists(id); c.removalPending(id); c.inPage(id); c.inDialog(id); c.hasError(id);
-    c.availableOption(value); c.focusInPage(std::size_t{0}); c.hasMenu(); c.rendererFailed();
+// A read can ask about its own relationships, never look up an arbitrary component by ID.
+template <class Layer> concept ReadsOtherComponents =
+    requires(Layer& c, const Id& id) { c.errorOf(id); } ||
+    requires(Layer& c, const Id& id) { c.hasError(id); } ||
+    requires(Layer& c, const Id& id) { c.exists(id); } ||
+    requires(Layer& c, const Id& id) { c.removalPending(id); } ||
+    requires(Layer& c, const Id& id) { c.inPage(id); } ||
+    requires(Layer& c, const Id& id) { c.inDialog(id); } ||
+    requires(Layer& c, const ComponentHandle& handle) { c.idOf(handle); };
+static_assert(!ReadsOtherComponents<const detail::ComponentRead> && !ReadsOtherComponents<detail::ComponentWrite>);
+
+// Editing services may use the field's operations, but cannot reach through to its representation.
+template <class Field> concept ExposesEditingState =
+    requires(Field& f) { f.session; } || requires(Field& f) { f.spans; } ||
+    requires(Field& f) { f.sourceValue; } || requires(Field& f) { f.origin; } ||
+    requires(Field& f) { f.sourceSpans; } || requires(Field& f) { f.originSpans; } ||
+    requires(Field& f) { f.multi; } || requires(Field& f) { f.drag; } ||
+    requires(Field& f) { f.past; } || requires(Field& f) { f.future; } ||
+    requires(Field& f) { f.session_; } || requires(Field& f) { f.spans_; } ||
+    requires(Field& f) { f.sourceValue_; } || requires(Field& f) { f.origin_; } ||
+    requires(Field& f) { f.sourceSpans_; } || requires(Field& f) { f.originSpans_; } ||
+    requires(Field& f) { f.multi_; } || requires(Field& f) { f.drag_; } ||
+    requires(Field& f) { f.past_; } || requires(Field& f) { f.future_; };
+static_assert(!ExposesEditingState<detail::TextFieldState>);
+static_assert(std::is_same_v<decltype(std::declval<detail::TextFieldState&>().editing()), const EditSession&>);
+static_assert(std::is_same_v<decltype(std::declval<detail::UiState&>().edit("field")), const EditSession*>);
+
+template <class Layer> concept ReadsPages = requires(Layer& c, const ComponentHandle& handle) {
+    c.pageCandidate(handle); c.pageHasError(0); c.focusInPage(0);
 };
-template <class Layer> concept HoldsMembers = requires(Layer& c, const Id& id) { c.holdPageMember(id, std::size_t{0}); };
+template <class Layer> concept HoldsMembers = requires(Layer& c, const ComponentHandle& member) { c.holdPageMember(member, 0); };
 template <class Layer> concept PullsFocus = requires(Layer& c) { c.pullFocus(); };
 template <class Layer> concept ClosesOverlays = requires(Layer& c) { c.closeOverlays(); c.refreshTooltips(); };
 template <class Layer> concept RequestsReveal = requires(Layer& c) { c.requestReveal(); };
 template <class Layer> concept ArmsPointer = requires(Layer& c) { c.armPointer(std::optional<std::size_t>{}); };
 template <class Layer> concept CallsApplication = requires(Layer& c) { c.callApplication("where", [] {}); };
-static_assert(AsksAboutOthers<const detail::ComponentRead> && AsksAboutOthers<detail::ComponentWrite>);
+static_assert(ReadsPages<const detail::ComponentRead> && ReadsPages<detail::ComponentWrite>);
 static_assert(!HoldsMembers<const detail::ComponentRead> && !PullsFocus<const detail::ComponentRead> && !ClosesOverlays<const detail::ComponentRead>);
 static_assert(!RequestsReveal<const detail::ComponentRead> && !ArmsPointer<const detail::ComponentRead> && !CallsApplication<const detail::ComponentRead>);
 static_assert(HoldsMembers<detail::ComponentWrite> && PullsFocus<detail::ComponentWrite> && ClosesOverlays<detail::ComponentWrite>);
@@ -686,11 +710,11 @@ void aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDra
     check(!host.sliderAnimatedRatio("choosing") && !host.animationRunning(), "a transition the type calls stale is not live");
 }
 
-// A type written against the component context that asks about other components, takes a press apart in both layers and
+// A type written against the component context that checks its own relationships, takes a press apart in both layers and
 // asks the foundation for a reveal. Everything it learns it records, so the test reads what the context answered.
 class Asker final : public detail::ComponentType {
 public:
-    mutable ComponentHandle member;                  // the component the questions are about
+    ComponentHandle member;
     mutable std::vector<std::string> log;
     mutable std::optional<std::size_t> releasedRow;
     mutable bool applicationRan = false, applicationReturned = false;
@@ -714,15 +738,10 @@ public:
     Result keyDown(detail::ComponentWrite& c, KeyPress key) const override {
         if (key.key == Key::right) { c.requestReveal(); return {}; }
         if (key.key == Key::left) { applicationReturned = c.callApplication("Asker::keyDown: application", application); return {}; }
-        const auto other = c.idOf(member);
         const auto ask = [&](const char* what, bool answer) { log.push_back(std::string(what) + (answer ? " yes" : " no")); };
-        ask("identified", other.has_value());
-        if (!other) return {};
-        ask("exists", c.exists(*other));
-        ask("pending", c.removalPending(*other));
-        ask("inPage", c.inPage(*other));
-        ask("inDialog", c.inDialog(*other));
-        ask("hasError", c.hasError(*other));
+        ask("candidate", c.pageCandidate(member).has_value());
+        ask("page error", c.pageHasError(0));
+        ask("label error", !c.labelTargetError().empty());
         ask("focusInPage", c.focusInPage(0));
         ask("menu", c.hasMenu());
         ask("rendererFailed", c.rendererFailed());
@@ -732,30 +751,29 @@ public:
 };
 constexpr auto askerKind = static_cast<ComponentKind>(103);
 
-void aTypeAsksAboutOtherComponentsThroughTheContext() {
+void readsStayWithinTheComponentsRelationships() {
     Asker asker;
     detail::ScopedComponentType registration(askerKind, asker);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
-    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .label = u"Asker"}}});
-    auto page = ui.addButton({.id = "page"}).value.value();
-    auto loose = ui.addButton({.id = "loose"}).value.value();
-    auto tabs = ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {page}}}).value.value();
-    check(bool(host.focus("asker")), "the asker takes the focus");
+    detail::TestProbe::seedTestComponents(host, {{askerKind, {.id = "asker", .target = "field", .labelKind = LabelKind::error}}});
+    auto field = test::requireValue(ui.addTextField({.id = "field"}));
+    auto error = test::requireValue(ui.addLabel({.id = "error", .target = "field", .labelKind = LabelKind::error}));
+    auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, {{{"a"}, u"A", true, {field}}, {{"b"}, u"B", true, {}}}));
+    auto loose = test::requireValue(ui.addButton({.id = "loose"}));
+    check(bool(host.setError("field", u"Wrong")), "the member has an error");
+    const auto items = test::requireValue(tabs.describe()).items;
+    check(items.size() == 2 && items[0].invalid && !items[1].invalid, "only the page owning the field reports its error");
+    check(test::requireValue(error.describe()).value == u"Wrong", "an error label sees its own target's error");
+    check(bool(host.focus("asker")), "the unrelated type takes the focus");
     asker.member = loose;
     host.keyDown({.key = Key::up});
-    check(asker.log == std::vector<std::string>({"identified yes", "exists yes", "pending no", "inPage no", "inDialog no", "hasError no",
+    check(asker.log == std::vector<std::string>({"candidate no", "page error no", "label error no",
                                                 "focusInPage no", "menu no", "rendererFailed no", "option 0"}),
-          "a component of no page or dialog is asked about through the read layer");
-    asker.log.clear();
-    asker.member = page;
-    check(bool(host.setError("page", u"Wrong")), "the member has an error");
-    host.keyDown({.key = Key::up});
-    check(asker.log[0] == "identified yes" && asker.log[3] == "inPage yes" && asker.log[5] == "hasError yes", "a member of a page with an error is told so");
-    asker.log.clear();
+          "a non-container cannot inspect a candidate or another page, and a non-label cannot read an error");
     auto elsewhere = test::createUi();
-    asker.member = test::requireValue(elsewhere->addButton({.id = "foreign"}));
-    host.keyDown({.key = Key::up});
-    check(asker.log == std::vector<std::string>({"identified no"}), "a component of another UI has no id here");
+    auto foreign = test::requireValue(elsewhere->addButton({.id = "loose"}));
+    check(tabs.addMember({"b"}, foreign).status == Status::invalidValue && bool(tabs.addMember({"b"}, loose)),
+          "only the local handle is eligible, even for identical IDs");
 }
 void aTypeTakesAPressThroughTheContextForms() {
     Asker asker;
@@ -839,7 +857,7 @@ void aNavigationListIgnoresAPressOnADisabledRow() {
 
 // What the text and drawing modules need of the context, in the same two layers: they read what they show and who has the
 // focus, and only the write layer keeps a configuration, takes a scroll position or asks the host for frames.
-template <class Layer> concept Shows = requires(Layer& c) { c.text(); c.focused(); c.rendererFailed(); c.errorOf("target"); };
+template <class Layer> concept Shows = requires(Layer& c) { c.text(); c.focused(); c.rendererFailed(); c.labelTargetError(); };
 template <class Layer> concept KeepsConfiguration = requires(Layer& c) { c.setError(u""); c.setReadOnly(true); c.storeTextFlow(1); };
 template <class Layer> concept TakesScroll = requires(Layer& c) { c.clearVerticalScroll(); c.unsubscribe({}, ""); };
 template <class Layer> concept AsksForFrames = requires(Layer& c) { c.scheduleFrames(); c.nextFrameRequest(); };
@@ -960,7 +978,7 @@ int main(int argc, char** argv) {
         {"the read layer keeps the same field when a source adds components", theReadLayerKeepsTheSameFieldWhenASourceAddsComponents},
         {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
         {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
-        {"a type asks about other components through the context", aTypeAsksAboutOtherComponentsThroughTheContext},
+        {"reads stay within the component relationships", readsStayWithinTheComponentsRelationships},
         {"a type takes a press through the context forms", aTypeTakesAPressThroughTheContextForms},
         {"a type asks the foundation for a reveal and runs application code", aTypeAsksTheFoundationForRevealAndRunsApplicationCode},
         {"activating a page finishes the edit and closes the menu", activatingAPageFinishesTheEditAndClosesTheMenu},

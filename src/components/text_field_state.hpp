@@ -1,12 +1,15 @@
 #pragma once
-// The text field owns the edit history. Shared editing services (keyboard, clipboard, composition and the semantic
-// tree) use the same session and ask the field to record or discard edits.
+// The text field owns its session, layout, history and source values. Shared editing services request
+// changes through its operations and can borrow a read-only session for the host and semantic tree.
+#include "../async_clipboard.hpp"
 #include "../field_connection.hpp"
 #include "../rich_text.hpp"
 #include "../word_break.hpp"
+#include <algorithm>
 #include <variant>
 
 namespace isoduo::detail {
+template <class Handle> struct TypeModule;
 template <> struct FieldPolicy<TextFieldHandle> {
     static constexpr std::string_view readSite = "sourceChanged: text read";
     static constexpr std::string_view richReadSite = "sourceChanged: rich read";  // a field created with Component::rich
@@ -42,11 +45,16 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
         const auto* instance = c.state<Instance>();
         return instance ? &instance->connection : nullptr;
     }
-    EditSession session;
-    std::vector<TextFieldHistoryEntry> past, future;  // field history; never shared between fields
-    float offset = 0;
-    int offsetTextSize = 0;
-    unsigned offsetAnchor = 0;
+private:
+    friend struct TypeModule<TextFieldHandle>;
+    friend class TextField;
+    friend class isoduo::TextFieldHandle;
+    std::u16string sourceValue_, origin_;
+    EditSession session_;
+    std::vector<TextFieldHistoryEntry> past_, future_;  // field history; never shared between fields
+    float offset_ = 0;
+    int offsetTextSize_ = 0;
+    unsigned offsetAnchor_ = 0;
     struct MultiView {
         TextFieldView view;               // lines as last arranged (geometry rectangles are unused here)
         std::u16string text;          // the visible text those lines were laid out from
@@ -61,59 +69,109 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
         float wantX = 0;             // the column an Up/Down run keeps, in pixels from the line start
         unsigned wantFrom = ~0u;     // the caret that run last left it at: any other caret starts a new run
         ScrollState scroll;           // pixel offset = first * line height, for the field's scrollbar region
-    } multi;
-    WordSegmentation segmentation = WordSegmentation::dictionary;
+    } multi_;
+    WordSegmentation segmentation_ = WordSegmentation::dictionary;
     // A double or triple click arms a drag that grows by that unit while the selection stays as the click left it.
-    struct UnitDrag { enum class Unit { character, word, paragraph } unit = Unit::character; TextSpan origin; Selection last; } drag;
-    bool rich = false;                     // Component::rich
-    std::vector<StyleSpan> spans, sourceSpans, originSpans;  // committed styles, last source value, last written value
-    std::optional<TextStyle> typing;       // the temporary typing style, valid while the selection has not moved
-    std::uint64_t typingMoves = 0;
-    std::vector<NamedColor> colors;
+    struct UnitDrag { enum class Unit { character, word, paragraph } unit = Unit::character; TextSpan origin; Selection last; } drag_;
+    bool rich_ = false;                     // Component::rich
+    std::vector<StyleSpan> spans_, sourceSpans_, originSpans_;  // committed styles, last source value, last written value
+    std::optional<TextStyle> typing_;       // the temporary typing style, valid while the selection has not moved
+    std::uint64_t typingMoves_ = 0;
+    std::vector<NamedColor> colors_;
+
+public:
+    // Shared services borrow an immutable session for host queries. The field owns all changes.
+    const EditSession& editing() const { return session_; }
+    bool composing() const { return session_.composing; }
+    bool isRich() const { return rich_; }
+    void updateComposition(std::u16string preedit, unsigned caret) { setComposition(session_, std::move(preedit), caret); }
+    void cancelComposition() { session_.cancelComposition(); }
+    void select(unsigned anchor, unsigned caret) { session_.select(anchor, caret); }
+    void placeCaret(unsigned caret, bool upstream) { session_.caretUpstream = upstream && session_.selection.caret == caret; }
+    void endDrag() { drag_ = {}; }
+    bool draggingUnit() const;
+    Result extendDrag(unsigned cell, const WordBreaker& dictionary);
+    Words words(const WordBreaker& dictionary) const { return segmentWords(session_.text, segmentation_, dictionary); }
+    ClipboardData selectionData() const;
+    std::optional<Color> namedColor(std::string_view name, bool dark) const;
+
+    float textOffset() const { return offset_; }
+    void setTextOffset(float next) { offset_ = std::max(0.f, next); }
+    unsigned textAnchor(int size) const { return offsetTextSize_ && offsetTextSize_ != size ? offsetAnchor_ : 0; }
+    void setTextAnchor(int size, unsigned anchor) { offsetTextSize_ = size; offsetAnchor_ = anchor; }
+    const TextFieldView* view() const { return multi_.placed ? &multi_.view : nullptr; }
+    ScrollState& lineScroll() { return multi_.scroll; }
+    void settleLines(TextFieldView& layout, int textSize, int width, unsigned revision);
+    bool scrollLinesTo(unsigned first);
+    bool hasCurrentLines(unsigned revision) const;
+    TextFieldView verticalView(unsigned revision, unsigned visibleLines) const;
+    void moveLineEdge(const TextFieldView& layout, bool end, bool shift);
+    // Returns whether the host must repaint after scrolling.
+    bool moveLines(const TextFieldView& layout, int direction, unsigned count, bool shift);
+
+    // A refresh received during a write must not change the value the application just accepted.
+    void receive(RichText latest) {
+        sourceValue_ = std::move(latest.text);
+        sourceSpans_ = std::move(latest.spans);
+    }
+    RichText latestValue() const { return {sourceValue_, sourceSpans_}; }
+    void rememberSource() { origin_ = sourceValue_; originSpans_ = sourceSpans_; }
+    void acceptValue(RichText value) {
+        origin_ = std::move(value.text);
+        originSpans_ = std::move(value.spans);
+    }
+    ConfirmFieldChange changeFor(const TextFieldHandle& handle) const {
+        if (rich_) return Change<TextFieldHandle, RichText>{handle, RichText{session_.text, spans_}, RichText{origin_, originSpans_}};
+        return Change<TextFieldHandle>{handle, session_.text, origin_};
+    }
+    void acceptChange(const ConfirmFieldChange& written) {
+        if (const auto* styled = std::get_if<Change<TextFieldHandle, RichText>>(&written)) acceptValue(styled->value);
+        else origin_ = std::get<Change<TextFieldHandle>>(written).value;
+    }
 
     // Prepare the change before the application call. Only an accepted write advances the origin.
     template <class Submit>
     Result submit(TextFieldHandle handle, const TextFieldWrite& write, Submit submitWrite) {
-        auto change = Change<TextFieldHandle>{std::move(handle), session.text, origin};
+        auto change = Change<TextFieldHandle>{std::move(handle), session_.text, origin_};
         const auto* richWrite = std::get_if<RichTextWrite>(&write.callback);
         std::optional<Change<TextFieldHandle, RichText>> richChange;
         if (richWrite) {
             richChange.emplace(Change<TextFieldHandle, RichText>{
-                std::move(change.field), RichText{std::move(change.value), spans},
-                RichText{std::move(change.origin), originSpans}});
+                std::move(change.field), RichText{std::move(change.value), spans_},
+                RichText{std::move(change.origin), originSpans_}});
         }
         const auto* plainWrite = std::get_if<PlainTextWrite>(&write.callback);
         auto invokeWrite = [&] { return richWrite ? (*richWrite)(*richChange) : (*plainWrite)(change); };
         auto accept = [&] {
-            origin = richWrite ? std::move(richChange->value.text) : std::move(change.value);
-            originSpans = spans;
+            origin_ = richWrite ? std::move(richChange->value.text) : std::move(change.value);
+            originSpans_ = spans_;
         };
         return submitWrite(invokeWrite, accept);
     }
 
     // Following a source resets undo and redo, and reveals the caret afresh.
     void refresh(RichText&& value) {
-        session.cancelComposition();
-        if (session.text != value.text || spans != value.spans) ++session.revision;
-        session.text = std::move(value.text);
-        spans = rich ? std::move(value.spans) : std::vector<StyleSpan>{};
-        typing.reset();
-        session.select(session.selection.anchor, session.selection.caret);
-        past.clear();
-        future.clear();
-        offset = 0; offsetTextSize = 0; offsetAnchor = 0;
-        multi.first = multi.anchor = 0; multi.caret = ~0u; multi.pendingFirst.reset();
+        session_.cancelComposition();
+        if (session_.text != value.text || spans_ != value.spans) ++session_.revision;
+        session_.text = std::move(value.text);
+        spans_ = rich_ ? std::move(value.spans) : std::vector<StyleSpan>{};
+        typing_.reset();
+        session_.select(session_.selection.anchor, session_.selection.caret);
+        past_.clear();
+        future_.clear();
+        offset_ = 0; offsetTextSize_ = 0; offsetAnchor_ = 0;
+        multi_.first = multi_.anchor = 0; multi_.caret = ~0u; multi_.pendingFirst.reset();
     }
     void beginEdit(std::optional<Selection> undoSelection = {}) {
         startDraft();
-        past.push_back({session.text, undoSelection.value_or(session.selection), spans});
-        future.clear();
+        past_.push_back({session_.text, undoSelection.value_or(session_.selection), spans_});
+        future_.clear();
     }
     bool applyStyle(std::vector<StyleSpan>&& next) {
-        if (next == spans) return false;
+        if (next == spans_) return false;
         beginEdit();
-        spans = std::move(next);
-        ++session.revision;
+        spans_ = std::move(next);
+        ++session_.revision;
         return true;
     }
     // An unchanged value only moves the caret. Only a change starts a draft and needs a write.
@@ -122,43 +180,43 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
         const auto caret = first + length;
         // Typed or plain-pasted text takes the typing style; inserted spans (a rich paste, a rich value) bring their own.
         std::vector<StyleSpan> nextSpans;
-        if (rich) {
-            nextSpans = detail::spliceSpans(spans, first, last - first, length,
+        if (rich_) {
+            nextSpans = detail::spliceSpans(spans_, first, last - first, length,
                                            insertedSpans ? *insertedSpans : detail::uniformSpans(length, insertionStyle(first, last)));
         }
-        if (next == session.text && nextSpans == spans) { session.select(caret, caret); return false; }
+        if (next == session_.text && nextSpans == spans_) { session_.select(caret, caret); return false; }
         beginEdit(undoSelection);
-        session.text = std::move(next);
-        spans = std::move(nextSpans);
-        typing.reset();
-        ++session.revision;
-        session.select(caret, caret);
+        session_.text = std::move(next);
+        spans_ = std::move(nextSpans);
+        typing_.reset();
+        ++session_.revision;
+        session_.select(caret, caret);
         return true;
     }
     // The draft and its styles are what the source last delivered.
-    bool sourceMatches() const { return session.text == sourceValue && spans == sourceSpans; }
+    bool sourceMatches() const { return session_.text == sourceValue_ && spans_ == sourceSpans_; }
     // The style of text inserted at [first, last): the temporary typing style while the caret has not moved, else the
     // character before (a paragraph's first character takes the one after it; an empty paragraph is plain).
     TextStyle insertionStyle(unsigned first, unsigned last) const {
-        if (typing && typingMoves == session.selectionChanges) return *typing;
-        const auto& text = session.text;
-        if (first > 0 && text[first - 1] != u'\n') return styleAt(spans, first - 1);
-        if (last < text.size() && text[last] != u'\n') return styleAt(spans, last);
+        if (typing_ && typingMoves_ == session_.selectionChanges) return *typing_;
+        const auto& text = session_.text;
+        if (first > 0 && text[first - 1] != u'\n') return styleAt(spans_, first - 1);
+        if (last < text.size() && text[last] != u'\n') return styleAt(spans_, last);
         return {};
     }
     // The spans of the visible text, which an IME composition is part of (the preedit takes the typing style); empty for a
     // plain field.
     std::vector<StyleSpan> visibleStyleSpans() const {
-        if (!rich) return {};
-        if (!session.composing) return spans;
-        return compositionSpans(spans, session.begin(), session.end(), static_cast<unsigned>(session.preedit.size()),
-                                insertionStyle(session.begin(), session.end()));
+        if (!rich_) return {};
+        if (!session_.composing) return spans_;
+        return compositionSpans(spans_, session_.begin(), session_.end(), static_cast<unsigned>(session_.preedit.size()),
+                                insertionStyle(session_.begin(), session_.end()));
     }
 };
 
 // A text field can be changed now: not read only, not composing, with a source and a write timing. The edit operations and the
 // editing items of the context menu both follow this one rule.
 inline bool textEditable(const Component& component, const TextFieldState& field) {
-    return !component.readOnly && !field.session.composing && field.writable();
+    return !component.readOnly && !field.composing() && field.writable();
 }
 }

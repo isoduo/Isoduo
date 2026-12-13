@@ -144,8 +144,7 @@ struct PageModule {
         return Operation{"addMember",
             [&page, &component](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.configurationAccess(); !r) return r;
-                const auto member = c.idOf(component);
-                if (!member || !c.exists(*member) || c.removalPending(*member) || c.inPage(*member) || c.inDialog(*member))
+                if (!c.pageCandidate(component))
                     return usage(u"The member must be live in this UI and belong to no page or dialog");
                 const auto& t = pagesOf(c);
                 if (indexOf(t, page) == t.pages.size()) return usage(u"Unknown page");
@@ -154,9 +153,7 @@ struct PageModule {
             [&page, &component](ComponentWrite& c) -> Result {
                 auto& t = pagesOf(c);
                 const auto index = indexOf(t, page);
-                const auto member = *c.idOf(component);
-                t.pages[index].members.push_back(member);
-                c.holdPageMember(member, index);
+                t.pages[index].members.push_back(c.holdPageMember(component, index));
                 c.invalidate();
                 return {};
             }};
@@ -184,10 +181,7 @@ struct PageModule {
         for (std::size_t i = 0; i < pages.size(); ++i) {
             auto& page = pages[i];
             StoredPage stored{std::move(page.value), std::move(page.label), page.enabled, {}};
-            for (const auto& handle : page.members) {
-                stored.members.push_back(*c.idOf(handle));
-                c.holdPageMember(stored.members.back(), i);
-            }
+            for (const auto& handle : page.members) stored.members.push_back(c.holdPageMember(handle, i));
             state.pages.push_back(std::move(stored));
         }
         state.active = state.candidate = initial;
@@ -205,10 +199,7 @@ struct PageModule {
         s.candidate = t->pages[t->candidate].value;
         for (std::size_t i = 0; i < t->pages.size(); ++i) {
             const auto& page = t->pages[i];
-            bool invalid = false;
-            for (const auto& member : page.members)
-                if (c.hasError(member)) { invalid = true; break; }
-            s.items.push_back({page.value, page.label, page.enabled, i == t->active, invalid});
+            s.items.push_back({page.value, page.label, page.enabled, i == t->active, c.pageHasError(i)});
             if (i == t->active) s.value = page.label;
         }
     }

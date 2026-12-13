@@ -17,6 +17,7 @@
 #include <vector>
 
 namespace isoduo::detail {
+void setComposition(EditSession& session, std::u16string value, unsigned caret) noexcept;
 std::u16string compositionText(const EditSession& session);
 // Pasted text with every line break (CRLF, CR or LF) written as `lineBreak`. Defined in text_editing.cpp.
 std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak);

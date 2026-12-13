@@ -307,7 +307,7 @@ Result detail::UiState::deleteSelection(std::string_view id) {
     OperationScope operation(this);
     TextFieldState* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
-    if (field->session.begin() == field->session.end()) return {};
+    if (field->editing().begin() == field->editing().end()) return {};
     return replaceSelection(id, *field, u"");
 }
 Query<MenuSnapshot> detail::UiState::menuInfo() {

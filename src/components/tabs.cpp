@@ -32,8 +32,8 @@ template <> struct TypeModule<TabsHandle> {
             if (page.value.id.empty() || !values.insert(page.value.id).second)
                 return refuse(u"pages must have distinct nonempty IDs");
             for (const auto& handle : page.members) {
-                auto member = c.idOf(handle);
-                if (!member || c.removalPending(*member) || c.inPage(*member) || !members.insert(*member).second)
+                auto member = c.pageCandidate(handle);
+                if (!member || !members.insert(*member).second)
                     return refuse(u"pages must have distinct live members that belong to no page");
             }
         }

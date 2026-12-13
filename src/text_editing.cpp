@@ -1,7 +1,7 @@
 // The text editing services of the shared UI foundation: what the keyboard, the context menu, the pointer, the clipboard and
 // the semantic tree call on a text field. A service that changes a field runs the declaration the typed handle uses (the text
 // field module's operations, components/text_field.hpp) on the semantic channel, so no usage diagnostic is reported; the
-// others work on the field's state directly. The module itself reaches none of these members: it asks for them through the
+// others use the field's editing operations. The module itself reaches none of these members: it asks for them through the
 // component context.
 #include "components/text_field.hpp"
 #include "core_internal.hpp"
@@ -22,10 +22,7 @@ const TextFieldState* UiState::textState(std::string_view id) const {
 }
 bool UiState::textComposing(std::string_view id) const {
     const auto* field = textState(id);
-    return field && field->session.composing;
-}
-Words UiState::wordsOf(const TextFieldState& field) const {
-    return segmentWords(field.session.text, field.segmentation, dictionary());
+    return field && field->composing();
 }
 
 // ---- Whole edits. For no typed handle (the semantic tree, useLatest): the semantic channel, so no usage diagnostic.
@@ -116,8 +113,7 @@ Result UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
 Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
     OperationScope operation(this);
     if (auto result = select(id, anchor, caret); !result) return result;
-    auto& session = fieldAt<TextFieldHandle>(id).session;
-    session.caretUpstream = upstream && session.selection.caret == caret;
+    fieldAt<TextFieldHandle>(id).placeCaret(caret, upstream);
     return {};
 }
 Result UiState::travel(std::string_view id, bool forward) {
@@ -142,16 +138,10 @@ Result UiState::cut(std::string_view id) {
 
 // ---- The clipboard: the application's or the host's synchronous one, or the host's asynchronous one.
 Result UiState::writeSelection(std::string_view id, TextFieldState& field, ClipboardAction action) {
-    const auto& session = field.session;
-    if (session.begin() == session.end()) return {};
-    // Line breaks leave as LF; each host's clipboard writes them in its platform's convention.
-    ClipboardData data{std::u16string(session.text, session.begin(), session.end() - session.begin()), {}};
-    if (field.rich) {
-        data.rich = serializeRichPayload({session.text.substr(session.begin(), session.end() - session.begin()),
-                                          sliceSpans(field.spans, session.begin(), session.end())});
-    }
+    if (field.editing().begin() == field.editing().end()) return {};
+    auto data = field.selectionData();
     if (!clipboard_ && asyncClipboard_) return beginClipboard(id, field, action, std::move(data));
-    const bool written = clipboard_ && (field.rich
+    const bool written = clipboard_ && (field.isRich()
         ? clipboardCallback("Clipboard::writeRich", [&] { return clipboard_->writeRichText(data.text, data.rich); })
         : clipboardCallback("Clipboard::write", [&] { return clipboard_->writeText(data.text); }));
     if (stopped()) return {Status::failed, {}};
@@ -182,7 +172,7 @@ Result UiState::applyClipboard(std::string_view id, std::u16string_view text, st
         if (rich && rich->text == normalizePaste(text, u'\n')) {
             TextFieldState* field = nullptr;
             if (auto result = writable(id, field); !result) return result;
-            return replaceRange(id, *field, field->session.begin(), field->session.end(), rich->text, &rich->spans);
+            return replaceRange(id, *field, field->editing().begin(), field->editing().end(), rich->text, &rich->spans);
         }
     }
     return paste(id, text);
@@ -190,8 +180,8 @@ Result UiState::applyClipboard(std::string_view id, std::u16string_view text, st
 Result UiState::beginClipboard(std::string_view id, TextFieldState& field, ClipboardAction action, ClipboardData data) {
     const auto request = ++nextClipboardRequest_;
     auto lifetime = componentLifetime(id);
-    pendingClipboard_ = {request, action, Id(id), lifetime, field.session.revision, field.session.selectionChanges};
-    auto result = action == ClipboardAction::paste ? asyncClipboard_->read(request, field.rich)
+    pendingClipboard_ = {request, action, Id(id), lifetime, field.editing().revision, field.editing().selectionChanges};
+    auto result = action == ClipboardAction::paste ? asyncClipboard_->read(request, field.isRich())
                                                    : asyncClipboard_->write(request, std::move(data));
     if (!result) pendingClipboard_.reset();
     return result;
@@ -205,7 +195,7 @@ Result UiState::completeClipboard(ClipboardDelivery delivery) {
     if (pending.lifetime.expired()) return {Status::notFound, u"Component no longer exists"};
     TextFieldState* field = nullptr;
     if (auto result = writable(pending.target, field); !result) return result;
-    if (field->session.revision != pending.revision || field->session.selectionChanges != pending.selectionChanges)
+    if (field->editing().revision != pending.revision || field->editing().selectionChanges != pending.selectionChanges)
         return {Status::busy, u"Text or selection has changed"};
     if (pending.action == ClipboardAction::cut) return replaceSelection(pending.target, *field, u"");
     return applyClipboard(pending.target, delivery.data.text, delivery.data.rich);
@@ -232,10 +222,7 @@ Result UiState::commitStyle(std::string_view id, TextFieldState& field, std::vec
 }
 std::optional<Color> UiState::namedColor(std::string_view id, std::string_view name) const {
     auto* state = textState(id);
-    if (!state || name.empty()) return std::nullopt;
-    for (const auto& color : state->colors)
-        if (color.name == name) return presentation_.variant == ThemeVariant::dark() ? color.dark : color.light;
-    return std::nullopt;
+    return state ? state->namedColor(name, presentation_.variant == ThemeVariant::dark()) : std::nullopt;
 }
 std::vector<StyleSpan> UiState::visibleStyleSpans(std::string_view id) const {
     auto* state = textState(id);
