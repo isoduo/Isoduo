@@ -6,12 +6,6 @@
 
 namespace isoduo::detail {
 namespace {
-// The adaptations of the built-in appearances, made at startup. Neither built-in appearance adapts any component type yet:
-// both use each type's base appearance, so what they draw is what it was before the seam.
-const std::map<AdaptationKey, const AppearanceAdaptation*>& builtinAdaptations() {
-    static const std::map<AdaptationKey, const AppearanceAdaptation*> registry;
-    return registry;
-}
 // Test registrations belong to the thread owning their UI, as test component types do.
 std::map<AdaptationKey, const AppearanceAdaptation*>& testAdaptations() {
     thread_local std::map<AdaptationKey, const AppearanceAdaptation*> registry;
@@ -21,8 +15,10 @@ std::map<AdaptationKey, const AppearanceAdaptation*>& testAdaptations() {
 const AppearanceAdaptation* findAppearanceAdaptation(const Appearance& appearance, ComponentKind kind) {
     const AdaptationKey key{&appearance, kind};
     if (const auto test = testAdaptations().find(key); test != testAdaptations().end()) return test->second;
-    const auto builtin = builtinAdaptations().find(key);
-    return builtin == builtinAdaptations().end() ? nullptr : builtin->second;
+    // The built-in appearances register their adaptations at startup (adaptation_registration.hpp).
+    for (const auto* builtin = newestBuiltinAdaptation; builtin; builtin = builtin->next)
+        if (&builtin->appearance == &appearance && builtin->kind == kind) return &builtin->adaptation;
+    return nullptr;
 }
 ScopedAppearanceAdaptation::ScopedAppearanceAdaptation(const Appearance& appearance, ComponentKind kind,
                                                        const AppearanceAdaptation& adaptation)

@@ -8,8 +8,9 @@
 // takes (handlesKey, keyDown) and its press and release (pointerDown, pointerUp); its part of the semantic tree
 // (describe, describeAdmissions, describeNode, verbs, perform); and the host, layout and menu questions at the end of
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
-// same way. A type whose parts an appearance can arrange (the radio group so far) asks the appearance's adaptation to arrange
-// and draw them and checks the answer; keys, selection and the semantic tree stay with the type (appearance_adaptation.hpp). A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
+// same way. A type whose parts an appearance can arrange (the radio group and the text field) asks the appearance's adaptation
+// to arrange and draw them and checks the answer; keys, selection and the semantic tree stay with the type
+// (appearance_adaptation.hpp). A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
 // never through a UiState: the questions that take a ComponentRead (handlesKey, describe, describeAdmissions,
 // displayText, describeNode, confirmPending, ignoresPress), the input that takes a ComponentWrite (keyDown, pointerDown,
 // pointerUp), and the layout, paint, verb and perform contexts, which hand out a layer through read() and write(). handle

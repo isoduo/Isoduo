@@ -3,9 +3,11 @@
 // component type (layout, painting, the semantic description and the keys) and the typed handle.
 #include "text_field.hpp"
 #include "module.hpp"
+#include "../appearance_adaptation.hpp"
 #include "../justify.hpp"
 #include "../menu_ids.hpp"
 #include "../rich_text.hpp"
+#include "../text_field_adaptation.hpp"
 #include "../word_break.hpp"
 #include <cmath>
 #include <stdexcept>
@@ -44,6 +46,40 @@ void keepRingRoom(TextFieldLayout& f, int ring) {
     f.surface.h += grow;
     f.height += grow;
 }
+// The text field's base appearance draws around the editor: an outlined box, or a filled one with a line at its bottom
+// when the arrangement says underline, then the label and the messages under it. Both official appearances use it.
+class BaseTextFieldDrawing final : public TextFieldDrawing {
+public:
+    void paintSurface(ComponentPaint& c) const override {
+        const auto box = boxOf(c);
+        if (c.placement.textField.underline) c.rounded(box.surface, box.radius, box.fill);
+        else c.frame(box.surface, box.radius, box.thin, box.edge, box.fill, box.mark);
+    }
+    void paintIndicator(ComponentPaint& c) const override {
+        if (!c.placement.textField.underline) return;
+        const auto box = boxOf(c);
+        marked(c, box.mark, [&] { c.fill({box.surface.x, box.surface.y + box.surface.h - 2 * box.thin, box.surface.w, 2 * box.thin}, box.edge); });
+    }
+    void paintLabel(ComponentPaint& c) const override {
+        const auto p = c.palette();
+        paintLines(c, c.placement.labelLines, c.placement.captionSize, c.semantics.invalid ? p.error : p.muted);
+    }
+    void paintMessages(ComponentPaint& c) const override {
+        const auto p = c.palette();
+        paintLines(c, c.placement.descriptionLines, c.placement.captionSize, p.muted);
+        paintErrors(c, c.placement.errorLines, c.placement.captionSize, p.error);
+    }
+private:
+    struct Box { Rect surface; int radius, thin; Color fill, edge; PaintRole mark; };
+    static Box boxOf(ComponentPaint& c) {
+        const auto p = c.palette();
+        const bool enabled = c.semantics.enabled, invalid = c.semantics.invalid;
+        // The edge identifies the field: outline when usable, the light divider color when disabled, error when invalid.
+        return {offset(c.placement.textField.surface, c.placement.bounds), scaled(c.scale, c.read().appearanceCalls(c.appearance).radius()),
+                scaled(c.scale, c.presentation().thin), enabled ? p.surface : p.background,
+                invalid ? p.error : enabled ? p.outline : p.border, invalid ? PaintRole::errorIndicator : PaintRole::content};
+    }
+};
 }
 class TextField final : public ComponentType {
 public:
@@ -281,7 +317,15 @@ public:
         if (!component.enabled) name += c.presentation().disabledSuffix;
         int caption = p.captionSize = std::max(1, p.textSize * 7 / 8);
         const int ring = read.focusRingWidth(c.appearance, c.scale);
-        auto probe = read.appearanceCalls(c.appearance).arrangeTextField(c.width, {line, line, line, line}, c.scale, settings.density);
+        // The areas of the roles come from the appearance's adaptation of the text field, or from its public hook when it has
+        // none (text_field_adaptation.hpp). What the framework owns stays here: it checks an adaptation's answer, keeps the
+        // focus ring's room and lays the text out inside the areas.
+        const auto* adapted = appearanceAdaptation<TextFieldAdaptation>(c.appearance);
+        const auto areas = [&](const TextFieldHeights& heights) {
+            return adapted ? adapted->arrange(c.width, heights, c.scale, settings.density)
+                           : read.appearanceCalls(c.appearance).arrangeTextField(c.width, heights, c.scale, settings.density);
+        };
+        auto probe = areas({line, line, line, line});
         keepRingRoom(probe, ring);
         auto label = block(c.measure, name, caption, probe.label.w);
         auto descriptionText = semantics.description;
@@ -294,7 +338,9 @@ public:
         const int row = textRow(line, component.lineSpacing);
         // A fixed number of lines: every row, plus room for a paragraph gap between each pair of them.
         const int editorHeight = component.multiline ? row * static_cast<int>(component.visibleLines) + paragraphGap(component, c.scale) * static_cast<int>(component.visibleLines - 1) : row;
-        p.textField = read.appearanceCalls(c.appearance).arrangeTextField(c.width, {heightOf(label), heightOf(description), heightOf(error), editorHeight}, c.scale, settings.density);
+        const TextFieldHeights heights{heightOf(label), heightOf(description), heightOf(error), editorHeight};
+        p.textField = areas(heights);
+        if (adapted) checkAreas(p.textField, heights, c.width);
         keepRingRoom(p.textField, ring);
         auto anchor = [](std::vector<Line>& lines, Rect at) { for (auto& l : lines) { l.bounds.x += at.x; l.bounds.y += at.y; } };
         anchor(label, p.textField.label); anchor(description, p.textField.description); anchor(error, p.textField.error);
@@ -460,26 +506,26 @@ public:
         auto p = c.palette();
         auto d = [&](int value) { return scaled(c.scale, value); };
         auto surface = offset(f.surface, item.bounds), editor = offset(f.editor, item.bounds);
-        bool focused = semantics.focused, enabled = semantics.enabled, cue = c.focusVisible;
+        bool focused = semantics.focused, enabled = semantics.enabled;
+        const auto* adapted = appearanceAdaptation<TextFieldAdaptation>(c.appearance);
+        static const BaseTextFieldDrawing base;
+        const auto* own = adapted ? adapted->drawing() : nullptr;
+        const TextFieldDrawing& drawing = own ? *own : base;
         const int radius = d(c.read().appearanceCalls(c.appearance).radius()), thin = d(c.presentation().thin);
-        const Color fill = enabled ? p.surface : p.background;
-        // The edge identifies the field: outline when usable, the light divider color when disabled, error when invalid.
-        const Color edge = semantics.invalid ? p.error : enabled ? p.outline : p.border;
-        const PaintRole error = semantics.invalid ? PaintRole::errorIndicator : PaintRole::content;
-        if (cue) {  // the focus ring replaces the edge, or the underline of the underline style
-            const auto shape = c.focusRing(surface, radius, fill, semantics.invalid);
-            if (c.hovered()) c.hover(shape.inner, shape.innerRadius);
-        } else if (!f.underline) {
-            const auto shape = c.frame(surface, radius, thin, edge, fill, error);
+        // The focus ring and the hover overlay follow the box of the field; an adaptation cannot leave them out.
+        if (c.focusVisible) {  // the focus ring replaces the edge, or the underline of the underline style
+            const auto shape = c.focusRing(surface, radius, enabled ? p.surface : p.background, semantics.invalid);
             if (c.hovered()) c.hover(shape.inner, shape.innerRadius);
         } else {
-            c.rounded(surface, radius, fill);
-            if (c.hovered()) c.hover(surface, radius);
-            marked(c, error, [&] { c.fill({surface.x, surface.y + surface.h - 2 * thin, surface.w, 2 * thin}, edge); });
+            drawing.paintSurface(c);
+            if (c.hovered()) {  // what hover covers: the box inside its edge, or all of an underlined box
+                const auto shape = f.underline ? ComponentPaint::RingShape{surface, radius, radius} : ComponentPaint::ringShape(surface, radius, thin);
+                c.hover(shape.inner, shape.innerRadius);
+            }
+            drawing.paintIndicator(c);
         }
-        paintLines(c, item.labelLines, item.captionSize, semantics.invalid ? p.error : p.muted);
-        paintLines(c, item.descriptionLines, item.captionSize, p.muted);
-        paintErrors(c, item.errorLines, item.captionSize, p.error);
+        drawing.paintLabel(c);
+        drawing.paintMessages(c);
         if (item.multiline) { paintLinesOf(c); return; }
         const auto* session = &Module::state(c.read())->session_;
         c.clip(editor);
@@ -496,6 +542,23 @@ public:
         if (focused && c.windowFocused && enabled) marked(c, PaintRole::caret, [&] { c.fill({at(session->visibleCaret()), editor.y, d(c.presentation().thin) + 1, editor.h}, p.accent); });
     }
     bool selectsText() const override { return true; }
+private:
+    // The framework's check of an adaptation's arrangement. The roles a text field has follow from its content alone: a
+    // label, the editor, and a description and an error while there is text for them. An adaptation may place them
+    // differently at each density but cannot add or drop one. An internal framework error (ADR 0022), since only the
+    // framework's own adaptations exist. The public hook of another appearance is application code and is not checked.
+    static void checkAreas(const TextFieldLayout& f, const TextFieldHeights& text, int width) {
+        auto fail = [](std::string_view what) { failAdaptation("the text field", what); };
+        if ((f.label.h > 0) != (text.label > 0)) fail("the label's area is missing or extra");
+        if (f.editor.h < text.editor) fail("the editor's area is missing or shorter than its text");
+        if ((f.description.h > 0) != (text.description > 0)) fail("the description's area is missing or extra");
+        if ((f.error.h > 0) != (text.error > 0)) fail("the error's area is missing or extra");
+        for (const Rect& area : {f.label, f.surface, f.editor, f.description, f.error})
+            if (!containsRect({0, 0, width, f.height}, area)) fail("an area lies outside the component");
+        // The focus ring frames the box, so the box holds the editor.
+        if (!containsRect(f.surface, f.editor)) fail("the editor lies outside the box of the field");
+    }
+public:
     bool handlesKey(const ComponentRead& c, KeyPress key) const override {
         // Multi-line fields also take Enter and the vertical keys; Ctrl+Enter is left to shortcuts.
         const bool multi = c.component().multiline;
