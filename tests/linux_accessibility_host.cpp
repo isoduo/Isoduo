@@ -4,10 +4,15 @@
 #include "core_internal.hpp"
 #include "desktop_linux_test.hpp"
 #include "linux_accessibility.hpp"
+#include "linux_accessibility_protocol.hpp"
+#include "linux_preferences.hpp"
 #include "linux_window.hpp"
 #include "renderer.hpp"
 #include <gio/gio.h>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <memory>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -132,6 +137,231 @@ public:
     void title(std::string_view) override {}
     bool poll(int) override { return false; }
 };
+
+using MainContextPtr = std::unique_ptr<GMainContext, decltype(&g_main_context_unref)>;
+using BusPtr = std::unique_ptr<GDBusConnection, decltype(&g_object_unref)>;
+using VariantPtr = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
+
+enum class CallKind { text, itemCount };
+struct CallOutcome {
+    bool ok = false;
+    std::string text;
+};
+
+// One synchronous call on a fresh connection whose sources live on a context owned by the calling thread.
+CallOutcome syncCall(const char* address, const char* destination, const char* path, const char* iface,
+                     const char* method, const GVariantType* replyType, CallKind kind) {
+    CallOutcome outcome;
+    MainContextPtr context(g_main_context_new(), g_main_context_unref);
+    g_main_context_push_thread_default(context.get());
+    BusPtr bus(g_dbus_connection_new_for_address_sync(address,
+        GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+        nullptr, nullptr, nullptr), g_object_unref);
+    if (bus) {
+        GError* error = nullptr;
+        VariantPtr reply(g_dbus_connection_call_sync(bus.get(), destination, path, iface, method, nullptr, replyType,
+            G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &error), g_variant_unref);
+        if (reply) {
+            outcome.ok = true;
+            if (kind == CallKind::text) {
+                const gchar* value = nullptr;
+                g_variant_get(reply.get(), "(&s)", &value);
+                outcome.text = value ? value : "";
+            } else {
+                VariantPtr items(g_variant_get_child_value(reply.get(), 0), g_variant_unref);
+                outcome.text = std::to_string(items ? g_variant_n_children(items.get()) : 0);
+            }
+        }
+        if (error) g_error_free(error);
+    }
+    g_main_context_pop_thread_default(context.get());
+    return outcome;
+}
+
+template <typename Done>
+bool pumpContextUntil(GMainContext* context, Done done, std::chrono::milliseconds timeout) {
+    using namespace std::chrono_literals;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!done() && std::chrono::steady_clock::now() < deadline) {
+        g_main_context_iteration(context, FALSE);
+        std::this_thread::sleep_for(5ms);
+    }
+    return done();
+}
+
+void fakeBusAddress(GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*,
+                    GVariant*, GDBusMethodInvocation* invocation, gpointer) {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", address ? address : ""));
+}
+
+// #309: an introspect queued on the shared preference context must not reach the accessibility
+// bridge after the bridge object is destroyed. A fake org.a11y.Bus on the private session bus
+// makes the real bridge register there; no desktop session is needed.
+int runAtSpiAfterFree() {
+    using namespace std::chrono_literals;
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (!address || !*address) return 77;
+
+    MainContextPtr fakeContext(g_main_context_new(), g_main_context_unref);
+    auto fakeLoop = std::unique_ptr<GMainLoop, decltype(&g_main_loop_unref)>(
+        g_main_loop_new(fakeContext.get(), FALSE), g_main_loop_unref);
+    struct FakeLoop {
+        GMainLoop* loop;
+        std::thread worker;
+        ~FakeLoop() {
+            g_main_loop_quit(loop);
+            if (worker.joinable()) worker.join();
+        }
+    } fakeLoopGuard{fakeLoop.get(), {}};
+    BusPtr fakeBus{nullptr, g_object_unref};
+    g_main_context_push_thread_default(fakeContext.get());
+    fakeBus.reset(g_dbus_connection_new_for_address_sync(address,
+        GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+        nullptr, nullptr, nullptr));
+    g_main_context_pop_thread_default(fakeContext.get());
+    if (!fakeBus) return 2;
+    const std::string fakeUnique = g_dbus_connection_get_unique_name(fakeBus.get());
+    static const GDBusInterfaceVTable fakeVTable{fakeBusAddress, nullptr, nullptr, {}};
+    const auto nodeInfo = std::unique_ptr<GDBusNodeInfo, decltype(&g_dbus_node_info_unref)>(
+        g_dbus_node_info_new_for_xml(
+            "<node><interface name='org.a11y.Bus'>"
+            "<method name='GetAddress'><arg direction='out' type='s'/></method>"
+            "</interface></node>", nullptr), g_dbus_node_info_unref);
+    auto* fakeIface = nodeInfo ? g_dbus_node_info_lookup_interface(nodeInfo.get(), "org.a11y.Bus") : nullptr;
+    if (!fakeIface) return 2;
+    const guint fakeRegistration = g_dbus_connection_register_object(fakeBus.get(), "/org/a11y/bus", fakeIface,
+        &fakeVTable, nullptr, nullptr, nullptr);
+    if (!fakeRegistration) return 2;
+    guint32 nameResult = 0;
+    g_main_context_push_thread_default(fakeContext.get());
+    {
+        VariantPtr nameReply(g_dbus_connection_call_sync(fakeBus.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "RequestName", g_variant_new("(su)", "org.a11y.Bus", 0), G_VARIANT_TYPE("(u)"),
+            G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, nullptr), g_variant_unref);
+        if (nameReply) g_variant_get(nameReply.get(), "(u)", &nameResult);
+    }
+    g_main_context_pop_thread_default(fakeContext.get());
+    if (nameResult != 1) {
+        std::cerr << "Fake org.a11y.Bus could not own its name\n";
+        return 2;
+    }
+    fakeLoopGuard.worker = std::thread([&] { g_main_loop_run(fakeLoop.get()); });
+
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    if (!ui.addButton({.id = "fixture.button", .label = u"Activate"})) return 3;
+    HeadlessWindow window;
+    Frame frame;
+    const bool closing = false;
+    constexpr auto title = u"Isoduo Accessibility after-free";
+    auto* context = detail::LinuxPreferenceMonitor::context();
+    // The bridge's synchronous session-bus lookup needs the default context pumped while it
+    // connects; no desktop session pumps it in this headless test.
+    std::atomic<bool> stopDefaultPump{false};
+    std::thread defaultPump([&] {
+        while (!stopDefaultPump.load()) {
+            g_main_context_iteration(nullptr, FALSE);
+            std::this_thread::sleep_for(2ms);
+        }
+    });
+    auto accessibility = std::make_unique<detail::LinuxAccessibility>(context, ui, window, frame, title, closing);
+    stopDefaultPump = true;
+    defaultPump.join();
+
+    std::string serverName;
+    {
+        BusPtr discovery(g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr), g_object_unref);
+        if (!discovery) return 2;
+        const std::string ownUnique = g_dbus_connection_get_unique_name(discovery.get());
+        VariantPtr namesReply(g_dbus_connection_call_sync(discovery.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "ListNames", nullptr, G_VARIANT_TYPE("(as)"), G_DBUS_CALL_FLAGS_NONE, 3000,
+            nullptr, nullptr), g_variant_unref);
+        if (!namesReply) return 2;
+        VariantPtr listed(g_variant_get_child_value(namesReply.get(), 0), g_variant_unref);
+        if (!listed) return 2;
+        std::vector<std::string> candidates;
+        const auto count = g_variant_n_children(listed.get());
+        for (gint index = 0; index < count; ++index) {
+            const gchar* name = nullptr;
+            g_variant_get_child(listed.get(), index, "&s", &name);
+            if (name && name[0] == ':' && std::string_view(name) != ownUnique && std::string_view(name) != fakeUnique)
+                candidates.emplace_back(name);
+        }
+        if (candidates.size() != 1) {
+            std::cerr << "Expected exactly one accessibility bus connection, found " << candidates.size() << '\n';
+            return 2;
+        }
+        serverName = candidates.front();
+    }
+
+    std::atomic<bool> sanityDone{false};
+    CallOutcome sanityIntrospect, sanityRole;
+    std::thread sanityThread([&] {
+        sanityIntrospect = syncCall(address, serverName.c_str(), detail::atspi::applicationPath,
+            "org.freedesktop.DBus.Introspectable", "Introspect", G_VARIANT_TYPE("(s)"), CallKind::text);
+        sanityRole = syncCall(address, serverName.c_str(), detail::atspi::applicationPath,
+            "org.a11y.atspi.Accessible", "GetRoleName", G_VARIANT_TYPE("(s)"), CallKind::text);
+        sanityDone = true;
+    });
+    const bool sanityFinished = pumpContextUntil(context, [&] { return sanityDone.load(); }, 8s);
+    sanityThread.join();
+    if (!sanityFinished || !sanityIntrospect.ok || !sanityRole.ok ||
+        sanityIntrospect.text.find("org.a11y.atspi.Accessible") == std::string::npos ||
+        sanityIntrospect.text.find("org.a11y.atspi.Application") == std::string::npos ||
+        sanityRole.text != "application") {
+        std::cerr << "Live accessibility bridge did not answer the sanity calls\n";
+        return 3;
+    }
+
+    std::atomic<int> pending{2};
+    CallOutcome queuedIntrospect, queuedCache;
+    std::thread introspectThread([&] {
+        queuedIntrospect = syncCall(address, serverName.c_str(), detail::atspi::applicationPath,
+            "org.freedesktop.DBus.Introspectable", "Introspect", G_VARIANT_TYPE("(s)"), CallKind::text);
+        pending.fetch_sub(1);
+    });
+    std::thread cacheThread([&] {
+        queuedCache = syncCall(address, serverName.c_str(), detail::atspi::cachePath, "org.a11y.atspi.Cache",
+            "GetItems", G_VARIANT_TYPE("(a((so)(so)(so)iiassusau))"), CallKind::itemCount);
+        pending.fetch_sub(1);
+    });
+    // Let both calls reach the bridge connection and queue on the shared context, then destroy
+    // the bridge and only then dispatch the context, as a later host's run loop would.
+    std::this_thread::sleep_for(600ms);
+    accessibility.reset();
+    const bool queuedFinished = pumpContextUntil(context, [&] { return pending.load() == 0; }, 8s);
+    introspectThread.join();
+    cacheThread.join();
+    if (!queuedFinished) {
+        std::cerr << "Queued calls did not complete after the bridge was destroyed\n";
+        return 4;
+    }
+    if ((queuedIntrospect.ok && queuedIntrospect.text.find("org.a11y.atspi.Accessible") != std::string::npos) ||
+        (queuedCache.ok && queuedCache.text != "0")) {
+        std::cerr << "A queued call still reached the destroyed bridge\n";
+        return 5;
+    }
+
+    std::atomic<bool> freshDone{false};
+    CallOutcome freshIntrospect;
+    std::thread freshThread([&] {
+        freshIntrospect = syncCall(address, serverName.c_str(), detail::atspi::applicationPath,
+            "org.freedesktop.DBus.Introspectable", "Introspect", G_VARIANT_TYPE("(s)"), CallKind::text);
+        freshDone = true;
+    });
+    const bool freshFinished = pumpContextUntil(context, [&] { return freshDone.load(); }, 8s);
+    freshThread.join();
+    if (!freshFinished) {
+        std::cerr << "A call sent after destruction did not complete\n";
+        return 4;
+    }
+    if (freshIntrospect.ok && freshIntrospect.text.find("org.a11y.atspi.Accessible") != std::string::npos) {
+        std::cerr << "A call sent after destruction still reached the bridge\n";
+        return 5;
+    }
+    std::cout << "Queued and later calls completed safely after the bridge was destroyed\n";
+    return 0;
+}
 
 int runTextFixture(bool headless) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -327,6 +557,7 @@ int runFixture(std::string mode) {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "default";
     if (mode == "atspi-handler-failure") return runAtSpiHandlerFailure(argc > 2 ? argv[2] : "");
+    if (mode == "atspi-after-free") return runAtSpiAfterFree();
     if (mode == "text-boundaries" || mode == "text-boundaries-headless")
         return runTextFixture(mode == "text-boundaries-headless");
     if (mode != "dual") return runFixture(mode);
