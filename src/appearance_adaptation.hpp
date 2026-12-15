@@ -5,7 +5,9 @@
 // A component type exposes functional roles and an adaptation decides where each role goes and how it looks. The roles of a
 // radio group are its group label, its options (one per option: the press, focus, hover and selection of an option hang
 // on it), the text of each option, its error and its description. The indicator (the circle) carries no function and is not
-// a role: the adaptation draws it from the option's selection state, or draws a tick, or nothing.
+// a role: the adaptation draws it from the option's selection state, or draws a tick, or nothing. A checkbox's roles are
+// its label text, its checkable area (the whole command box: press, focus, hover and the checked state hang on it), its
+// error and its description; its box is a decoration like the radio circle.
 //
 // The framework finds the adaptation by appearance and component type (findAppearanceAdaptation). A type with no adaptation
 // for the appearance in force uses its own base appearance, the arranging and drawing the type had before the seam existed.
@@ -43,6 +45,23 @@ public:
 };
 // The radio group's base appearance: used when the appearance in force has no adaptation for it.
 const RadioGroupAdaptation& baseRadioGroupAdaptation();
+
+// The adaptation of a checkbox. The framework asks for the arrangement, then for the parts in this order: the label text,
+// the messages under the box, and the box itself (the order the base appearance has always painted them in). It draws the
+// frame, the focus ring and the hover around the checkable area before them, which an adaptation cannot leave out.
+class CheckboxAdaptation : public AppearanceAdaptation {
+public:
+    static constexpr ComponentKind componentKind = ComponentKind::checkbox;
+    // Fills the placement the same way the type's arrange does: bounds (the checkable area, with the messages below it),
+    // lines (the label text), descriptionLines and errorLines. `semantics` is the checkbox as it is now.
+    virtual void arrange(ComponentLayout& layout, const ComponentSnapshot& semantics) const = 0;
+    virtual void paintLabel(ComponentPaint& paint) const = 0;
+    virtual void paintMessages(ComponentPaint& paint) const = 0;
+    // The box itself, a decoration drawn from the checked state. The frame, focus ring and hover are already drawn.
+    virtual void paintBox(ComponentPaint& paint) const = 0;
+};
+// The checkbox's base appearance: used when the appearance in force has no adaptation for it.
+const CheckboxAdaptation& baseCheckboxAdaptation();
 
 // The adaptation registered for the appearance and the component type; null when there is none. A test registration (see
 // ScopedAppearanceAdaptation) comes before a built-in one.
