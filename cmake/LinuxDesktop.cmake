@@ -153,6 +153,9 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME desktop_atspi_handler_failure COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
       $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-handler-failure)
     set_tests_properties(desktop_atspi_handler_failure PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+    add_test(NAME desktop_atspi_after_free COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
+      $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-after-free)
+    set_tests_properties(desktop_atspi_after_free PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
   endif()
   # Opens a native window: run it in a GNOME Wayland or Xfce Xorg session.
   add_executable(isoduo_desktop_post_tests tests/desktop_post.cpp)
