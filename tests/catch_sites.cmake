@@ -20,8 +20,8 @@ set(allowedCatches
   src/core_internal.hpp=1
   src/public_operation.hpp=1
   # Public functions (UiState::stop reading the message of the exception it records (2), ~HostClaim, and
-  # std::invalid_argument turned into invalidValue (3)) and the terminate that ends a failed stop (1).
-  src/core.cpp=7
+  # std::invalid_argument turned into invalidValue (1)) and the terminate that ends a failed stop (1).
+  src/core.cpp=5
   # Desktop hosts. Every handler is one of: an entry point the OS or the application calls into (window procedure,
   # message dispatch, Desktop::create, run, post, rebuildRenderer), a catch of one specific environmental type
   # (StartupError, DeferredFrame, FrameError), or the frame's internal-error stop. None calls application code:

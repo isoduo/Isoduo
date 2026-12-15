@@ -70,21 +70,25 @@ struct ComponentCalls {
     static Query<ComponentHandle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
                                       ConfigCheck configCheck, const Setup& setup, const Check& check) {
         Component component(kind, std::move(config));
-        auto admitted = admitCreation(*state, component, operation, configCheck ? configCheck(component) : Result{});
-        if (!admitted) return {admitted.status, std::move(admitted.message), std::nullopt};
-        if (check) {
-            if (auto valid = check(ComponentRead(*state, component)); !valid) {
-                auto refused = state->rejectUsage(operation, std::move(valid.message), component.id);
-                return {refused.status, std::move(refused.message), std::nullopt};
+        const Id id = component.id;
+        std::optional<ComponentHandle> handle;
+        const auto created = state->createValidated(id, creationTypeName(kind), [&](bool recheck) -> Result {
+            auto admitted = admitCreation(*state, component, operation, configCheck ? configCheck(component) : Result{}, recheck);
+            if (!admitted) return admitted;
+            if (check)
+                if (auto valid = check(ComponentRead(*state, component)); !valid)
+                    return state->rejectUsage(operation, std::move(valid.message), component.id);
+            return {};
+        }, [&] {
+            state->addInstance(std::move(component));
+            if (setup) {
+                ComponentWrite write(*state, *state->find(id));
+                setup(write);
             }
-        }
-        UiState::CreationScope scope(*state, component);
-        const Id id = state->addInstance(std::move(component));
-        if (setup) {
-            ComponentWrite write(*state, *state->find(id));
-            setup(write);
-        }
-        return {Status::ok, {}, state->typedHandle(*state->find(id))};
+            handle = state->typedHandle(*state->find(id));
+        });
+        if (!created) return {created.status, created.message, std::nullopt};
+        return {Status::ok, {}, std::move(*handle)};
     }
 };
 Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {

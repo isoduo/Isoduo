@@ -520,6 +520,100 @@ void actionThatClosesTheHostEndsThePointerEvent() {
         check(!world.window.captured, "The closed host does not hold the pointer");
     }
 }
+
+// A press that starts a drag runs application code twice more: the semantic capture of the text field's press, and the
+// immediate write of a slider's. That code can cancel the press or close the host, and then no drag is held (#311).
+// A page with the three kinds of press: a text field, a slider and a button, and a list whose read runs `onCapture` once
+// from the first capture after the pointer is held.
+struct DragPage {
+    World world;
+    TextFieldHandle field;
+    SliderHandle slider;
+    ButtonHandle button;
+    ListHandle reader;
+    std::function<void()> onCapture, onWrite;
+    Subscription subscription;
+    int volume = 50, runs = 0;
+    DragPage() {
+        field = addField(world, {.id = "name", .label = u"Name", .value = u"hello world, and more text"});
+        slider = test::requireValue(world.ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 1}));
+        check(bool(slider.connectSource({[this] { return volume; }, test::ignoreNotifications})) &&
+              bool(slider.connectImmediate([this](const Change<SliderHandle>& change) {
+                  volume = change.value;
+                  if (auto run = std::exchange(onWrite, {})) run();
+                  return Result{};
+              })), "Connect the slider");
+        button = test::requireValue(world.ui.addButton({.id = "go", .label = u"Go"}));
+        check(bool(button.bind([this] { ++runs; return Result{}; })), "Connect the command");
+        reader = test::requireValue(world.ui.addList({.id = "reader", .label = u"Reader"}, {{{"a"}, u"A"}}));
+        check(bool(reader.connectSource({[this] {
+                  if (world.window.captured) if (auto run = std::exchange(onCapture, {})) run();
+                  return std::optional<OptionValue>{};
+              }, test::ignoreNotifications})), "Connect a reader that runs an action while the pointer is held");
+        subscription = test::requireValue(world.ui.semantics().subscribe([](const SemanticEvent&) {}));
+        world.page = [this] {
+            return layout::column({layout::component(field), layout::component(slider), layout::component(button),
+                                   layout::component(reader)}, 0, 0);
+        };
+        world.session.arrange();
+    }
+    std::pair<int, int> inField(unsigned offset) {
+        const auto& item = placed(world, field);
+        return {item.caretX(offset), center(item.textField.editor).second};
+    }
+    // Far from the thumb: pressing there writes the value at once.
+    std::pair<int, int> onTrack() {
+        const auto& track = placed(world, slider).sliderTrack;
+        return {track.x + track.w / 10, center(track).second};
+    }
+};
+
+void textPressCanceledDuringItsCaptureStartsNoDrag() {
+    DragPage page;
+    auto& world = page.world;
+    page.onCapture = [&] { world.session.cancelPointer(); };  // like a modal window opened by the application
+    const auto [x, y] = page.inField(2);
+    const auto [farX, farY] = page.inField(20);
+    world.send(PointerAction::press, x, y);
+    check(!page.onCapture && !world.window.captured, "The application canceled the press");
+    const auto before = world.selection("name");
+    world.send(PointerAction::move, farX, farY);
+    check(world.selection("name").anchor == before.anchor && world.selection("name").caret == before.caret,
+          "No later move drags a selection");
+}
+
+void sliderPressCanceledByItsWriteStartsNoDrag() {
+    DragPage page;
+    auto& world = page.world;
+    page.onWrite = [&] { world.session.cancelPointer(); };
+    const auto [x, y] = page.onTrack();
+    world.send(PointerAction::press, x, y);
+    check(!page.onWrite && page.volume != 50 && !world.window.captured, "The write canceled the press");
+    // The next press belongs to the button: a stale drag would take its release.
+    const auto [buttonX, buttonY] = center(placed(world, page.button).bounds);
+    world.click(buttonX, buttonY);
+    check(page.runs == 1, "The slider is no longer dragged, so the button's release reaches it");
+}
+
+void closingDuringTheCaptureOfATextPressLetsGoOfThePointer() {
+    DragPage page;
+    auto& world = page.world;
+    page.onCapture = [&] { world.claim.release(); };
+    const auto [x, y] = page.inField(2);
+    world.session.pointer({PointerAction::press, x, y});
+    check(world.claim.status() == Status::busy, "The application closed the host");
+    check(!world.window.captured, "The closed host lets go of the pointer");
+}
+
+void closingDuringTheWriteOfASliderPressLetsGoOfThePointer() {
+    DragPage page;
+    auto& world = page.world;
+    page.onWrite = [&] { world.claim.release(); };
+    const auto [x, y] = page.onTrack();
+    world.session.pointer({PointerAction::press, x, y});
+    check(world.claim.status() == Status::busy, "The application closed the host");
+    check(!world.window.captured, "The closed host lets go of the pointer");
+}
 }
 
 int main() {
@@ -541,6 +635,12 @@ int main() {
         {"popup_close_that_closes_the_host_ends_the_press", popupCloseThatClosesTheHostEndsThePress},
         {"press_canceled_while_focus_moves_ends_without_acting", pressCanceledWhileFocusMovesEndsWithoutActing},
         {"action_that_closes_the_host_ends_the_pointer_event", actionThatClosesTheHostEndsThePointerEvent},
+        {"text_press_canceled_during_its_capture_starts_no_drag", textPressCanceledDuringItsCaptureStartsNoDrag},
+        {"slider_press_canceled_by_its_write_starts_no_drag", sliderPressCanceledByItsWriteStartsNoDrag},
+        {"closing_during_the_capture_of_a_text_press_lets_go_of_the_pointer",
+         closingDuringTheCaptureOfATextPressLetsGoOfThePointer},
+        {"closing_during_the_write_of_a_slider_press_lets_go_of_the_pointer",
+         closingDuringTheWriteOfASliderPressLetsGoOfThePointer},
     };
     return test::run("host_session_pointer", cases);
 }

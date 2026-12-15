@@ -187,6 +187,34 @@ void pressOnATabCommitsOnceThenSwitchesPage() {
     check(committedOnce(world, name, "name", u"ab"), "The commit is one edit and writes nothing");
 }
 
+// The commit a press asks for writes the field at once, which is application code (#311): when that code closes the
+// host, the press ends there, for a left or a right button alike.
+void commitThatClosesTheHostEndsThePress() {
+    for (const auto action : {PointerAction::press, PointerAction::rightPress}) {
+        World world;
+        bool close = false;
+        auto name = test::requireValue(world.ui.addTextField({.id = "name", .label = u"Name", .value = u"ab"}));
+        auto model = std::make_shared<std::u16string>(u"ab");
+        check(bool(name.connectSource({[model] { return *model; }, test::ignoreNotifications})) &&
+              bool(name.connectImmediate([&, model](const Change<TextFieldHandle>& change) {
+                  *model = change.value;
+                  if (std::exchange(close, false)) world.claim.release();
+                  return Result{};
+              })), "Connect the field");
+        world.page = [&] { return layout::component(name); };
+        world.session.arrange();
+        focusAtEnd(world, name);
+        world.compose(u"ni");
+        check(world.session.composing(), "The input method composes");
+
+        close = true;
+        const auto text = placed(world, name).view.text;
+        // No sync after the press: the session has nothing to ask of a host that is gone.
+        world.session.pointer({action, text.x, text.y + text.h / 2});
+        check(!close && world.claim.status() == Status::busy, "The commit closed the host");
+    }
+}
+
 // Core-seam twin of D01-composition and ML06: the input method's window follows the composing caret.
 void composingTargetFollowsItsCaret() {
     World world;
@@ -295,6 +323,7 @@ int main() {
         {"press_in_the_composing_field_commits_once_then_places_the_caret",
          pressInTheComposingFieldCommitsOnceThenPlacesTheCaret},
         {"press_on_a_tab_commits_once_then_switches_page", pressOnATabCommitsOnceThenSwitchesPage},
+        {"commit_that_closes_the_host_ends_the_press", commitThatClosesTheHostEndsThePress},
         {"composing_target_follows_its_caret", composingTargetFollowsItsCaret},
         {"renderer_failure_keeps_open_overlays", rendererFailureKeepsOpenOverlays},
         {"renderer_failure_freezes_a_pending_tooltip_delay", rendererFailureFreezesAPendingTooltipDelay},
