@@ -1,7 +1,8 @@
-// Appearance adaptation of the radio group (ADR 0023, #312). An appearance can arrange the parts of a radio group (here: the
-// indicator on the right of the option text) while selection, keys, focus, hover and the semantic tree stay the type's.
-// The test appearances exist only in this file, registered for the length of a case. `--print` writes the paint calls of the
-// group under both official appearances instead of running the cases, so a change to the base appearance can be diffed.
+// Appearance adaptation of the radio group (ADR 0023, #312) and the checkbox (#313). An appearance can arrange the parts of
+// a radio group (here: the indicator on the right of the option text) or of a checkbox (here: the box on the right of the
+// label text) while selection, keys, focus, hover and the semantic tree stay the type's. The test appearances exist only
+// in this file, registered for the length of a case. `--print` writes the paint calls of the group and the checkbox under
+// both official appearances instead of running the cases, so a change to a base appearance can be diffed.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -190,6 +191,141 @@ std::vector<Rect> circles(const Probe& probe, int size) {
 }
 int indicatorSize(const Appearance& look) { return test::requireValue(look.componentPresentation()).indicator; }
 
+// ---- A checkbox under the base appearance (the subject of #313, below the radio cases).
+
+struct CheckboxPage {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    test::FakeMeasure measure;
+    ScrollState scroll;
+    bool model = false;
+    std::function<void()> changed;
+    CheckboxHandle box;
+    // `rejectAsConflict` makes the confirmed write reject while the source moves under the draft, the one way a
+    // boolean draft can conflict with its source (tests/edit_form.cpp, checkboxConflictIsVisibleAndCanUseLatest).
+    explicit CheckboxPage(bool confirmed = false, bool rejectAsConflict = false) {
+        box = ui.addCheckbox({.id = "notice", .label = u"Notices"}).value.value();
+        box.connectSource({[this] { return model; }, [this](std::function<void()> callback) { changed = std::move(callback); return [] {}; }});
+        auto write = [this, rejectAsConflict](const Change<CheckboxHandle>& change) {
+            if (rejectAsConflict) {
+                box.toggle();
+                model = false;
+                if (changed) changed();
+                return Result{Status::invalidValue, u"Rejected"};
+            }
+            model = change.value;
+            return Result{};
+        };
+        if (confirmed) box.connectConfirmed(write); else box.connectImmediate(write);
+        detail::access(ui).windowActive(true);
+    }
+    Frame arrange(const Appearance& look, float scale = 1.f) {
+        return isoduo::arrange(layout::column({layout::component(box)}), ui, look, measure, 400, 400, scale, scroll);
+    }
+    detail::UiState& state() { return detail::access(ui); }
+    const Placement& placed(const Frame& frame) const {
+        const auto* item = detail::findPlacement(frame, "notice");
+        check(item != nullptr, "The checkbox is placed");
+        return *item;
+    }
+    Probe paint(const Frame& frame, const Appearance& look, float scale = 1.f, bool focusVisible = false) {
+        const auto& item = placed(frame);
+        auto semantics = state().describe(item.id);
+        check(semantics.has_value(), "The placement describes");
+        Probe probe(state(), item, *semantics, look, scale, true);
+        probe.focusVisible = focusVisible;
+        detail::componentType(item.kind).paint(probe);
+        return probe;
+    }
+    Result click(const Frame& frame, int x, int y) {
+        const auto* hit = test::hitAt(frame, x, y);
+        check(hit != nullptr && hit->id == "notice", "The click lands on the checkbox");
+        const auto option = frame.optionAt(*hit, x, y);
+        state().pointerDown(hit->id, option);
+        return state().pointerUp(hit->id, option);
+    }
+};
+// The box's squares, in the order they are drawn: filled squares of exactly the indicator's size (the frame and the
+// focus ring are rounded). The first is the outer square, the last, when checked, holds the accent.
+std::vector<Rect> boxSquares(const Probe& probe, int size) {
+    std::vector<Rect> found;
+    for (const auto& op : probe.ops)
+        if (op.kind == Op::Kind::fill && op.rect.w == size && op.rect.h == size) found.push_back(op.rect);
+    return found;
+}
+
+// The command box with the label centered, as the base lays it out before it shifts the label right for its box: a
+// Command carrying the checkbox's indicator, the way the checkbox type does.
+class CheckboxBasis final : public detail::Command {
+protected:
+    int indicatorPx(const detail::ComponentRead& c, const Appearance& appearance, float scale) const override {
+        return detail::scaled(scale, c.appearanceCalls(appearance).componentPresentation(c.settings().density).indicator);
+    }
+};
+
+// What the adaptation does at the compact density. `moves` keeps the label and shifts it; `dropsLabel` leaves the
+// checkbox without its label text, which an adaptation may not do.
+enum class BoxCompact { same, moves, dropsLabel };
+constexpr int boxCompactShift = 6;
+
+// The box at the right edge of the checkable area, the label where the command box centers it. The area itself is
+// the base's: its width grows by the same extra the base shifts its label by, so the box fits at the right edge.
+class BoxRight : public detail::CheckboxAdaptation {
+public:
+    explicit BoxRight(BoxCompact compact = BoxCompact::same) : compact_(compact) {}
+    void arrange(detail::ComponentLayout& c, const ComponentSnapshot& semantics) const override {
+        CheckboxBasis basis;
+        basis.arrange(c);
+        c.placement.bounds.w = std::min(c.width, c.placement.bounds.w + detail::scaled(c.scale, c.presentation().checkboxExtra));
+        if (c.density() == Density::compact && compact_ == BoxCompact::dropsLabel) c.placement.lines.clear();
+        if (c.density() == Density::compact && compact_ == BoxCompact::moves)
+            for (auto& line : c.placement.lines) line.bounds.x += boxCompactShift;
+        int y = detail::conflictLines(c, c.placement.bounds.h, semantics.sourceConflict);
+        c.placement.bounds.h = detail::errorLines(c, y, semantics);
+    }
+    void paintLabel(detail::ComponentPaint& c) const override {
+        detail::paintLines(c, c.placement.lines, c.placement.textSize, c.semantics.enabled ? c.palette().text : c.palette().muted);
+    }
+    void paintMessages(detail::ComponentPaint& c) const override {
+        const auto p = c.palette();
+        detail::paintLines(c, c.placement.descriptionLines, c.placement.textSize, p.muted);
+        detail::paintErrors(c, c.placement.errorLines, c.placement.textSize, p.error);
+    }
+    void paintBox(detail::ComponentPaint& c) const override {
+        const auto p = c.palette();
+        const int size = detail::scaled(c.scale, c.presentation().indicator), inset = detail::scaled(c.scale, c.presentation().inset);
+        const int pad = std::max(detail::scaled(c.scale, c.presentation().gap), c.read().focusRingWidth(c.appearance, c.scale));
+        const int x = c.placement.bounds.x + c.placement.bounds.w - pad - size;
+        const int y = c.placement.bounds.y + (detail::commandBox(c, size).h - size) / 2;
+        c.fill({x, y, size, size}, c.semantics.enabled ? p.outline : p.border);
+        c.fill({x + inset, y + inset, size - 2 * inset, size - 2 * inset}, p.surface);
+        if (c.semantics.checked.value_or(false)) c.fill({x + 2 * inset, y + 2 * inset, size - 4 * inset, size - 4 * inset}, p.accent);
+    }
+private:
+    BoxCompact compact_;
+};
+// Draws nothing: the frame, the focus ring and the hover overlay are the framework's.
+class BareCheckbox final : public BoxRight {
+public:
+    void paintLabel(detail::ComponentPaint&) const override {}
+    void paintMessages(detail::ComponentPaint&) const override {}
+    void paintBox(detail::ComponentPaint&) const override {}
+};
+// What an adaptation may not hand back.
+enum class CheckboxFlaw { missingLabel, missingError, labelOutside };
+class FlawedCheckbox final : public BoxRight {
+public:
+    explicit FlawedCheckbox(CheckboxFlaw flaw) : flaw_(flaw) {}
+    void arrange(detail::ComponentLayout& c, const ComponentSnapshot& semantics) const override {
+        BoxRight::arrange(c, semantics);
+        if (flaw_ == CheckboxFlaw::missingLabel) c.placement.lines.clear();
+        else if (flaw_ == CheckboxFlaw::missingError) c.placement.errorLines.clear();
+        else c.placement.lines.front().bounds.y += c.placement.bounds.h + 10;
+    }
+private:
+    CheckboxFlaw flaw_;
+};
+
 // ---- The same behavior under the base appearance and under an appearance that arranges the group differently.
 
 struct Outcome {
@@ -370,6 +506,195 @@ void compactDensityMayNotChangeWhichPartsExist() {
     expectInternalError(page, page.arrange(look));
 }
 
+// ---- The same checkbox behavior under the base appearance and under an appearance that arranges it differently.
+
+struct CheckboxOutcome {
+    std::vector<bool> models;
+    NodeSnapshot node;
+    bool operator==(const CheckboxOutcome&) const = default;
+};
+CheckboxOutcome checkboxScenario(const Appearance& look) {
+    CheckboxPage page;
+    CheckboxOutcome outcome{{}, {}};
+    auto record = [&] { outcome.models.push_back(page.model); };
+    auto frame = page.arrange(look);
+    record();
+    const auto& placed = page.placed(frame);
+    const auto labelMiddle = middle(placed.lines.front().bounds);
+    check(page.click(frame, labelMiddle.first, labelMiddle.second).status == Status::ok, "A click on the label text checks the box");
+    record();
+    const auto drawn = boxSquares(page.paint(frame, look), indicatorSize(look));
+    check(drawn.size() == 1, "The box draws its outer square");
+    const auto boxMiddle = middle(drawn.front());
+    check(page.click(frame, boxMiddle.first, boxMiddle.second).status == Status::ok, "A click on the box unchecks it");
+    record();
+    check(bool(page.box.focus()), "The checkbox takes focus");
+    page.state().keyDown({.key = Key::space});
+    page.state().keyUp(Key::space);
+    record();
+    check(page.ui.semantics().perform(NodeRef{"notice"}, Verb::toggle).status == Status::ok, "The semantic toggle unchecks the box");
+    record();
+    check(bool(page.box.enable(false)), "Disable the checkbox");
+    page.click(frame, labelMiddle.first, labelMiddle.second);
+    record();
+    outcome.node = test::requireValue(page.ui.semantics().get(NodeRef{"notice"}));
+    return outcome;
+}
+void togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement() {
+    const auto base = checkboxScenario(webAppearance());
+    const std::vector<bool> expected = {false, true, false, true, false, false};
+    check(base.models == expected, "The base appearance toggles by text, box, space, verb and refuses a disabled press");
+    check(base.node.role == Role::checkbox && base.node.checked == false && base.node.bounds, "The semantic node is the checkbox, unchecked, with bounds");
+    Look look;
+    BoxRight right;
+    detail::ScopedAppearanceAdaptation registration(look, right);
+    const auto other = checkboxScenario(look);
+    check(other.models == expected, "The box on the right toggles exactly as the base appearance does");
+    check(other.node == base.node, "The semantic node is the same under both appearances");
+}
+
+// ---- Where the box is drawn.
+
+struct BoxSides { Rect square; int textX; float textWidth; };
+BoxSides boxSidesOf(CheckboxPage& page, const Appearance& look) {
+    auto frame = page.arrange(look);
+    const auto probe = page.paint(frame, look);
+    const auto squares = boxSquares(probe, indicatorSize(look));
+    check(frame.result.status == Status::ok && squares.size() == 1, "The box is drawn");
+    BoxSides sides{squares.front(), 0, 0};
+    for (const auto& op : probe.ops)
+        if (op.kind == Op::Kind::text && op.text == u"Notices") {
+            sides.textX = op.rect.x;
+            sides.textWidth = page.measure.measureText(op.text, page.placed(frame).textSize).width;
+        }
+    check(sides.textWidth > 0, "The label is drawn");
+    return sides;
+}
+void boxIsDrawnOnTheSideTheAppearanceChooses() {
+    Look look;
+    {
+        CheckboxPage page;
+        const auto sides = boxSidesOf(page, look);
+        check(sides.square.x + sides.square.w <= sides.textX, "Without an adaptation the box is left of the text");
+    }
+    BoxRight right;
+    detail::ScopedAppearanceAdaptation registration(look, right);
+    CheckboxPage page;
+    const auto sides = boxSidesOf(page, look);
+    check(sides.square.x >= sides.textX + static_cast<int>(sides.textWidth), "With the adaptation the box is right of the text");
+}
+void officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted() {
+    Look look;
+    BoxRight right;
+    for (int pass = 0; pass < 2; ++pass) {
+        // Pass 0: the adaptation is registered for `look`. Pass 1: it is gone again.
+        std::optional<detail::ScopedAppearanceAdaptation> registration;
+        if (pass == 0) registration.emplace(look, right);
+        for (const Appearance* official : {&webAppearance(), &materialAppearance()}) {
+            CheckboxPage page;
+            const auto sides = boxSidesOf(page, *official);
+            check(sides.square.x + sides.square.w <= sides.textX, "An official appearance keeps its box left of the text");
+        }
+        CheckboxPage page;
+        const auto sides = boxSidesOf(page, look);
+        const bool onRight = sides.square.x >= sides.textX;
+        check(onRight == (pass == 0), "The registration applies while it lives and not after");
+    }
+}
+
+// ---- What the framework draws for the checkbox, whatever the adaptation draws.
+
+void frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn() {
+    Look look;
+    BareCheckbox bare;
+    BoxRight right;
+    const detail::CheckboxAdaptation* const adaptations[] = {&right, &bare};
+    for (const auto* adaptation : adaptations) {
+        detail::ScopedAppearanceAdaptation registration(look, *adaptation);
+        CheckboxPage page;
+        check(bool(page.box.toggle()), "Check the box");
+        page.changed();  // settle the source the write updated, as its notification would
+        check(bool(page.box.focus()), "Focus the checkbox");
+        auto frame = page.arrange(look);
+        const auto& placed = page.placed(frame);
+        const auto target = middle(placed.bounds);
+        page.state().pointerOver(frame, target.first, target.second, false);
+        const auto probe = page.paint(frame, look, 1.f, true);
+        std::vector<Rect> rings, hovers;
+        for (const auto& op : probe.ops) {
+            if (has(op.role, PaintRole::focusIndicator) && op.kind == Op::Kind::rounded) rings.push_back(op.rect);
+            if (has(op.role, PaintRole::hover)) hovers.push_back(op.rect);
+        }
+        check(boxSquares(probe, indicatorSize(look)).size() == (adaptation == &bare ? 0u : 1u), "The adaptation drew the box, or none");
+        check(!rings.empty() && rings.front() == placed.bounds, "The focus ring frames the checkable area");
+        check(hovers.size() == 1 && test::inside(hovers.front(), placed.bounds) && hovers.front().w > 0, "The hover overlay lies within the checkable area");
+    }
+}
+
+// ---- What the framework checks for the checkbox.
+
+void expectCheckboxInternalError(CheckboxPage& page, const Frame& frame) {
+    check(frame.result.status == Status::failed, "A failed check fails the arrangement");
+    check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
+}
+void aCheckboxWithoutItsLabelIsAnInternalError() {
+    Look look;
+    FlawedCheckbox flawed(CheckboxFlaw::missingLabel);
+    detail::ScopedAppearanceAdaptation registration(look, flawed);
+    CheckboxPage page;
+    expectCheckboxInternalError(page, page.arrange(look));
+}
+void aCheckboxWithoutItsErrorIsAnInternalError() {
+    Look look;
+    FlawedCheckbox flawed(CheckboxFlaw::missingError);
+    detail::ScopedAppearanceAdaptation registration(look, flawed);
+    CheckboxPage page;
+    page.state().setError("notice", u"Check one");
+    expectCheckboxInternalError(page, page.arrange(look));
+}
+void aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError() {
+    Look look;
+    FlawedCheckbox flawed(CheckboxFlaw::labelOutside);
+    detail::ScopedAppearanceAdaptation registration(look, flawed);
+    CheckboxPage page;
+    expectCheckboxInternalError(page, page.arrange(look));
+}
+
+// ---- Live density switching for the checkbox.
+
+void compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked() {
+    Look look;
+    BoxRight moving(BoxCompact::moves);
+    detail::ScopedAppearanceAdaptation registration(look, moving);
+    CheckboxPage page;
+    check(bool(page.box.toggle()), "Check the box");
+    check(bool(page.box.focus()), "Focus the checkbox");
+    const auto standard = page.arrange(look);
+    const int before = page.placed(standard).lines.front().bounds.x;
+    auto settings = page.ui.presentation();
+    settings.density = Density::compact;
+    check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
+    const auto compact = page.arrange(look);
+    check(compact.result.status == Status::ok && !page.ui.stopReason(), "The arrangement still passes the framework's checks");
+    const auto& placed = page.placed(compact);
+    check(placed.lines.size() == 1, "The label exists at both densities");
+    check(placed.lines.front().bounds.x > before, "The label text moved right at the compact density");
+    const auto described = test::requireValue(page.box.describe());
+    check(described.focused && described.checked.value_or(false) && test::requireValue(page.box.draft()), "Focus and checked stay");
+    check(page.model, "The application's value stays");
+}
+void compactDensityMayNotDropTheCheckboxLabel() {
+    Look look;
+    BoxRight dropping(BoxCompact::dropsLabel);
+    detail::ScopedAppearanceAdaptation registration(look, dropping);
+    CheckboxPage page;
+    check(page.arrange(look).result.status == Status::ok, "The standard density arranges");
+    auto settings = page.ui.presentation();
+    settings.density = Density::compact;
+    check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
+    expectCheckboxInternalError(page, page.arrange(look));
+}
+
 // ---- The paint calls of the group under the official appearances.
 
 std::string describeOps(const Probe& probe) {
@@ -382,6 +707,32 @@ std::string describeOps(const Probe& probe) {
         out << '\n';
     }
     return out.str();
+}
+void printCheckboxTrace() {
+    struct Subject { const char* name; const Appearance* look; };
+    for (const Subject subject : {Subject{"web", &webAppearance()}, Subject{"material", &materialAppearance()}})
+        for (const auto density : {Density::standard, Density::compact})
+            for (const float scale : {1.f, 1.5f})
+                for (const char* state : {"plain", "checked", "focused", "hovered", "disabledGroup", "invalid", "conflict"}) {
+                    CheckboxPage page(std::strcmp(state, "conflict") == 0, std::strcmp(state, "conflict") == 0);
+                    auto settings = page.ui.presentation();
+                    settings.density = density;
+                    page.ui.setPresentation(settings);
+                    if (std::strcmp(state, "checked") == 0 || std::strcmp(state, "focused") == 0) page.model = true;
+                    if (std::strcmp(state, "disabledGroup") == 0) { page.model = true; page.box.enable(false); }
+                    if (std::strcmp(state, "invalid") == 0) page.state().setError("notice", u"Check one");
+                    if (std::strcmp(state, "conflict") == 0) { page.model = true; page.box.toggle(); page.box.confirm(); }
+                    if (std::strcmp(state, "focused") == 0) page.box.focus();
+                    auto frame = page.arrange(*subject.look, scale);
+                    if (std::strcmp(state, "hovered") == 0) {
+                        const auto at = middle(page.placed(frame).bounds);
+                        page.state().pointerOver(frame, at.first, at.second, false);
+                    }
+                    const auto probe = page.paint(frame, *subject.look, scale, std::strcmp(state, "focused") == 0);
+                    std::cout << "== checkbox " << subject.name << ' ' << (density == Density::compact ? "compact" : "standard") << " x" << scale << ' ' << state
+                              << " bounds=" << page.placed(frame).bounds.w << 'x' << page.placed(frame).bounds.h << " status=" << static_cast<int>(frame.result.status) << '\n'
+                              << describeOps(probe);
+                }
 }
 void printTrace() {
     struct Subject { const char* name; const Appearance* look; };
@@ -407,6 +758,7 @@ void printTrace() {
                               << " bounds=" << page.placed(frame).bounds.w << 'x' << page.placed(frame).bounds.h << " status=" << static_cast<int>(frame.result.status) << '\n'
                               << describeOps(probe);
                 }
+    printCheckboxTrace();
 }
 }
 
@@ -421,6 +773,15 @@ int main(int argc, char** argv) {
         {"anOptionOutsideTheComponentIsAnInternalError", anOptionOutsideTheComponentIsAnInternalError},
         {"compactDensityMayMovePartsAndKeepsFocusAndSelection", compactDensityMayMovePartsAndKeepsFocusAndSelection},
         {"compactDensityMayNotChangeWhichPartsExist", compactDensityMayNotChangeWhichPartsExist},
+        {"togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement", togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement},
+        {"boxIsDrawnOnTheSideTheAppearanceChooses", boxIsDrawnOnTheSideTheAppearanceChooses},
+        {"officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted", officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted},
+        {"frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn", frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn},
+        {"aCheckboxWithoutItsLabelIsAnInternalError", aCheckboxWithoutItsLabelIsAnInternalError},
+        {"aCheckboxWithoutItsErrorIsAnInternalError", aCheckboxWithoutItsErrorIsAnInternalError},
+        {"aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError", aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError},
+        {"compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked", compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked},
+        {"compactDensityMayNotDropTheCheckboxLabel", compactDensityMayNotDropTheCheckboxLabel},
     };
     return test::run("appearance_adaptation", cases);
 }
