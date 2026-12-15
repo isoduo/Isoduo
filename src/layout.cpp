@@ -649,14 +649,22 @@ struct Arranger {
             int margin = d(20), padding = d(20);
             int w = std::max(0, std::min(d(480), r.w - 2 * margin));
             int contentWidth = std::max(0, w - 2 * padding);
-            int h = std::min(std::max(0, r.h - 2 * margin), height(content, contentWidth) + 2 * padding);
+            const int available = std::max(0, r.h - 2 * margin), needed = height(content, contentWidth) + 2 * padding;
+            int h = std::min(available, needed);
             Rect panel{r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h};
             frame.modal = true; frame.modalPanel = panel;
             std::vector<Placement> modalItems;
             auto regionStart = frame.regions.size();
+            const Rect inner{panel.x + padding, panel.y + padding, contentWidth, std::max(0, h - 2 * padding)};
+            // Content taller than the panel scrolls inside it, by a position the dialog keeps. Content that scrolls by
+            // itself is left to do so: that is the application's own viewport, and a second one would nest in it.
+            auto* ownScroll = needed > available && content.kind != Node::Kind::scroll ? ui.dialogScroll() : nullptr;
             inModal = true;
-            place(content, {panel.x + padding, panel.y + padding, contentWidth, std::max(0, h - 2 * padding)}, modalItems);
+            if (ownScroll) placeViewport(content, *ownScroll, false, inner, modalItems);
+            else place(content, inner, modalItems);
             inModal = false;
+            // The wheel scrolls from anywhere on the panel, its padding included.
+            if (ownScroll) frame.regions[regionStart].clip = panel;
             for (auto i = regionStart; i < frame.regions.size(); ++i) {
                 frame.regions[i].modalContent = true;
                 frame.regions[i].clip = intersect(frame.regions[i].clip, panel);
@@ -688,12 +696,14 @@ struct Arranger {
         return region;
     }
     int placeScroll(const Node& node, Rect r, std::vector<Placement>& out) {
-        const auto& child = node.children.front();
-        auto& state = node.scrollState ? *node.scrollState : scroll;
+        return placeViewport(node.children.front(), node.scrollState ? *node.scrollState : scroll, node.scrollableText, r, out);
+    }
+    // Places child in a viewport of r that scrolls by state: a scroll node, or the content of a dialog taller than its panel.
+    int placeViewport(const Node& child, ScrollState& state, bool scrollableText, Rect r, std::vector<Placement>& out) {
         int bar = d(10);
         // A scrolling text is framed by the focus ring at the edge of its viewport: it keeps a ring's thickness from the
         // sides whether or not it is focused (when it does not overflow it cannot be focused, and stays as padded).
-        const int side = node.scrollableText ? detail::focusRingWidth(owner, appearance, scale) : 0;
+        const int side = scrollableText ? detail::focusRingWidth(owner, appearance, scale) : 0;
         int content = height(child, std::max(0, r.w - 2 * side));
         int width = content > r.h ? std::max(0, r.w - bar - d(4)) : r.w;
         if (width != r.w) content = height(child, std::max(0, width - 2 * side));
@@ -704,7 +714,7 @@ struct Arranger {
         region.extent = content;
         region.maximum = std::max(0, content - r.h);
         if (child.kind == Node::Kind::component && placed.size() == 1) region.component = placed.front().component;
-        if (node.scrollableText && placed.size() == 1) {  // one Up/Down step is one row, line spacing included
+        if (scrollableText && placed.size() == 1) {  // one Up/Down step is one row, line spacing included
             const auto* label = ui.find(placed.front().id);
             ui.setScrollableText(placed.front().id, state, region.maximum,
                                    detail::textRow(measure.lineHeight(placed.front().textSize), label ? label->lineSpacing : 1.0));
@@ -882,7 +892,7 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     a.frame.items = std::move(items);
     for (auto& region : a.frame.regions) region.clip = intersect(region.clip, window);
     // The frame-level scroll fields describe the page, never a sideways-scrolling label or a text field.
-    auto pageRegion = std::find_if(a.frame.regions.begin(), a.frame.regions.end(), [](const ScrollRegion& r) { return !r.horizontal && r.textField.empty(); });
+    auto pageRegion = std::find_if(a.frame.regions.begin(), a.frame.regions.end(), [](const ScrollRegion& r) { return !r.horizontal && r.textField.empty() && !r.modalContent; });
     if (pageRegion != a.frame.regions.end()) {
         const auto& outer = *pageRegion;
         a.frame.viewport = outer.viewport; a.frame.track = outer.track; a.frame.thumb = outer.thumb;
