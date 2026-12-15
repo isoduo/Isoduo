@@ -28,6 +28,8 @@ public:
                                       int fault = 0, std::string_view reveal = {});
     static void observeWait(Desktop&, std::function<void(int)>);
     static void setVisible(Desktop&, bool);
+    // Moves the X11 window to a screen position. Other backends keep the compositor's placement.
+    static void placeWindow(Desktop&, int x, int y);
     static void queueCloseRequest(Desktop&);
     static void observeFrames(Desktop&, std::function<void(const Frame&, const ClientGeometry&)>);
     static void observePaint(Desktop&, std::function<void(const Frame&, const DrawList&)>);
