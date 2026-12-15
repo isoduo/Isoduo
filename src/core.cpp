@@ -892,6 +892,7 @@ Result detail::UiState::openDialog(const Id& id, const ComponentHandle* opener) 
     dialog.transitioning = true; dialogTransitioning_ = true;
     struct Guard { bool& local; bool& global; ~Guard() { local = false; global = false; } } guard{dialog.transitioning, dialogTransitioning_};
     dialog.opener = source;
+    dialog.scroll = {};  // each opening starts at the top of the content
     if (auto r = moveFocus(dialog.initial); !r) return r;
     activeDialog_ = id;
     modal(true);

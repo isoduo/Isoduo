@@ -625,6 +625,11 @@ public:
     Query<ContextMenuHandle> attachMenu(const Id& target, std::vector<MenuItem> items, MenuMode mode);
     std::optional<MenuView> menuView();
     ScrollState* menuScroll() { return menu_ ? &menu_->scroll : nullptr; }
+    // The open dialog's content scroll, which the framework owns; null while no dialog is open.
+    ScrollState* dialogScroll() {
+        auto it = dialogs_.find(activeDialog_);
+        return it == dialogs_.end() ? nullptr : &it->second.scroll;
+    }
     bool menuReveal() { return menu_ && std::exchange(menu_->reveal, false); }
     // at: where to open (window pixels); none for the keyboard position. textOffset: the pointer's caret offset.
     Result openMenu(std::string_view id, std::optional<MenuPosition> at, std::optional<OptionValue> item,
@@ -746,6 +751,7 @@ private:
         Id initial, fallback, opener, nameLabel;
         std::function<void(bool)> result;
         bool configured = false, transitioning = false;
+        ScrollState scroll;  // where the content is scrolled while it is taller than the panel; layout keeps it, opening resets it
     };
     std::map<Id, DialogState, std::less<>> dialogs_;
     Id activeDialog_;
