@@ -47,6 +47,7 @@ ComponentPresentation ComponentLayout::presentation() const {
     UiState& state = UiState::foundationOf(*this);
     return AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
 }
+Density ComponentLayout::density() const { return UiState::foundationOf(*this).presentation().density; }
 int textRow(int lineHeight, double lineSpacing) {
     return std::max(lineHeight, static_cast<int>(std::lround(lineHeight * lineSpacing)));
 }
