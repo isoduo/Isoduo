@@ -2,7 +2,7 @@
 #include "host_session.hpp"
 namespace test {
 // Window adapter without a native window. A test sets what the window would report and moves its clock by hand.
-struct FakeWindow final : isoduo::detail::HostSession::Window {
+struct FakeWindow : isoduo::detail::HostSession::Window {
     isoduo::detail::ClientGeometry client{600, 400, 1.f};
     isoduo::detail::ClientGeometry geometry() const override { return client; }
     int redraws = 0;
