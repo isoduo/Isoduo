@@ -568,6 +568,66 @@ void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
     check(bool(read->focusable()), "the original field still accepts focus");
 }
 
+// A source that adds 64 buttons the first time the application reads it while armed. It moves every component record, which
+// is what a describe() that keeps a record, or an iterator over the components, across the read then touches.
+struct ButtonAdder {
+    Ui& ui;
+    bool armed = false;
+    int added = 0;
+    void operator()() {
+        if (!armed) return;
+        armed = false;
+        for (int i = 0; i < 64; ++i)
+            if (ui.addButton({.id = "added" + std::to_string(i)})) ++added;
+    }
+};
+
+void aLabelDescribesItselfWhenItsSourceAddsComponents() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    test::requireValue(ui.addTextField({.id = "field", .value = u"hello"}));
+    auto shown = test::requireValue(ui.addLabel({.id = "shown"}));
+    ButtonAdder adder{ui};
+    check(bool(shown.connectSource(std::function<std::u16string()>([&] { adder(); return std::u16string(u"shown text"); }))), "the label's source is connected");
+    adder.armed = true;
+    const auto snapshot = test::requireValue(shown.describe());
+    check(adder.added == 64, "the source added every button while the label was described");
+    check(snapshot.id == "shown" && snapshot.kind == ComponentKind::label, "the snapshot names the label");
+    check(snapshot.value == u"shown text", "the snapshot holds the text the source returned");
+    check(snapshot.name == snapshot.value, "a label is named by its own text");
+    check(snapshot.labels.empty() && snapshot.verbs == test::requireValue(ui.semantics().get({"shown"})).verbs, "the verbs match a later read");
+}
+
+void aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto field = test::requireValue(ui.addTextField({.id = "field", .value = u"hello"}));
+    auto name = test::requireValue(ui.addLabel({.id = "name", .target = "field", .labelKind = LabelKind::name}));
+    // A component after the name label: the walk over the components has another one to visit once the source returned.
+    test::requireValue(ui.addButton({.id = "after"}));
+    ButtonAdder adder{ui};
+    check(bool(name.connectSource(std::function<std::u16string()>([&] { adder(); return std::u16string(u"field name"); }))), "the name label's source is connected");
+    adder.armed = true;
+    const auto snapshot = test::requireValue(field.describe());
+    check(adder.added == 64, "the source added every button while the field was described");
+    check(snapshot.value == u"hello", "the snapshot holds the field's value");
+    check(snapshot.name == u"field name", "the snapshot is named by the name label");
+    check(snapshot.labels == std::vector<std::string>{"name"}, "the snapshot lists only the name label");
+}
+
+void aProgressBarDescribesItselfWhenItsSourceAddsComponents() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
+    ButtonAdder adder{ui};
+    check(bool(progress.connectSource(Source<int>{[&] { adder(); return 40; }, [](std::function<void()>) { return std::function<void()>([] {}); }})), "the progress source is connected");
+    adder.armed = true;
+    const auto snapshot = test::requireValue(progress.describe());
+    check(adder.added == 64, "the source added every button while the progress bar was described");
+    check(snapshot.id == "progress" && snapshot.numericValue == 40 && snapshot.value == u"40%", "the snapshot holds the value the source returned");
+    check(snapshot.verbs == test::requireValue(ui.semantics().get({"progress"})).verbs, "the verbs match a later read");
+}
+
 void theReadLayerReadsTheSourceAsApplicationCode() {
     Layered layered;
     detail::ScopedComponentType registration(layeredKind, layered);
@@ -976,6 +1036,9 @@ int main(int argc, char** argv) {
         {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
         {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
         {"the read layer keeps the same field when a source adds components", theReadLayerKeepsTheSameFieldWhenASourceAddsComponents},
+        {"a label describes itself when its source adds components", aLabelDescribesItselfWhenItsSourceAddsComponents},
+        {"a text field describes itself when its name label's source adds components", aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents},
+        {"a progress bar describes itself when its source adds components", aProgressBarDescribesItselfWhenItsSourceAddsComponents},
         {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
         {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
         {"reads stay within the component relationships", readsStayWithinTheComponentsRelationships},

@@ -1061,7 +1061,11 @@ Query<ComponentSnapshot> detail::UiState::handleDescribe(std::string_view id) {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
     return {Status::ok, {}, describe(id)};
 }
-std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view id) {
+std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requested) {
+    // Reading a label's text calls application code, which may add components. That moves every component record, so
+    // nothing taken from components_ (a record, an iterator, a view of a record's id, which `requested` may be) lives
+    // across a read: the id is copied, and the record is found again by id after each read.
+    const Id id(requested);
     const auto* control = find(id);
     if (!control) return std::nullopt;
     ComponentSnapshot s;
@@ -1076,20 +1080,30 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view id) 
     s.focused = focus_ == control->id && !menu_;
     s.executing = executing_ == control->id;
     s.name = control->label; s.value = text(id);
+    control = find(id);
+    if (!control) return std::nullopt;
     s.textAlign = control->textAlign; s.justifyMethod = control->justifyMethod; s.lineSpacing = control->lineSpacing; s.paragraphSpacing = control->paragraphSpacing;
     if (auto it = errors_.find(id); it != errors_.end()) s.error = it->second;
     s.invalid = !s.error.empty();
-    for (const auto& other : components_) {
-        if (other.target != id || removalPending(other.id)) continue;
-        s.labels.push_back(other.id);
-        if (other.labelKind == LabelKind::name) s.name = text(other.id);
-        else if (other.labelKind == LabelKind::description) s.description = text(other.id);
+    // The labels are collected first, in component order, and read afterwards by id.
+    std::vector<std::pair<Id, LabelKind>> related;
+    for (const auto& other : components_)
+        if (other.target == id && !removalPending(other.id)) related.emplace_back(other.id, other.labelKind);
+    for (const auto& [labelId, labelKind] : related) {
+        s.labels.push_back(labelId);
+        if (labelKind == LabelKind::name) s.name = text(labelId);
+        else if (labelKind == LabelKind::description) s.description = text(labelId);
     }
     if (auto tip = tooltips_.find(id); tip != tooltips_.end()) {
         if (!s.description.empty()) s.description += u"\n";
         s.description += tip->second.text;
     }
+    control = find(id);
+    if (!control) return std::nullopt;
+    // The type's own fields may read a source too (a list, a progress bar): the record is found again after it.
     componentType(control->kind).describe(ComponentRead(*this, *control), s);
+    control = find(id);
+    if (!control) return std::nullopt;
     s.verbs = snapshotVerbs(*control, s);
     return s;
 }
