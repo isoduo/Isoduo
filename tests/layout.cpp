@@ -611,6 +611,85 @@ void multipleDialogLayout() {
     check(frame.modal && frame.find(two) && !frame.find(one), "only active dialog is arranged");
 }
 
+// A dialog of `count` buttons ("row0" ...) with an "ok" button last, and an opener outside it.
+struct ButtonDialog {
+    std::unique_ptr<Ui> owner = test::createUi();
+    Ui& ui = *owner;
+    std::vector<ButtonHandle> rows;
+    ButtonHandle ok, opener;
+    DialogHandle dialog;
+    explicit ButtonDialog(int count) {
+        std::vector<ComponentHandle> members;
+        for (int i = 0; i < count; ++i) {
+            rows.push_back(ui.addButton({.id = "row" + std::to_string(i), .label = u"Row"}).value.value());
+            members.push_back(rows.back());
+        }
+        ok = ui.addButton({.id = "ok", .label = u"OK"}).value.value();
+        opener = ui.addButton({.id = "opener", .label = u"Open"}).value.value();
+        members.push_back(ok);
+        dialog = ui.addDialog("dialog", members, rows.front(), opener, [](bool) {}).value.value();
+    }
+    std::vector<layout::Node> nodes() const {
+        std::vector<layout::Node> result;
+        for (const auto& row : rows) result.push_back(layout::component(row));
+        result.push_back(layout::component(ok));
+        return result;
+    }
+    bool shown(const ButtonHandle& button) const { return test::requireValue(button.describe()).visible; }
+};
+std::size_t verticalScrollRegions(const Frame& frame) {
+    return static_cast<std::size_t>(std::count_if(frame.regions.begin(), frame.regions.end(), [](const ScrollRegion& region) {
+        return !region.horizontal && region.textField.empty();
+    }));
+}
+
+void dialogThatFitsHasNoScrollRegionAndKeepsItsPlacement() {
+    ButtonDialog page(2);
+    auto root = layout::modal(layout::component(page.opener), layout::column(page.nodes()), page.dialog);
+    check(bool(page.dialog.open(page.opener)), "Open the dialog");
+    FakeMeasure measure; ScrollState scroll;
+    auto frame = arrange(root, page.ui, webAppearance(), measure, 640, 480, 1, scroll);
+    const auto first = frame.find(page.rows.front())->bounds, last = frame.find(page.ok)->bounds;
+    const auto panel = frame.modalPanel;
+    check(frame.modal && verticalScrollRegions(frame) == 0, "A dialog that fits gets no scroll region");
+    check(panel.w == 480 && panel.x == 80 && panel.y == (480 - panel.h) / 2, "The panel is 480 wide and centered");
+    check(first.x == panel.x + 20 && first.y == panel.y + 20, "The content starts one padding inside the panel");
+    check(last.y + last.h + 20 == panel.y + panel.h, "The panel ends one padding below the last button");
+    check(page.shown(page.rows.front()) && page.shown(page.ok), "Every button is visible");
+}
+
+void dialogContentTallerThanTheWindowScrollsInsideThePanel() {
+    ButtonDialog page(8);
+    auto root = layout::modal(layout::component(page.opener), layout::column(page.nodes()), page.dialog);
+    check(bool(page.dialog.open(page.opener)), "Open the dialog");
+    FakeMeasure measure; ScrollState scroll;
+    auto frame = arrange(root, page.ui, webAppearance(), measure, 600, 300, 1, scroll);
+    const auto panel = frame.modalPanel;
+    check(panel.y == 20 && panel.h == 300 - 2 * 20, "The panel takes the window height less the margins");
+    check(verticalScrollRegions(frame) == 1, "The dialog's content has one scroll region");
+    check(page.shown(page.rows.front()) && !page.shown(page.ok), "At the top the first button is visible and the OK button is not");
+    auto& region = frame.regions.front();
+    check(region.modalContent && region.maximum > 0 && region.thumb.h > 0, "The region takes input while the dialog is open and has a scrollbar");
+    check(test::requireValue(frame.wheel(page.ui, panel.x + panel.w / 2, panel.y + panel.h / 2, -100000)), "The wheel scrolls it");
+    frame = arrange(root, page.ui, webAppearance(), measure, 600, 300, 1, scroll);
+    check(page.shown(page.ok) && !page.shown(page.rows.front()), "At the end the OK button is visible and the first button is scrolled out");
+    check(test::requireValue(frame.wheel(page.ui, panel.x + 4, panel.y + 4, 100000)), "The wheel over the panel's padding scrolls it too");
+    frame = arrange(root, page.ui, webAppearance(), measure, 600, 300, 1, scroll);
+    check(page.shown(page.rows.front()) && !page.shown(page.ok), "Back at the top the first button is visible again");
+    check(scroll.offset == 0 && frame.maximum == 0 && frame.thumb.h == 0, "The page's own scroll state and fields stay the page's");
+}
+
+void dialogContentThatScrollsItselfGetsNoSecondScrollRegion() {
+    ButtonDialog page(8);
+    ScrollState own;
+    auto root = layout::modal(layout::component(page.opener), layout::scroll(layout::column(page.nodes()), own, 200), page.dialog);
+    check(bool(page.dialog.open(page.opener)), "Open the dialog");
+    FakeMeasure measure; ScrollState scroll;
+    auto frame = arrange(root, page.ui, webAppearance(), measure, 600, 300, 1, scroll);
+    check(verticalScrollRegions(frame) == 1 && frame.regions.front().state == &own,
+          "An application's own scroll node is the only scroll region");
+}
+
 void modalLongDropdown() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto background=ui.addButton({.id="background"}).value.value();
     std::vector<OptionItem> choices;
@@ -699,6 +778,9 @@ int main() {
         {"thumb position rounding", thumbPositionRoundsAndClamps},
         {"modal long dropdown", modalLongDropdown}, {"long dropdown viewport", longDropdownViewport},
         {"multiple dialog layout", multipleDialogLayout},
+        {"#307 dialog that fits has no scroll region and keeps its placement", dialogThatFitsHasNoScrollRegionAndKeepsItsPlacement},
+        {"#307 dialog taller than the window scrolls inside the panel", dialogContentTallerThanTheWindowScrollsInsideThePanel},
+        {"#307 dialog content with its own scroll gets no second region", dialogContentThatScrollsItselfGetsNoSecondScrollRegion},
         {"Appearance controls component words and geometry", appearanceControlsComponentWordsAndGeometry},
         {"G11 reveal cross-page error", crossPageErrorIsRevealedInFirstFrame},
         {"C09 only active page is drawn", inactivePageMembersDoNotPaintOrHit},

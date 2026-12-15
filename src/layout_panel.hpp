@@ -31,6 +31,7 @@ public:
 
     // Scroll and popup state that layout reads and keeps in step with the frame.
     ScrollState* menuScroll();
+    ScrollState* dialogScroll();
     bool menuReveal();
     PopupParts popupAt(std::string_view id);
     void closePopup();
