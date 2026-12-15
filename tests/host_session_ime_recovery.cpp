@@ -313,6 +313,57 @@ void rendererFailureFreezesAPendingTooltipDelay() {
     page.advance(1);
     check(page.tipVisible(), "It appears after the remaining delay");
 }
+
+// A text field and a "Dark" checkbox that writes the presentation, the way the settings page does.
+struct PresentationPage {
+    World world;
+    Field field = addField(world, {.id = "name", .label = u"Name", .value = u"Station W"});
+    CheckboxHandle dark = test::requireValue(world.ui.addCheckbox({.id = "dark", .label = u"Dark"}));
+    PresentationPage() {
+        check(bool(dark.connectSource({[this] { return world.ui.presentation().variant == ThemeVariant::dark(); },
+                                       test::ignoreNotifications})) &&
+              bool(dark.connectImmediate([this](const Change<CheckboxHandle>& change) {
+                  auto settings = world.ui.presentation();
+                  settings.variant = change.value ? ThemeVariant::dark() : ThemeVariant::light();
+                  return world.ui.setPresentation(settings);
+              })), "Connect the checkbox");
+        world.page = [this] { return layout::column({layout::component(field.handle), layout::component(dark)}, 0, 0); };
+        world.session.arrange();
+    }
+    const Placement& placedField() { return *world.session.frame().find(field.handle); }
+};
+
+// A presentation chosen while the renderer is down is kept as it is given, and the first layout after the rebuild
+// uses it. The real window keeps the check that the rebuilt renderer draws it (tests/renderer_failure.cpp, --ps10).
+void presentationDuringARendererFailureIsKeptAndUsedAfterTheRebuild() {
+    PresentationPage page;
+    failRenderer(page.world.claim, page.world.session);
+    auto settings = page.world.ui.presentation();
+    settings.textSize = 28;
+    settings.variant = ThemeVariant::dark();
+    settings.density = Density::compact;
+    check(bool(page.world.ui.setPresentation(settings)) && page.world.ui.presentation() == settings,
+          "The failed renderer still accepts the presentation");
+    auto invalid = settings;
+    invalid.textSize = 29;
+    check(page.world.ui.setPresentation(invalid).status == Status::invalidValue && page.world.ui.presentation() == settings,
+          "An invalid presentation changes nothing");
+    check(page.dark.toggle().status == Status::rendererFailed && page.world.ui.presentation() == settings,
+          "The checkbox that writes the presentation is refused");
+
+    page.world.claim.state().rendererFailed(false); // rebuilt
+    page.world.session.arrange();
+    PresentationPage reference;
+    check(bool(reference.world.ui.setPresentation(settings)), "The reference takes the same presentation");
+    reference.world.session.arrange();
+    const auto& frame = page.placedField();
+    const auto& expected = reference.placedField();
+    check(frame.textSize == 28 && frame.bounds.w == expected.bounds.w && frame.bounds.h == expected.bounds.h &&
+          frame.textField.editor == expected.textField.editor && frame.run.width == expected.run.width,
+          "The first layout after the rebuild matches a page that had the presentation from the start");
+    check(frame.bounds.h != PresentationPage().placedField().bounds.h,
+          "That layout differs from the default presentation");
+}
 }
 
 int main() {
@@ -327,6 +378,8 @@ int main() {
         {"composing_target_follows_its_caret", composingTargetFollowsItsCaret},
         {"renderer_failure_keeps_open_overlays", rendererFailureKeepsOpenOverlays},
         {"renderer_failure_freezes_a_pending_tooltip_delay", rendererFailureFreezesAPendingTooltipDelay},
+        {"presentation_during_a_renderer_failure_is_kept_and_used_after_the_rebuild",
+         presentationDuringARendererFailureIsKeptAndUsedAfterTheRebuild},
     };
     return test::run("host_session_ime_recovery", cases);
 }
