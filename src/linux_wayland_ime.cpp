@@ -43,6 +43,7 @@ void WaylandIme::update(const std::optional<ImeState>& state, Rect surfaceCaret,
         if (target_) {
             zwp_text_input_v3_disable(input_);
             commit();
+            retiredPreedit_ = std::exchange(preedit_, {});
         }
         target_ = next;
         pending_ = {};
@@ -95,14 +96,27 @@ void WaylandIme::update(const std::optional<ImeState>& state, Rect surfaceCaret,
 }
 void WaylandIme::done(std::uint32_t serial) {
     auto edit = std::exchange(pending_, {});
+    // The input method answers a disable with a commit of its own composition. A compositor that has received
+    // the next target's enable before that answer is built reports a serial that is not older than the enable, so
+    // the serial alone cannot tell this batch from the new target's. The framework has already written the
+    // composition into the old field, so the commit that repeats it is the old field's.
+    const bool carriesText = !edit.commit.empty() || !edit.preedit.empty() || edit.deleteBefore || edit.deleteAfter;
+    const auto retired = carriesText ? std::exchange(retiredPreedit_, {}) : std::u16string{};
     // Older geometry updates still belong to the same editor. A batch from before
     // enable belongs to a different editor and must never land in the current one.
     if (!entered_ || !target_ || (serial - enabledAt_) >= (std::uint32_t{1} << 31)) return;
     // Delete offsets refer to surrounding text, not to the cursor rectangle.
     if ((edit.deleteBefore || edit.deleteAfter) &&
         (!surrounding_ || (serial - surroundingAt_) >= (std::uint32_t{1} << 31))) return;
+    if (!retired.empty() && edit.commit == retired) {
+        edit.commit.clear();
+        // What is left of the batch is the old composition's clearing, which the new target has nothing to clear.
+        if (!edit.deleteBefore && !edit.deleteAfter && edit.preedit.empty()) return;
+    }
     // Mutter also acknowledges client state with a bare done event.
     if (!edit.replacePreedit && edit.commit.empty() && !edit.deleteBefore && !edit.deleteAfter) return;
+    if (edit.replacePreedit) preedit_ = edit.preedit;
+    else if (!edit.commit.empty()) preedit_.clear();
     edit.target = target_;
     deliver_(std::move(edit));
 }
@@ -116,6 +130,8 @@ const zwp_text_input_v3_listener WaylandIme::listener_{
         ime.entered_ = false;
         ime.target_ = 0;
         ime.pending_ = {};
+        ime.preedit_.clear();
+        ime.retiredPreedit_.clear();
     },
     [](void* data, zwp_text_input_v3*, const char* text, std::int32_t begin, std::int32_t end) {
         auto& pending = static_cast<WaylandIme*>(data)->pending_;

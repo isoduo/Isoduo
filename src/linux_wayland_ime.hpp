@@ -10,6 +10,7 @@ struct zwp_text_input_v3;
 struct zwp_text_input_v3_listener;
 
 namespace isoduo::detail {
+struct WaylandImeTestAccess;
 class WaylandIme {
 public:
     explicit WaylandIme(std::function<void(ImeEdit)> deliver);
@@ -21,6 +22,7 @@ public:
     bool refreshCaret();
 
 private:
+    friend struct WaylandImeTestAccess;  // tests/wayland_text_input_fixture.hpp drives the listener without a compositor
     void createInput();
     void commit();
     void done(std::uint32_t serial);
@@ -42,5 +44,10 @@ private:
     std::optional<Surrounding> surrounding_;
     std::optional<Rect> caret_;
     ImeEdit pending_;
+    std::u16string preedit_;  // what the current target shows as its preedit, as the input method last said
+    // The preedit the previous target still showed when it lost the input method. The framework writes it into that
+    // field itself, so the input method's own commit of the same text, which can arrive after the next target is
+    // enabled, must not reach the new target. The first batch that carries text uses it up.
+    std::u16string retiredPreedit_;
 };
 }
