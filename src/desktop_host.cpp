@@ -789,7 +789,7 @@ void DesktopHost::openPointerMenu(int x, int y) {
     finishComposition();
     detail::openPointerMenu(detail::access(ui_), hostSession_.frame(), *target, x, y);
     afterInput(before);
-    if (detail::componentType(target->kind).hasRowCursor()) hostSession_.dropReveal();  // the pressed row is already visible
+    if (detail::pressNeedsNoReveal(target->kind, target->option)) hostSession_.dropReveal();  // the pressed option is already visible
 }
 // Scrolling moves a composing caret's line; the input method's window must move with it.
 void DesktopHost::followComposition() {

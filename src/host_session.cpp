@@ -240,10 +240,10 @@ void HostSession::editIme(ImeEdit edit) {
 void HostSession::pointer(const PointerInput& input) {
     if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
     const Id focusBefore = hostInput().focused();
-    const bool onRow = routePointer(input);
+    const bool needsNoReveal = routePointer(input);
     afterInput(focusBefore);
-    // Revealing the list's entry cursor would move the row before the release and redirect the click.
-    if (onRow) dropReveal();
+    // Revealing the pressed component would move its option before the release and redirect the click.
+    if (needsNoReveal) dropReveal();
 }
 
 bool HostSession::routePointer(const PointerInput& input) {
@@ -285,9 +285,9 @@ bool HostSession::routePointer(const PointerInput& input) {
     hitTest();
     if (input.action == PointerAction::rightRelease) {
         if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
-            const bool onRow = componentType(target->kind).hasRowCursor(); // read before the frame can change
+            const bool needsNoReveal = pressNeedsNoReveal(target->kind, target->option); // read before the frame can change
             openPointerMenu(state, frame_, *target, input.x, input.y);
-            return onRow;
+            return needsNoReveal;
         }
     } else if (input.action == PointerAction::move) {
         if (input.leftUp) return false;
@@ -305,18 +305,18 @@ bool HostSession::routePointer(const PointerInput& input) {
         }
         if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
+        const bool needsNoReveal = pressNeedsNoReveal(hit->kind, option); // read before the frame can change
         if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;
-        const bool onRow = type.hasRowCursor();
         // The application ran: it may have closed the host, or canceled the press (a modal window on blur).
         if (!claimed()) return false;
         if (!leftPressed_) {
             state.cancelPointer();
-            return onRow;
+            return needsNoReveal;
         }
         capture();
         // The press may have arranged the frame again, which replaces what hit points into.
         const auto* placed = findPlacement(frame_, id);
-        if (!placed) return onRow;
+        if (!placed) return needsNoReveal;
         if (selectsText) {
             auto handle = state.layoutHandle(id);
             const auto* field = std::get_if<TextFieldHandle>(&handle);
@@ -329,7 +329,7 @@ bool HostSession::routePointer(const PointerInput& input) {
         } else if (state.beginValueDrag(*placed, input.x, geometry_.scale)) {
             sliderDrag_ = id;
         }
-        return onRow;
+        return needsNoReveal;
     } else if (input.action == PointerAction::release) {
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
         if (const Id held = sliderDrag_; !held.empty()) {

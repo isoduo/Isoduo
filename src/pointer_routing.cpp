@@ -47,6 +47,10 @@ Result openPointerMenu(HostInput ui, const Frame& frame, const PointerMenuTarget
     return ui.menuPointerOpen(target.id, target.option, offset, {x, y});
 }
 
+bool pressNeedsNoReveal(ComponentKind kind, std::optional<std::size_t> option) {
+    return option.has_value() || componentType(kind).hasRowCursor();
+}
+
 std::optional<ThumbGrab> pressThumb(Ui& ui, const Frame& frame, const Placement* hit, int x, int y) {
     const HostInput state = access(ui);
     const bool onPanel = hit && hit->dropdownPanel;
