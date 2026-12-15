@@ -552,20 +552,24 @@ bool detail::UiState::retiredComponent(const ComponentHandle& handle) const {
         else return h.ui_ == this && (h.lifetime_.expired() || removalPending(h.id_));
     }, handle);
 }
-TooltipHandle detail::UiState::addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs) {
+Result detail::UiState::planTooltip(const ComponentHandle& source, const std::u16string& text, Id& sourceId) const {
     auto id = layoutId(source);
     if (!id || !find(*id) || removalPending(*id))
-        throw std::invalid_argument("source must identify a live component in this UI");
-    if (text.empty()) throw std::invalid_argument("text must not be empty");
-    if (tooltips_.contains(*id)) throw std::invalid_argument("source already has a tooltip");
-    OperationScope operation(this);
-    tooltips_.emplace(*id, TooltipState{std::move(text), delayMs});
+        return {Status::invalidValue, u"source must identify a live component in this UI"};
+    if (text.empty()) return {Status::invalidValue, u"text must not be empty"};
+    if (tooltips_.contains(*id)) return {Status::invalidValue, u"source already has a tooltip"};
+    sourceId = *id;
+    return {};
+}
+// Runs inside the creation's operation, after planTooltip (UiState::createValidated).
+TooltipHandle detail::UiState::addTooltip(const ComponentHandle& source, std::u16string text, unsigned delayMs, const Id& sourceId) {
+    tooltips_.emplace(sourceId, TooltipState{std::move(text), delayMs});
     refreshTooltips();
     auto sourceLifetime = std::visit([](const auto& h) -> std::weak_ptr<void> {
         if constexpr (std::is_same_v<std::decay_t<decltype(h)>, std::monostate>) return {};
         else return h.lifetime_;
     }, source);
-    return TooltipHandle(this, sourceLifetime, *id);
+    return TooltipHandle(this, sourceLifetime, sourceId);
 }
 void detail::UiState::refreshTooltips() {
     OperationScope operation(this);
@@ -843,29 +847,39 @@ std::optional<std::string_view> detail::UiState::dialogFor(std::string_view id) 
 bool detail::UiState::dialogMember(std::string_view id) const {
     return dialogFor(id).has_value();
 }
-DialogHandle detail::UiState::addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name) {
+Result detail::UiState::planDialog(const std::vector<ComponentHandle>& members, const ComponentHandle& initial,
+                                   const ButtonHandle& fallback, const std::function<void(bool)>& result,
+                                   const std::optional<LabelHandle>& name, DialogPlan& plan) const {
+    const auto refuse = [](std::u16string_view message) { return Result{Status::invalidValue, std::u16string(message)}; };
     auto first = layoutId(initial), backup = layoutId(fallback);
     if (!first || !find(*first) || removalPending(*first) || !componentType(find(*first)->kind).canFocus())
-        throw std::invalid_argument("initial must identify a live focusable component in this UI");
+        return refuse(u"initial must identify a live focusable component in this UI");
     if (!backup || !find(*backup) || removalPending(*backup))
-        throw std::invalid_argument("fallback must identify a live button in this UI");
-    if (!result) throw std::invalid_argument("result callback is required");
-    if (members.empty()) throw std::invalid_argument("members must contain at least one component");
+        return refuse(u"fallback must identify a live button in this UI");
+    if (!result) return refuse(u"result callback is required");
+    if (members.empty()) return refuse(u"members must contain at least one component");
     std::set<Id> unique;
     for (const auto& member : members) {
         auto item = layoutId(member);
         if (!item || !find(*item) || removalPending(*item) || pageMembers_.contains(*item) || dialogMember(*item) || !unique.insert(*item).second)
-            throw std::invalid_argument("members must be distinct live components in this UI and belong to no page or dialog");
+            return refuse(u"members must be distinct live components in this UI and belong to no page or dialog");
     }
-    if (!unique.contains(*first)) throw std::invalid_argument("initial must be a dialog member");
-    if (unique.contains(*backup)) throw std::invalid_argument("fallback must be outside the dialog members");
+    if (!unique.contains(*first)) return refuse(u"initial must be a dialog member");
+    if (unique.contains(*backup)) return refuse(u"fallback must be outside the dialog members");
     auto nameId = name ? layoutId(*name) : std::optional<Id>{};
-    if (name && (!nameId || !unique.contains(*nameId))) throw std::invalid_argument("name must identify a member label");
-    OperationScope operation(this);
+    if (name && (!nameId || !unique.contains(*nameId))) return refuse(u"name must identify a member label");
+    plan.initial = *first;
+    plan.fallback = *backup;
+    plan.members.assign(unique.begin(), unique.end());
+    plan.nameLabel = std::move(nameId);
+    return {};
+}
+// Runs inside the creation's operation, after planDialog (UiState::createValidated).
+DialogHandle detail::UiState::addDialog(std::string id, DialogPlan plan, std::function<void(bool)> result) {
     DialogState dialog;
-    dialog.members.assign(unique.begin(), unique.end());
-    dialog.initial = *first; dialog.fallback = *backup; dialog.result = std::move(result); dialog.configured = true;
-    if (nameId) dialog.nameLabel = *nameId;
+    dialog.members = std::move(plan.members);
+    dialog.initial = plan.initial; dialog.fallback = plan.fallback; dialog.result = std::move(result); dialog.configured = true;
+    if (plan.nameLabel) dialog.nameLabel = *plan.nameLabel;
     for (const auto& member : dialog.members) find(member)->page = "dialog";
     dialogs_.emplace(id, std::move(dialog));
     return DialogHandle(this, lifetime_, std::move(id));
@@ -1732,16 +1746,20 @@ Query<std::unique_ptr<Ui>> Ui::create() noexcept {
 }
 SemanticTree& Ui::semantics() { return *semantics_; }
 Ui::~Ui() = default;
-Result detail::UiState::validateCreationId(std::string_view id) const {
+std::string_view detail::creationTypeName(ComponentKind kind) {
+    const auto* registered = findComponentType(kind);
+    return registered ? registered->name() : "custom";
+}
+Result detail::UiState::validateCreationId(std::string_view id, bool ownReservation) const {
     if (id.empty()) return {Status::invalidValue, u"id must not be empty"};
     const auto* existing = find(id);
     auto overlay = overlayIds.find(id);
-    const auto reserved = std::find_if(creating_.begin(), creating_.end(), [&](const auto& entry) { return entry.first == id; });
-    if (!existing && overlay == overlayIds.end() && reserved == creating_.end()) return {};
-    const auto* registered = existing ? findComponentType(existing->kind)
-                                      : reserved != creating_.end() ? findComponentType(reserved->second) : nullptr;
-    const auto type = existing || reserved != creating_.end() ? std::string_view(registered ? registered->name() : "custom")
-                                                              : std::string_view(overlay->second);
+    // The innermost reservation is the creation's own when it checks again, so it is not another creation's.
+    const auto others = creating_.end() - (ownReservation && !creating_.empty() ? 1 : 0);
+    const auto reserved = std::find_if(creating_.begin(), others, [&](const auto& entry) { return entry.first == id; });
+    if (!existing && overlay == overlayIds.end() && reserved == others) return {};
+    const auto type = existing ? creationTypeName(existing->kind)
+                               : reserved != others ? reserved->second : std::string_view(overlay->second);
     // Component IDs are opaque bytes. Escape nonprinting bytes for the diagnostic.
     std::u16string displayId;
     constexpr std::u16string_view hex = u"0123456789abcdef";
@@ -1798,10 +1816,11 @@ Result detail::UiState::creationAccess() const {
 }
 const std::vector<std::string>& Ui::diagnostics() const { return state_->diagnosticMessages; }
 const std::shared_ptr<const StopReason>& Ui::stopReason() const noexcept { return state_->stopReason(); }
-Result detail::admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra) {
+Result detail::admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra,
+                             bool recheck) {
     if (auto access = state.creationAccess(); !access) return access;
     auto reject = [&](std::u16string message) { return state.rejectUsage(operation, std::move(message), component.id); };
-    if (auto id = state.validateCreationId(component.id); !id) return reject(std::move(id.message));
+    if (auto id = state.validateCreationId(component.id, recheck); !id) return reject(std::move(id.message));
     if (!validTextFlow(component)) return reject(u"config has invalid text alignment, justification, or spacing");
     if (auto support = UiState::writingSupport(component); !support) return reject(std::move(support.message));
     if (!extra) return reject(std::move(extra.message));
@@ -1828,32 +1847,41 @@ static Query<Handle> addComponent(detail::UiState& state, ComponentKind kind, Co
 }
 Query<TooltipHandle> Ui::addTooltip(std::string id, ComponentHandle source, std::u16string text, unsigned delayMs) {
     return detail::publicOperation(state_.get(), [&]() -> Query<TooltipHandle> {
-        if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
-        if (auto valid = state_->validateCreationId(id); !valid)
-            return rejectCreation<TooltipHandle>(*state_, "Ui::addTooltip", id, std::move(valid.message));
-        try {
-            auto sourceId = state_->layoutId(source);
-            auto handle = state_->addTooltip(std::move(source), std::move(text), delayMs);
-            state_->tooltipIds.emplace(*sourceId, id);
-            state_->overlayIds.emplace(std::move(id), "tooltip");
-            return {Status::ok, {}, std::move(handle)};
-        } catch (const std::invalid_argument& error) {
-            return rejectCreation<TooltipHandle>(*state_, "Ui::addTooltip", id, detail::utf16FromUtf8(error.what()));
-        }
+        Id sourceId;
+        std::optional<TooltipHandle> handle;
+        const auto created = state_->createValidated(id, "tooltip", [&](bool recheck) -> Result {
+            if (auto access = state_->creationAccess(); !access) return access;
+            if (auto valid = state_->validateCreationId(id, recheck); !valid)
+                return state_->rejectUsage("Ui::addTooltip", std::move(valid.message), id);
+            if (auto planned = state_->planTooltip(source, text, sourceId); !planned)
+                return state_->rejectUsage("Ui::addTooltip", std::move(planned.message), id);
+            return {};
+        }, [&] {
+            handle = state_->addTooltip(source, std::move(text), delayMs, sourceId);
+            state_->tooltipIds.emplace(sourceId, id);
+            state_->overlayIds.emplace(id, "tooltip");
+        });
+        if (!created) return {created.status, created.message, std::nullopt};
+        return {Status::ok, {}, std::move(*handle)};
     });
 }
 Query<DialogHandle> Ui::addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name) {
     return detail::publicOperation(state_.get(), [&]() -> Query<DialogHandle> {
-        if (auto access=state_->creationAccess(); !access) return {access.status,access.message,std::nullopt};
-        if (auto valid = state_->validateCreationId(id); !valid)
-            return rejectCreation<DialogHandle>(*state_, "Ui::addDialog", id, std::move(valid.message));
-        try {
-            auto handle = state_->addDialog(id, std::move(members), initial, fallback, std::move(result), std::move(name));
-            state_->overlayIds.emplace(std::move(id), "dialog");
-            return {Status::ok, {}, std::move(handle)};
-        } catch (const std::invalid_argument& error) {
-            return rejectCreation<DialogHandle>(*state_, "Ui::addDialog", id, detail::utf16FromUtf8(error.what()));
-        }
+        detail::UiState::DialogPlan plan;
+        std::optional<DialogHandle> handle;
+        const auto created = state_->createValidated(id, "dialog", [&](bool recheck) -> Result {
+            if (auto access = state_->creationAccess(); !access) return access;
+            if (auto valid = state_->validateCreationId(id, recheck); !valid)
+                return state_->rejectUsage("Ui::addDialog", std::move(valid.message), id);
+            if (auto planned = state_->planDialog(members, initial, fallback, result, name, plan); !planned)
+                return state_->rejectUsage("Ui::addDialog", std::move(planned.message), id);
+            return {};
+        }, [&] {
+            handle = state_->addDialog(id, std::move(plan), std::move(result));
+            state_->overlayIds.emplace(id, "dialog");
+        });
+        if (!created) return {created.status, created.message, std::nullopt};
+        return {Status::ok, {}, std::move(*handle)};
     });
 }
 Result Ui::addShortcut(Shortcut chord, ButtonHandle target, ComponentHandle scope) {
