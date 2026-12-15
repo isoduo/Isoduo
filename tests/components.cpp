@@ -1394,6 +1394,110 @@ void tabChangeNotificationsDoNotRecurse() {
           "A nested page switch is rejected while the change is being delivered");
 }
 
+// The counters below live outside the page change callback, so the sentinel destructor can record whether the
+// last copy carrying it died while the callback was running without reading the callback's captures.
+bool pageChangeCallbackRunning = false;
+int pageChangeSentinelsAlive = 0;
+bool pageChangeSentinelDiedWhileRunning = false;
+Status pageChangeReplacementStatus = Status::failed;
+struct PageChangeSentinel {
+    PageChangeSentinel() { ++pageChangeSentinelsAlive; }
+    PageChangeSentinel(const PageChangeSentinel&) { ++pageChangeSentinelsAlive; }
+    PageChangeSentinel(PageChangeSentinel&&) { ++pageChangeSentinelsAlive; }
+    PageChangeSentinel& operator=(const PageChangeSentinel&) = default;
+    PageChangeSentinel& operator=(PageChangeSentinel&&) = default;
+    ~PageChangeSentinel() {
+        if (--pageChangeSentinelsAlive == 0 && pageChangeCallbackRunning) pageChangeSentinelDiedWhileRunning = true;
+    }
+};
+void resetPageChangeSentinel() {
+    pageChangeCallbackRunning = false;
+    pageChangeSentinelsAlive = 0;
+    pageChangeSentinelDiedWhileRunning = false;
+    pageChangeReplacementStatus = Status::failed;
+}
+
+void pageChangeCallbackReplacingItself() {
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto tabs = ui.addTabs({.id = "self-replace-tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}).value.value();
+        int oldCalls = 0, newCalls = 0;
+        check(bool(tabs.onPageChange([sentinel = PageChangeSentinel{}, &tabs, &oldCalls, &newCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            // The last statement that reads a capture: replacing the callback may destroy this closure.
+            pageChangeReplacementStatus = tabs.onPageChange([&newCalls](OptionValue, OptionValue) { ++newCalls; }).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the tabs callback that replaces itself");
+        check(bool(tabs.activate({"two"})), "Activate the second tab");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && newCalls == 0 && !pageChangeSentinelDiedWhileRunning,
+              "Tabs: replacing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(tabs.activate({"three"})) && oldCalls == 1 && newCalls == 1,
+              "Tabs: the replacement serves the next page change");
+    }
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto navigation = ui.addNavigationList({.id = "self-replace-navigation"},
+            {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}, {"one"}).value.value();
+        int oldCalls = 0, newCalls = 0;
+        check(bool(navigation.onPageChange([sentinel = PageChangeSentinel{}, &navigation, &oldCalls, &newCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            pageChangeReplacementStatus = navigation.onPageChange([&newCalls](OptionValue, OptionValue) { ++newCalls; }).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the navigation callback that replaces itself");
+        check(bool(navigation.select({"two"})), "Select the second navigation page");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && newCalls == 0 && !pageChangeSentinelDiedWhileRunning,
+              "Navigation list: replacing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(navigation.select({"three"})) && oldCalls == 1 && newCalls == 1,
+              "Navigation list: the replacement serves the next page change");
+    }
+}
+
+void pageChangeCallbackClearingItself() {
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto tabs = ui.addTabs({.id = "self-clear-tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}).value.value();
+        int oldCalls = 0;
+        check(bool(tabs.onPageChange([sentinel = PageChangeSentinel{}, &tabs, &oldCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            pageChangeReplacementStatus = tabs.onPageChange(std::function<void(OptionValue, OptionValue)>{}).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the tabs callback that clears itself");
+        check(bool(tabs.activate({"two"})), "Activate the second tab");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && !pageChangeSentinelDiedWhileRunning,
+              "Tabs: clearing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(tabs.activate({"three"})) && oldCalls == 1,
+              "Tabs: no callback serves the next page change after clearing");
+    }
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto navigation = ui.addNavigationList({.id = "self-clear-navigation"},
+            {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}, {"one"}).value.value();
+        int oldCalls = 0;
+        check(bool(navigation.onPageChange([sentinel = PageChangeSentinel{}, &navigation, &oldCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            pageChangeReplacementStatus = navigation.onPageChange(std::function<void(OptionValue, OptionValue)>{}).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the navigation callback that clears itself");
+        check(bool(navigation.select({"two"})), "Select the second navigation page");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && !pageChangeSentinelDiedWhileRunning,
+              "Navigation list: clearing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(navigation.select({"three"})) && oldCalls == 1,
+              "Navigation list: no callback serves the next page change after clearing");
+    }
+}
+
 void tabsRespectModalAndDisabledPointerTargets() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto page = ui.addButton({.id = "page"}).value.value();
@@ -1905,6 +2009,8 @@ int main() {
         {"G07 deferred removal and stale identity", removalWaitsForActionAndStaleHandleStaysInvalid},
         {"C08 C09 list page admission", listMembersObeyPageScope},
         {"G07 page changes do not recurse", tabChangeNotificationsDoNotRecurse},
+        {"page change callback replacing itself", pageChangeCallbackReplacingItself},
+        {"page change callback clearing itself", pageChangeCallbackClearingItself},
         {"C09 disabled and modal admission", tabsRespectModalAndDisabledPointerTargets},
         {"G11 cross-page rejection", crossPageConfirmationRevealsFirstErrorAndMarksOtherPages},
         {"C09 manual tabs and hidden admission", tabsRequireExplicitActivationAndGuardHiddenPages},
