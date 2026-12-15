@@ -95,6 +95,8 @@ public:
     // desktop cannot decide the outcome; with no reader the real window state is used.
     void hiddenSource(std::function<bool()> reader) { hiddenReader_ = std::move(reader); refreshVisibility(); }
     void coveredSource(std::function<bool()> reader) { coveredReader_ = std::move(reader); refreshVisibility(); }
+    // Test seam: sees the window handle of every redraw request the host makes.
+    void redrawObserver(std::function<void(HWND)> observer) { redrawObserver_ = std::move(observer); }
     UINT scheduledTimerDelay() const { return timerDelay_; }  // 0 while HostSession reports no time
     void deliverTimerForTest();
     bool windowHidden() const { return hidden_; }
@@ -181,10 +183,12 @@ private:
 
     ClientGeometry geometry() const override;  // the client area and the scale it is drawn at
     void requestRedraw() override;
+    bool live() const;
     void arrangeFrame(HostSession&) override { relayout(); }
     void capturePointer() override { SetCapture(window_); }
     void releasePointer() override;
     bool releasingCapture_ = false;    // our own release also reports WM_CAPTURECHANGED
+    std::function<void(HWND)> redrawObserver_;
     // Hands a native button or move message to the session; x and y are client pixels.
     void sendPointer(PointerAction action, int x, int y, WPARAM keys);
     void sendWheel(WPARAM w, LPARAM l, bool horizontal);
