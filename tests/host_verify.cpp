@@ -12,6 +12,7 @@
 #include "desktop_host.hpp"
 #include "test_component.hpp"
 #include "test_probe.hpp"
+#include "tick_wait.hpp"
 #include "edit_form.hpp"
 #include "x04_drivers.hpp"
 #include "geometry.hpp"
@@ -3599,13 +3600,12 @@ struct Live {
     ~Live() { if (helper) DestroyWindow(helper); }
     void wait(int ms) {
         auto end = GetTickCount64() + ms;
-        while (GetTickCount64() < end) {
-            const auto left = static_cast<DWORD>(end - GetTickCount64());
+        waitUntil(end, [] { return GetTickCount64(); }, [&](std::uint32_t left) {
             step("wait requested=" + std::to_string(ms) + " computed=" + std::to_string(left));
             MsgWaitForMultipleObjects(0, nullptr, FALSE, left, QS_ALLINPUT);
             step("wait woke; pump");
             host.pump();
-        }
+        });
         step("wait UpdateWindow");
         UpdateWindow(host.window());
         step("wait done");
