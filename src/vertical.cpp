@@ -98,13 +98,13 @@ std::vector<VerticalSegment> segmentVertical(std::u16string_view text, int maxDi
     }
     return result;
 }
-VerticalParams verticalParams(const ComponentConfig& control, float scale) {
+VerticalParams verticalParams(const ComponentConfig& component, float scale) {
     VerticalParams params;
     // Anything else (left; #84's justify/distribute are meaningless for vertical text) reads from the top.
-    if (control.textAlign == TextAlign::center) params.align = VerticalParams::Align::center;
-    else if (control.textAlign == TextAlign::right) params.align = VerticalParams::Align::bottom;
-    params.lineSpacing = control.lineSpacing;
-    params.paragraphSpacing = paragraphGap(control, scale);
+    if (component.textAlign == TextAlign::center) params.align = VerticalParams::Align::center;
+    else if (component.textAlign == TextAlign::right) params.align = VerticalParams::Align::bottom;
+    params.lineSpacing = component.lineSpacing;
+    params.paragraphSpacing = paragraphGap(component, scale);
     return params;
 }
 

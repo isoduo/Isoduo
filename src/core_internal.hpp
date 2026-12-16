@@ -57,7 +57,7 @@ Result admitCreation(UiState& state, const Component& component, std::string_vie
                      bool recheck = false);
 // The type a creation's id is in use by while the creation is in progress: the component type's name, or "custom".
 std::string_view creationTypeName(ComponentKind kind);
-// UI-thread-owned controls addressed by logical IDs, never visual part paths.
+// UI-thread-owned components addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
     friend class HostClaim;
@@ -496,17 +496,17 @@ public:
     void onFocus(std::function<void(const Id& from, const Id& to)> callback) { focusMoved_ = std::move(callback); }
     // Native input methods must finalize before core changes the focused editing target.
     void beforeFocus(std::function<void()> callback) { beforeFocus_ = std::move(callback); }
-    // Focus. Declaration order is the Tab order; labels and unavailable controls are skipped.
+    // Focus. Declaration order is the Tab order; labels and unavailable components are skipped.
     const Id& focused() const { return focus_; }
     Result focus(std::string_view id);
     std::vector<Id> focusOrder() const;
-    // Input routed to the focused control. Hosts call these after translating native messages.
+    // Input routed to the focused component. Hosts call these after translating native messages.
     // Buttons: Enter activates on press, Space on release, pointer on release over the pressed
-    // control. A press belongs to the control that received it and dies with focus moves.
+    // component. A press belongs to the component that received it and dies with focus moves.
     Result addShortcut(Shortcut chord, ButtonHandle target, ComponentHandle scope);
     Result keyDown(KeyPress key);
     Result keyUp(Key key);
-    // The host hit-tests and passes the control under the pointer (empty when none).
+    // The host hit-tests and passes the component under the pointer (empty when none).
     Result pointerDown(std::string_view id, std::optional<std::size_t> option = std::nullopt);
     Result pointerUp(std::string_view id, std::optional<std::size_t> option = std::nullopt);
     // Native capture loss or window deactivation: drop every pending press.
@@ -570,11 +570,11 @@ public:
     void endTextDrag();
     // Owner (application) configuration. These are not user operations and skip admission checks.
     Result setError(std::string_view id, std::u16string message);  // empty clears
-    void enable(std::string_view id, bool enabled);  // disabling the focused control releases focus
+    void enable(std::string_view id, bool enabled);  // disabling the focused component releases focus
     void setReadOnly(std::string_view id, bool readOnly);
     void check(std::string_view id, bool checked);
     // Whether the component's type can hold its vertical writing properties.
-    static Result writingSupport(const Component& control);
+    static Result writingSupport(const Component& component);
     // Owner replaces a field's content: composition, history and display offset start over.
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
     void replaceRich(std::string_view id, RichText value);  // owner refresh of a text field: text and a rich field's spans
@@ -658,7 +658,7 @@ public:
     // ---- Context menu (src/context_menu.cpp). One menu is open per window; it never changes focus_.
     using MenuEntry = detail::MenuEntry;
     using MenuView = detail::MenuView;
-    bool hasMenu(const Component& control) const;
+    bool hasMenu(const Component& component) const;
     bool menuOpen() const { return menu_.has_value(); }
     Query<bool> menuOpenQuery() const;
     Query<MenuSnapshot> menuInfo();
@@ -924,7 +924,7 @@ private:
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
     unsigned countClick(const Id& id, int x, int y);
-    Result focusable(const Component& control) const;
+    Result focusable(const Component& component) const;
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;
