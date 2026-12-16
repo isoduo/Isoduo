@@ -186,19 +186,20 @@ void newFieldInputIsDeliveredAfterTheLateCommit() {
           "Its commit is delivered, though it equals the old field's text");
 }
 
-// When the input method sent nothing late, the first thing typed in the new field is not mistaken for it.
-void firstCompositionInTheNewFieldIsDeliveredWithoutALateCommit() {
+// When the input method sent nothing late, the first thing typed in the new field is not mistaken for it, even when it
+// is a commit with no preedit before it and spells the old field's preedit.
+void firstDirectCommitInTheNewFieldIsDeliveredWithoutALateCommit() {
     test::FakeTextInput input;
     input.enter();
     retargetWithResidualPreedit(input);
     input.acknowledge();
     input.done(input.commits()); // the compositor's bare acknowledgement
     check(input.take().empty(), "A bare done delivers nothing");
-    sendPreedit(input, "ni");
-    sendCommit(input, "ni", input.commits());
+    input.commit("ni");
+    input.done(input.commits());
     const auto edits = input.take();
-    check(edits.size() == 2 && edits[0].target == 2 && edits[1].target == 2 && edits[1].commit == u"ni",
-          "Typing the same text in the new field is delivered");
+    check(edits.size() == 1 && edits[0].target == 2 && edits[0].commit == u"ni",
+          "The new field's direct commit is delivered");
 }
 
 // A commit the input method sends in response to a field that composed nothing is real input.
@@ -271,6 +272,19 @@ void lateCommitDoesNotWriteIntoTheNextField() {
     world.drain();
     check(world.text("second") == u"x" && world.text("first") == u"abni",
           "What the user types in the second field lands there");
+}
+
+// The new field's first input is a commit that spells what the old field composed, and nothing was late.
+void theNextFieldShowsADirectCommitThatSpellsTheOldPreedit() {
+    WaylandWorld world;
+    world.focusEnd(world.first);
+    sendPreedit(world.input, "ni");
+    world.drain();
+    world.focusEnd(world.second);
+    world.input.commit("ni");
+    world.input.done(world.input.commits());
+    world.drain();
+    check(world.text("first") == u"abni" && world.text("second") == u"ni", "The second field shows what was typed");
 }
 
 // The late batch deletes around a caret: the field that now has the input method keeps its text.
@@ -394,11 +408,13 @@ int main() {
         {"late_batch_with_delete_surrounding_is_dropped", lateBatchWithDeleteSurroundingIsDropped},
         {"shared_done_delivers_only_the_new_fields_input", sharedDoneDeliversOnlyTheNewFieldsInput},
         {"new_field_input_is_delivered_after_the_late_commit", newFieldInputIsDeliveredAfterTheLateCommit},
-        {"first_composition_in_the_new_field_is_delivered_without_a_late_commit",
-         firstCompositionInTheNewFieldIsDeliveredWithoutALateCommit},
+        {"first_direct_commit_in_the_new_field_is_delivered_without_a_late_commit",
+         firstDirectCommitInTheNewFieldIsDeliveredWithoutALateCommit},
         {"commit_is_delivered_when_the_old_field_composed_nothing", commitIsDeliveredWhenTheOldFieldComposedNothing},
         {"commit_after_reenter_is_delivered", commitAfterReenterIsDelivered},
         {"late_commit_does_not_write_into_the_next_field", lateCommitDoesNotWriteIntoTheNextField},
+        {"the_next_field_shows_a_direct_commit_that_spells_the_old_preedit",
+         theNextFieldShowsADirectCommitThatSpellsTheOldPreedit},
         {"late_delete_does_not_touch_the_next_field", lateDeleteDoesNotTouchTheNextField},
         {"commit_without_focus_move_writes_once", commitWithoutFocusMoveWritesOnce},
         {"composition_starts_updates_and_commits", compositionStartsUpdatesAndCommits},

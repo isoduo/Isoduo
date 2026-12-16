@@ -50,10 +50,5 @@ private:
     std::optional<Surrounding> surrounding_;
     std::optional<Rect> caret_;
     ImeEdit pending_;
-    std::u16string preedit_;  // what the current target shows as its preedit, as the input method last said
-    // The preedit the previous target still showed when it lost the input method. The framework writes it into that
-    // field itself, so the input method's own commit of the same text, which can arrive after the next target is
-    // enabled, must not reach the new target. The first batch that carries text uses it up.
-    std::u16string retiredPreedit_;
 };
 }
