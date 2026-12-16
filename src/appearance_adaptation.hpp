@@ -7,7 +7,8 @@
 // on it), the text of each option, its error and its description. The indicator (the circle) carries no function and is not
 // a role: the adaptation draws it from the option's selection state, or draws a tick, or nothing. A checkbox's roles are
 // its label text, its checkable area (the whole command box: press, focus, hover and the checked state hang on it), its
-// error and its description; its box is a decoration like the radio circle.
+// error and its description; its box is a decoration like the radio circle. The roles of a text field and what its
+// adaptation is asked are in text_field_adaptation.hpp.
 //
 // The framework finds the adaptation by appearance and component type (findAppearanceAdaptation). A type with no adaptation
 // for the appearance in force uses its own base appearance, the arranging and drawing the type had before the seam existed.
@@ -15,20 +16,16 @@
 // what an adaptation cannot leave out, and checks what an adaptation hands back (a role missing, an option outside the
 // component). A failed check is an internal framework error (ADR 0022): the adaptation is framework code today.
 //
-// Another component type joins by declaring its own adaptation class next to RadioGroupAdaptation (it names its
-// `componentKind` and the questions it asks) and looking it up the same way.
+// Another component type joins by declaring its own adaptation class, next to RadioGroupAdaptation or in its own header (it
+// names its `componentKind` and the questions it asks), and looking it up the same way. An adaptation that a built-in
+// appearance brings has its own header, which the appearance libraries include (adaptation_registration.hpp).
+#include "adaptation_registration.hpp"
 #include "component_type.hpp"
 #include <map>
 #include <string_view>
 #include <utility>
 
 namespace isoduo::detail {
-// The base of every adaptation class. Registered adaptations are not owned by the registry.
-class AppearanceAdaptation {
-public:
-    virtual ~AppearanceAdaptation() = default;
-};
-
 // The adaptation of a radio group. The framework asks for the arrangement, then for the parts in this order: the group label,
 // each option (after it drew the option's focus ring and hover) and the messages under the group. The ComponentType's own
 // arrange and paint (components/radio_group.cpp) call it and check what it answers.
