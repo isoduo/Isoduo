@@ -85,12 +85,6 @@ Key mapKey(WPARAM vk) {
     default: return Key::other;
     }
 }
-std::u16string composition(HIMC imc, DWORD kind) {
-    LONG bytes = ImmGetCompositionStringW(imc, kind, nullptr, 0);
-    if (bytes <= 0 || bytes > 8192 || bytes % 2) return {};
-    std::u16string value(static_cast<std::size_t>(bytes) / 2, u'\0');
-    return ImmGetCompositionStringW(imc, kind, value.data(), bytes) == bytes ? value : std::u16string{};
-}
 std::wstring wide(std::u16string_view text) { return std::wstring(text.begin(), text.end()); }
 
 LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM w, LPARAM l) noexcept {
@@ -713,6 +707,15 @@ template<class Target> void DesktopHost::draw(Target& canvas, const Frame& frame
                  observePaint_ && canvas.countInk ? &paintObservations_ : nullptr);
 }
 
+LONG DesktopHost::readComposition(HIMC imc, DWORD kind, void* buffer, DWORD bytes) const {
+    return compositionReader_ ? compositionReader_(kind, buffer, bytes) : ImmGetCompositionStringW(imc, kind, buffer, bytes);
+}
+std::u16string DesktopHost::compositionText(HIMC imc, DWORD kind) const {
+    LONG bytes = readComposition(imc, kind, nullptr, 0);
+    if (bytes <= 0 || bytes > 8192 || bytes % 2) return {};
+    std::u16string value(static_cast<std::size_t>(bytes) / 2, u'\0');
+    return readComposition(imc, kind, value.data(), bytes) == bytes ? value : std::u16string{};
+}
 void DesktopHost::logIme(const wchar_t* event, std::u16string_view detail) {
     const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
     std::wstring line = event;
@@ -742,7 +745,7 @@ void DesktopHost::syncIme() {
     auto& state = claim_.state();
     const auto& id = state.focused();
     syncedFocus_ = id;
-    if (inputContext_ && ImmGetCompositionStringW(inputContext_, GCS_COMPSTR, nullptr, 0) > 0 &&
+    if ((inputContext_ || compositionReader_) && readComposition(inputContext_, GCS_COMPSTR, nullptr, 0) > 0 &&
         !hostSession_.composing()) {
         // Core dropped or never took this composition (focus moved, owner reset): keep the IME in step.
         ImmNotifyIME(inputContext_, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
@@ -1112,16 +1115,16 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_IME_STARTCOMPOSITION: logIme(L"wm:ime-start"); return 0;
     case WM_IME_COMPOSITION: {
         auto imc = ImmGetContext(window_);
-        if (!imc) return 0;
+        if (!imc && !compositionReader_) return 0;
         detail::ImeEdit edit{.target = imeTarget_.value_or(0)};  // targets count from 1
         edit.replacePreedit = (l & (GCS_RESULTSTR | GCS_COMPSTR)) != 0;
-        if (l & GCS_RESULTSTR) edit.commit = composition(imc, GCS_RESULTSTR);
+        if (l & GCS_RESULTSTR) edit.commit = compositionText(imc, GCS_RESULTSTR);
         if (l & GCS_COMPSTR) {
-            edit.preedit = composition(imc, GCS_COMPSTR);
-            auto caret = ImmGetCompositionStringW(imc, GCS_CURSORPOS, nullptr, 0);
+            edit.preedit = compositionText(imc, GCS_COMPSTR);
+            auto caret = readComposition(imc, GCS_CURSORPOS, nullptr, 0);
             edit.cursor = static_cast<unsigned>(std::max(0L, caret));
         }
-        ImmReleaseContext(window_, imc);
+        if (imc) ImmReleaseContext(window_, imc);
         const auto result = edit.commit, preedit = edit.preedit;
         hostSession_.editIme(std::move(edit));
         if (l & GCS_RESULTSTR) logIme(L"wm:ime-result", result);

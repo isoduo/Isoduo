@@ -95,6 +95,10 @@ public:
     // desktop cannot decide the outcome; with no reader the real window state is used.
     void hiddenSource(std::function<bool()> reader) { hiddenReader_ = std::move(reader); refreshVisibility(); }
     void coveredSource(std::function<bool()> reader) { coveredReader_ = std::move(reader); refreshVisibility(); }
+    // Test seam: stands in for ImmGetCompositionStringW, so composition messages need no input method. `kind` is
+    // GCS_COMPSTR, GCS_RESULTSTR or GCS_CURSORPOS, and the return value means what the system call's does.
+    using CompositionReader = std::function<LONG(DWORD kind, void* buffer, DWORD bytes)>;
+    void compositionSource(CompositionReader reader) { compositionReader_ = std::move(reader); }
     // Test seam: sees the window handle of every redraw request the host makes.
     void redrawObserver(std::function<void(HWND)> observer) { redrawObserver_ = std::move(observer); }
     UINT scheduledTimerDelay() const { return timerDelay_; }  // 0 while HostSession reports no time
@@ -222,6 +226,7 @@ private:
     std::string syncedFocus_;
     std::function<bool()> animationReader_, hiddenReader_;
     std::function<bool()> coveredReader_;
+    CompositionReader compositionReader_;
     bool hidden_ = false, covered_ = false;
     std::uint64_t layoutRevision_ = 0;
     std::optional<std::chrono::steady_clock::time_point> pendingPaintTime_;
@@ -231,6 +236,9 @@ private:
     void refreshVisibility();         // minimized / not shown / cloaked / fully covered: motion ends at once
     void afterInput(const std::string& focusBefore);  // input the session did not route: reveal, then settle
     void settleInput();               // follow up on input the session has already applied
+    // What the input method context holds, or the test's reader: ImmGetCompositionStringW and the text it describes.
+    LONG readComposition(HIMC imc, DWORD kind, void* buffer, DWORD bytes) const;
+    std::u16string compositionText(HIMC imc, DWORD kind) const;
     void logIme(const wchar_t* event, std::u16string_view detail = {});
 };
 }

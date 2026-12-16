@@ -1,12 +1,8 @@
 // WaylandIme against text-input-v3 events a test sends by hand (no compositor), and the same events behind a
-// HostSession. The fixture is tests/wayland_text_input_fixture.hpp.
+// HostSession. The fixtures are tests/wayland_text_input_fixture.hpp and tests/ime_host_fixture.hpp.
 #include "check.hpp"
-#include "core_internal.hpp"
-#include "fake_measure.hpp"
-#include "fake_window.hpp"
-#include "isoduo/appearance.hpp"
+#include "ime_host_fixture.hpp"
 #include "wayland_text_input_fixture.hpp"
-#include <memory>
 
 using namespace isoduo;
 using detail::ImeEdit;
@@ -202,61 +198,21 @@ void commitAfterReenterIsDelivered() {
 }
 
 // The same events behind a HostSession, with the framework's own move of focus in between.
-struct WaylandWorld {
-    // A fake window whose input method calls go to a WaylandIme.
-    struct Window final : test::FakeWindow {
-        detail::WaylandIme* ime = nullptr;
-        void updateIme(const std::optional<ImeState>& state, bool externalChange) override {
-            FakeWindow::updateIme(state, externalChange);
-            if (ime) ime->update(state, state ? state->caret : Rect{}, externalChange);
-        }
-    };
-    std::unique_ptr<Ui> uiOwner = test::createUi();
-    Ui& ui = *uiOwner;
-    detail::HostClaim claim{ui};
-    test::FakeMeasure measure;
+struct WaylandWorld : test::ImeHostWorld {
     test::FakeTextInput input;
-    Window window;
-    ScrollState scroll;
-    std::function<layout::Node()> page;
-    detail::HostSession session{window, claim, ui, webAppearance(), measure, [this] { return page(); }, scroll};
-    TextFieldHandle first, second;
 
     WaylandWorld() {
-        window.ime = &input.ime();
+        window.inputMethod = [this](const std::optional<ImeState>& state, bool externalChange) {
+            input.ime().update(state, state ? state->caret : Rect{}, externalChange);
+        };
         input.enter();
-        first = addField("first", u"ab");
-        second = addField("second", u"");
-        page = [this] { return layout::column({layout::component(first), layout::component(second)}, 0, 0); };
-        // As the desktop does: the application's focus() commits the residual composition into the field it leaves.
-        claim.state().beforeFocus([this] { session.finishComposition(); });
-        session.arrange();
     }
-    TextFieldHandle addField(const char* id, std::u16string value) {
-        auto model = std::make_shared<std::u16string>(value);
-        auto field = test::requireValue(ui.addTextField({.id = id, .label = u"Name", .value = std::move(value)}));
-        check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})) &&
-              bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect the field");
-        return field;
-    }
-    void sync(bool externalChange = true) {
-        if (session.layoutNeeded()) session.arrange();
-        session.syncIme(true, externalChange);
-    }
-    // What the desktop does with the events WaylandIme queued.
-    void drain() {
-        for (auto& edit : input.take()) {
-            session.editIme(std::move(edit));
-            sync(false);
-        }
-    }
-    std::u16string text(std::string_view id) { return claim.state().edit(id)->text; }
+    void drain() { ImeHostWorld::drain(input.take()); }
 };
 
 void lateCommitDoesNotWriteIntoTheNextField() {
     WaylandWorld world;
-    check(bool(world.first.focus()) && bool(world.claim.state().keyDown({Key::end})), "Focus the first field's end");
-    world.sync();
+    world.focusEnd(world.first);
     sendPreedit(world.input, "ni");
     world.drain();
     check(world.session.composing(), "The first field composes");
@@ -279,13 +235,91 @@ void lateCommitDoesNotWriteIntoTheNextField() {
 // The focus did not move: the composition and its commit are the field's own.
 void commitWithoutFocusMoveWritesOnce() {
     WaylandWorld world;
-    check(bool(world.first.focus()) && bool(world.claim.state().keyDown({Key::end})), "Focus the first field's end");
-    world.sync();
+    world.focusEnd(world.first);
     sendPreedit(world.input, "ni");
     world.drain();
     sendCommit(world.input, "ni", world.input.commits());
     world.drain();
     check(world.text("first") == u"abni" && world.text("second").empty(), "The commit is written once");
+}
+
+// A composition from its first preedit to the commit, as the field sees it.
+void compositionStartsUpdatesAndCommits() {
+    WaylandWorld world;
+    world.focusEnd(world.first);
+    sendPreedit(world.input, "n");
+    world.drain();
+    check(world.session.composing() && world.preedit("first") == u"n", "The first preedit starts a composition");
+    sendPreedit(world.input, "ni");
+    world.drain();
+    check(world.preedit("first") == u"ni" && world.text("first") == u"ab",
+          "A later preedit replaces it and the committed text is unchanged");
+    sendCommit(world.input, "\xE4\xBD\xA0", world.input.commits());
+    world.drain();
+    check(!world.session.composing() && world.preedit("first").empty() && world.text("first") == u"ab\u4F60",
+          "The commit replaces the composition");
+}
+
+// The input method cancels with a preedit that is null or empty.
+void emptiedPreeditCancels() {
+    for (const char* empty : {static_cast<const char*>(nullptr), ""}) {
+        WaylandWorld world;
+        world.focusEnd(world.first);
+        sendPreedit(world.input, "ni");
+        world.drain();
+        world.input.preedit(empty, 0, 0);
+        world.input.done(world.input.commits());
+        world.drain();
+        check(!world.session.composing() && world.preedit("first").empty() && world.text("first") == u"ab",
+              "The composition is canceled and the committed text is unchanged");
+    }
+}
+
+// The protocol counts the preedit caret in UTF-8 bytes; the framework counts UTF-16 units.
+void preeditCaretIsConvertedToUtf16() {
+    test::FakeTextInput input;
+    input.enter();
+    input.ime().update(stateFor(1), caretRect, true);
+    const char* text = "\xF0\xA0\xAE\xB7\xE4\xBD\xA0"; // a supplementary character, then a BMP one
+    const auto caretAt = [&](std::int32_t begin, std::int32_t end) {
+        input.preedit(text, begin, end);
+        input.done(input.commits());
+        const auto edits = input.take();
+        check(edits.size() == 1 && edits[0].preedit == u"\U00020BB7\u4F60", "The preedit is converted to UTF-16");
+        return edits.empty() ? 0u : edits[0].cursor;
+    };
+    check(caretAt(4, 4) == 2, "The caret after the first character is past its surrogate pair");
+    check(caretAt(0, 7) == 3, "The end of a highlighted range is the caret");
+    check(caretAt(5, 5) == 2, "A caret inside a character moves back to its start");
+    check(caretAt(-1, -1) == 3, "A hidden caret is kept at the end of the preedit");
+}
+
+void surroundingTextIsDeletedWithTheCommit() {
+    WaylandWorld world;
+    world.focusEnd(world.first);
+    world.input.deleteSurrounding(1, 0);
+    world.input.commit("c");
+    world.input.done(world.input.commits());
+    world.drain();
+    check(world.text("first") == u"ac", "The byte before the caret is replaced by the commit");
+}
+
+// The surface lost the input method's focus: what still arrives belongs to no field until it enters again.
+void batchAfterLeaveIsDropped() {
+    test::FakeTextInput input;
+    input.enter();
+    input.ime().update(stateFor(1), caretRect, true);
+    sendPreedit(input, "ni");
+    input.take();
+    input.leave();
+    sendCommit(input, "ni", input.commits());
+    check(input.take().empty(), "Nothing is delivered after the leave");
+    input.enter();
+    input.ime().update(stateFor(1), caretRect, true);
+    sendPreedit(input, "x");
+    const auto edits = input.take();
+    check(edits.size() == 1 && edits[0].target == 1 && edits[0].preedit == u"x",
+          "The field composes again after the surface is entered");
 }
 }
 
@@ -306,6 +340,11 @@ int main() {
         {"commit_after_reenter_is_delivered", commitAfterReenterIsDelivered},
         {"late_commit_does_not_write_into_the_next_field", lateCommitDoesNotWriteIntoTheNextField},
         {"commit_without_focus_move_writes_once", commitWithoutFocusMoveWritesOnce},
+        {"composition_starts_updates_and_commits", compositionStartsUpdatesAndCommits},
+        {"emptied_preedit_cancels", emptiedPreeditCancels},
+        {"preedit_caret_is_converted_to_utf16", preeditCaretIsConvertedToUtf16},
+        {"surrounding_text_is_deleted_with_the_commit", surroundingTextIsDeletedWithTheCommit},
+        {"batch_after_leave_is_dropped", batchAfterLeaveIsDropped},
     };
     return test::run("wayland_ime", cases);
 }
