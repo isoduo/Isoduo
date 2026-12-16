@@ -44,14 +44,14 @@ struct Look : Appearance {
 
 // What the adaptation does at the compact density. `moves` keeps the roles and narrows the label column; `dropsError`
 // leaves the error without an area, which an adaptation may not do.
-enum class Compact { same, moves, dropsError };
+enum class CompactMode { same, moves, dropsError };
 
 // The label left of the box, the description and the error under the box.
 class LabelBeside : public detail::TextFieldAdaptation {
 public:
-    explicit LabelBeside(Compact compact = Compact::same) : compact_(compact) {}
+    explicit LabelBeside(CompactMode compact = CompactMode::same) : compact_(compact) {}
     TextFieldLayout arrange(int width, const TextFieldHeights& text, float scale, Density density) const override {
-        const int column = density == Density::compact && compact_ == Compact::moves ? width / 4 : width / 3;
+        const int column = density == Density::compact && compact_ == CompactMode::moves ? width / 4 : width / 3;
         const int pad = detail::scaled(scale, 8);
         TextFieldLayout f;
         f.label = {0, pad, column, text.label};
@@ -59,13 +59,13 @@ public:
         f.editor = {column + pad, pad, width - column - 2 * pad, text.editor};
         int y = std::max(f.surface.h, text.label + 2 * pad);
         if (text.description) { f.description = {column, y, width - column, text.description}; y += text.description; }
-        const bool dropped = density == Density::compact && compact_ == Compact::dropsError;
+        const bool dropped = density == Density::compact && compact_ == CompactMode::dropsError;
         if (text.error && !dropped) { f.error = {column, y, width - column, text.error}; y += text.error; }
         f.height = y;
         return f;
     }
 private:
-    Compact compact_;
+    CompactMode compact_;
 };
 // Draws nothing around the editor.
 struct Blank final : detail::TextFieldDrawing {
@@ -81,24 +81,24 @@ private:
     Blank blank_;
 };
 // What an adaptation may not hand back.
-enum class Flaw { noLabel, shortEditor, noDescription, extraError, outsideComponent, editorOutsideBox };
+enum class FlawKind { noLabel, shortEditor, noDescription, extraError, outsideComponent, editorOutsideBox };
 class Flawed final : public LabelBeside {
 public:
-    explicit Flawed(Flaw flaw) : flaw_(flaw) {}
+    explicit Flawed(FlawKind flaw) : flaw_(flaw) {}
     TextFieldLayout arrange(int width, const TextFieldHeights& text, float scale, Density density) const override {
         auto f = LabelBeside::arrange(width, text, scale, density);
         switch (flaw_) {
-        case Flaw::noLabel: f.label = {}; break;
-        case Flaw::shortEditor: f.editor.h -= 1; break;
-        case Flaw::noDescription: f.description = {}; break;
-        case Flaw::extraError: f.error = {0, 0, 1, 1}; break;
-        case Flaw::outsideComponent: f.label.w = width + 1; break;
-        case Flaw::editorOutsideBox: f.editor.x = 0; break;
+        case FlawKind::noLabel: f.label = {}; break;
+        case FlawKind::shortEditor: f.editor.h -= 1; break;
+        case FlawKind::noDescription: f.description = {}; break;
+        case FlawKind::extraError: f.error = {0, 0, 1, 1}; break;
+        case FlawKind::outsideComponent: f.label.w = width + 1; break;
+        case FlawKind::editorOutsideBox: f.editor.x = 0; break;
         }
         return f;
     }
 private:
-    Flaw flaw_;
+    FlawKind flaw_;
 };
 
 // Every paint call a component makes, one line each.
@@ -375,7 +375,7 @@ void expectInternalError(Page& page, const Frame& frame) {
     check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
 }
 void anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError() {
-    for (const Flaw flaw : {Flaw::noLabel, Flaw::shortEditor, Flaw::noDescription, Flaw::extraError, Flaw::outsideComponent, Flaw::editorOutsideBox}) {
+    for (const FlawKind flaw : {FlawKind::noLabel, FlawKind::shortEditor, FlawKind::noDescription, FlawKind::extraError, FlawKind::outsideComponent, FlawKind::editorOutsideBox}) {
         Look look;
         Flawed flawed(flaw);
         detail::ScopedAppearanceAdaptation registration(look, flawed);
@@ -385,7 +385,7 @@ void anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError() {
 }
 void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
     Look look;
-    LabelBeside moving(Compact::moves);
+    LabelBeside moving(CompactMode::moves);
     detail::ScopedAppearanceAdaptation registration(look, moving);
     Page page;
     page.connect();
@@ -405,7 +405,7 @@ void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
 }
 void compactDensityMayNotDropARole() {
     Look look;
-    LabelBeside dropping(Compact::dropsError);
+    LabelBeside dropping(CompactMode::dropsError);
     detail::ScopedAppearanceAdaptation registration(look, dropping);
     Page page;
     page.field.setError(u"An error");
