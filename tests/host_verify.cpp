@@ -3589,6 +3589,9 @@ struct Live {
     explicit Live(const Appearance& appearance)
         : owner(std::make_unique<DesktopHost>(form.ui, appearance, [this] { return form.page(); }, form.scroll, Fixture::options(), true, false)),
           host(*owner), ids(form.ids()) {
+        // The activity indicator on page v03 asks for a new frame from every frame, so a paint is always pending while it
+        // shows and pump(), which runs until the queue is empty, does not return. Hold it still, as Fixture does.
+        form.handles.indicator.cancelFrame();
         host.clientSize(800, 600);
         SetWindowPos(host.window(), HWND_TOP, 40, 40, 0, 0, SWP_NOSIZE);
         ShowWindow(host.window(), SW_SHOW);
