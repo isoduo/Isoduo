@@ -7,8 +7,8 @@
 // one event at a time, in any order, and chooses each `done` serial. Messages that real compositors and input
 // methods race against each other (a late commit_string, a bare done) become deterministic.
 //
-// Reused by the Wayland and X11 input method tests of isoduo/Isoduo-issues#323: drive the events through this class
-// and put the property under test in the test, not in the fixture.
+// Drive the events through this class and put the property under test in the test, not in the fixture. The X11
+// counterpart is tests/x11_input_method_fixture.hpp.
 #include "check.hpp"
 #include "linux_wayland_ime.hpp"
 #include "text-input-v3-client-protocol.h"
