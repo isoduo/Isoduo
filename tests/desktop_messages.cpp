@@ -151,6 +151,18 @@ void droppedCompositionIsCanceledInTheInputMethod() {
     check(world.logged(L"host:ime-cancel-stale"), "The input method still composes, so the host cancels it there too");
 }
 
+// A character outside the basic plane arrives as two WM_CHAR messages, one per surrogate.
+void surrogatePairIsTypedAsOneCharacter() {
+    World world;
+    world.focusName();
+    world.send(WM_CHAR, 0xdfb7);
+    check(world.session().text == u"ab", "A low surrogate alone types nothing");
+    world.send(WM_CHAR, 0xd842);
+    check(world.session().text == u"ab", "A high surrogate waits for its other half");
+    world.send(WM_CHAR, 0xdfb7);
+    check(world.session().text == u"ab\U00020BB7", "The pair types one character");
+}
+
 // A press that loses the mouse before its release must not act. The control press shows the release would have.
 void pressEndedByThenReleased(UINT message, WPARAM w) {
     World world;
@@ -195,6 +207,7 @@ int main() {
         {"emptied_composition_cancels", emptiedCompositionCancels},
         {"end_without_result_cancels", endWithoutResultCancels},
         {"dropped_composition_is_canceled_in_the_input_method", droppedCompositionIsCanceledInTheInputMethod},
+        {"surrogate_pair_is_typed_as_one_character", surrogatePairIsTypedAsOneCharacter},
         {"lost_capture_cancels_the_press", lostCaptureCancelsThePress},
         {"deactivation_cancels_the_press", deactivationCancelsThePress},
         {"context_menu_from_the_keyboard_opens_the_focused_fields_menu", contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu},
