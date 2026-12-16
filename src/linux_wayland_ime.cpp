@@ -6,8 +6,10 @@
 #include <utility>
 
 namespace isoduo::detail {
-WaylandIme::WaylandIme(std::function<void(ImeEdit)> deliver) : deliver_(std::move(deliver)) {}
+WaylandIme::WaylandIme(wl_display* display, std::function<void(ImeEdit)> deliver)
+    : deliver_(std::move(deliver)), display_(display) {}
 WaylandIme::~WaylandIme() {
+    if (enableSync_) wl_callback_destroy(enableSync_);
     if (input_) zwp_text_input_v3_destroy(input_);
     if (manager_) zwp_text_input_manager_v3_destroy(manager_);
 }
@@ -29,6 +31,22 @@ void WaylandIme::createInput() {
 void WaylandIme::commit() {
     zwp_text_input_v3_commit(input_);
     ++serial_;
+}
+// A text-input enable resets the pending preedit_string, commit_string and delete_surrounding_text state, but events the
+// compositor sent before it handled the enable are still on their way. The compositor answers wl_display.sync after
+// every earlier request, and events arrive in the order it sent them, so the answer marks where those events end.
+void WaylandIme::syncEnable() {
+    static constexpr wl_callback_listener listener{[](void* data, wl_callback* callback, std::uint32_t) {
+        auto& ime = *static_cast<WaylandIme*>(data);
+        // What still waits for a `done` was sent before the enable was handled: the new target's `done` must not
+        // carry it.
+        ime.pending_ = {};
+        ime.enableSync_ = nullptr;
+        wl_callback_destroy(callback);
+    }};
+    if (enableSync_) wl_callback_destroy(enableSync_);
+    enableSync_ = wl_display_sync(display_);
+    if (enableSync_) wl_callback_add_listener(enableSync_, &listener, this);
 }
 bool WaylandIme::refreshCaret() {
     if (!entered_ || !target_ || !caret_) return false;
@@ -91,20 +109,23 @@ void WaylandIme::update(const std::optional<ImeState>& state, Rect surfaceCaret,
         surroundingChanged = true;
     }
     if (changed || moved || surroundingChanged) commit();
-    if (changed) enabledAt_ = serial_;
+    if (changed) {
+        enabledAt_ = serial_;
+        syncEnable();
+    }
     if (surroundingChanged) surroundingAt_ = serial_;
 }
 void WaylandIme::done(std::uint32_t serial) {
     auto edit = std::exchange(pending_, {});
-    // The input method answers a disable with a commit of its own composition. A compositor that has received
-    // the next target's enable before that answer is built reports a serial that is not older than the enable, so
-    // the serial alone cannot tell this batch from the new target's. The framework has already written the
+    // The input method answers a disable with a commit of its own composition. The framework has already written the
     // composition into the old field, so the commit that repeats it is the old field's.
     const bool carriesText = !edit.commit.empty() || !edit.preedit.empty() || edit.deleteBefore || edit.deleteAfter;
     const auto retired = carriesText ? std::exchange(retiredPreedit_, {}) : std::u16string{};
-    // Older geometry updates still belong to the same editor. A batch from before
-    // enable belongs to a different editor and must never land in the current one.
-    if (!entered_ || !target_ || (serial - enabledAt_) >= (std::uint32_t{1} << 31)) return;
+    // Older geometry updates still belong to the same editor. A batch from before enable belongs to a different editor
+    // and must never land in the current one. The serial does not show all of those: a compositor commits a disabled
+    // field's composition while it handles the disable and may send that `done` only after it has the next enable.
+    // So a batch that ends before the enable's sync is answered is an earlier editor's too.
+    if (!entered_ || !target_ || enableSync_ || (serial - enabledAt_) >= (std::uint32_t{1} << 31)) return;
     // Delete offsets refer to surrounding text, not to the cursor rectangle.
     if ((edit.deleteBefore || edit.deleteAfter) &&
         (!surrounding_ || (serial - surroundingAt_) >= (std::uint32_t{1} << 31))) return;
