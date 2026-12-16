@@ -178,7 +178,8 @@ void dpiChangeTakesTheSuggestedRectangle() {
     World world;
     RECT before{};
     check(GetWindowRect(world.host->window(), &before) != 0, "Read the window rectangle");
-    RECT suggested{before.left + 10, before.top + 20, before.right + 50, before.bottom + 60};
+    // Smaller than the window, so a small screen's maximum window size cannot clamp it.
+    RECT suggested{before.left + 10, before.top + 20, before.right - 30, before.bottom - 40};
     world.send(WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&suggested));
     RECT after{};
     check(GetWindowRect(world.host->window(), &after) != 0 && EqualRect(&after, &suggested) != 0,
