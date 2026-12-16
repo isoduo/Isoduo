@@ -163,6 +163,28 @@ void surrogatePairIsTypedAsOneCharacter() {
     check(world.session().text == u"ab\U00020BB7", "The pair types one character");
 }
 
+void windowKeepsItsMinimumSize() {
+    World world;
+    MINMAXINFO limits{};
+    world.send(WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&limits));
+    const float scale = world.host->scale();
+    check(limits.ptMinTrackSize.x == static_cast<LONG>(400 * scale) &&
+              limits.ptMinTrackSize.y == static_cast<LONG>(300 * scale),
+          "The smallest window holds a 400 by 300 DIP window at its scale");
+}
+
+// Moving to a monitor with another scale comes with the window rectangle the system suggests there.
+void dpiChangeTakesTheSuggestedRectangle() {
+    World world;
+    RECT before{};
+    check(GetWindowRect(world.host->window(), &before) != 0, "Read the window rectangle");
+    RECT suggested{before.left + 10, before.top + 20, before.right + 50, before.bottom + 60};
+    world.send(WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&suggested));
+    RECT after{};
+    check(GetWindowRect(world.host->window(), &after) != 0 && EqualRect(&after, &suggested) != 0,
+          "The window takes the suggested rectangle");
+}
+
 // A press that loses the mouse before its release must not act. The control press shows the release would have.
 void pressEndedByThenReleased(UINT message, WPARAM w) {
     World world;
@@ -208,6 +230,8 @@ int main() {
         {"end_without_result_cancels", endWithoutResultCancels},
         {"dropped_composition_is_canceled_in_the_input_method", droppedCompositionIsCanceledInTheInputMethod},
         {"surrogate_pair_is_typed_as_one_character", surrogatePairIsTypedAsOneCharacter},
+        {"window_keeps_its_minimum_size", windowKeepsItsMinimumSize},
+        {"dpi_change_takes_the_suggested_rectangle", dpiChangeTakesTheSuggestedRectangle},
         {"lost_capture_cancels_the_press", lostCaptureCancelsThePress},
         {"deactivation_cancels_the_press", deactivationCancelsThePress},
         {"context_menu_from_the_keyboard_opens_the_focused_fields_menu", contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu},
