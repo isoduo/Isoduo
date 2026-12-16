@@ -156,6 +156,11 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME desktop_atspi_after_free COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
       $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-after-free)
     set_tests_properties(desktop_atspi_after_free PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    foreach(entry introspect flush event)
+      add_test(NAME desktop_atspi_destroyed_in_${entry} COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
+        $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-destroyed-in-callback ${entry})
+      set_tests_properties(desktop_atspi_destroyed_in_${entry} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
   endif()
   # Opens a native window: run it in a GNOME Wayland or Xfce Xorg session.
   add_executable(isoduo_desktop_post_tests tests/desktop_post.cpp)

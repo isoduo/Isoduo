@@ -156,7 +156,10 @@ struct NodeKey {
 };
 }
 
-struct LinuxAccessibility::Impl {
+// Application code that the bridge runs (a label's source, a component's action) can destroy the LinuxAccessibility on
+// the same thread. So every path that reaches application code holds the Impl until it returns: close() disconnects it
+// at once, and the object goes when the last holder lets it go.
+struct LinuxAccessibility::Impl : std::enable_shared_from_this<Impl> {
     // GDBus defers each registration's user_data free func until every callback queued for that
     // registration has run. The box handed to GDBus therefore outlives this Impl, and callbacks
     // reaching it after destruction see impl == nullptr and bail out without touching the Impl.
@@ -206,7 +209,10 @@ struct LinuxAccessibility::Impl {
             bridgeBox(), &releaseBridge, nullptr);
         if (!subtree || !cache) return;
         refreshTree(false);
-        auto observed = ui.semantics().subscribe([this](const SemanticEvent& event) { observe(event); });
+        auto observed = ui.semantics().subscribe([this](const SemanticEvent& event) {
+            const auto alive = shared_from_this();
+            alive->observe(event);
+        });
         if (!observed) return;
         subscription = std::move(*observed.get());
         // Registry discovery may set Application.Id on this same connection.
@@ -215,7 +221,8 @@ struct LinuxAccessibility::Impl {
             nullptr, nullptr, nullptr);
     }
 
-    ~Impl() {
+    // Ends the bridge: neither D-Bus nor the semantic layer reaches it afterwards.
+    void close() {
         subscription = Subscription{};
         bridgeState->impl = nullptr;
         if (!bus) return;
@@ -301,13 +308,13 @@ struct LinuxAccessibility::Impl {
     static void releaseBridge(gpointer data) {
         delete static_cast<std::shared_ptr<BridgeState>*>(data);
     }
-    static Impl* bridgeImpl(gpointer data) {
+    static std::shared_ptr<Impl> bridgeImpl(gpointer data) {
         if (!data) return nullptr;
         const auto* state = static_cast<const std::shared_ptr<BridgeState>*>(data)->get();
-        return state ? state->impl : nullptr;
+        return state && state->impl ? state->impl->weak_from_this().lock() : nullptr;
     }
     static gchar** enumerate(GDBusConnection*, const gchar*, const gchar*, gpointer data) {
-        auto* bridge = bridgeImpl(data);
+        const auto bridge = bridgeImpl(data);
         if (!bridge || bridge->handlerFailure) return g_new0(gchar*, 1);
         auto& self = *bridge;
         try {
@@ -325,7 +332,7 @@ struct LinuxAccessibility::Impl {
     }
     static GDBusInterfaceInfo** introspect(GDBusConnection*, const gchar*, const gchar*,
                                            const gchar* child, gpointer data) {
-        auto* bridge = bridgeImpl(data);
+        const auto bridge = bridgeImpl(data);
         if (!bridge || bridge->handlerFailure) return nullptr;
         auto& self = *bridge;
         try {
@@ -359,7 +366,7 @@ struct LinuxAccessibility::Impl {
 
     static void call(GDBusConnection*, const gchar*, const gchar* path, const gchar* iface, const gchar* method,
                      GVariant* args, GDBusMethodInvocation* invocation, gpointer data) {
-        auto* bridge = bridgeImpl(data);
+        const auto bridge = bridgeImpl(data);
         if (!bridge) {
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT,
                 "The accessible window is closing");
@@ -404,7 +411,7 @@ struct LinuxAccessibility::Impl {
     }
     static GVariant* getProperty(GDBusConnection*, const gchar*, const gchar* path, const gchar*,
         const gchar* property, GError** error, gpointer data) {
-        auto* bridge = bridgeImpl(data);
+        const auto bridge = bridgeImpl(data);
         if (!bridge || bridge->handlerFailure) {
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
             return nullptr;
@@ -428,7 +435,7 @@ struct LinuxAccessibility::Impl {
     }
     static gboolean setProperty(GDBusConnection*, const gchar* sender, const gchar* path, const gchar*,
         const gchar* property, GVariant* value, GError** error, gpointer data) {
-        auto* bridge = bridgeImpl(data);
+        const auto bridge = bridgeImpl(data);
         if (!bridge || bridge->closing || bridge->handlerFailure) {
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
             return FALSE;
@@ -959,9 +966,12 @@ void LinuxAccessibility::Impl::flushLayout() {
 LinuxAccessibility::LinuxAccessibility(GMainContext* context, Ui& ui, LinuxWindow& native,
                                        const Frame& frame, std::u16string_view title, const bool& closing,
                                        RendererTestHooks* hooks)
-    : impl_(std::make_unique<Impl>(context, ui, native, frame, title, closing, hooks)) {}
-LinuxAccessibility::~LinuxAccessibility() = default;
-void LinuxAccessibility::flushLayout() { impl_->flushLayout(); }
+    : impl_(std::make_shared<Impl>(context, ui, native, frame, title, closing, hooks)) {}
+LinuxAccessibility::~LinuxAccessibility() { impl_->close(); }
+void LinuxAccessibility::flushLayout() {
+    const auto alive = impl_;
+    alive->flushLayout();
+}
 std::exception_ptr LinuxAccessibility::takeHandlerFailure() {
     if (!impl_->handlerFailure) return {};
     // GDBus can enqueue a property error only after its callback returns.

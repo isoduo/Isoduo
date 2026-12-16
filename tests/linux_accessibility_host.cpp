@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <future>
 #include <iostream>
@@ -195,6 +196,103 @@ void fakeBusAddress(GDBusConnection*, const gchar*, const gchar*, const gchar*, 
     g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", address ? address : ""));
 }
 
+// A fake org.a11y.Bus on the private session bus makes the real bridge register there; no desktop session is needed.
+class FakeAccessibilityBus {
+public:
+    FakeAccessibilityBus() = default;
+    FakeAccessibilityBus(const FakeAccessibilityBus&) = delete;
+    FakeAccessibilityBus& operator=(const FakeAccessibilityBus&) = delete;
+    ~FakeAccessibilityBus() {
+        if (!worker_.joinable()) return;
+        g_main_loop_quit(loop_.get());
+        worker_.join();
+    }
+    bool start(const char* address) {
+        g_main_context_push_thread_default(context_.get());
+        bus_.reset(g_dbus_connection_new_for_address_sync(address,
+            GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+            nullptr, nullptr, nullptr));
+        g_main_context_pop_thread_default(context_.get());
+        if (!bus_) return false;
+        static const GDBusInterfaceVTable vtable{fakeBusAddress, nullptr, nullptr, {}};
+        auto* iface = node_ ? g_dbus_node_info_lookup_interface(node_.get(), "org.a11y.Bus") : nullptr;
+        if (!iface || !g_dbus_connection_register_object(bus_.get(), "/org/a11y/bus", iface, &vtable, nullptr, nullptr,
+                                                         nullptr))
+            return false;
+        guint32 owned = 0;
+        g_main_context_push_thread_default(context_.get());
+        {
+            VariantPtr reply(g_dbus_connection_call_sync(bus_.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "RequestName", g_variant_new("(su)", "org.a11y.Bus", 0), G_VARIANT_TYPE("(u)"),
+                G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, nullptr), g_variant_unref);
+            if (reply) g_variant_get(reply.get(), "(u)", &owned);
+        }
+        g_main_context_pop_thread_default(context_.get());
+        if (owned != 1) {
+            std::cerr << "Fake org.a11y.Bus could not own its name\n";
+            return false;
+        }
+        worker_ = std::thread([this] { g_main_loop_run(loop_.get()); });
+        return true;
+    }
+    std::string uniqueName() const { return g_dbus_connection_get_unique_name(bus_.get()); }
+
+private:
+    MainContextPtr context_{g_main_context_new(), g_main_context_unref};
+    std::unique_ptr<GMainLoop, decltype(&g_main_loop_unref)> loop_{g_main_loop_new(context_.get(), FALSE), g_main_loop_unref};
+    BusPtr bus_{nullptr, g_object_unref};
+    std::unique_ptr<GDBusNodeInfo, decltype(&g_dbus_node_info_unref)> node_{g_dbus_node_info_new_for_xml(
+        "<node><interface name='org.a11y.Bus'>"
+        "<method name='GetAddress'><arg direction='out' type='s'/></method>"
+        "</interface></node>", nullptr), g_dbus_node_info_unref};
+    std::thread worker_;
+};
+
+// The bridge's synchronous session-bus lookup needs the default context pumped while it connects; no desktop session
+// pumps it in this headless test.
+std::unique_ptr<detail::LinuxAccessibility> connectBridge(Ui& ui, detail::LinuxWindow& window, const Frame& frame,
+                                                          const bool& closing) {
+    std::atomic<bool> stopDefaultPump{false};
+    std::thread defaultPump([&] {
+        while (!stopDefaultPump.load()) {
+            g_main_context_iteration(nullptr, FALSE);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    auto accessibility = std::make_unique<detail::LinuxAccessibility>(detail::LinuxPreferenceMonitor::context(), ui,
+        window, frame, u"Isoduo Accessibility lifetime", closing);
+    stopDefaultPump = true;
+    defaultPump.join();
+    return accessibility;
+}
+
+// The bus name of the bridge's connection: the one that is neither the fake bus nor the caller's own. Empty when the
+// bus does not hold exactly one.
+std::string bridgeName(const std::string& fakeUnique) {
+    BusPtr discovery(g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr), g_object_unref);
+    if (!discovery) return {};
+    const std::string ownUnique = g_dbus_connection_get_unique_name(discovery.get());
+    VariantPtr namesReply(g_dbus_connection_call_sync(discovery.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "ListNames", nullptr, G_VARIANT_TYPE("(as)"), G_DBUS_CALL_FLAGS_NONE, 3000,
+        nullptr, nullptr), g_variant_unref);
+    if (!namesReply) return {};
+    VariantPtr listed(g_variant_get_child_value(namesReply.get(), 0), g_variant_unref);
+    if (!listed) return {};
+    std::vector<std::string> candidates;
+    const auto count = g_variant_n_children(listed.get());
+    for (gsize index = 0; index < count; ++index) {
+        const gchar* name = nullptr;
+        g_variant_get_child(listed.get(), index, "&s", &name);
+        if (name && name[0] == ':' && std::string_view(name) != ownUnique && std::string_view(name) != fakeUnique)
+            candidates.emplace_back(name);
+    }
+    if (candidates.size() != 1) {
+        std::cerr << "Expected exactly one accessibility bus connection, found " << candidates.size() << '\n';
+        return {};
+    }
+    return candidates.front();
+}
+
 // #309: an introspect queued on the shared preference context must not reach the accessibility
 // bridge after the bridge object is destroyed. A fake org.a11y.Bus on the private session bus
 // makes the real bridge register there; no desktop session is needed.
@@ -203,96 +301,18 @@ int runAtSpiAfterFree() {
     const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
     if (!address || !*address) return 77;
 
-    MainContextPtr fakeContext(g_main_context_new(), g_main_context_unref);
-    auto fakeLoop = std::unique_ptr<GMainLoop, decltype(&g_main_loop_unref)>(
-        g_main_loop_new(fakeContext.get(), FALSE), g_main_loop_unref);
-    struct FakeLoop {
-        GMainLoop* loop;
-        std::thread worker;
-        ~FakeLoop() {
-            g_main_loop_quit(loop);
-            if (worker.joinable()) worker.join();
-        }
-    } fakeLoopGuard{fakeLoop.get(), {}};
-    BusPtr fakeBus{nullptr, g_object_unref};
-    g_main_context_push_thread_default(fakeContext.get());
-    fakeBus.reset(g_dbus_connection_new_for_address_sync(address,
-        GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
-        nullptr, nullptr, nullptr));
-    g_main_context_pop_thread_default(fakeContext.get());
-    if (!fakeBus) return 2;
-    const std::string fakeUnique = g_dbus_connection_get_unique_name(fakeBus.get());
-    static const GDBusInterfaceVTable fakeVTable{fakeBusAddress, nullptr, nullptr, {}};
-    const auto nodeInfo = std::unique_ptr<GDBusNodeInfo, decltype(&g_dbus_node_info_unref)>(
-        g_dbus_node_info_new_for_xml(
-            "<node><interface name='org.a11y.Bus'>"
-            "<method name='GetAddress'><arg direction='out' type='s'/></method>"
-            "</interface></node>", nullptr), g_dbus_node_info_unref);
-    auto* fakeIface = nodeInfo ? g_dbus_node_info_lookup_interface(nodeInfo.get(), "org.a11y.Bus") : nullptr;
-    if (!fakeIface) return 2;
-    const guint fakeRegistration = g_dbus_connection_register_object(fakeBus.get(), "/org/a11y/bus", fakeIface,
-        &fakeVTable, nullptr, nullptr, nullptr);
-    if (!fakeRegistration) return 2;
-    guint32 nameResult = 0;
-    g_main_context_push_thread_default(fakeContext.get());
-    {
-        VariantPtr nameReply(g_dbus_connection_call_sync(fakeBus.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
-            "org.freedesktop.DBus", "RequestName", g_variant_new("(su)", "org.a11y.Bus", 0), G_VARIANT_TYPE("(u)"),
-            G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, nullptr), g_variant_unref);
-        if (nameReply) g_variant_get(nameReply.get(), "(u)", &nameResult);
-    }
-    g_main_context_pop_thread_default(fakeContext.get());
-    if (nameResult != 1) {
-        std::cerr << "Fake org.a11y.Bus could not own its name\n";
-        return 2;
-    }
-    fakeLoopGuard.worker = std::thread([&] { g_main_loop_run(fakeLoop.get()); });
+    FakeAccessibilityBus fakeBus;
+    if (!fakeBus.start(address)) return 2;
 
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     if (!ui.addButton({.id = "fixture.button", .label = u"Activate"})) return 3;
     HeadlessWindow window;
     Frame frame;
     const bool closing = false;
-    constexpr auto title = u"Isoduo Accessibility after-free";
     auto* context = detail::LinuxPreferenceMonitor::context();
-    // The bridge's synchronous session-bus lookup needs the default context pumped while it
-    // connects; no desktop session pumps it in this headless test.
-    std::atomic<bool> stopDefaultPump{false};
-    std::thread defaultPump([&] {
-        while (!stopDefaultPump.load()) {
-            g_main_context_iteration(nullptr, FALSE);
-            std::this_thread::sleep_for(2ms);
-        }
-    });
-    auto accessibility = std::make_unique<detail::LinuxAccessibility>(context, ui, window, frame, title, closing);
-    stopDefaultPump = true;
-    defaultPump.join();
-
-    std::string serverName;
-    {
-        BusPtr discovery(g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr), g_object_unref);
-        if (!discovery) return 2;
-        const std::string ownUnique = g_dbus_connection_get_unique_name(discovery.get());
-        VariantPtr namesReply(g_dbus_connection_call_sync(discovery.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
-            "org.freedesktop.DBus", "ListNames", nullptr, G_VARIANT_TYPE("(as)"), G_DBUS_CALL_FLAGS_NONE, 3000,
-            nullptr, nullptr), g_variant_unref);
-        if (!namesReply) return 2;
-        VariantPtr listed(g_variant_get_child_value(namesReply.get(), 0), g_variant_unref);
-        if (!listed) return 2;
-        std::vector<std::string> candidates;
-        const auto count = g_variant_n_children(listed.get());
-        for (gint index = 0; index < count; ++index) {
-            const gchar* name = nullptr;
-            g_variant_get_child(listed.get(), index, "&s", &name);
-            if (name && name[0] == ':' && std::string_view(name) != ownUnique && std::string_view(name) != fakeUnique)
-                candidates.emplace_back(name);
-        }
-        if (candidates.size() != 1) {
-            std::cerr << "Expected exactly one accessibility bus connection, found " << candidates.size() << '\n';
-            return 2;
-        }
-        serverName = candidates.front();
-    }
+    auto accessibility = connectBridge(ui, window, frame, closing);
+    const std::string serverName = bridgeName(fakeBus.uniqueName());
+    if (serverName.empty()) return 2;
 
     std::atomic<bool> sanityDone{false};
     CallOutcome sanityIntrospect, sanityRole;
@@ -360,6 +380,77 @@ int runAtSpiAfterFree() {
         return 5;
     }
     std::cout << "Queued and later calls completed safely after the bridge was destroyed\n";
+    return 0;
+}
+
+// Application code that a bridge callback is running may destroy the bridge, on the same thread. A label source does it
+// here, from each way the bridge reaches application code: a D-Bus introspect, a layout flush and a semantic event.
+int runAtSpiDestroyedInCallback(std::string_view entry) {
+    using namespace std::chrono_literals;
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (!address || !*address) return 77;
+    FakeAccessibilityBus fakeBus;
+    if (!fakeBus.start(address)) return 2;
+
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    // The event case needs a second component whose description reads the label: a button the label names.
+    const bool named = entry == "event";
+    auto button = named ? std::optional(ui.addButton({.id = "fixture.button", .label = u"Activate"})) : std::nullopt;
+    auto label = ui.addLabel({.id = "fixture.label", .target = named ? "fixture.button" : "",
+                              .labelKind = named ? LabelKind::name : LabelKind::plain});
+    if (!label || (button && !*button)) return 3;
+    std::unique_ptr<detail::LinuxAccessibility> accessibility;
+    bool armed = false;
+    if (!label.value->connectSource(std::function<std::u16string()>([&] {
+            if (std::exchange(armed, false)) accessibility.reset();
+            return std::u16string(u"Label");
+        })))
+        return 3;
+    HeadlessWindow window;
+    Frame frame;
+    const bool closing = false;
+    auto* context = detail::LinuxPreferenceMonitor::context();
+    accessibility = connectBridge(ui, window, frame, closing);
+
+    if (entry == "introspect") {
+        const std::string serverName = bridgeName(fakeBus.uniqueName());
+        if (serverName.empty()) return 2;
+        // The window's only child, so the first component path the bridge gave out.
+        const auto labelPath = std::string(detail::atspi::objectBase) + "/n2";
+        std::atomic<bool> done{false};
+        CallOutcome reply;
+        armed = true;
+        std::thread client([&] {
+            reply = syncCall(address, serverName.c_str(), labelPath.c_str(), "org.a11y.atspi.Accessible",
+                "GetRoleName", G_VARIANT_TYPE("(s)"), CallKind::text);
+            done = true;
+        });
+        const bool finished = pumpContextUntil(context, [&] { return done.load(); }, 20s);
+        client.join();
+        if (!finished) return 4;
+        if (reply.ok) {
+            std::cerr << "The destroyed bridge answered the call\n";
+            return 5;
+        }
+    } else if (entry == "flush") {
+        if (!ui.addButton({.id = "fixture.added", .label = u"Added"})) return 3;
+        ui.semantics().dispatchEvents();
+        armed = true;
+        accessibility->flushLayout();
+    } else if (entry == "event") {
+        if (!button->value->focus()) return 3;
+        armed = true;
+        ui.semantics().dispatchEvents();
+    } else {
+        return 2;
+    }
+    if (armed || accessibility) {
+        std::cerr << "The label source did not destroy the bridge\n";
+        return 6;
+    }
+    // Whatever the bridge queued before it went is still safe to dispatch.
+    while (g_main_context_iteration(context, FALSE)) {}
+    std::cout << "The bridge survived its destruction from " << entry << '\n';
     return 0;
 }
 
@@ -558,6 +649,7 @@ int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "default";
     if (mode == "atspi-handler-failure") return runAtSpiHandlerFailure(argc > 2 ? argv[2] : "");
     if (mode == "atspi-after-free") return runAtSpiAfterFree();
+    if (mode == "atspi-destroyed-in-callback") return runAtSpiDestroyedInCallback(argc > 2 ? argv[2] : "");
     if (mode == "text-boundaries" || mode == "text-boundaries-headless")
         return runTextFixture(mode == "text-boundaries-headless");
     if (mode != "dual") return runFixture(mode);
