@@ -10,6 +10,7 @@
 #include "component_type.hpp"
 #include "appearance_adaptation.hpp"
 #include "components/module.hpp"
+#include "adaptation_fixture.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "geometry.hpp"
@@ -453,23 +454,19 @@ void focusRingAndHoverFollowTheOptionAreaEvenWhenNothingElseIsDrawn() {
 
 // ---- What the framework checks.
 
-void expectInternalError(Page& page, const Frame& frame) {
-    check(frame.result.status == Status::failed, "A failed check fails the arrangement");
-    check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
-}
 void anOptionWithoutAreaIsAnInternalError() {
     Look look;
     Flawed flawed(FlawKind::missingOptionBounds);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     Page page;
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 void anOptionOutsideTheComponentIsAnInternalError() {
     Look look;
     Flawed flawed(FlawKind::optionOutsideComponent);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     Page page;
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- Live density switching.
@@ -503,7 +500,7 @@ void compactDensityMayNotChangeWhichPartsExist() {
     auto settings = page.ui.presentation();
     settings.density = Density::compact;
     check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- The same checkbox behavior under the base appearance and under an appearance that arranges it differently.
@@ -633,16 +630,12 @@ void frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn() {
 
 // ---- What the framework checks for the checkbox.
 
-void expectCheckboxInternalError(CheckboxPage& page, const Frame& frame) {
-    check(frame.result.status == Status::failed, "A failed check fails the arrangement");
-    check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
-}
 void aCheckboxWithoutItsLabelIsAnInternalError() {
     Look look;
     FlawedCheckbox flawed(CheckboxFlawKind::missingLabel);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     CheckboxPage page;
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 void aCheckboxWithoutItsErrorIsAnInternalError() {
     Look look;
@@ -650,14 +643,14 @@ void aCheckboxWithoutItsErrorIsAnInternalError() {
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     CheckboxPage page;
     page.state().setError("notice", u"Check one");
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 void aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError() {
     Look look;
     FlawedCheckbox flawed(CheckboxFlawKind::labelOutside);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     CheckboxPage page;
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- Live density switching for the checkbox.
@@ -692,7 +685,7 @@ void compactDensityMayNotDropTheCheckboxLabel() {
     auto settings = page.ui.presentation();
     settings.density = Density::compact;
     check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- The paint calls of the group under the official appearances.

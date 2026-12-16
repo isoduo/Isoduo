@@ -4,9 +4,11 @@
 // B01-B03 arrangement through the public layout seam with a deterministic fake text backend.
 #include "check.hpp"
 #include "fake_measure.hpp"
+#include "geometry.hpp"
 #include <limits>
 using namespace isoduo;
 using test::check;
+using test::inside;
 using test::FakeMeasure;
 
 namespace {
@@ -254,9 +256,6 @@ std::vector<detail::Component> fieldComponents() {
             {ComponentKind::button, {.id = "apply", .label = u"套用"}}};
 }
 const Appearance* appearances[] = {&webAppearance(), &materialAppearance()};
-bool inside(Rect inner, Rect outer) {
-    return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
-}
 
 void fieldRolesStayWithTheirFieldInBothAppearances() {
     for (const auto* appearance : appearances) {

@@ -10,6 +10,7 @@
 #include "appearance_adaptation.hpp"
 #include "text_field_adaptation.hpp"
 #include "components/module.hpp"
+#include "adaptation_fixture.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "geometry.hpp"
@@ -370,17 +371,13 @@ void theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse() {
 
 // ---- What the framework checks.
 
-void expectInternalError(Page& page, const Frame& frame) {
-    check(frame.result.status == Status::failed, "A failed check fails the arrangement");
-    check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
-}
 void anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError() {
     for (const FlawKind flaw : {FlawKind::noLabel, FlawKind::shortEditor, FlawKind::noDescription, FlawKind::extraError, FlawKind::outsideComponent, FlawKind::editorOutsideBox}) {
         Look look;
         Flawed flawed(flaw);
         detail::ScopedAppearanceAdaptation registration(look, flawed);
         Page page({.id = "name", .label = u"Name"}, u"A description");
-        expectInternalError(page, page.arrange(look));
+        test::expectInternalAdaptationError(page.ui, page.arrange(look));
     }
 }
 void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
@@ -413,7 +410,7 @@ void compactDensityMayNotDropARole() {
     auto settings = page.ui.presentation();
     settings.density = Density::compact;
     check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- The placements and paint calls under the official appearances.
