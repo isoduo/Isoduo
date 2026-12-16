@@ -63,8 +63,8 @@ struct Report {
     void check(const char* id, bool pass, const std::string& evidence) {
         ++checks;
         if (!pass) ++failures;
-        out << appearance << '\t' << id << '\t' << (pass ? "PASS" : "FAIL") << '\t' << evidence << '\n';
-        std::cout << (pass ? "PASS " : "FAIL ") << appearance << ' ' << id << ' ' << evidence << '\n';
+        out << appearance << '\t' << id << '\t' << (pass ? "PASS" : "FAIL") << '\t' << evidence << std::endl;
+        std::cout << (pass ? "PASS " : "FAIL ") << appearance << ' ' << id << ' ' << evidence << std::endl;
     }
     void open(const char* id, const std::string& evidence) {
         record(id, "OPEN", evidence);
@@ -3581,6 +3581,10 @@ struct Live {
     const editForm::Ids& ids;
     HWND helper = nullptr;
     std::size_t logged = 0;
+    std::ostream* progress = nullptr;  // while set, steps and waits are written here, flushed line by line
+    void step(const std::string& what) {
+        if (progress) *progress << "PROGRESS\t" << GetTickCount64() << '\t' << what << std::endl;
+    }
     explicit Live(const Appearance& appearance)
         : owner(std::make_unique<DesktopHost>(form.ui, appearance, [this] { return form.page(); }, form.scroll, Fixture::options(), true, false)),
           host(*owner), ids(form.ids()) {
@@ -3596,10 +3600,15 @@ struct Live {
     void wait(int ms) {
         auto end = GetTickCount64() + ms;
         while (GetTickCount64() < end) {
-            MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(end - GetTickCount64()), QS_ALLINPUT);
+            const auto left = static_cast<DWORD>(end - GetTickCount64());
+            step("wait requested=" + std::to_string(ms) + " computed=" + std::to_string(left));
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, left, QS_ALLINPUT);
+            step("wait woke; pump");
             host.pump();
         }
+        step("wait UpdateWindow");
         UpdateWindow(host.window());
+        step("wait done");
     }
     void foreground(HWND target) {
         SetForegroundWindow(target);
@@ -3873,14 +3882,23 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         record("E01-pointer-same-field", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.name && live.form.applies() == 0,
                "Clicking inside the composing field commits once, then places the caret; before: " + before);
 
+        live.progress = &events;
+        live.step("ActivateProfile US keyboard");
         profiles.us();
+        live.step("ActivateProfile returned; activate tab v03");
         live.form.handles.tabs.activate({"v03"});
-        live.form.handles.progressZero.focus(); live.wait(150);
+        live.step("tab activated; focus progressZero");
+        live.form.handles.progressZero.focus();
+        live.step("focused");
+        live.wait(150);
+        live.step("locate progressHalf");
         auto sourceId = test::requireValue(live.form.handles.progressHalf.describe()).id;
         auto sourceBounds = detail::findPlacement(live.host.frame(), sourceId)->bounds;
         POINT hoverPoint{sourceBounds.x + sourceBounds.w / 2, sourceBounds.y + sourceBounds.h / 2};
         ClientToScreen(live.host.window(), &hoverPoint);
+        live.step("SetCursorPos over progressHalf");
         SetCursorPos(hoverPoint.x, hoverPoint.y);
+        live.step("SetCursorPos returned");
         live.wait(650);
         bool pointerShown = test::requireValue(live.form.handles.progressTip.visible()) && test::requireValue(live.form.handles.progressZero.describe()).focused;
         POINT awayPoint{10, 10}; ClientToScreen(live.host.window(), &awayPoint);
@@ -3888,6 +3906,7 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         bool pointerLeft = !test::requireValue(live.form.handles.progressTip.visible());
         report.check("P05-real-pointer", pointerShown && pointerLeft,
                      "Physical pointer dwell displays the tooltip without taking focus; leaving closes it");
+        live.progress = nullptr;
         live.form.handles.progressHalf.focus(); live.tap(VK_RIGHT);  // the focus tooltip needs keyboard use first
         live.wait(650);
         bool visibleBefore = test::requireValue(live.form.handles.progressTip.visible());
