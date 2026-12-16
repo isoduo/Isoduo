@@ -1,0 +1,204 @@
+// What the Win32 host makes of native messages (#323). The messages are sent to a window that is never shown or brought
+// to the foreground, and the input method is a stand-in behind DesktopHost::compositionSource, so none has to be
+// installed or running. The assertions read what the framework received: the field's edit session, the open menu, the
+// button's command.
+#include "desktop_host.hpp"
+#include "check.hpp"
+#include <windows.h>
+#include <windowsx.h>
+#include <imm.h>
+#include <algorithm>
+#include <cstring>
+#include <iostream>
+#include <memory>
+
+using namespace isoduo;
+using test::check;
+
+namespace {
+// What the system would answer about the composition of the window's input context.
+struct FakeInputMethod {
+    std::u16string composing, result;
+    unsigned cursor = 0;
+
+    LONG read(DWORD kind, void* buffer, DWORD bytes) const {
+        if (kind == GCS_CURSORPOS) return static_cast<LONG>(cursor);
+        const auto& value = kind == GCS_COMPSTR ? composing : result;  // the host asks for no other string
+        const auto size = static_cast<LONG>(value.size() * sizeof(char16_t));
+        if (buffer && size && bytes >= static_cast<DWORD>(size)) std::memcpy(buffer, value.data(), size);
+        return size;
+    }
+};
+
+struct World {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    ScrollState scroll;
+    DesktopConfig config;
+    FakeInputMethod input;
+    int activations = 0;
+    TextFieldHandle name = test::requireValue(ui.addTextField({.id = "name", .label = u"Name", .value = u"ab"}));
+    ButtonHandle save = test::requireValue(ui.addButton({.id = "save", .label = u"Save"}));
+    std::unique_ptr<detail::DesktopHost> host;
+
+    World() {
+        config.platformAccessibilityEnabled = false;
+        check(bool(name.connectSource({[] { return std::u16string(u"ab"); }, test::ignoreNotifications})) &&
+              bool(name.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect the field");
+        save.bind([this] { ++activations; return Result{}; });
+        host = std::make_unique<detail::DesktopHost>(ui, webAppearance(), [this] {
+            return layout::column({layout::component(name), layout::component(save)}, 0, 0);
+        }, scroll, config, true, true, nullptr);
+        host->compositionSource([this](DWORD kind, void* buffer, DWORD bytes) { return input.read(kind, buffer, bytes); });
+        host->paint();
+    }
+    LRESULT send(UINT message, WPARAM w = 0, LPARAM l = 0) { return SendMessageW(host->window(), message, w, l); }
+    const EditSession& session() {
+        const auto* value = detail::access(ui).edit("name");
+        check(value != nullptr, "The field has an edit session");
+        return *value;
+    }
+    // The field takes the focus and the host follows it with the input method, as it does before a user types.
+    void focusName() {
+        check(bool(name.focus()) && bool(detail::access(ui).keyDown({Key::end})), "Focus the end of the field");
+        host->pump();
+    }
+    void compose(std::u16string text, unsigned cursor) {
+        input.composing = std::move(text);
+        input.result.clear();
+        input.cursor = cursor;
+        send(WM_IME_COMPOSITION, 0, GCS_COMPSTR | GCS_CURSORPOS);
+    }
+    // The composition starts and holds "ni" in Bopomofo.
+    void startComposing() {
+        focusName();
+        send(WM_IME_STARTCOMPOSITION);
+        compose(u"ㄋㄧ", 2);
+        check(session().composing, "The field composes");
+    }
+    POINT centerOf(const Id& id) {
+        const auto* placed = detail::findPlacement(host->frame(), id);
+        check(placed != nullptr, "The component is placed");
+        return {placed->bounds.x + placed->bounds.w / 2, placed->bounds.y + placed->bounds.h / 2};
+    }
+    bool logged(std::wstring_view event) {
+        const auto& log = host->imeLog();
+        return std::any_of(log.begin(), log.end(), [&](const std::wstring& line) { return line.starts_with(event); });
+    }
+};
+
+void compositionStartsAndUpdates() {
+    World world;
+    world.focusName();
+    world.send(WM_IME_STARTCOMPOSITION);
+    world.compose(u"ㄋ", 1);
+    check(world.session().composing && world.session().preedit == u"ㄋ", "The first composition reaches the field");
+    world.compose(u"ㄋㄧ", 1);
+    check(world.session().preedit == u"ㄋㄧ" && world.session().preeditCaret == 1,
+          "An update replaces the composition and places the caret where the input method has it");
+    check(world.session().text == u"ab", "Composing changes no committed text");
+}
+
+void compositionCommits() {
+    World world;
+    world.startComposing();
+    world.input.composing.clear();
+    world.input.result = u"你";
+    world.send(WM_IME_COMPOSITION, 0, GCS_RESULTSTR);
+    check(!world.session().composing && world.session().preedit.empty() && world.session().text == u"ab你",
+          "The result replaces the composition in the committed text");
+    // DefWindowProc would turn this into WM_CHAR and type the result a second time.
+    world.send(WM_IME_CHAR, u'你');
+    world.send(WM_IME_ENDCOMPOSITION);
+    world.host->pump();
+    check(world.session().text == u"ab你", "The result is written once");
+}
+
+// Japanese and Chinese input methods commit the settled part while the rest is still composed.
+void oneMessageCommitsAndKeepsComposing() {
+    World world;
+    world.startComposing();
+    world.input.composing = u"ㄏ";
+    world.input.result = u"你";
+    world.input.cursor = 1;
+    world.send(WM_IME_COMPOSITION, 0, GCS_RESULTSTR | GCS_COMPSTR | GCS_CURSORPOS);
+    check(world.session().text == u"ab你" && world.session().composing && world.session().preedit == u"ㄏ",
+          "The result is committed and the rest stays composed");
+}
+
+void emptiedCompositionCancels() {
+    World world;
+    world.startComposing();
+    world.compose(u"", 0);
+    check(!world.session().composing && world.session().preedit.empty() && world.session().text == u"ab",
+          "An empty composition cancels it and keeps the committed text");
+}
+
+void endWithoutResultCancels() {
+    World world;
+    world.startComposing();
+    world.send(WM_IME_ENDCOMPOSITION);
+    check(!world.session().composing && world.session().preedit.empty() && world.session().text == u"ab",
+          "A composition that ends without a result is discarded");
+}
+
+void droppedCompositionIsCanceledInTheInputMethod() {
+    World world;
+    world.startComposing();
+    check(bool(detail::access(world.ui).compositionCancel()), "The framework drops the composition");
+    check(!world.logged(L"host:ime-cancel-stale"), "Nothing was stale yet");
+    world.send(WM_SETFOCUS);
+    check(world.logged(L"host:ime-cancel-stale"), "The input method still composes, so the host cancels it there too");
+}
+
+// A press that loses the mouse before its release must not act. The control press shows the release would have.
+void pressEndedByThenReleased(UINT message, WPARAM w) {
+    World world;
+    const auto center = world.centerOf("save");
+    const auto point = MAKELPARAM(center.x, center.y);
+    world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
+    world.send(WM_LBUTTONUP, 0, point);
+    check(world.activations == 1, "A press and release activate the button");
+    world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
+    world.send(message, w, 0);
+    world.send(WM_LBUTTONUP, 0, point);
+    check(world.activations == 1, "The interrupted press does not activate the button");
+}
+void lostCaptureCancelsThePress() { pressEndedByThenReleased(WM_CAPTURECHANGED, 0); }
+void deactivationCancelsThePress() { pressEndedByThenReleased(WM_ACTIVATE, WA_INACTIVE); }
+
+// The Menu key and Shift+F10 reach a window as WM_CONTEXTMENU with no position.
+void contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu() {
+    World world;
+    world.focusName();
+    world.send(WM_CONTEXTMENU, 0, -1);
+    check(detail::access(world.ui).menuOpen(), "The focused field's menu opens");
+}
+
+// The mouse form carries screen coordinates.
+void contextMenuAtAPointFocusesAndOpens() {
+    World world;
+    POINT point = world.centerOf("name");
+    check(ClientToScreen(world.host->window(), &point) != 0, "Map the point to the screen");
+    world.send(WM_CONTEXTMENU, 0, MAKELPARAM(point.x, point.y));
+    check(detail::access(world.ui).menuOpen() && detail::access(world.ui).focused() == "name",
+          "The field under the point is focused and its menu opens");
+}
+}
+
+int main() {
+    std::cout << std::unitbuf;  // a crash in a case must not lose the report of the ones before it
+    const test::Case cases[] = {
+        {"composition_starts_and_updates", compositionStartsAndUpdates},
+        {"composition_commits", compositionCommits},
+        {"one_message_commits_and_keeps_composing", oneMessageCommitsAndKeepsComposing},
+        {"emptied_composition_cancels", emptiedCompositionCancels},
+        {"end_without_result_cancels", endWithoutResultCancels},
+        {"dropped_composition_is_canceled_in_the_input_method", droppedCompositionIsCanceledInTheInputMethod},
+        {"lost_capture_cancels_the_press", lostCaptureCancelsThePress},
+        {"deactivation_cancels_the_press", deactivationCancelsThePress},
+        {"context_menu_from_the_keyboard_opens_the_focused_fields_menu", contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu},
+        {"context_menu_at_a_point_focuses_and_opens", contextMenuAtAPointFocusesAndOpens},
+    };
+    return test::run("desktop_messages", cases);
+}
