@@ -66,6 +66,12 @@ const AppearanceAdaptation* findAppearanceAdaptation(const Appearance& appearanc
 template <class Adaptation> const Adaptation* appearanceAdaptation(const Appearance& appearance) {
     return static_cast<const Adaptation*>(findAppearanceAdaptation(appearance, Adaptation::componentKind));
 }
+// The adaptation registered for the appearance and the component type, or `base` when the appearance has none.
+template <class Adaptation>
+const Adaptation& adaptationOr(const Appearance& appearance, const Adaptation& base) {
+    if (const auto* found = appearanceAdaptation<Adaptation>(appearance)) return *found;
+    return base;
+}
 
 // What an adaptation is registered under: the appearance object and the component type.
 using AdaptationKey = std::pair<const Appearance*, ComponentKind>;
@@ -92,4 +98,7 @@ private:
 [[noreturn]] void failAdaptation(std::string_view component, std::string_view what);
 // Whether `inner` lies inside `outer`.
 bool containsRect(Rect outer, Rect inner);
+// Checks that an arrangement carries an error's lines while the component is invalid with a message, and a
+// description's lines while its source has moved on. An internal framework error (ADR 0022) otherwise.
+void checkMessageLines(const ComponentLayout& layout, const ComponentSnapshot& semantics, std::string_view component);
 }
