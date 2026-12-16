@@ -1,7 +1,7 @@
 // Appearance adaptation of the text field (ADR 0023). An appearance decides where the label, the editor, the description and
 // the error of a text field go, while editing, caret hits, selection, input-method composition and the semantic tree stay the
-// type's. The test appearances exist only in this file, registered for the length of a case. `--print` writes the placements
-// and paint calls of text fields under both official appearances instead of running the cases, so a change can be diffed.
+// type's. The test appearances exist in this file or the shared adaptation fixture, registered for the length of a case.
+// `--print` writes the placements and paint calls of text fields under both official appearances instead of running the cases, so a change can be diffed.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -20,29 +20,9 @@
 using namespace isoduo;
 using detail::PaintRole;
 using test::check;
+using test::Look;
 
 namespace {
-// The web appearance's sizes, words and colors under another identity: the only difference between it and the web
-// appearance is what is registered for it. It counts the calls of the public text field hook.
-struct Look : Appearance {
-    const Appearance& base = webAppearance();
-    ComponentPresentation presentation = test::requireValue(base.componentPresentation());
-    mutable int hookCalls = 0;
-    std::string_view onName() const override { return "label_beside"; }
-    Palette onPalette() const override { return test::requireValue(base.palette()); }
-    int onRadius() const override { return test::requireValue(base.radius()); }
-    TextFieldLayout onArrangeTextField(int w, const TextFieldHeights& text, float scale) const override {
-        ++hookCalls;
-        return test::requireValue(base.arrangeTextField(w, text, scale));
-    }
-    int onButtonHeight(int line, float scale) const override { return test::requireValue(base.buttonHeight(line, scale)); }
-    int onButtonPadding(float scale) const override { return test::requireValue(base.buttonPadding(scale)); }
-    const ComponentPresentation* onComponentPresentation() const override { return &presentation; }
-    std::optional<ComponentPresentation> onComponentPresentation(Density density) const override {
-        return test::requireValue(base.componentPresentation(density));
-    }
-};
-
 // What the adaptation does at the compact density. `moves` keeps the roles and narrows the label column; `dropsError`
 // leaves the error without an area, which an adaptation may not do.
 enum class CompactMode { same, moves, dropsError };
@@ -224,7 +204,7 @@ void officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks() {
             }
 }
 void aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook() {
-    Look look;
+    Look look("label_beside");
     LabelBeside beside;
     {
         detail::ScopedAppearanceAdaptation registration(look, beside);
@@ -243,6 +223,7 @@ void aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook() {
 // Another appearance's public hook is application code: whatever it answers is used as before, never checked.
 void thePublicHookOfAnotherAppearanceIsNotChecked() {
     struct Odd final : Look {
+        Odd() : Look("label_beside") {}
         TextFieldLayout onArrangeTextField(int w, const TextFieldHeights& text, float) const override {
             TextFieldLayout f;
             f.editor = {0, 0, w + 40, text.editor};
@@ -336,7 +317,7 @@ void editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement() 
     const std::vector<std::pair<unsigned, unsigned>> selections = {{3, 3}, {3, 8}, {4, 4}, {6, 6}, {6, 0}, {6, 6}, {8, 8}, {0, 8}, {6, 6}, {0, 8}};
     check(base.values == values && base.selections == selections, "The base appearance edits as expected");
     check(secondLineHit(webAppearance()) == std::pair{6u, 6u}, "The base appearance hits the second line");
-    Look look;
+    Look look("label_beside");
     LabelBeside beside;
     detail::ScopedAppearanceAdaptation registration(look, beside);
     {
@@ -352,7 +333,7 @@ void editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement() 
 // ---- What the framework draws whatever the adaptation draws.
 
 void theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse() {
-    Look look;
+    Look look("label_beside");
     BlankBeside blank;
     detail::ScopedAppearanceAdaptation registration(look, blank);
     Page page;
@@ -373,7 +354,7 @@ void theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse() {
 
 void anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError() {
     for (const FlawKind flaw : {FlawKind::noLabel, FlawKind::shortEditor, FlawKind::noDescription, FlawKind::extraError, FlawKind::outsideComponent, FlawKind::editorOutsideBox}) {
-        Look look;
+        Look look("label_beside");
         Flawed flawed(flaw);
         detail::ScopedAppearanceAdaptation registration(look, flawed);
         Page page({.id = "name", .label = u"Name"}, u"A description");
@@ -381,7 +362,7 @@ void anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError() {
     }
 }
 void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
-    Look look;
+    Look look("label_beside");
     LabelBeside moving(CompactMode::moves);
     detail::ScopedAppearanceAdaptation registration(look, moving);
     Page page;
@@ -401,7 +382,7 @@ void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
           "Focus, selection and composition stay");
 }
 void compactDensityMayNotDropARole() {
-    Look look;
+    Look look("label_beside");
     LabelBeside dropping(CompactMode::dropsError);
     detail::ScopedAppearanceAdaptation registration(look, dropping);
     Page page;
