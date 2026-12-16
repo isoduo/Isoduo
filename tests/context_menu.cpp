@@ -559,8 +559,8 @@ void itemsCanChangeWhileTheMenuIsOpen() {
 Frame layoutOf(Ui& ui, int width, int height, ScrollState& scroll, float scale = 1.f) {
     test::FakeMeasure measure;
     std::vector<layout::Node> nodes;
-    for (const auto& control : core(ui).components())
-        if (control.kind != ComponentKind::label && control.page != "dialog") nodes.push_back(layout::component(core(ui).layoutHandle(control.id)));
+    for (const auto& component : core(ui).components())
+        if (component.kind != ComponentKind::label && component.page != "dialog") nodes.push_back(layout::component(core(ui).layoutHandle(component.id)));
     return arrange(layout::column(std::move(nodes), 8), ui, webAppearance(), measure, width, height, scale, scroll);
 }
 

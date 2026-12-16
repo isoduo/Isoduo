@@ -95,10 +95,10 @@ void rendererFailureAdmission() {
     check(rendererFailurePreservesDraft(name,u"draft"), "Failure rejects edits and preserves readable draft");
     check(detail::access(ui).setValue("missing", u"x").status == Status::notFound, "Missing ID precedes failure");
     check(detail::access(ui).keyDown({.key=Key::tab}).status == Status::rendererFailed, "Failure rejects focus traversal");
-    check(name.enable(false).status == Status::rendererFailed, "Failure rejects disabling focused control");
+    check(name.enable(false).status == Status::rendererFailed, "Failure rejects disabling focused component");
     check(name.resetToSource().status == Status::rendererFailed, "Failure rejects resetting draft");
     check(detail::access(ui).focused() == "name", "Failure freezes focus");
-    check(ui.addButton({.id="new"}).status == Status::rendererFailed, "Failure rejects adding controls");
+    check(ui.addButton({.id="new"}).status == Status::rendererFailed, "Failure rejects adding components");
     Status background=Status::ok;
     std::thread worker([&] { background=name.setValue(u"x").status; }); worker.join();
     check(background == Status::wrongThread, "Wrong thread precedes renderer failure");

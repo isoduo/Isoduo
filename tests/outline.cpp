@@ -46,7 +46,7 @@ const std::vector<Subject> subjects{
     {"text", true, false, true}, {"dropdown", true, false, true}, {"box", true, true, true}, {"radio", true, false, true},
     {"slider", true, false, true}, {"progress_empty", true, false, false}, {"note", true, false, true, 1},
     {"button", false, true, true}, {"nav", false, false, false}, {"progress_value", false, true, false},
-    // #80 aligned fields: alignment, line and paragraph spacing move the text, never the control's edge color.
+    // #80 aligned fields: alignment, line and paragraph spacing move the text, never the component's edge color.
     {"text_center", true, false, true}, {"text_right", true, false, true},
     {"note_center", true, false, true, 1}, {"note_right", true, false, true, 1},
 };
@@ -111,18 +111,18 @@ void sweep(Check&& perSubject) {
         }
 }
 
-void enabledControlsDrawOutlineWhereTheEdgeIdentifiesThem() {
+void enabledComponentsDrawOutlineWhereTheEdgeIdentifiesThem() {
     sweep([](Page& page, const Appearance& a, const Palette& p, const Subject& s, const Placement& item, const ComponentSnapshot& sem, const std::string& label) {
         auto probe = paint(page, a, item, sem);
         check(probe.has(p.outline) == s.outlined, (label + ": enabled outline").c_str());
         if (!s.outlined) check(!probe.has(p.outline), (label + ": decorative edge keeps border").c_str());
-        // A multi-line field draws its box (or underline) and its scrollbar thumb: both are control edges.
+        // A multi-line field draws its box (or underline) and its scrollbar thumb: both are component edges.
         if (s.thumbs) check(probe.count(p.outline) == 1 + s.thumbs, (label + ": box/underline and thumb use outline").c_str());
         if (s.borderEnabled) check(probe.has(p.border), (label + ": border is painted").c_str());
     });
 }
 
-void disabledControlsDrawTheLightBorderInsteadOfTheOutline() {
+void disabledComponentsDrawTheLightBorderInsteadOfTheOutline() {
     sweep([](Page& page, const Appearance& a, const Palette& p, const Subject& s, const Placement& item, const ComponentSnapshot& sem, const std::string& label) {
         if (!s.disableable) return;
         auto value = sem; value.enabled = false; value.focused = false;
@@ -235,8 +235,8 @@ void anOverrideOfOutlineReachesThePaintedEdges() {
 }
 int main() {
     static const test::Case cases[] = {
-        {"enabled_controls_draw_outline_where_the_edge_identifies_them", enabledControlsDrawOutlineWhereTheEdgeIdentifiesThem},
-        {"disabled_controls_draw_the_light_border_instead_of_the_outline", disabledControlsDrawTheLightBorderInsteadOfTheOutline},
+        {"enabled_components_draw_outline_where_the_edge_identifies_them", enabledComponentsDrawOutlineWhereTheEdgeIdentifiesThem},
+        {"disabled_components_draw_the_light_border_instead_of_the_outline", disabledComponentsDrawTheLightBorderInsteadOfTheOutline},
         {"focus_and_error_edges_keep_their_colors", focusAndErrorEdgesKeepTheirColors},
         {"focused_checkbox_radio_and_slider_keep_the_outline", focusedCheckboxRadioAndSliderKeepTheOutline},
         {"aligned_fields_follow_the_focus_indicator_rule", alignedFieldsFollowTheFocusIndicatorRule},

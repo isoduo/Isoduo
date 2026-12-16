@@ -10,7 +10,7 @@ using test::check;
 using test::FakeMeasure;
 
 namespace {
-layout::Node hostControl(Ui& ui, std::string_view id, int textSize = 0) {
+layout::Node hostComponent(Ui& ui, std::string_view id, int textSize = 0) {
     return layout::component(detail::access(ui).layoutHandle(id), textSize);
 }
 struct AlternatePresentation final : Appearance {
@@ -51,7 +51,7 @@ void registeredComponentReachesLayoutHitAndInput() {
         int activations = 0;
         host.bind("probe", [&] { ++activations; return Result{}; });
         FakeMeasure measure; ScrollState scroll;
-        auto frame = arrange(hostControl(ui, "probe"), ui, *appearance, measure, 200, 100, 1.f, scroll);
+        auto frame = arrange(hostComponent(ui, "probe"), ui, *appearance, measure, 200, 100, 1.f, scroll);
         const auto* hit = test::hitAt(frame, 4, 4);
         check(hit && hit->id == "probe" && hit->lines[0].text == u"Test component", "Registered component is arranged and hit");
         check(hit->bounds.w == 80 && hit->bounds.h == 30 && !test::hitAt(frame, 60, 4), "Registered geometry and hit policy are honored");
@@ -182,27 +182,27 @@ void arrangeReportsInternalFailure() {
     detail::TestProbe::seedTestComponents(detail::access(ui), {{kind, {.id = "failing"}}});
     FakeMeasure measure;
     ScrollState page;
-    auto frame = arrange(hostControl(ui, "failing"), ui, webAppearance(), measure, 200, 100, 1.f, page);
+    auto frame = arrange(hostComponent(ui, "failing"), ui, webAppearance(), measure, 200, 100, 1.f, page);
     check(frame.result.status == Status::failed && frame.items.empty(), "An internal error returns an empty failed frame");
     const auto& stop = ui.stopReason();
     check(stop && stop->kind == StopReasonKind::internalError && stop->message == "Arrange failed",
           "The UI stops with the original internal error");
 }
 
-void longLabelWrapsAndPushesFollowingControlsDown() {
+void longLabelWrapsAndPushesFollowingComponentsDown() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), {{ComponentKind::label, {.id = "intro", .value = u"這是一段很長的說明文字會自動換行\n第二段"}},
            {ComponentKind::button, {.id = "apply", .label = u"套用"}}});
-    auto page = layout::column({hostControl(ui, "intro"), hostControl(ui, "apply")}, 12);
+    auto page = layout::column({hostComponent(ui, "intro"), hostComponent(ui, "apply")}, 12);
     FakeMeasure measure;
     ScrollState scroll;
     auto frame = arrange(page, ui, webAppearance(), measure, 200, 600, 1.f, scroll);
     auto intro = detail::findPlacement(frame, "intro");
     auto apply = detail::findPlacement(frame, "apply");
-    check(intro && apply, "Both controls are placed");
+    check(intro && apply, "Both components are placed");
     check(intro->lines.size() == 3 && intro->lines[0].text == u"這是一段很長的說明文字會" && intro->lines[2].text == u"第二段",
           "16 px CJK wraps at 12 characters per 200 px line and at the explicit break");
     check(intro->bounds.h == 3 * 24, "Label height follows its wrapped line count");
-    check(apply->bounds.y == intro->bounds.y + intro->bounds.h + 12, "Next control starts one gap below the label");
+    check(apply->bounds.y == intro->bounds.y + intro->bounds.h + 12, "Next component starts one gap below the label");
     check(!overlap(intro->bounds, apply->bounds), "Wrapped label never covers its neighbour");
 }
 
@@ -219,7 +219,7 @@ void latinWordsWrapAtSpaces() {
 void disabledButtonCueFitsNarrowBounds() {
     for (const auto* look : {&webAppearance(), &materialAppearance()}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-        auto button = ui.addButton({.id = "button", .label = u"A long control name", .enabled = false}).value.value();
+        auto button = ui.addButton({.id = "button", .label = u"A long component name", .enabled = false}).value.value();
         auto next = ui.addLabel({.id = "next", .value = u"Next"}).value.value();
         FakeMeasure measure; ScrollState scroll;
         auto frame = arrange(layout::column({layout::component(button), layout::component(next)}, 8), ui, *look, measure, 120, 400, 1.f, scroll);
@@ -230,10 +230,10 @@ void disabledButtonCueFitsNarrowBounds() {
             text += line.text;
             check(intersect(line.bounds, item->bounds) == line.bounds, "Each disabled button line stays inside its bounds");
         }
-        check(text.find(u"A long control name") != std::u16string::npos &&
+        check(text.find(u"A long component name") != std::u16string::npos &&
               text.find(test::requireValue(look->componentPresentation()).disabledSuffix) != std::u16string::npos &&
               following->bounds.y >= item->bounds.y + item->bounds.h + 8,
-              "Name and disabled cue fit without covering the following control");
+              "Name and disabled cue fit without covering the following component");
     }
 }
 
@@ -241,13 +241,13 @@ void commandKindsArePlacedLikeButtons() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), {{ComponentKind::button, {.id = "tips", .label = u"啟用提示"}}, {ComponentKind::button, {.id = "next", .label = u"下一頁"}}});
     FakeMeasure measure;
     ScrollState scroll;
-    auto frame = arrange(layout::column({hostControl(ui, "tips"), hostControl(ui, "next")}), ui, webAppearance(), measure, 400, 300, 1.f, scroll);
+    auto frame = arrange(layout::column({hostComponent(ui, "tips"), hostComponent(ui, "next")}), ui, webAppearance(), measure, 400, 300, 1.f, scroll);
     auto tips = detail::findPlacement(frame, "tips"), next = detail::findPlacement(frame, "next");
     check(tips && next && tips->lines.size() == 1 && tips->lines[0].text == u"啟用提示" && next->lines[0].text == u"下一頁",
           "Toggle and navigation carry their titles instead of being treated as text fields");
 }
 
-std::vector<detail::Component> fieldControls() {
+std::vector<detail::Component> fieldComponents() {
     return {{ComponentKind::label, {.id = "name.label", .value = u"顯示名稱", .target = "name", .labelKind = LabelKind::name}},
             {ComponentKind::textField, {.id = "name", .value = u"測試使用者"}},
             {ComponentKind::label, {.id = "name.error", .target = "name", .labelKind = LabelKind::error}},
@@ -260,8 +260,8 @@ bool inside(Rect inner, Rect outer) {
 
 void fieldRolesStayWithTheirFieldInBothAppearances() {
     for (const auto* appearance : appearances) {
-        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), fieldControls());
-        auto page = layout::column({hostControl(ui, "name"), hostControl(ui, "apply")}, 12);
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), fieldComponents());
+        auto page = layout::column({hostComponent(ui, "name"), hostComponent(ui, "apply")}, 12);
         FakeMeasure measure;
         ScrollState scroll;
         auto before = arrange(page, ui, *appearance, measure, 240, 600, 1.f, scroll);
@@ -274,28 +274,28 @@ void fieldRolesStayWithTheirFieldInBothAppearances() {
         for (const auto& line : field->errorLines)
             check(inside(line.bounds, field->bounds), "Every error line stays inside its field");
         check(apply->bounds.y >= field->bounds.y + field->bounds.h && apply->bounds.y > detail::findPlacement(before, "apply")->bounds.y,
-              "Re-measured error pushes the next control down");
+              "Re-measured error pushes the next component down");
         check(!detail::findPlacement(after, "name.error") && !detail::findPlacement(after, "name.label"), "Role labels are not placed twice");
     }
 }
 
-std::vector<detail::Component> pageControls() {
-    auto controls = fieldControls();
-    controls.push_back({ComponentKind::label, {.id = "long", .value = std::u16string(400, u'長')}});
-    controls.push_back({ComponentKind::label, {.id = "result", .value = u"上次套用結果：測試使用者"}});
-    controls.push_back({ComponentKind::button, {.id = "reset", .label = u"重設"}});
-    return controls;
+std::vector<detail::Component> pageComponents() {
+    auto components = fieldComponents();
+    components.push_back({ComponentKind::label, {.id = "long", .value = std::u16string(400, u'長')}});
+    components.push_back({ComponentKind::label, {.id = "result", .value = u"上次套用結果：測試使用者"}});
+    components.push_back({ComponentKind::button, {.id = "reset", .label = u"重設"}});
+    return components;
 }
 layout::Node pageLayout(Ui& ui) {
     using namespace layout;
-    return scroll(column({hostControl(ui, "long"),
-                          grid({column({hostControl(ui, "name"), hostControl(ui, "apply")}), hostControl(ui, "result")}, 380, 20),
-                          hostControl(ui, "reset")},
+    return scroll(column({hostComponent(ui, "long"),
+                          grid({column({hostComponent(ui, "name"), hostComponent(ui, "apply")}), hostComponent(ui, "result")}, 380, 20),
+                          hostComponent(ui, "reset")},
                          12, 24));
 }
 
 void narrowWindowMovesResultsBelow() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), pageControls());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), pageComponents());
     FakeMeasure measure;
     for (const auto* appearance : appearances)
     for (float scale : {1.f, 1.5f}) {
@@ -310,7 +310,7 @@ void narrowWindowMovesResultsBelow() {
 }
 
 void scrollingRevealsFocusAndClipsHits() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), pageControls());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), pageComponents());
     FakeMeasure measure;
     ScrollState scroll;
     auto frame = arrange(pageLayout(ui), ui, webAppearance(), measure, 640, 480, 1.f, scroll);
@@ -331,7 +331,7 @@ void scrollingRevealsFocusAndClipsHits() {
 }
 
 void resizeAfterDeepScrollSettlesInTheFirstFrame() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), pageControls());
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), pageComponents());
     FakeMeasure measure;
     ScrollState scroll;
     arrange(pageLayout(ui), ui, webAppearance(), measure, 640, 480, 1.f, scroll);
@@ -342,7 +342,7 @@ void resizeAfterDeepScrollSettlesInTheFirstFrame() {
     check(first.offset == second.offset && first.offset <= first.maximum, "Scroll offset is settled before the first frame");
     check(first.items.size() == second.items.size(), "Same items in both frames");
     for (std::size_t i = 0; i < first.items.size(); ++i)
-        check(first.items[i].bounds == second.items[i].bounds, "Every control sits where the next frame puts it");
+        check(first.items[i].bounds == second.items[i].bounds, "Every component sits where the next frame puts it");
     auto name = detail::findPlacement(first, "name")->bounds;
     auto hit = test::hitAt(second, name.x + 4, name.y + name.h - 4);
     check(name.y >= 0 && name.y + name.h <= 900 && hit && hit->id == "name", "Name is visible and hit where the first frame painted it");
@@ -353,7 +353,7 @@ void pointerHitsMapToThePaintedCaretPositions() {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner; detail::TestProbe::seedTestComponents(detail::access(ui), {{ComponentKind::textField, {.id = "name", .value = u"Ab中\U00020000文"}}});
         FakeMeasure measure;
         ScrollState scroll;
-        auto frame = arrange(layout::column({hostControl(ui, "name")}), ui, materialAppearance(), measure, 400, 200, scale, scroll);
+        auto frame = arrange(layout::column({hostComponent(ui, "name")}), ui, materialAppearance(), measure, 400, 200, scale, scroll);
         auto field = detail::findPlacement(frame, "name");
         int origin = field->bounds.x + field->textField.editor.x;
         for (auto [offset, x] : field->run.stops) {
@@ -374,7 +374,7 @@ void longTextKeepsCaretVisibleAndResetClearsOffset() {
     nameField.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
     FakeMeasure measure;
     ScrollState scroll;
-    auto page = layout::column({hostControl(ui, "name"), hostControl(ui, "apply")});
+    auto page = layout::column({hostComponent(ui, "name"), hostComponent(ui, "apply")});
     detail::access(ui).focus("name");
     detail::access(ui).select("name", 60, 60);
     detail::access(ui).textInput(u"Z");
@@ -448,7 +448,7 @@ void dropdownPopupOverlapsAndUsesTopmostHit() {
         auto row = frame.overlays[0].options[0];
         auto hit = test::hitAt(frame, row.x + 2, row.y + 2);
         check(hit && hit->popup && hit->id == "region" && frame.optionAt(*hit, row.x + 2, row.y + 2) == 0,
-              "Popup is hit above the underlying control");
+              "Popup is hit above the underlying component");
         check(row.x >= 0 && row.y >= 0 && row.x + row.w <= 240 && row.y + row.h <= 160, "Popup fits the window");
     }
 }
@@ -530,7 +530,7 @@ void inactivePageMembersDoNotPaintOrHit() {
         FakeMeasure measure; ScrollState scroll;
         second.enable(false);
         auto frame = arrange(root, ui, *look, measure, 400, 300, 1.f, scroll);
-        check(frame.find(first) && !frame.find(second), "Disabled controls on hidden pages are not laid out");
+        check(frame.find(first) && !frame.find(second), "Disabled components on hidden pages are not laid out");
         second.enable(true);
         tabs.activate({"two"});
         frame = arrange(root, ui, *look, measure, 400, 300, 1.f, scroll);
@@ -798,7 +798,7 @@ int main() {
         {"#206 1-5 removed component reference", layoutRejectsRemovedComponent},
         {"Arrange reports an internal failure", arrangeReportsInternalFailure},
         {"Layout rejects foreign and expired handles", layoutRejectsForeignOrExpiredHandles},
-        {"AC05 long label wraps and pushes following controls down", longLabelWrapsAndPushesFollowingControlsDown},
+        {"AC05 long label wraps and pushes following components down", longLabelWrapsAndPushesFollowingComponentsDown},
         {"AC05 Latin words wrap at spaces", latinWordsWrapAtSpaces},
         {"Disabled button cue fits narrow bounds", disabledButtonCueFitsNarrowBounds},
         {"B01 command kinds are placed like buttons", commandKindsArePlacedLikeButtons},

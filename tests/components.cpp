@@ -9,15 +9,15 @@ using test::check;
 
 namespace {
 // Application-owned source fixtures give legacy host input tests explicit write timing.
-void populate(Ui& ui, std::vector<detail::Component> controls) {
-    for (auto& control : controls) {
-        if (control.kind == ComponentKind::textField) {
-            auto model = std::make_shared<std::u16string>(control.value);
-            auto field = ui.addTextField(std::move(control)).value.value();
+void populate(Ui& ui, std::vector<detail::Component> components) {
+    for (auto& component : components) {
+        if (component.kind == ComponentKind::textField) {
+            auto model = std::make_shared<std::u16string>(component.value);
+            auto field = ui.addTextField(std::move(component)).value.value();
             check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect fixture source");
             check(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect fixture write");
-        } else if (control.kind == ComponentKind::button) (void)ui.addButton(std::move(control)).value.value();
-        else (void)ui.addLabel(std::move(control)).value.value();
+        } else if (component.kind == ComponentKind::button) (void)ui.addButton(std::move(component)).value.value();
+        else (void)ui.addLabel(std::move(component)).value.value();
     }
 }
 std::vector<detail::Component> nameForm() {
@@ -55,10 +55,10 @@ void fieldErrorHasOneSource() {
 }
 
 std::vector<detail::Component> formWithButtons() {
-    auto controls = nameForm();
-    controls.push_back({ComponentKind::button, {.id = "apply", .label = u"套用"}});
-    controls.push_back({ComponentKind::button, {.id = "reset", .label = u"重設"}});
-    return controls;
+    auto components = nameForm();
+    components.push_back({ComponentKind::button, {.id = "apply", .label = u"套用"}});
+    components.push_back({ComponentKind::button, {.id = "reset", .label = u"重設"}});
+    return components;
 }
 KeyPress press(Key key, bool shift = false) { return {.key = key, .shift = shift}; }
 
@@ -75,7 +75,7 @@ void tabOrderSkipsLabelsAndDisabled() {
     detail::access(ui).focus("name");
     detail::access(ui).keyDown(press(Key::tab));
     check(detail::access(ui).focused() == "reset", "Disabled button leaves the Tab order");
-    check(detail::access(ui).focus("apply").status == Status::disabled && detail::access(ui).focused() == "reset", "Disabled control refuses focus");
+    check(detail::access(ui).focus("apply").status == Status::disabled && detail::access(ui).focused() == "reset", "Disabled component refuses focus");
     check(detail::access(ui).focus("note").status == Status::notSupported, "Labels never take focus");
     check(detail::access(ui).focus("missing").status == Status::notFound, "Unknown focus target is reported");
 }
@@ -121,9 +121,9 @@ void buttonActivatesOncePerPress() {
 
 KeyPress ctrl(char16_t letter, bool shift = false) { return {.shift = shift, .ctrl = true, .letter = letter}; }
 std::vector<detail::Component> twoFields() {
-    auto controls = formWithButtons();
-    controls.push_back({ComponentKind::textField, {.id = "alias", .value = u"別名"}});
-    return controls;
+    auto components = formWithButtons();
+    components.push_back({ComponentKind::textField, {.id = "alias", .value = u"別名"}});
+    return components;
 }
 
 void typingRecordsOneHistoryEntryPerInput() {
@@ -296,7 +296,7 @@ void disabledFieldRefusesEveryEntryAndKeepsData() {
     detail::access(ui).textInput(u"!");
     detail::access(ui).enable("name", false);
     detail::access(ui).enable("apply", false);
-    check(detail::access(ui).focused().empty(), "Disabling the focused control releases focus");
+    check(detail::access(ui).focused().empty(), "Disabling the focused component releases focus");
     std::vector<Status> refused{
         detail::access(ui).focus("name").status, detail::access(ui).pointerDown("name").status, detail::access(ui).select("name", 0, 1).status,
         detail::access(ui).copy("name").status, detail::access(ui).paste("name", u"x").status, detail::access(ui).undo("name").status,
@@ -1051,20 +1051,20 @@ void standaloneBooleanAndOptionConfirmation() {
     check(bool(box.confirm()) && bool(radio.confirm()) && enabled && mode == OptionValue{"b"}, "Each explicit confirm writes its typed draft");
 }
 
-void unconnectedSelectionControlsDoNotAdvertiseWrites() {
+void unconnectedSelectionComponentsDoNotAdvertiseWrites() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "box"}).value.value();
     auto radio = ui.addRadioGroup({.id = "radio"}, {{{"a"}, u"A"}}).value.value();
     auto has = [](const ComponentSnapshot& s, Verb op) { return std::find(s.verbs.begin(), s.verbs.end(), op) != s.verbs.end(); };
     check(!has(test::requireValue(box.describe()), Verb::toggle) && test::requireValue(ui.semantics().get({"radio", OptionValue{"a"}})).verbs.empty(),
-          "Unconnected controls do not advertise unavailable modifications");
+          "Unconnected components do not advertise unavailable modifications");
     box.connectSource({[] { return false; }, [](std::function<void()>) { return [] {}; }});
     radio.connectSource({[] { return std::optional<OptionValue>{}; }, [](std::function<void()>) { return [] {}; }});
     box.connectImmediate([](const Change<CheckboxHandle>&) { return Result{}; });
     radio.connectImmediate([](const Change<RadioGroupHandle>&) { return Result{}; });
     check(has(test::requireValue(box.describe()), Verb::toggle) &&
           test::requireValue(ui.semantics().get({"radio", OptionValue{"a"}})).verbs == std::vector<Verb>{Verb::select},
-          "Connected editable controls advertise their available modifications");
+          "Connected editable components advertise their available modifications");
 }
 
 void semanticFieldWritesRequestAFrameWithoutSourceNotifications() {
@@ -2041,7 +2041,7 @@ int main() {
         {"slider request and application rejection have distinct diagnostics", sliderRequestAndApplicationRejectionHaveDistinctDiagnostics},
         {"C07 numeric draft and confirmation", sliderConnectedDraftIsConfirmedAsANumber},
         {"Semantic field writes request a frame", semanticFieldWritesRequestAFrameWithoutSourceNotifications},
-        {"G04 selection operations reflect write admission", unconnectedSelectionControlsDoNotAdvertiseWrites},
+        {"G04 selection operations reflect write admission", unconnectedSelectionComponentsDoNotAdvertiseWrites},
         {"G10 standalone typed confirmations", standaloneBooleanAndOptionConfirmation},
         {"G11 radio conflict and latest", radioSourceConflictCanBeResolved},
         {"G11 mixed rejection", mixedRejectionMarksEachFieldAndFocusesFirst},

@@ -741,7 +741,7 @@ void hoverKeepsTextAndAccentReadableOnEveryHoveredSurface() {
                 if (ratio < required) failures += context + ": " + what + " " + std::to_string(ratio).substr(0, 4) + ":1 (needs " + std::to_string(required).substr(0, 3) + "); ";
             };
             expect("text", p.text, 4.5);
-            // #86: the edge that identifies a control keeps 3:1 on the hovered surface it is drawn on.
+            // #86: the edge that identifies a component keeps 3:1 on the hovered surface it is drawn on.
             if (std::string(surface.name) != "selection") expect("outline", p.outline, 3.0);
             if (std::string(surface.name) == "surface") { expect("muted", p.muted, 4.5); expect("accent", p.accent, 3.0); }
         }

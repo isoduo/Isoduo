@@ -281,7 +281,7 @@ void theDigitLimitAndTheModeChangeTheNextArrangementFromEitherEntry() {
     check(forms().size() == 3 && forms()[1] == VerticalForm::combined, "Combined again at 3");
     check(bool(page.label.setWritingMode(WritingMode::horizontal)) && forms().empty(), "Back to horizontal at once");
 }
-void thePageCanRevealAVerticalLabelLikeAnyControl() {
+void thePageCanRevealAVerticalLabelLikeAnyComponent() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; test::FakeMeasure measure; ScrollState outer;
     auto tall = ui.addLabel({.id = "tall", .value = std::u16string(300, u'x')}).value.value();
     auto label = verticalLabel(ui, "label", cjk(25));
@@ -291,7 +291,7 @@ void thePageCanRevealAVerticalLabelLikeAnyControl() {
     check(item->bounds.y + item->bounds.h > 150, "The label starts below the fold");
     frame = arrange(page, ui, look, measure, 300, 150, 1.f, outer, "label");
     item = frame.find(label);
-    check(outer.offset > 0 && item->bounds.y == 0, "Revealing a control taller than the window aligns its top, as for any control");
+    check(outer.offset > 0 && item->bounds.y == 0, "Revealing a component taller than the window aligns its top, as for any component");
     auto shortLabel = verticalLabel(ui, "short", cjk(8));
     auto shortPage = layout::scroll(layout::column({layout::component(tall), layout::verticalText(shortLabel, 100)}));
     ScrollState second;
@@ -350,17 +350,17 @@ void textSizeAndScaleChangeTheColumns() {
 // ---- #80: alignment, line spacing and paragraph spacing of vertical labels ----
 void theTextFlowPropertiesMapOntoColumns() {
     using Align = detail::VerticalParams::Align;
-    ComponentConfig control{.id = "l"};
-    auto params = detail::verticalParams(control);
+    ComponentConfig component{.id = "l"};
+    auto params = detail::verticalParams(component);
     check(params.align == Align::top && params.lineSpacing == 1.0 && params.paragraphSpacing == 0, "The defaults are top, 1.0 and 0");
-    control.textAlign = TextAlign::center; control.lineSpacing = 1.5; control.paragraphSpacing = 8;
-    params = detail::verticalParams(control);
+    component.textAlign = TextAlign::center; component.lineSpacing = 1.5; component.paragraphSpacing = 8;
+    params = detail::verticalParams(component);
     check(params.align == Align::center && params.lineSpacing == 1.5 && params.paragraphSpacing == 8, "Center, 1.5 and 8 DIP at scale 1");
-    check(detail::verticalParams(control, 2.f).paragraphSpacing == 16, "The paragraph spacing is physical pixels at scale 2");
-    control.textAlign = TextAlign::right;
-    check(detail::verticalParams(control).align == Align::bottom, "Right reads as the bottom of the column");
-    control.textAlign = TextAlign::left;
-    check(detail::verticalParams(control).align == Align::top, "Left reads as the top of the column");
+    check(detail::verticalParams(component, 2.f).paragraphSpacing == 16, "The paragraph spacing is physical pixels at scale 2");
+    component.textAlign = TextAlign::right;
+    check(detail::verticalParams(component).align == Align::bottom, "Right reads as the bottom of the column");
+    component.textAlign = TextAlign::left;
+    check(detail::verticalParams(component).align == Align::top, "Left reads as the top of the column");
 }
 void alignmentPlacesEachColumnAtTheTopCenterOrBottom() {
     Page page(cjk(25));  // columns of 12, 12 and 1 cells in a 200 px area
@@ -471,7 +471,7 @@ int main() {
         {"the_scrollbar_thumb_maps_back_to_an_offset", theScrollbarThumbMapsBackToAnOffset},
         {"keyboard_arrows_scroll_a_focused_sideways_label", keyboardArrowsScrollAFocusedSidewaysLabel},
         {"the_digit_limit_and_the_mode_change_the_next_arrangement_from_either_entry", theDigitLimitAndTheModeChangeTheNextArrangementFromEitherEntry},
-        {"the_page_can_reveal_a_vertical_label_like_any_control", thePageCanRevealAVerticalLabelLikeAnyControl},
+        {"the_page_can_reveal_a_vertical_label_like_any_component", thePageCanRevealAVerticalLabelLikeAnyComponent},
         {"a_very_long_word_flows_without_reshaping_every_candidate", aVeryLongWordFlowsWithoutReshapingEveryCandidate},
         {"shift_wheel_reaches_only_the_sideways_label", shiftWheelReachesOnlyTheSidewaysLabel},
         {"a_vertical_label_inside_a_scrolling_page_chains_the_wheel_to_the_page", aVerticalLabelInsideAScrollingPageChainsTheWheelToThePage},

@@ -64,13 +64,13 @@ struct RichModel {
     int writes = 0;
     RichText lastWritten, lastOrigin;
 };
-ComponentConfig richControl(std::string id, std::u16string value = {}, unsigned lines = 3) {
+ComponentConfig richComponent(std::string id, std::u16string value = {}, unsigned lines = 3) {
     return {.id = std::move(id), .value = std::move(value), .multiline = true, .visibleLines = lines, .rich = true};
 }
-TextFieldHandle connectRich(Ui& ui, ComponentConfig control, std::shared_ptr<RichModel> model = {}, bool immediate = false) {
+TextFieldHandle connectRich(Ui& ui, ComponentConfig component, std::shared_ptr<RichModel> model = {}, bool immediate = false) {
     if (!model) model = std::make_shared<RichModel>();
-    model->value.text = control.value;
-    auto query = ui.addTextField(std::move(control));
+    model->value.text = component.value;
+    auto query = ui.addTextField(std::move(component));
     check(bool(query), "Create the rich field");
     auto field = test::requireValue(query);
     const auto connected = field.connectRichSource({[model] { return model->value; }, [model](std::function<void()> cb) { model->notify = cb; return [] {}; }});
@@ -83,13 +83,13 @@ std::u16string valueOf(Ui& ui, std::string_view id) { return detail::access(ui).
 
 void aRichFieldIsAMultiLineOptionFixedAtCreation() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    check(bool(ui.addTextField(richControl("rich"))), "A multi-line field can be rich");
+    check(bool(ui.addTextField(richComponent("rich"))), "A multi-line field can be rich");
     check(ui.addTextField({.id = "single", .rich = true}).status == Status::invalidValue, "A single-line field cannot be rich");
 }
 
 void richValuesAreReadAndWrittenInNormalForm() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note"));
+    auto field = connectRich(ui, richComponent("note"));
     check(bool(field.setRichValue({u"abcd", {bold(2, 1), bold(0, 2)}})), "Write a rich value");
     auto value = field.richValue();
     check(bool(value) && test::requireValue(value).text == u"abcd" && test::requireValue(value).spans == Spans{bold(0, 3)}, "The value reads back normalized");
@@ -114,7 +114,7 @@ void richValuesAreReadAndWrittenInNormalForm() {
 void stylesApplyToARangeAndAreOneUndoEntry() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichModel>();
-    auto field = connectRich(ui, richControl("note", u"重要通知內容"), model, true);
+    auto field = connectRich(ui, richComponent("note", u"重要通知內容"), model, true);
     auto spans = [&] { return test::requireValue(field.richValue()).spans; };
     check(bool(field.setStyle(0, 2, {.bold = true})) && spans() == Spans{bold(0, 2)}, "Bold the first two characters");
     check(model->writes == 1 && model->lastWritten.spans == Spans{bold(0, 2)} && model->lastOrigin.spans.empty(), "An immediate write carries the styled value and the origin");
@@ -136,19 +136,19 @@ void stylesApplyToARangeAndAreOneUndoEntry() {
 
 void readOnlyAndUnconnectedRichFieldsRefuseStyleEdits() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"abc"));
+    auto field = connectRich(ui, richComponent("note", u"abc"));
     field.readOnly(true);
     check(field.setStyle(0, 1, {.bold = true}).status == Status::readOnly && field.setRichValue({u"x", {}}).status == Status::readOnly,
           "A read-only field refuses style edits like any edit");
-    auto bare = test::requireValue(ui.addTextField(richControl("bare", u"abc")));
+    auto bare = test::requireValue(ui.addTextField(richComponent("bare", u"abc")));
     check(bare.setStyle(0, 1, {.bold = true}).status == Status::invalidValue, "A field without a write timing refuses edits");
 }
 
 void maxLengthCountsPlainCharactersOnly() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto control = richControl("note", u"abcd");
-    control.maxLength = 4;
-    auto field = connectRich(ui, control);
+    auto component = richComponent("note", u"abcd");
+    component.maxLength = 4;
+    auto field = connectRich(ui, component);
     check(bool(field.setStyle(0, 4, {.bold = true, .color = "a-very-long-color-name"})), "Styling a field at its limit is allowed");
     check(bool(field.setRichValue({u"wxyz", {bold(0, 4)}})), "A rich value of exactly the limit is allowed");
     check(field.setRichValue({u"vwxyz", {bold(0, 1)}}).status == Status::invalidValue, "One more character is refused, however it is styled");
@@ -161,7 +161,7 @@ Spans spansOf(TextFieldHandle& field) { return test::requireValue(field.richValu
 
 void ctrlBTogglesTheSelectionAndAllThreeShortcutsWork() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"重要通知內容"));
+    auto field = connectRich(ui, richComponent("note", u"重要通知內容"));
     auto& host = detail::access(ui);
     host.focus("note");
     host.select("note", 0, 2);
@@ -175,7 +175,7 @@ void ctrlBTogglesTheSelectionAndAllThreeShortcutsWork() {
 
 void aPartlyStyledSelectionBecomesFullyStyledFirst() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"abcdef"));
+    auto field = connectRich(ui, richComponent("note", u"abcdef"));
     auto& host = detail::access(ui);
     field.setStyle(0, 3, {.bold = true});
     host.focus("note");
@@ -194,7 +194,7 @@ void aPartlyStyledSelectionBecomesFullyStyledFirst() {
 
 void withoutASelectionCtrlBChangesTheNextTypedTextOnly() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"ab"));
+    auto field = connectRich(ui, richComponent("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
     host.select("note", 2, 2);
@@ -218,7 +218,7 @@ void withoutASelectionCtrlBChangesTheNextTypedTextOnly() {
 
 void typedTextFollowsThePreviousCharacterOrTheNextAtAParagraphStart() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"ab"));
+    auto field = connectRich(ui, richComponent("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
     field.setStyle(0, 1, {.bold = true});
@@ -245,7 +245,7 @@ void typedTextFollowsThePreviousCharacterOrTheNextAtAParagraphStart() {
 
 void eachStyledInsertionIsOneUndoEntry() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"ab"));
+    auto field = connectRich(ui, richComponent("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
     host.select("note", 2, 2);
@@ -264,7 +264,7 @@ void eachStyledInsertionIsOneUndoEntry() {
 
 void theFieldTakesCtrlBBeforeAnApplicationShortcut() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto rich = connectRich(ui, richControl("note", u"abc"));
+    auto rich = connectRich(ui, richComponent("note", u"abc"));
     auto plain = test::requireValue(ui.addTextField({.id = "plain", .value = u"abc", .multiline = true}));
     auto button = test::requireValue(ui.addButton({.id = "bold", .label = u"Bold"}));
     int pressed = 0;
@@ -288,7 +288,7 @@ void theFieldTakesCtrlBBeforeAnApplicationShortcut() {
 // ---- Colors --------------------------------------------------------------------------------
 void aColorNameResolvesPerThemeAndUnknownNamesKeepTheirName() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"abc"));
+    auto field = connectRich(ui, richComponent("note", u"abc"));
     auto& host = detail::access(ui);
     check(field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}, {"", {1, 1, 1}, {2, 2, 2}}}).status == Status::invalidValue &&
           field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}, {"red", {1, 1, 1}, {2, 2, 2}}}).status == Status::invalidValue,
@@ -318,7 +318,7 @@ void aColorNameResolvesPerThemeAndUnknownNamesKeepTheirName() {
 void externalSourceChangesAndConflictsCoverStyles() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichModel>();
-    auto field = connectRich(ui, richControl("note", u"abc"), model);
+    auto field = connectRich(ui, richComponent("note", u"abc"), model);
     model->value = {u"xyz", {bold(0, 1)}}; model->notify();
     check(test::requireValue(field.richValue()).text == u"xyz" && spansOf(field) == Spans{bold(0, 1)}, "An external change brings its text and styles");
     check(!field.sourceConflict().value.value(), "A clean field follows the source without a conflict");
@@ -338,7 +338,7 @@ void externalSourceChangesAndConflictsCoverStyles() {
 void confirmedAndImmediateWritesCarryTheRichValue() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichModel>();
-    auto field = connectRich(ui, richControl("note", u"abc"), model);
+    auto field = connectRich(ui, richComponent("note", u"abc"), model);
     field.setStyle(0, 1, {.bold = true});
     check(model->writes == 0, "A confirmed field writes nothing until confirmed");
     check(bool(field.confirm()) && model->writes == 1 && model->lastWritten == RichText{u"abc", {bold(0, 1)}} && model->lastOrigin == RichText{u"abc", {}},
@@ -355,7 +355,7 @@ void aConfirmationGroupTakesARichFieldInTheMixedForm() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto noteModel = std::make_shared<RichModel>();
     auto nameValue = std::make_shared<std::u16string>(u"n");
-    auto note = test::requireValue(ui.addTextField(richControl("note", u"abc")));
+    auto note = test::requireValue(ui.addTextField(richComponent("note", u"abc")));
     auto name = test::requireValue(ui.addTextField({.id = "name", .value = u"n"}));
     auto button = test::requireValue(ui.addButton({.id = "ok", .label = u"OK"}));
     noteModel->value.text = u"abc";
@@ -403,9 +403,9 @@ struct PlainOnlyClipboard final : Clipboard {  // a host that never learned the 
 };
 
 
-TextFieldHandle connectPlain(Ui& ui, ComponentConfig control) {
-    auto model = std::make_shared<std::u16string>(control.value);
-    auto field = test::requireValue(ui.addTextField(std::move(control)));
+TextFieldHandle connectPlain(Ui& ui, ComponentConfig component) {
+    auto model = std::make_shared<std::u16string>(component.value);
+    auto field = test::requireValue(ui.addTextField(std::move(component)));
     field.connectSource({[model] { return *model; }, [](std::function<void()>) { return [] {}; }});
     field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
     return field;
@@ -425,7 +425,7 @@ struct DeferredClipboard final : detail::AsyncClipboard {
 
 void delayedPasteRequiresOriginalSelection() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"before"));
+    auto field = connectRich(ui, richComponent("note", u"before"));
     auto& host = detail::access(ui);
     DeferredClipboard clipboard;
     host.setAsyncClipboard(&clipboard);
@@ -451,8 +451,8 @@ void delayedPasteRequiresOriginalSelection() {
 
 void delayedClipboardRespectsEditingAdmission() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"before"));
-    auto other = connectRich(ui, richControl("other", u"other"));
+    auto field = connectRich(ui, richComponent("note", u"before"));
+    auto other = connectRich(ui, richComponent("other", u"other"));
     auto& host = detail::access(ui);
     DeferredClipboard clipboard;
     host.setAsyncClipboard(&clipboard);
@@ -499,11 +499,11 @@ void delayedClipboardRespectsEditingAdmission() {
     check(!host.completeClipboard({clipboard.request, {}, {u"stale", {}}}), "a removed component refuses delivery");
 
     other.focus();
-    field = connectRich(ui, richControl("note", u"before"));
+    field = connectRich(ui, richComponent("note", u"before"));
     field.select(0, 6);
     field.cut();
     field.remove();
-    auto replacement = connectRich(ui, richControl("note", u"before"));
+    auto replacement = connectRich(ui, richComponent("note", u"before"));
     replacement.select(0, 6);
     check(!host.completeClipboard({clipboard.request, {}, {}}) && test::requireValue(replacement.richValue()).text == u"before",
           "reusing the ID and selection of an unfocused cut target cannot admit delivery");
@@ -511,8 +511,8 @@ void delayedClipboardRespectsEditingAdmission() {
 
 void copyAndPasteKeepStylesBetweenRichFields() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto source = connectRich(ui, richControl("source", u"abc\ndef"));
-    auto target = connectRich(ui, richControl("target", u"XY"));
+    auto source = connectRich(ui, richComponent("source", u"abc\ndef"));
+    auto target = connectRich(ui, richComponent("target", u"XY"));
     auto& host = detail::access(ui);
     MemoryClipboard clipboard;
     host.setClipboard(&clipboard);
@@ -533,8 +533,8 @@ void copyAndPasteKeepStylesBetweenRichFields() {
 
 void aColorNameMissingFromTheTargetListSurvivesAPaste() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto source = connectRich(ui, richControl("source", u"abc"));
-    auto target = connectRich(ui, richControl("target"));
+    auto source = connectRich(ui, richComponent("source", u"abc"));
+    auto target = connectRich(ui, richComponent("target"));
     source.setColors({{"red", {200, 0, 0}, {255, 120, 120}}});
     source.setStyle(0, 3, {.color = "red"});
     auto& host = detail::access(ui);
@@ -547,7 +547,7 @@ void aColorNameMissingFromTheTargetListSurvivesAPaste() {
 
 void externalPlainTextTakesTheTypingStyle() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"ab"));
+    auto field = connectRich(ui, richComponent("note", u"ab"));
     auto& host = detail::access(ui);
     MemoryClipboard clipboard; host.setClipboard(&clipboard);
     host.focus("note");
@@ -572,7 +572,7 @@ void externalPlainTextTakesTheTypingStyle() {
 
 void otherFieldsAndHostsGetPlainTextOnly() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto source = connectRich(ui, richControl("source", u"a\nb"));
+    auto source = connectRich(ui, richComponent("source", u"a\nb"));
     auto multi = connectPlain(ui, {.id = "multi", .multiline = true, .visibleLines = 2});
     auto single = connectPlain(ui, {.id = "single"});
     auto& host = detail::access(ui);
@@ -596,7 +596,7 @@ void otherFieldsAndHostsGetPlainTextOnly() {
 
 void cutRemovesStyledTextAndUndoRestoresIt() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"abcd"));
+    auto field = connectRich(ui, richComponent("note", u"abcd"));
     auto& host = detail::access(ui);
     MemoryClipboard clipboard; host.setClipboard(&clipboard);
     field.setStyle(0, 2, {.bold = true});
@@ -609,8 +609,8 @@ void cutRemovesStyledTextAndUndoRestoresIt() {
 
 void aRichPasteOverTheLimitIsRefusedWhole() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto source = connectRich(ui, richControl("source", u"abcdef"));
-    auto limited = richControl("target", u"XY");
+    auto source = connectRich(ui, richComponent("source", u"abcdef"));
+    auto limited = richComponent("target", u"XY");
     limited.maxLength = 4;
     auto target = connectRich(ui, limited);
     auto& host = detail::access(ui);
@@ -625,7 +625,7 @@ void aRichPasteOverTheLimitIsRefusedWhole() {
 // ---- Semantic layer ------------------------------------------------------------------------
 void theSemanticLayerReadsAndWritesStylesLikeTheTypedCalls() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"abcdef"));
+    auto field = connectRich(ui, richComponent("note", u"abcdef"));
     auto& tree = ui.semantics();
     auto node = tree.get({"note"});
     check(bool(node) && test::requireValue(node).rich && test::requireValue(node).styles.empty() && test::requireValue(node).typingStyle.has_value() && test::requireValue(node).typingStyle->plain(), "A rich node reports its styles and typing style");
@@ -659,7 +659,7 @@ void theSemanticLayerReadsAndWritesStylesLikeTheTypedCalls() {
 void styleChangesRaiseAPropertyEventAndColorsResolveForTheTheme() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ui.bindAppearance(&webAppearance());
-    auto field = connectRich(ui, richControl("note", u"abc"));
+    auto field = connectRich(ui, richComponent("note", u"abc"));
     field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}});
     auto& tree = ui.semantics();
     std::vector<std::string> properties;
@@ -700,11 +700,11 @@ Lines linesOf(const Placement& p) {
 
 void wrappingAndCaretStopsFollowTheWidthOfBoldText() {
     auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner;
-    auto plain = connectRich(plainUi, richControl("note", std::u16string(20, u'a')));
+    auto plain = connectRich(plainUi, richComponent("note", std::u16string(20, u'a')));
     Laid unstyled(plainUi, plain);
     check(linesOf(*unstyled.field) == Lines{{0, 20}}, "Twenty plain characters fit one 160 px line");
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", std::u16string(20, u'a')));
+    auto field = connectRich(ui, richComponent("note", std::u16string(20, u'a')));
     field.setStyle(0, 10, {.bold = true});
     Laid laid(ui, field);
     check(linesOf(*laid.field) == Lines{{0, 17}, {17, 20}}, "Ten bold (100 px) and seven plain (56 px) characters fill a line; the rest wraps");
@@ -723,7 +723,7 @@ void wrappingAndCaretStopsFollowTheWidthOfBoldText() {
 
 void aStyleChangeAloneReWrapsTheNextArrange() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", std::u16string(20, u'a')));
+    auto field = connectRich(ui, richComponent("note", std::u16string(20, u'a')));
     Laid before(ui, field);
     field.setStyle(0, 20, {.bold = true});
     Laid after(ui, field);
@@ -752,7 +752,7 @@ Recorder paint(Ui& ui, const Placement& field, std::string_view id) {
 
 void eachRunIsPaintedInItsFaceColorAndUnderline() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"abcdef"));
+    auto field = connectRich(ui, richComponent("note", u"abcdef"));
     field.setColors({{"red", {200, 0, 0}, {255, 120, 120}}});
     field.setStyle(0, 2, {.bold = true});
     field.setStyle(2, 4, {.italic = true, .underline = true});
@@ -784,7 +784,7 @@ void eachRunIsPaintedInItsFaceColorAndUnderline() {
 void alignedRichLinesMoveTheirRunsWithTheLine() {
     for (auto align : {TextAlign::left, TextAlign::center, TextAlign::right}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-        auto field = connectRich(ui, richControl("note", u"abcd\nef"));
+        auto field = connectRich(ui, richComponent("note", u"abcd\nef"));
         field.setStyle(0, 2, {.bold = true});
         field.setStyle(2, 4, {.underline = true});
         field.setStyle(5, 7, {.bold = true});
@@ -824,7 +824,7 @@ void alignedRichLinesMoveTheirRunsWithTheLine() {
 
 void unknownColorNamesAndDisabledFieldsUseThePlainColors() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"abc"));
+    auto field = connectRich(ui, richComponent("note", u"abc"));
     field.setStyle(0, 3, {.underline = true, .color = "missing"});
     Laid laid(ui, field);
     const auto palette = detail::access(ui).effectivePalette(webAppearance());
@@ -841,7 +841,7 @@ void unknownColorNamesAndDisabledFieldsUseThePlainColors() {
 void aRichFieldWithoutStylesLaysOutLikeAPlainOne() {
     auto richUiOwner = test::createUi(); auto& richUi = *richUiOwner; auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner;
     auto text = std::u16string(u"hello world again and more\n中文字\n") + std::u16string(45, u'x');
-    auto rich = connectRich(richUi, richControl("note", text));
+    auto rich = connectRich(richUi, richComponent("note", text));
     auto plain = connectPlain(plainUi, {.id = "note", .value = text, .multiline = true});
     Laid a(richUi, rich), b(plainUi, plain);
     check(linesOf(*a.field) == linesOf(*b.field) && a.field->bounds == b.field->bounds && a.field->view.thumb == b.field->view.thumb,
@@ -852,7 +852,7 @@ void aRichFieldWithoutStylesLaysOutLikeAPlainOne() {
 
 void compositionTakesTheTypingStyleAndCommitsAsOneStyledUndoEntry() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-    auto field = connectRich(ui, richControl("note", u"ab"));
+    auto field = connectRich(ui, richComponent("note", u"ab"));
     auto& host = detail::access(ui);
     host.focus("note");
     field.setStyle(0, 1, {.bold = true});

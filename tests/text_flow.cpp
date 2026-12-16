@@ -156,9 +156,9 @@ void aScrollableLabelStepsOneActualRow() {
 }
 
 // A text field, connected so it accepts edits like an application's would.
-TextFieldHandle fieldOf(Ui& ui, ComponentConfig control) {
-    auto model = std::make_shared<std::u16string>(control.value);
-    auto field = test::requireValue(ui.addTextField(std::move(control)));
+TextFieldHandle fieldOf(Ui& ui, ComponentConfig component) {
+    auto model = std::make_shared<std::u16string>(component.value);
+    auto field = test::requireValue(ui.addTextField(std::move(component)));
     check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");
     check(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect a write");
     return field;
@@ -412,8 +412,8 @@ Drawn drawnLabel(Ui& ui, TextAlign align, const Appearance& look, bool scrollabl
     for (const auto& line : p->lines) out.starts.push_back(line.bounds.x);  // frame coordinates already
     return out;
 }
-Drawn drawnField(Ui& ui, ComponentConfig control, const Appearance& look) {
-    auto handle = fieldOf(ui, std::move(control));
+Drawn drawnField(Ui& ui, ComponentConfig component, const Appearance& look) {
+    auto handle = fieldOf(ui, std::move(component));
     FakeMeasure measure; ScrollState scroll;
     auto frame = arrange(layout::component(handle), ui, look, measure, 300, 400, 1.f, scroll);
     const auto* p = frame.find(handle);

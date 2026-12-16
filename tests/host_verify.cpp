@@ -3863,7 +3863,7 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         auto before = live.state();
         live.click(ids.longText);
         record("E01-pointer", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.longText && live.form.applies() == 0,
-               "Clicking another control commits the preedit once, then focus moves; before: " + before);
+               "Clicking another component commits the preedit once, then focus moves; before: " + before);
 
         live.startInName();
         live.type("JI3");
