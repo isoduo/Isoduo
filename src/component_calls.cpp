@@ -76,7 +76,7 @@ struct ComponentCalls {
             auto admitted = admitCreation(*state, component, operation, configCheck ? configCheck(component) : Result{}, recheck);
             if (!admitted) return admitted;
             if (check)
-                if (auto valid = check(ComponentRead(*state, component)); !valid)
+                if (auto valid = check(ComponentRead(*state, component, ComponentRead::Unadded{})); !valid)
                     return state->rejectUsage(operation, std::move(valid.message), component.id);
             return {};
         }, [&] {

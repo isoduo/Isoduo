@@ -582,6 +582,75 @@ struct ButtonAdder {
     }
 };
 
+// component() names the record the framework holds now, also when application code has moved it since the layer was made.
+void theLayerFindsItsRecordAgainAfterASourceAddsComponents() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto& host = detail::access(ui);
+    test::requireValue(ui.addTextField({.id = "original", .label = u"A label long enough to live on the heap"}));
+    test::requireValue(ui.addTextField({.id = "written", .label = u"Another label long enough for the heap"}));
+    const auto read = detail::readOf(host, "original");
+    detail::ComponentWrite write(host, *host.find("written"));
+    ButtonAdder adder{ui};
+    adder.armed = true;
+    check(read && read->readSource(std::function<int()>([&] { adder(); return 1; }), "add buttons") == 1,
+          "the source ran");
+    check(adder.added == 64, "the source added every button");
+    check(&read->component() == host.find("original"), "the read layer names the record where it is now");
+    check(read->component().label == u"A label long enough to live on the heap", "the read layer reads the same field");
+    check(&write.component() == host.find("written"), "the write layer names the record where it is now");
+}
+
+// A type whose describe() reads a source and then asks the same layer about its record.
+class AsksAfterItsRead final : public detail::ComponentType {
+public:
+    std::function<int()> source;
+    std::string_view name() const override { return "asks_after_its_read"; }
+    Role role() const override { return Role::slider; }
+    ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
+    void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
+    void paint(detail::ComponentPaint&) const override {}
+    void describe(const detail::ComponentRead& c, ComponentSnapshot& s) const override {
+        if (!source) return;
+        const auto read = c.readSource(source, "AsksAfterItsRead::describe: read");
+        if (!read) return;
+        s.numericValue = *read;
+        s.name = c.component().label;
+    }
+};
+constexpr auto asksAfterItsReadKind = static_cast<ComponentKind>(104);
+
+void aTypeAsksAboutItsRecordAfterReadingItsSource() {
+    AsksAfterItsRead type;
+    detail::ScopedComponentType registration(asksAfterItsReadKind, type);
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{asksAfterItsReadKind, {.id = "asks", .label = u"A label long enough to live on the heap"}}});
+    ButtonAdder adder{ui};
+    type.source = [&] { adder(); return 5; };
+    adder.armed = true;
+    const auto snapshot = host.describe("asks");
+    check(adder.added == 64, "the source added every button while the component was described");
+    check(snapshot && snapshot->numericValue == 5 && snapshot->name == u"A label long enough to live on the heap",
+          "the type reads its own record after the source");
+}
+
+// A source may remove the component it is read for. The layer then answers for a component that takes no input.
+void theLayerAnswersForARecordItsSourceRemoved() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto field = test::requireValue(ui.addTextField({.id = "original", .label = u"A label long enough to live on the heap"}));
+    test::requireValue(ui.addButton({.id = "stays", .label = u"Stays"}));
+    const auto read = detail::readOf(detail::access(ui), "original");
+    check(read && read->readSource(std::function<bool()>([&] { return bool(field.remove()); }), "remove") == true,
+          "the source removed the component");
+    check(!detail::access(ui).find("original"), "the record is gone");
+    const auto& record = read->component();
+    check(record.id == "original" && record.label.empty() && !record.enabled && record.readOnly,
+          "a removed component reads as a disabled, read-only one without content");
+}
+
 void aLabelDescribesItselfWhenItsSourceAddsComponents() {
     auto uiOwner = test::createUi();
     auto& ui = *uiOwner;
@@ -1036,6 +1105,9 @@ int main(int argc, char** argv) {
         {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
         {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
         {"the read layer keeps the same field when a source adds components", theReadLayerKeepsTheSameFieldWhenASourceAddsComponents},
+        {"the layer finds its record again after a source adds components", theLayerFindsItsRecordAgainAfterASourceAddsComponents},
+        {"a type asks about its record after reading its source", aTypeAsksAboutItsRecordAfterReadingItsSource},
+        {"the layer answers for a record its source removed", theLayerAnswersForARecordItsSourceRemoved},
         {"a label describes itself when its source adds components", aLabelDescribesItselfWhenItsSourceAddsComponents},
         {"a text field describes itself when its name label's source adds components", aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents},
         {"a progress bar describes itself when its source adds components", aProgressBarDescribesItselfWhenItsSourceAddsComponents},
