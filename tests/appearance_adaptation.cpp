@@ -76,7 +76,7 @@ public:
         const auto& line = c.placement.lines[0];
         c.text(line.text, c.placement.textSize, line.bounds.x, line.bounds.y, c.semantics.enabled ? p.text : p.muted);
     }
-    void paintOption(detail::ComponentPaint& c, std::size_t i) const override {
+    void paintItem(detail::ComponentPaint& c, std::size_t i) const override {
         const auto p = c.palette();
         const auto& option = c.semantics.items[i];
         const auto& row = c.placement.options[i];
@@ -101,7 +101,7 @@ private:
 // Draws nothing for an option: the focus ring and the hover overlay are the framework's.
 class BareOptions final : public IndicatorRight {
 public:
-    void paintOption(detail::ComponentPaint&, std::size_t) const override {}
+    void paintItem(detail::ComponentPaint&, std::size_t) const override {}
 };
 // What an adaptation may not hand back.
 enum class FlawKind { missingOptionBounds, optionOutsideComponent };

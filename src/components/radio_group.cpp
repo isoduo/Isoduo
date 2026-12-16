@@ -116,7 +116,7 @@ public:
         const auto& item = c.placement;
         if (!item.lines.empty()) c.text(item.lines[0].text, item.textSize, item.lines[0].bounds.x, item.lines[0].bounds.y, c.semantics.enabled ? c.palette().text : c.palette().muted);
     }
-    void paintOption(ComponentPaint& c, std::size_t i) const override {
+    void paintItem(ComponentPaint& c, std::size_t i) const override {
         auto p = c.palette();
         const auto& item = c.placement;
         const auto& r = item.options[i]; const auto& option = c.semantics.items[i];
@@ -200,7 +200,7 @@ public:
                 shown = shape.inner; shownRadius = shape.innerRadius;
             }
             if (c.hovered(c.semantics.items[i].value)) c.hover(shown, shownRadius);
-            adapted.paintOption(c, i);
+            adapted.paintItem(c, i);
         }
         adapted.paintMessages(c);
     }
