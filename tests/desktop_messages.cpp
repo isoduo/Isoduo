@@ -186,7 +186,7 @@ void dpiChangeTakesTheSuggestedRectangle() {
           "The window takes the suggested rectangle");
 }
 
-// A press that loses the mouse before its release must not act. The control press shows the release would have.
+// A press that loses the mouse before its release must not act. The undisturbed press shows the release would have.
 void pressEndedByThenReleased(UINT message, WPARAM w) {
     World world;
     const auto center = world.centerOf("save");

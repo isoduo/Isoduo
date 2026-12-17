@@ -1,7 +1,7 @@
 // Appearance adaptation of the text field (ADR 0023). An appearance decides where the label, the editor, the description and
 // the error of a text field go, while editing, caret hits, selection, input-method composition and the semantic tree stay the
-// type's. The test appearances exist only in this file, registered for the length of a case. `--print` writes the placements
-// and paint calls of text fields under both official appearances instead of running the cases, so a change can be diffed.
+// type's. The test appearances exist in this file or the shared adaptation fixture, registered for the length of a case.
+// `--print` writes the placements and paint calls of text fields under both official appearances instead of running the cases, so a change can be diffed.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -10,6 +10,7 @@
 #include "appearance_adaptation.hpp"
 #include "text_field_adaptation.hpp"
 #include "components/module.hpp"
+#include "adaptation_fixture.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "geometry.hpp"
@@ -19,39 +20,19 @@
 using namespace isoduo;
 using detail::PaintRole;
 using test::check;
+using test::Look;
 
 namespace {
-// The web appearance's sizes, words and colors under another identity: the only difference between it and the web
-// appearance is what is registered for it. It counts the calls of the public text field hook.
-struct Look : Appearance {
-    const Appearance& base = webAppearance();
-    ComponentPresentation presentation = test::requireValue(base.componentPresentation());
-    mutable int hookCalls = 0;
-    std::string_view onName() const override { return "label_beside"; }
-    Palette onPalette() const override { return test::requireValue(base.palette()); }
-    int onRadius() const override { return test::requireValue(base.radius()); }
-    TextFieldLayout onArrangeTextField(int w, const TextFieldHeights& text, float scale) const override {
-        ++hookCalls;
-        return test::requireValue(base.arrangeTextField(w, text, scale));
-    }
-    int onButtonHeight(int line, float scale) const override { return test::requireValue(base.buttonHeight(line, scale)); }
-    int onButtonPadding(float scale) const override { return test::requireValue(base.buttonPadding(scale)); }
-    const ComponentPresentation* onComponentPresentation() const override { return &presentation; }
-    std::optional<ComponentPresentation> onComponentPresentation(Density density) const override {
-        return test::requireValue(base.componentPresentation(density));
-    }
-};
-
 // What the adaptation does at the compact density. `moves` keeps the roles and narrows the label column; `dropsError`
 // leaves the error without an area, which an adaptation may not do.
-enum class Compact { same, moves, dropsError };
+enum class CompactMode { same, moves, dropsError };
 
 // The label left of the box, the description and the error under the box.
 class LabelBeside : public detail::TextFieldAdaptation {
 public:
-    explicit LabelBeside(Compact compact = Compact::same) : compact_(compact) {}
+    explicit LabelBeside(CompactMode compact = CompactMode::same) : compact_(compact) {}
     TextFieldLayout arrange(int width, const TextFieldHeights& text, float scale, Density density) const override {
-        const int column = density == Density::compact && compact_ == Compact::moves ? width / 4 : width / 3;
+        const int column = density == Density::compact && compact_ == CompactMode::moves ? width / 4 : width / 3;
         const int pad = detail::scaled(scale, 8);
         TextFieldLayout f;
         f.label = {0, pad, column, text.label};
@@ -59,13 +40,13 @@ public:
         f.editor = {column + pad, pad, width - column - 2 * pad, text.editor};
         int y = std::max(f.surface.h, text.label + 2 * pad);
         if (text.description) { f.description = {column, y, width - column, text.description}; y += text.description; }
-        const bool dropped = density == Density::compact && compact_ == Compact::dropsError;
+        const bool dropped = density == Density::compact && compact_ == CompactMode::dropsError;
         if (text.error && !dropped) { f.error = {column, y, width - column, text.error}; y += text.error; }
         f.height = y;
         return f;
     }
 private:
-    Compact compact_;
+    CompactMode compact_;
 };
 // Draws nothing around the editor.
 struct Blank final : detail::TextFieldDrawing {
@@ -81,24 +62,24 @@ private:
     Blank blank_;
 };
 // What an adaptation may not hand back.
-enum class Flaw { noLabel, shortEditor, noDescription, extraError, outsideComponent, editorOutsideBox };
+enum class FlawKind { noLabel, shortEditor, noDescription, extraError, outsideComponent, editorOutsideBox };
 class Flawed final : public LabelBeside {
 public:
-    explicit Flawed(Flaw flaw) : flaw_(flaw) {}
+    explicit Flawed(FlawKind flaw) : flaw_(flaw) {}
     TextFieldLayout arrange(int width, const TextFieldHeights& text, float scale, Density density) const override {
         auto f = LabelBeside::arrange(width, text, scale, density);
         switch (flaw_) {
-        case Flaw::noLabel: f.label = {}; break;
-        case Flaw::shortEditor: f.editor.h -= 1; break;
-        case Flaw::noDescription: f.description = {}; break;
-        case Flaw::extraError: f.error = {0, 0, 1, 1}; break;
-        case Flaw::outsideComponent: f.label.w = width + 1; break;
-        case Flaw::editorOutsideBox: f.editor.x = 0; break;
+        case FlawKind::noLabel: f.label = {}; break;
+        case FlawKind::shortEditor: f.editor.h -= 1; break;
+        case FlawKind::noDescription: f.description = {}; break;
+        case FlawKind::extraError: f.error = {0, 0, 1, 1}; break;
+        case FlawKind::outsideComponent: f.label.w = width + 1; break;
+        case FlawKind::editorOutsideBox: f.editor.x = 0; break;
         }
         return f;
     }
 private:
-    Flaw flaw_;
+    FlawKind flaw_;
 };
 
 // Every paint call a component makes, one line each.
@@ -223,7 +204,7 @@ void officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks() {
             }
 }
 void aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook() {
-    Look look;
+    Look look("label_beside");
     LabelBeside beside;
     {
         detail::ScopedAppearanceAdaptation registration(look, beside);
@@ -242,6 +223,7 @@ void aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook() {
 // Another appearance's public hook is application code: whatever it answers is used as before, never checked.
 void thePublicHookOfAnotherAppearanceIsNotChecked() {
     struct Odd final : Look {
+        Odd() : Look("label_beside") {}
         TextFieldLayout onArrangeTextField(int w, const TextFieldHeights& text, float) const override {
             TextFieldLayout f;
             f.editor = {0, 0, w + 40, text.editor};
@@ -335,7 +317,7 @@ void editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement() 
     const std::vector<std::pair<unsigned, unsigned>> selections = {{3, 3}, {3, 8}, {4, 4}, {6, 6}, {6, 0}, {6, 6}, {8, 8}, {0, 8}, {6, 6}, {0, 8}};
     check(base.values == values && base.selections == selections, "The base appearance edits as expected");
     check(secondLineHit(webAppearance()) == std::pair{6u, 6u}, "The base appearance hits the second line");
-    Look look;
+    Look look("label_beside");
     LabelBeside beside;
     detail::ScopedAppearanceAdaptation registration(look, beside);
     {
@@ -351,7 +333,7 @@ void editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement() 
 // ---- What the framework draws whatever the adaptation draws.
 
 void theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse() {
-    Look look;
+    Look look("label_beside");
     BlankBeside blank;
     detail::ScopedAppearanceAdaptation registration(look, blank);
     Page page;
@@ -370,22 +352,18 @@ void theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse() {
 
 // ---- What the framework checks.
 
-void expectInternalError(Page& page, const Frame& frame) {
-    check(frame.result.status == Status::failed, "A failed check fails the arrangement");
-    check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
-}
 void anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError() {
-    for (const Flaw flaw : {Flaw::noLabel, Flaw::shortEditor, Flaw::noDescription, Flaw::extraError, Flaw::outsideComponent, Flaw::editorOutsideBox}) {
-        Look look;
+    for (const FlawKind flaw : {FlawKind::noLabel, FlawKind::shortEditor, FlawKind::noDescription, FlawKind::extraError, FlawKind::outsideComponent, FlawKind::editorOutsideBox}) {
+        Look look("label_beside");
         Flawed flawed(flaw);
         detail::ScopedAppearanceAdaptation registration(look, flawed);
         Page page({.id = "name", .label = u"Name"}, u"A description");
-        expectInternalError(page, page.arrange(look));
+        test::expectInternalAdaptationError(page.ui, page.arrange(look));
     }
 }
 void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
-    Look look;
-    LabelBeside moving(Compact::moves);
+    Look look("label_beside");
+    LabelBeside moving(CompactMode::moves);
     detail::ScopedAppearanceAdaptation registration(look, moving);
     Page page;
     page.connect();
@@ -404,8 +382,8 @@ void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
           "Focus, selection and composition stay");
 }
 void compactDensityMayNotDropARole() {
-    Look look;
-    LabelBeside dropping(Compact::dropsError);
+    Look look("label_beside");
+    LabelBeside dropping(CompactMode::dropsError);
     detail::ScopedAppearanceAdaptation registration(look, dropping);
     Page page;
     page.field.setError(u"An error");
@@ -413,7 +391,7 @@ void compactDensityMayNotDropARole() {
     auto settings = page.ui.presentation();
     settings.density = Density::compact;
     check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- The placements and paint calls under the official appearances.

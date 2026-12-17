@@ -145,11 +145,11 @@ public:
     // cannot leave out.
     void arrange(ComponentLayout& c) const override {
         const auto semantics = *c.read().describe();
-        adaptation(c.appearance).arrange(c, semantics);
+        adaptationOr(c.appearance, baseCheckboxAdaptation()).arrange(c, semantics);
         checkParts(c, semantics);
     }
     void paint(ComponentPaint& c) const override {
-        const auto& adapted = adaptation(c.appearance);
+        const auto& adapted = adaptationOr(c.appearance, baseCheckboxAdaptation());
         paintFrame(c);
         adapted.paintLabel(c);
         adapted.paintMessages(c);
@@ -163,10 +163,6 @@ protected:
         return checkboxIndicatorPx(c, appearance, scale);
     }
 private:
-    static const CheckboxAdaptation& adaptation(const Appearance& appearance) {
-        const auto* found = appearanceAdaptation<CheckboxAdaptation>(appearance);
-        return found ? *found : baseCheckboxAdaptation();
-    }
     // The framework's check of an arrangement. The parts a checkbox has follow from its state alone: label text always,
     // an error while it has a message and a description while its source has moved on. An adaptation may place them
     // differently at each density but cannot add or drop one, so the parts before and after a density switch are the
@@ -177,9 +173,7 @@ private:
         const auto& p = c.placement;
         auto fail = [](std::string_view what) { failAdaptation("the checkbox", what); };
         if (p.lines.empty()) fail("the label text is missing");
-        if (p.errorLines.empty() == (semantics.invalid && !semantics.error.empty())) fail("the error is missing or extra");
-        if (p.descriptionLines.empty() == (semantics.sourceConflict && !c.presentation().conflictSuffix.empty()))
-            fail("the description is missing or extra");
+        checkMessageLines(c, semantics, "the checkbox");
         auto withinRows = [&p](const std::vector<Line>& lines) {
             for (const auto& line : lines)
                 if (line.bounds.y < p.bounds.y || line.bounds.y + line.bounds.h > p.bounds.y + p.bounds.h) return false;

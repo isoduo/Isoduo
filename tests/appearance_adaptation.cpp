@@ -1,7 +1,7 @@
 // Appearance adaptation of the radio group (ADR 0023, #312) and the checkbox (#313). An appearance can arrange the parts of
 // a radio group (here: the indicator on the right of the option text) or of a checkbox (here: the box on the right of the
-// label text) while selection, keys, focus, hover and the semantic tree stay the type's. The test appearances exist only
-// in this file, registered for the length of a case. `--print` writes the paint calls of the group and the checkbox under
+// label text) while selection, keys, focus, hover and the semantic tree stay the type's. The test appearances exist in
+// this file or the shared adaptation fixture, registered for the length of a case. `--print` writes the paint calls of the group and the checkbox under
 // both official appearances instead of running the cases, so a change to a base appearance can be diffed.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
@@ -10,6 +10,7 @@
 #include "component_type.hpp"
 #include "appearance_adaptation.hpp"
 #include "components/module.hpp"
+#include "adaptation_fixture.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "geometry.hpp"
@@ -20,34 +21,18 @@
 using namespace isoduo;
 using detail::PaintRole;
 using test::check;
+using test::Look;
 
 namespace {
-// The web appearance's sizes, words and colors under another identity: the only difference between it and the web
-// appearance is the adaptation registered for it.
-struct Look final : Appearance {
-    const Appearance& base = webAppearance();
-    ComponentPresentation presentation = test::requireValue(base.componentPresentation());
-    std::string_view onName() const override { return "indicator_right"; }
-    Palette onPalette() const override { return test::requireValue(base.palette()); }
-    int onRadius() const override { return test::requireValue(base.radius()); }
-    TextFieldLayout onArrangeTextField(int w, const TextFieldHeights& text, float scale) const override { return test::requireValue(base.arrangeTextField(w, text, scale)); }
-    int onButtonHeight(int line, float scale) const override { return test::requireValue(base.buttonHeight(line, scale)); }
-    int onButtonPadding(float scale) const override { return test::requireValue(base.buttonPadding(scale)); }
-    const ComponentPresentation* onComponentPresentation() const override { return &presentation; }
-    std::optional<ComponentPresentation> onComponentPresentation(Density density) const override {
-        return test::requireValue(base.componentPresentation(density));
-    }
-};
-
 // What the adaptation does at the compact density. `moves` keeps the parts and shifts the option text; `dropsText` leaves
 // the last option without text, which an adaptation may not do.
-enum class Compact { same, moves, dropsText };
+enum class CompactMode { same, moves, dropsText };
 constexpr int compactShift = 6;
 
 // The indicator on the right edge of the option, the text on its left. Option areas are the rows, as in the base appearance.
 class IndicatorRight : public detail::RadioGroupAdaptation {
 public:
-    explicit IndicatorRight(Compact compact = Compact::same) : compact_(compact) {}
+    explicit IndicatorRight(CompactMode compact = CompactMode::same) : compact_(compact) {}
     void arrange(detail::ComponentLayout& c, const ComponentSnapshot& semantics) const override {
         auto& p = c.placement;
         const auto look = c.presentation();
@@ -55,13 +40,13 @@ public:
         const int line = c.measure.lineHeight(p.textSize);
         const int row = std::max({detail::scaled(c.scale, 24), line + detail::scaled(c.scale, look.gap), line + 2 * ring, size + 2 * ring});
         const int pad = std::max(detail::scaled(c.scale, look.gapSmall), ring);
-        const int shift = c.density() == Density::compact && compact_ == Compact::moves ? compactShift : 0;
+        const int shift = c.density() == Density::compact && compact_ == CompactMode::moves ? compactShift : 0;
         p.lines.push_back({{0, 0, c.width, line}, semantics.name + (semantics.enabled ? u"" : look.disabledSuffix)});
         int y = line + detail::scaled(c.scale, look.gapSmall);
         for (std::size_t i = 0; i < semantics.items.size(); ++i) {
             const auto& option = semantics.items[i];
             p.options.push_back({0, y, c.width, row});
-            const bool dropped = c.density() == Density::compact && compact_ == Compact::dropsText && i + 1 == semantics.items.size();
+            const bool dropped = c.density() == Density::compact && compact_ == CompactMode::dropsText && i + 1 == semantics.items.size();
             if (!dropped)
                 p.lines.push_back({{pad + shift, y + (row - line) / 2, std::max(0, c.width - 2 * pad - size - look.gap - shift), line},
                                    option.label + (option.enabled ? u"" : look.disabledSuffix)});
@@ -76,7 +61,7 @@ public:
         const auto& line = c.placement.lines[0];
         c.text(line.text, c.placement.textSize, line.bounds.x, line.bounds.y, c.semantics.enabled ? p.text : p.muted);
     }
-    void paintOption(detail::ComponentPaint& c, std::size_t i) const override {
+    void paintItem(detail::ComponentPaint& c, std::size_t i) const override {
         const auto p = c.palette();
         const auto& option = c.semantics.items[i];
         const auto& row = c.placement.options[i];
@@ -96,25 +81,25 @@ public:
         detail::paintErrors(c, c.placement.errorLines, c.placement.textSize, p.error);
     }
 private:
-    Compact compact_;
+    CompactMode compact_;
 };
 // Draws nothing for an option: the focus ring and the hover overlay are the framework's.
 class BareOptions final : public IndicatorRight {
 public:
-    void paintOption(detail::ComponentPaint&, std::size_t) const override {}
+    void paintItem(detail::ComponentPaint&, std::size_t) const override {}
 };
 // What an adaptation may not hand back.
-enum class Flaw { missingOptionBounds, optionOutsideComponent };
+enum class FlawKind { missingOptionBounds, optionOutsideComponent };
 class Flawed final : public IndicatorRight {
 public:
-    explicit Flawed(Flaw flaw) : flaw_(flaw) {}
+    explicit Flawed(FlawKind flaw) : flaw_(flaw) {}
     void arrange(detail::ComponentLayout& c, const ComponentSnapshot& semantics) const override {
         IndicatorRight::arrange(c, semantics);
-        if (flaw_ == Flaw::missingOptionBounds) c.placement.options.pop_back();
+        if (flaw_ == FlawKind::missingOptionBounds) c.placement.options.pop_back();
         else c.placement.options.back().w += 50;
     }
 private:
-    Flaw flaw_;
+    FlawKind flaw_;
 };
 
 struct Op {
@@ -265,20 +250,20 @@ protected:
 
 // What the adaptation does at the compact density. `moves` keeps the label and shifts it; `dropsLabel` leaves the
 // checkbox without its label text, which an adaptation may not do.
-enum class BoxCompact { same, moves, dropsLabel };
+enum class BoxCompactMode { same, moves, dropsLabel };
 constexpr int boxCompactShift = 6;
 
 // The box at the right edge of the checkable area, the label where the command box centers it. The area itself is
 // the base's: its width grows by the same extra the base shifts its label by, so the box fits at the right edge.
 class BoxRight : public detail::CheckboxAdaptation {
 public:
-    explicit BoxRight(BoxCompact compact = BoxCompact::same) : compact_(compact) {}
+    explicit BoxRight(BoxCompactMode compact = BoxCompactMode::same) : compact_(compact) {}
     void arrange(detail::ComponentLayout& c, const ComponentSnapshot& semantics) const override {
         CheckboxBasis basis;
         basis.arrange(c);
         c.placement.bounds.w = std::min(c.width, c.placement.bounds.w + detail::scaled(c.scale, c.presentation().checkboxExtra));
-        if (c.density() == Density::compact && compact_ == BoxCompact::dropsLabel) c.placement.lines.clear();
-        if (c.density() == Density::compact && compact_ == BoxCompact::moves)
+        if (c.density() == Density::compact && compact_ == BoxCompactMode::dropsLabel) c.placement.lines.clear();
+        if (c.density() == Density::compact && compact_ == BoxCompactMode::moves)
             for (auto& line : c.placement.lines) line.bounds.x += boxCompactShift;
         int y = detail::conflictLines(c, c.placement.bounds.h, semantics.sourceConflict);
         c.placement.bounds.h = detail::errorLines(c, y, semantics);
@@ -302,7 +287,7 @@ public:
         if (c.semantics.checked.value_or(false)) c.fill({x + 2 * inset, y + 2 * inset, size - 4 * inset, size - 4 * inset}, p.accent);
     }
 private:
-    BoxCompact compact_;
+    BoxCompactMode compact_;
 };
 // Draws nothing: the frame, the focus ring and the hover overlay are the framework's.
 class BareCheckbox final : public BoxRight {
@@ -312,18 +297,18 @@ public:
     void paintBox(detail::ComponentPaint&) const override {}
 };
 // What an adaptation may not hand back.
-enum class CheckboxFlaw { missingLabel, missingError, labelOutside };
+enum class CheckboxFlawKind { missingLabel, missingError, labelOutside };
 class FlawedCheckbox final : public BoxRight {
 public:
-    explicit FlawedCheckbox(CheckboxFlaw flaw) : flaw_(flaw) {}
+    explicit FlawedCheckbox(CheckboxFlawKind flaw) : flaw_(flaw) {}
     void arrange(detail::ComponentLayout& c, const ComponentSnapshot& semantics) const override {
         BoxRight::arrange(c, semantics);
-        if (flaw_ == CheckboxFlaw::missingLabel) c.placement.lines.clear();
-        else if (flaw_ == CheckboxFlaw::missingError) c.placement.errorLines.clear();
+        if (flaw_ == CheckboxFlawKind::missingLabel) c.placement.lines.clear();
+        else if (flaw_ == CheckboxFlawKind::missingError) c.placement.errorLines.clear();
         else c.placement.lines.front().bounds.y += c.placement.bounds.h + 10;
     }
 private:
-    CheckboxFlaw flaw_;
+    CheckboxFlawKind flaw_;
 };
 
 // ---- The same behavior under the base appearance and under an appearance that arranges the group differently.
@@ -364,7 +349,7 @@ void selectionKeysClicksAndSemanticsAreTheSameUnderAnotherArrangement() {
     check(base.models == expected, "The base appearance selects by text, indicator, key and refuses the disabled option");
     check(base.nodes.size() == 4 && base.nodes[0].role == Role::radioGroup && base.nodes[1].role == Role::radioOption && base.nodes[1].selected && base.nodes[1].bounds,
           "The semantic tree has the group and its options with bounds");
-    Look look;
+    Look look("indicator_right");
     IndicatorRight right;
     detail::ScopedAppearanceAdaptation registration(look, right);
     const auto other = scenario(look);
@@ -388,7 +373,7 @@ Sides sidesOf(Page& page, const Appearance& look) {
     return sides;
 }
 void indicatorIsDrawnOnTheSideTheAppearanceChooses() {
-    Look look;
+    Look look("indicator_right");
     {
         Page page;
         const auto sides = sidesOf(page, look);
@@ -405,7 +390,7 @@ void indicatorIsDrawnOnTheSideTheAppearanceChooses() {
     }
 }
 void officialAppearancesKeepTheBaseArrangementWhileAnotherOneIsAdapted() {
-    Look look;
+    Look look("indicator_right");
     IndicatorRight right;
     for (int pass = 0; pass < 2; ++pass) {
         // Pass 0: the adaptation is registered for `look`. Pass 1: it is gone again.
@@ -427,7 +412,7 @@ void officialAppearancesKeepTheBaseArrangementWhileAnotherOneIsAdapted() {
 // ---- What the framework draws for the options, whatever the adaptation draws.
 
 void focusRingAndHoverFollowTheOptionAreaEvenWhenNothingElseIsDrawn() {
-    Look look;
+    Look look("indicator_right");
     BareOptions bare;
     IndicatorRight right;
     const detail::RadioGroupAdaptation* const adaptations[] = {&right, &bare};
@@ -453,30 +438,26 @@ void focusRingAndHoverFollowTheOptionAreaEvenWhenNothingElseIsDrawn() {
 
 // ---- What the framework checks.
 
-void expectInternalError(Page& page, const Frame& frame) {
-    check(frame.result.status == Status::failed, "A failed check fails the arrangement");
-    check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
-}
 void anOptionWithoutAreaIsAnInternalError() {
-    Look look;
-    Flawed flawed(Flaw::missingOptionBounds);
+    Look look("indicator_right");
+    Flawed flawed(FlawKind::missingOptionBounds);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     Page page;
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 void anOptionOutsideTheComponentIsAnInternalError() {
-    Look look;
-    Flawed flawed(Flaw::optionOutsideComponent);
+    Look look("indicator_right");
+    Flawed flawed(FlawKind::optionOutsideComponent);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     Page page;
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- Live density switching.
 
 void compactDensityMayMovePartsAndKeepsFocusAndSelection() {
-    Look look;
-    IndicatorRight moving(Compact::moves);
+    Look look("indicator_right");
+    IndicatorRight moving(CompactMode::moves);
     detail::ScopedAppearanceAdaptation registration(look, moving);
     Page page;
     check(bool(page.radio.select({"c"})) && bool(page.radio.focus()), "Select and focus an option");
@@ -495,15 +476,15 @@ void compactDensityMayMovePartsAndKeepsFocusAndSelection() {
     check(page.model == OptionValue{"c"}, "The application's value stays");
 }
 void compactDensityMayNotChangeWhichPartsExist() {
-    Look look;
-    IndicatorRight dropping(Compact::dropsText);
+    Look look("indicator_right");
+    IndicatorRight dropping(CompactMode::dropsText);
     detail::ScopedAppearanceAdaptation registration(look, dropping);
     Page page;
     check(page.arrange(look).result.status == Status::ok, "The standard density arranges");
     auto settings = page.ui.presentation();
     settings.density = Density::compact;
     check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
-    expectInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- The same checkbox behavior under the base appearance and under an appearance that arranges it differently.
@@ -545,7 +526,7 @@ void togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement() {
     const std::vector<bool> expected = {false, true, false, true, false, false};
     check(base.models == expected, "The base appearance toggles by text, box, space, verb and refuses a disabled press");
     check(base.node.role == Role::checkbox && base.node.checked == false && base.node.bounds, "The semantic node is the checkbox, unchecked, with bounds");
-    Look look;
+    Look look("indicator_right");
     BoxRight right;
     detail::ScopedAppearanceAdaptation registration(look, right);
     const auto other = checkboxScenario(look);
@@ -571,7 +552,7 @@ BoxSides boxSidesOf(CheckboxPage& page, const Appearance& look) {
     return sides;
 }
 void boxIsDrawnOnTheSideTheAppearanceChooses() {
-    Look look;
+    Look look("indicator_right");
     {
         CheckboxPage page;
         const auto sides = boxSidesOf(page, look);
@@ -584,7 +565,7 @@ void boxIsDrawnOnTheSideTheAppearanceChooses() {
     check(sides.square.x >= sides.textX + static_cast<int>(sides.textWidth), "With the adaptation the box is right of the text");
 }
 void officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted() {
-    Look look;
+    Look look("indicator_right");
     BoxRight right;
     for (int pass = 0; pass < 2; ++pass) {
         // Pass 0: the adaptation is registered for `look`. Pass 1: it is gone again.
@@ -605,7 +586,7 @@ void officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted() {
 // ---- What the framework draws for the checkbox, whatever the adaptation draws.
 
 void frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn() {
-    Look look;
+    Look look("indicator_right");
     BareCheckbox bare;
     BoxRight right;
     const detail::CheckboxAdaptation* const adaptations[] = {&right, &bare};
@@ -633,38 +614,34 @@ void frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn() {
 
 // ---- What the framework checks for the checkbox.
 
-void expectCheckboxInternalError(CheckboxPage& page, const Frame& frame) {
-    check(frame.result.status == Status::failed, "A failed check fails the arrangement");
-    check(page.ui.stopReason() && page.ui.stopReason()->kind == StopReasonKind::internalError, "The failure is an internal framework error");
-}
 void aCheckboxWithoutItsLabelIsAnInternalError() {
-    Look look;
-    FlawedCheckbox flawed(CheckboxFlaw::missingLabel);
+    Look look("indicator_right");
+    FlawedCheckbox flawed(CheckboxFlawKind::missingLabel);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     CheckboxPage page;
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 void aCheckboxWithoutItsErrorIsAnInternalError() {
-    Look look;
-    FlawedCheckbox flawed(CheckboxFlaw::missingError);
+    Look look("indicator_right");
+    FlawedCheckbox flawed(CheckboxFlawKind::missingError);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     CheckboxPage page;
     page.state().setError("notice", u"Check one");
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 void aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError() {
-    Look look;
-    FlawedCheckbox flawed(CheckboxFlaw::labelOutside);
+    Look look("indicator_right");
+    FlawedCheckbox flawed(CheckboxFlawKind::labelOutside);
     detail::ScopedAppearanceAdaptation registration(look, flawed);
     CheckboxPage page;
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- Live density switching for the checkbox.
 
 void compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked() {
-    Look look;
-    BoxRight moving(BoxCompact::moves);
+    Look look("indicator_right");
+    BoxRight moving(BoxCompactMode::moves);
     detail::ScopedAppearanceAdaptation registration(look, moving);
     CheckboxPage page;
     check(bool(page.box.toggle()), "Check the box");
@@ -684,15 +661,15 @@ void compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked() {
     check(page.model, "The application's value stays");
 }
 void compactDensityMayNotDropTheCheckboxLabel() {
-    Look look;
-    BoxRight dropping(BoxCompact::dropsLabel);
+    Look look("indicator_right");
+    BoxRight dropping(BoxCompactMode::dropsLabel);
     detail::ScopedAppearanceAdaptation registration(look, dropping);
     CheckboxPage page;
     check(page.arrange(look).result.status == Status::ok, "The standard density arranges");
     auto settings = page.ui.presentation();
     settings.density = Density::compact;
     check(bool(page.ui.setPresentation(settings)), "Switch to the compact density");
-    expectCheckboxInternalError(page, page.arrange(look));
+    test::expectInternalAdaptationError(page.ui, page.arrange(look));
 }
 
 // ---- The paint calls of the group under the official appearances.

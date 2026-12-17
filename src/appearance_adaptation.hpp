@@ -36,8 +36,8 @@ public:
     // option), options (the area of each option), descriptionLines and errorLines. `semantics` is the group as it is now.
     virtual void arrange(ComponentLayout& layout, const ComponentSnapshot& semantics) const = 0;
     virtual void paintLabel(ComponentPaint& paint) const = 0;
-    // The indicator and the text of option `option`. The option's focus ring and hover are already drawn under it.
-    virtual void paintOption(ComponentPaint& paint, std::size_t option) const = 0;
+    // The indicator and the text of item `item`. The item's focus ring and hover are already drawn under it.
+    virtual void paintItem(ComponentPaint& paint, std::size_t item) const = 0;
     virtual void paintMessages(ComponentPaint& paint) const = 0;
 };
 // The radio group's base appearance: used when the appearance in force has no adaptation for it.
@@ -66,6 +66,12 @@ const AppearanceAdaptation* findAppearanceAdaptation(const Appearance& appearanc
 template <class Adaptation> const Adaptation* appearanceAdaptation(const Appearance& appearance) {
     return static_cast<const Adaptation*>(findAppearanceAdaptation(appearance, Adaptation::componentKind));
 }
+// The adaptation registered for the appearance and the component type, or `base` when the appearance has none.
+template <class Adaptation>
+const Adaptation& adaptationOr(const Appearance& appearance, const Adaptation& base) {
+    if (const auto* found = appearanceAdaptation<Adaptation>(appearance)) return *found;
+    return base;
+}
 
 // What an adaptation is registered under: the appearance object and the component type.
 using AdaptationKey = std::pair<const Appearance*, ComponentKind>;
@@ -92,4 +98,7 @@ private:
 [[noreturn]] void failAdaptation(std::string_view component, std::string_view what);
 // Whether `inner` lies inside `outer`.
 bool containsRect(Rect outer, Rect inner);
+// Checks that an arrangement carries an error's lines while the component is invalid with a message, and a
+// description's lines while its source has moved on. An internal framework error (ADR 0022) otherwise.
+void checkMessageLines(const ComponentLayout& layout, const ComponentSnapshot& semantics, std::string_view component);
 }

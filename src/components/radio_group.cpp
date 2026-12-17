@@ -116,7 +116,7 @@ public:
         const auto& item = c.placement;
         if (!item.lines.empty()) c.text(item.lines[0].text, item.textSize, item.lines[0].bounds.x, item.lines[0].bounds.y, c.semantics.enabled ? c.palette().text : c.palette().muted);
     }
-    void paintOption(ComponentPaint& c, std::size_t i) const override {
+    void paintItem(ComponentPaint& c, std::size_t i) const override {
         auto p = c.palette();
         const auto& item = c.placement;
         const auto& r = item.options[i]; const auto& option = c.semantics.items[i];
@@ -178,11 +178,11 @@ public:
     // and it draws each option's focus ring and hover from the option's area, which an adaptation cannot leave out.
     void arrange(ComponentLayout& c) const override {
         const auto semantics = *c.read().describe();
-        adaptation(c.appearance).arrange(c, semantics);
+        adaptationOr(c.appearance, baseRadioGroupAdaptation()).arrange(c, semantics);
         checkParts(c, semantics);
     }
     void paint(ComponentPaint& c) const override {
-        const auto& adapted = adaptation(c.appearance);
+        const auto& adapted = adaptationOr(c.appearance, baseRadioGroupAdaptation());
         const auto& item = c.placement;
         adapted.paintLabel(c);
         // The ring and keyboard input use the same enabled option, even when selection is disabled.
@@ -200,7 +200,7 @@ public:
                 shown = shape.inner; shownRadius = shape.innerRadius;
             }
             if (c.hovered(c.semantics.items[i].value)) c.hover(shown, shownRadius);
-            adapted.paintOption(c, i);
+            adapted.paintItem(c, i);
         }
         adapted.paintMessages(c);
     }
@@ -227,10 +227,6 @@ public:
         return Module::selectByUser(c, items[*release.option].value);
     }
 private:
-    static const RadioGroupAdaptation& adaptation(const Appearance& appearance) {
-        const auto* found = appearanceAdaptation<RadioGroupAdaptation>(appearance);
-        return found ? *found : baseRadioGroupAdaptation();
-    }
     // The framework's check of an arrangement. The parts a radio group has follow from its content alone: a group label, an
     // option and an option text for each item, an error while it has a message and a description while its source has moved on. An
     // adaptation may place them differently at each density but cannot add or drop one, so the parts before and after a
@@ -241,9 +237,7 @@ private:
         auto fail = [](std::string_view what) { failAdaptation("the radio group", what); };
         if (p.options.size() != items) fail("the options and their areas do not match one to one");
         if (p.lines.size() != items + 1) fail("the group label or an option text is missing or extra");
-        if (p.errorLines.empty() == (semantics.invalid && !semantics.error.empty())) fail("the error is missing or extra");
-        if (p.descriptionLines.empty() == (semantics.sourceConflict && !c.presentation().conflictSuffix.empty()))
-            fail("the description is missing or extra");
+        checkMessageLines(c, semantics, "the radio group");
         for (const auto& area : p.options)
             if (!containsRect(p.bounds, area)) fail("an option's area lies outside the component");
     }

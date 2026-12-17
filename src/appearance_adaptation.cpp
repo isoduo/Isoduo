@@ -32,4 +32,11 @@ void failAdaptation(std::string_view component, std::string_view what) {
 bool containsRect(Rect outer, Rect inner) {
     return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
 }
+void checkMessageLines(const ComponentLayout& layout, const ComponentSnapshot& semantics, std::string_view component) {
+    const auto& p = layout.placement;
+    if (p.errorLines.empty() == (semantics.invalid && !semantics.error.empty()))
+        failAdaptation(component, "the error is missing or extra");
+    if (p.descriptionLines.empty() == (semantics.sourceConflict && !layout.presentation().conflictSuffix.empty()))
+        failAdaptation(component, "the description is missing or extra");
+}
 }
