@@ -28,7 +28,7 @@ struct VerticalParams {
     double lineSpacing = 1.0;                                    // multiplies the column pitch
     int paragraphSpacing = 0;                                    // pixels between paragraphs
 };
-VerticalParams verticalParams(const ComponentConfig& control, float scale = 1.f);
+VerticalParams verticalParams(const ComponentConfig& component, float scale = 1.f);
 
 // Flows text into columns of `height` pixels (0 = never wrap). Positions are relative to each column.
 // `pitch` is the column width; columns get bounds {0, 0, pitch, length}. Paragraphs start at '\n'.

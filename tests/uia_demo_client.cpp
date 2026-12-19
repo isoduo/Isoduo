@@ -417,7 +417,7 @@ int wmain(int argc, wchar_t** argv) {
         title = title && notices && SUCCEEDED(notices->GetCurrentPatternAs(UIA_TogglePatternId, IID_PPV_ARGS(&noticesToggle))) && noticesToggle && SUCCEEDED(noticesToggle->Toggle()) && SUCCEEDED(root->get_CurrentName(&afterTitle)) && beforeTitle && afterTitle && std::wstring(afterTitle) == L"*" + std::wstring(beforeTitle);
         SysFreeString(beforeTitle); SysFreeString(afterTitle); if (noticesToggle) noticesToggle->Release(); if (notices) notices->Release();
         std::cout << "UA06: " << (title ? "PASS" : "FAIL") << '\n'; ok &= title;
-        {   // UA15 (#90): the focus ring controls on the appearance page work through UIA: a slider (RangeValue), a checkbox (Toggle)
+        {   // UA15 (#90): the focus ring components on the appearance page work through UIA: a slider (RangeValue), a checkbox (Toggle)
             // and dropdown options (SelectionItem); the indicator off disables the thickness slider but keeps its value.
             const bool onPage = select(uia, nav, L"appearance") && patterns(uia, root);
             auto mode = findId(uia, root, L"appearance.focus_mode"); auto width = findId(uia, root, L"appearance.focus_width"); auto same = findId(uia, root, L"appearance.focus_radius_same");
@@ -448,7 +448,7 @@ int wmain(int argc, wchar_t** argv) {
             if (green) green->Release(); if (color) color->Release(); if (radius) radius->Release();
             if (pickNever) pickNever->Release(); if (pickAuto) pickAuto->Release(); if (toggle) toggle->Release(); if (range) range->Release();
             if (never) never->Release(); if (automatic) automatic->Release(); if (mode) mode->Release(); if (width) width->Release(); if (same) same->Release();
-            std::cout << "UA15 focus ring controls: " << (ring ? "PASS" : "FAIL") << '\n'; ok &= ring;
+            std::cout << "UA15 focus ring components: " << (ring ? "PASS" : "FAIL") << '\n'; ok &= ring;
         }
         IUIAutomationWindowPattern* window = nullptr;
         bool closeReady = SUCCEEDED(root->GetCurrentPatternAs(UIA_WindowPatternId, IID_PPV_ARGS(&window))) && window;

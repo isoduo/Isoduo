@@ -85,14 +85,14 @@ private:
     isoduo::Result applyPalette(const std::string& accentId, const std::string& focusId);
     isoduo::Result applyAccent(const std::string& id);
     isoduo::Result applyFocusColor(const std::string& id);
-    // The focus ring controls (#90): the callbacks that tell each control's data source the presentation changed.
+    // The focus ring components (#90): the callbacks that tell each component's data source the presentation changed.
     std::function<void()> focusModeChanged_, focusWidthChanged_, focusRadiusSameChanged_, focusRadiusChanged_;
     std::optional<int> focusRadiusMemory_;  // the radius the user last chose (or loaded): what unchecking "same as the component" brings back
     int focusRadiusStart() const;           // memory, else the bound appearance's own radius (Web 6 when none is bound): unchecking changes nothing drawn
-    isoduo::Result presentationChanged();   // every control that mirrors the presentation re-reads it; the first control that cannot be updated is reported
-    isoduo::Result refreshFocusControls(); // with the indicator off, the ring's width, radius and color controls are disabled (values kept)
+    isoduo::Result presentationChanged();     // every component that mirrors the presentation re-reads it; the first component that cannot be updated is reported
+    isoduo::Result refreshFocusComponents(); // with the indicator off, the ring's width, radius and color components are disabled (values kept)
     std::function<void(bool)> dirtyChanged_;
-    void updateHistoryControls();
+    void updateHistoryComponents();
     // A slider drag is one undo step: while a slider keeps the focus its changes join the first one. dragGroup_ is the id of the
     // slider whose changes are joining (empty = none), so dirty(false) and apply() end every slider's group with one assignment.
     std::string dragGroup_;

@@ -172,7 +172,8 @@ private:
     bool wantsFrame() const;
     // Input and IME may already have arranged the state that is about to be used.
     void arrangeIfNeeded();
-    // Acts on one pointer event. True when it pressed a row of a list, which is already visible.
+    // Acts on one pointer event. True when it pressed or right clicked something already visible: an option of a component,
+    // or a list (pressNeedsNoReveal).
     bool routePointer(const PointerInput& input);
     void dragText(int x, int y, std::uint64_t now);
     void clearDrag();

@@ -5,7 +5,8 @@
 
 namespace test {
 inline bool inside(isoduo::Rect inner, isoduo::Rect outer) {
-    return isoduo::intersect(inner, outer) == inner;
+    return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w &&
+           inner.y + inner.h <= outer.y + outer.h;
 }
 struct PopupCheck {
     const isoduo::Placement* popup = nullptr;

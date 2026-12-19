@@ -278,9 +278,9 @@ std::size_t laidSegments(Ui& ui, const LabelHandle& handle) {
 }
 
 // ---- Text fields ----------------------------------------------------------------------------------
-TextFieldHandle fieldOf(Ui& ui, ComponentConfig control) {
-    auto model = std::make_shared<std::u16string>(control.value);
-    auto field = test::requireValue(ui.addTextField(std::move(control)));
+TextFieldHandle fieldOf(Ui& ui, ComponentConfig component) {
+    auto model = std::make_shared<std::u16string>(component.value);
+    auto field = test::requireValue(ui.addTextField(std::move(component)));
     check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");
     check(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect a write");
     return field;
@@ -474,10 +474,10 @@ void theUserSettingDrawsStretchedTextLeftButKeepsTheProperties() {
 // spans below "bb cc" is bold and underlined (10 + 10 + 10 + 10 + 10 = 50 px) and the space after it is plain.
 const std::u16string words = u"aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp";
 const std::vector<StyleSpan> richSpans = {{.start = 3, .length = 5, .bold = true, .underline = true, .color = {}}, {.start = 27, .length = 5, .italic = true, .color = {}}};
-TextFieldHandle richFieldOf(Ui& ui, ComponentConfig control, std::vector<StyleSpan> spans = richSpans) {
-    control.rich = true;
-    auto model = std::make_shared<RichText>(RichText{control.value, std::move(spans)});
-    auto field = test::requireValue(ui.addTextField(std::move(control)));
+TextFieldHandle richFieldOf(Ui& ui, ComponentConfig component, std::vector<StyleSpan> spans = richSpans) {
+    component.rich = true;
+    auto model = std::make_shared<RichText>(RichText{component.value, std::move(spans)});
+    auto field = test::requireValue(ui.addTextField(std::move(component)));
     check(bool(field.connectRichSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a rich source");
     check(bool(field.connectRichConfirmed([](const Change<TextFieldHandle, RichText>&) { return Result{}; })), "Connect a rich write");
     return field;
@@ -576,8 +576,8 @@ void aDoubleClickOnAJustifiedLineSelectsTheWordUnderThePointer() {
     // "ee " is drawn several pixels right of where unstretched text would put it: the click must follow the drawn text.
     for (bool rich : {false, true}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
-        auto control = multi("t", words, TextAlign::justify, JustifyMethod::automatic, 4);
-        auto handle = rich ? richFieldOf(ui, std::move(control), {{.start = 3, .length = 5, .bold = true, .color = {}}}) : fieldOf(ui, std::move(control));
+        auto component = multi("t", words, TextAlign::justify, JustifyMethod::automatic, 4);
+        auto handle = rich ? richFieldOf(ui, std::move(component), {{.start = 3, .length = 5, .bold = true, .color = {}}}) : fieldOf(ui, std::move(component));
         check(bool(handle.setWordSegmentation(WordSegmentation::scriptRun)), "Words are runs of one script: no system dictionary involved");
         auto& host = detail::access(ui);
         std::uint64_t now = 0;

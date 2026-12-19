@@ -3,6 +3,7 @@
 #include "fake_measure.hpp"
 #include "fake_renderer_failure.hpp"
 #include "fake_window.hpp"
+#include "geometry.hpp"
 #include "isoduo/appearance.hpp"
 
 using namespace isoduo;
@@ -724,6 +725,175 @@ void pressOnAListRowDropsThePendingReveal() {
     check(world.session.revealTarget().empty(), "A right click's row is already visible too");
 }
 
+// A page that scrolls, with the component placed after one button.
+template <class Handle> void placeAfterAButton(World& world, const Handle& handle) {
+    world.scrollingPage = true;
+    world.add("button");
+    world.more.push_back([handle] { return layout::component(handle); });
+}
+
+// Puts the bottom edge of the window just below the component's third option: the fourth is cut off, so the component
+// still fits the window once it is scrolled into view.
+// Returns the first option.
+template <class Handle> Rect cutBelowThirdOption(World& world, const Handle& handle) {
+    world.session.arrange();
+    const auto& third = world.session.frame().find(handle)->options[2];
+    world.window.client.height = third.y + third.h + 2;
+    world.session.arrange();
+    const auto* placed = world.session.frame().find(handle);
+    check(placed->bounds.y + placed->bounds.h > world.window.client.height, "The window's edge cuts the component off");
+    return placed->options.front();
+}
+
+RadioGroupHandle addRadioGroup(World& world, std::shared_ptr<std::optional<OptionValue>> model) {
+    auto group = world.ui.addRadioGroup({.id = "group", .label = u"Group"},
+        {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}, {{"d"}, u"D"}}).value.value();
+    check(bool(group.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect the group's source");
+    check(bool(group.connectImmediate([model](const Change<RadioGroupHandle>& change) {
+        *model = change.value;
+        return Result{};
+    })), "Connect the group's write");
+    placeAfterAButton(world, group);
+    return group;
+}
+
+void pressOnAnOptionOfACutOffRadioGroupSelectsIt() {
+    World world;
+    const auto model = std::make_shared<std::optional<OptionValue>>();
+    const auto group = addRadioGroup(world, model);
+    const auto first = cutBelowThirdOption(world, group);
+    const int x = first.x + 2, y = first.y + first.h / 2;
+    send(world, detail::PointerAction::press, x, y);
+    check(world.claim.state().focused() == "group", "The press focuses the group");
+    check(world.session.revealTarget().empty(), "The pressed option is already visible");
+    // The page is laid out again between the press and the release.
+    world.session.arrange();
+    check(world.scroll.offset == 0, "The press does not scroll the page");
+    send(world, detail::PointerAction::release, x, y);
+    check(*model == OptionValue{"a"}, "Releasing on the pressed option selects it");
+}
+
+void pressOnACutOffGroupsLabelStillRevealsIt() {
+    World world;
+    const auto group = addRadioGroup(world, std::make_shared<std::optional<OptionValue>>());
+    cutBelowThirdOption(world, group);
+    const auto bounds = placementOf(world, group);
+    send(world, detail::PointerAction::press, bounds.x + 2, bounds.y + 1);
+    check(world.claim.state().focused() == "group", "The press focuses the group");
+    check(world.session.revealTarget() == "group", "A press between options still reveals the group");
+    world.session.arrange();
+    check(world.scroll.offset > 0, "The group is scrolled into view");
+}
+
+void tabToACutOffRadioGroupScrollsItIntoView() {
+    World world;
+    const auto group = addRadioGroup(world, std::make_shared<std::optional<OptionValue>>());
+    cutBelowThirdOption(world, group);
+    check(bool(world.buttons.front().focus()), "The button has focus");
+    const auto before = world.claim.state().focused();
+    check(bool(world.claim.state().keyDown({.key = Key::tab})), "Tab moves focus on");
+    check(world.claim.state().focused() == "group", "Tab reaches the group");
+    world.session.afterInput(before);
+    check(world.session.revealTarget() == "group", "Keyboard focus still asks to see the group");
+    world.session.arrange();
+    const auto* placed = world.session.frame().find(group);
+    check(placed->bounds.y >= 0 && placed->bounds.y + placed->bounds.h <= world.window.client.height,
+          "The group Tab focused is scrolled into view");
+}
+
+void rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal() {
+    World world;
+    const auto group = addRadioGroup(world, std::make_shared<std::optional<OptionValue>>());
+    MenuItem item;
+    item.id = "item";
+    item.label = u"Item";
+    check(bool(world.ui.addContextMenu(group, {item})), "Attach a menu to the group");
+    const auto first = cutBelowThirdOption(world, group);
+    const int x = first.x + 2, y = first.y + first.h / 2;
+    send(world, detail::PointerAction::rightPress, x, y);
+    send(world, detail::PointerAction::rightRelease, x, y);
+    check(menuIsOpen(world), "The option's menu opens");
+    check(world.claim.state().focused() == "group", "The right click focuses the group");
+    check(world.session.revealTarget().empty(), "The option the menu opened on is already visible");
+    world.session.arrange();
+    check(world.scroll.offset == 0, "The right click does not scroll the page");
+}
+
+void pressOnAnOptionOfACutOffNavigationListSelectsIt() {
+    World world;
+    auto nav = world.ui.addNavigationList({.id = "nav", .label = u"Nav"},
+        {{{"a"}, u"A", true, {}}, {{"b"}, u"B", true, {}}, {{"c"}, u"C", true, {}}, {{"d"}, u"D", true, {}}},
+        {"d"}).value.value();
+    placeAfterAButton(world, nav);
+    const auto first = cutBelowThirdOption(world, nav);
+    check(test::requireValue(nav.selected()) == OptionValue{"d"}, "The last page starts active");
+    const int x = first.x + 2, y = first.y + first.h / 2;
+    send(world, detail::PointerAction::press, x, y);
+    check(world.session.revealTarget().empty(), "The pressed page is already visible");
+    world.session.arrange();
+    check(world.scroll.offset == 0, "The press does not scroll the page");
+    send(world, detail::PointerAction::release, x, y);
+    check(test::requireValue(nav.selected()) == OptionValue{"a"}, "Releasing on the pressed page activates it");
+}
+
+// The tabs' title sits above their row, so a page scrolled down by the reveal would put the title under the pointer.
+void pressOnATabBelowATitleSelectsIt() {
+    World world;
+    world.scrollingPage = true;
+    auto tabs = world.ui.addTabs({.id = "tabs", .label = u"Tabs"},
+        {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}).value.value();
+    world.more.push_back([tabs] { return layout::component(tabs); });
+    for (int i = 0; i < 20; ++i) {
+        auto below = world.ui.addButton({.id = "below" + std::to_string(i), .label = u"Go"}).value.value();
+        world.more.push_back([below] { return layout::component(below); });
+    }
+    world.session.arrange();
+    const auto row = world.session.frame().find(tabs)->options.back();
+    check(row.y > 0, "The tabs have a title above their row");
+    // Four pixels of the row are left under the window's top edge.
+    world.scroll.offset = row.y + row.h - 4;
+    world.session.arrange();
+    const int offset = world.scroll.offset;
+    const auto* placed = world.session.frame().find(tabs);
+    check(offset == row.y + row.h - 4 && placed->bounds.y < 0, "The window's top edge cuts the tabs off");
+    const auto cut = placed->options.back();
+    check(cut.y + cut.h == 4, "Only the bottom of the row is visible");
+    const int x = cut.x + cut.w / 2;
+    send(world, detail::PointerAction::press, x, 1);
+    check(world.claim.state().focused() == "tabs", "The press focuses the tabs");
+    check(world.session.revealTarget().empty(), "The pressed tab is already visible");
+    world.session.arrange();
+    check(world.scroll.offset == offset, "The press does not scroll the page");
+    send(world, detail::PointerAction::release, x, 1);
+    check(test::requireValue(tabs.active()) == OptionValue{"two"}, "Releasing on the pressed tab selects it");
+}
+
+// The caret of a press is read from the frame it lands on and the drag keeps it as a text position, so the page
+// scrolling under the pointer does not move where the selection starts.
+void textDragStartSurvivesTheRevealOfAMultilineField() {
+    World world;
+    world.scrollingPage = true;
+    world.add("button");
+    const auto field = world.addField({.id = "lines", .label = u"Lines", .value = u"a\nb\nc\nd\ne\nf\ng\nh",
+                                       .multiline = true, .visibleLines = 3});
+    world.session.arrange();
+    const auto& view = world.session.frame().find(field)->view;
+    world.window.client.height = view.text.y + view.rowHeight * 2;
+    world.session.arrange();
+    const auto cut = world.session.frame().find(field)->view;
+    const int x = cut.text.x, y = cut.text.y + cut.rowHeight * 3 / 2;
+    check(placementOf(world, field).y + placementOf(world, field).h > world.window.client.height, "The window's edge cuts the field off");
+    send(world, detail::PointerAction::press, x, y, 1000);
+    check(selectionOf(world, "lines").caret == 2, "The press puts the caret at the start of the second line");
+    check(world.session.revealTarget() == "lines", "A press on a field with no options still reveals it");
+    world.session.arrange();
+    check(world.scroll.offset > 0, "The page scrolls under the pointer");
+    const auto moved = world.session.frame().find(field)->view;
+    send(world, detail::PointerAction::move, x, moved.text.y + moved.text.h - 1, 1000);
+    check(selectionOf(world, "lines").anchor == 2 && selectionOf(world, "lines").caret > 2,
+          "The drag still starts where the press landed");
+}
+
 void pointerActsOnACurrentFrame() {
     World world;
     const auto first = world.add("first");
@@ -910,11 +1080,6 @@ void transitionFramesAreToldApartFromRequests() {
 }
 }
 
-bool inside(const Rect& inner, const Rect& outer) {
-    return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w &&
-           inner.y + inner.h <= outer.y + outer.h;
-}
-
 void imeTargetFollowsFocus() {
     World world;
     const auto first = world.addField({.id = "first", .label = u"First", .value = u"one"});
@@ -930,7 +1095,7 @@ void imeTargetFollowsFocus() {
     check(world.window.ime.has_value(), "The focused field becomes the target");
     const auto onFirst = *world.window.ime;
     check(onFirst.text == u"one" && !onFirst.multiline, "The target carries the field's text");
-    check(inside(onFirst.caret, placementOf(world, first)), "The caret is in the field");
+    check(test::inside(onFirst.caret, placementOf(world, first)), "The caret is in the field");
     world.session.syncIme(true);
     check(world.window.ime->target == onFirst.target, "The same field keeps its target");
 
@@ -938,7 +1103,7 @@ void imeTargetFollowsFocus() {
     world.session.syncIme(true);
     check(world.window.ime && world.window.ime->target != onFirst.target, "The next field is a new target");
     check(world.window.ime->text == u"two\nlines" && world.window.ime->multiline, "It carries that field's text");
-    check(inside(world.window.ime->caret, placementOf(world, second)), "The caret moved with the focus");
+    check(test::inside(world.window.ime->caret, placementOf(world, second)), "The caret moved with the focus");
 
     check(bool(button.focus()), "Focus the button");
     world.session.syncIme(true);
@@ -1178,6 +1343,13 @@ int main() {
         {"leave_keeps_hover_only_during_a_drag", leaveKeepsHoverOnlyDuringADrag},
         {"held_presses_capture_the_pointer", heldPressesCaptureThePointer},
         {"press_on_a_list_row_drops_the_pending_reveal", pressOnAListRowDropsThePendingReveal},
+        {"press_on_an_option_of_a_cut_off_radio_group_selects_it", pressOnAnOptionOfACutOffRadioGroupSelectsIt},
+        {"press_on_a_cut_off_groups_label_still_reveals_it", pressOnACutOffGroupsLabelStillRevealsIt},
+        {"tab_to_a_cut_off_radio_group_scrolls_it_into_view", tabToACutOffRadioGroupScrollsItIntoView},
+        {"right_click_on_an_option_of_a_cut_off_radio_group_drops_the_reveal", rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal},
+        {"press_on_an_option_of_a_cut_off_navigation_list_selects_it", pressOnAnOptionOfACutOffNavigationListSelectsIt},
+        {"press_on_a_tab_below_a_title_selects_it", pressOnATabBelowATitleSelectsIt},
+        {"text_drag_start_survives_the_reveal_of_a_multiline_field", textDragStartSurvivesTheRevealOfAMultilineField},
         {"reveal_scrolls_the_target_into_view_once", revealScrollsTheTargetIntoViewOnce},
         {"reveal_asked_for_during_layout_waits_for_the_next_one", revealAskedForDuringLayoutWaitsForTheNextOne},
         {"layout_keeps_its_own_copy_of_the_target", layoutKeepsItsOwnCopyOfTheTarget},

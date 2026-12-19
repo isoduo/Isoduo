@@ -121,6 +121,10 @@ public:
     ComponentHandle handle(const HandleIssuer& c) const override;
     void arrange(ComponentLayout& c) const override;
     void paint(ComponentPaint& c) const override;
+    // The frame, focus ring and hover around the command box: Command::paint draws them before its title, and a type
+    // whose appearance adaptation arranges its parts (the checkbox) draws them before the adaptation's parts, so
+    // neither can leave them out.
+    void paintFrame(ComponentPaint& c) const;
     int naturalWidth(const ComponentLayout& c) const override;
 protected:
     // What the box must hold besides its title: the checkbox's square.

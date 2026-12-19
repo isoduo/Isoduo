@@ -670,6 +670,70 @@ void creationDuringTheCaptureCannotTakeTheIdInProgress() {
     check(outer == Status::ok && inner == Status::invalidValue,
           "The creation in progress keeps its id and the one made during its capture is refused");
 }
+// A creation checks its arguments, reserves its id, captures the semantic tree and checks again (#311): a snapshot reader
+// is application code and can remove what the creation was about to use.
+struct CaptureAction {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    std::function<void()> action;
+    std::optional<Subscription> subscription;
+    // Runs `action` once, inside the next operation's semantic capture.
+    CaptureAction() {
+        const auto reader = test::requireValue(ui.addList({.id = "reader", .label = u"Reader"}, choices));
+        check(bool(reader.connectSource({[this] {
+                  if (auto run = std::exchange(action, {})) run();
+                  return std::optional<OptionValue>{{"a"}};
+              }, test::ignoreNotifications})), "Connect a snapshot reader that runs an action");
+        subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    }
+};
+void dialogMemberRemovedDuringTheCaptureFailsTheCreation() {
+    CaptureAction world;
+    auto& ui = world.ui;
+    const auto inside = test::requireValue(ui.addButton({.id = "inside", .label = u"Inside"}));
+    const auto fallback = test::requireValue(ui.addButton({.id = "fallback", .label = u"Fallback"}));
+    world.action = [&] { check(bool(inside.remove()), "The reader removes a member of the dialog"); };
+    const auto created = ui.addDialog("dialog", {inside}, inside, fallback, [](bool) {});
+    check(created.status == Status::invalidValue && !created.get(),
+          "A dialog whose member the capture removed is refused");
+    check(!ui.stopReason(), "The refused dialog does not stop the UI");
+    const auto other = test::requireValue(ui.addButton({.id = "other", .label = u"Other"}));
+    check(bool(ui.addDialog("dialog", {other}, other, fallback, [](bool) {})),
+          "The refused dialog leaves its id free");
+}
+void tooltipSourceRemovedDuringTheCaptureFailsTheCreation() {
+    CaptureAction world;
+    auto& ui = world.ui;
+    const auto source = test::requireValue(ui.addLabel({.id = "source", .label = u"Source"}));
+    std::optional<LabelHandle> replacement;
+    world.action = [&] {
+        check(bool(source.remove()), "The reader removes the tooltip's source");
+        replacement = test::requireValue(ui.addLabel({.id = "source", .label = u"Replacement"}));
+    };
+    const auto created = ui.addTooltip("tip", source, u"Help");
+    check(created.status == Status::invalidValue && !created.get(),
+          "A tooltip whose source the capture removed is refused");
+    check(!ui.stopReason() && replacement, "The refused tooltip does not stop the UI");
+    check(bool(ui.addTooltip("tip", *replacement, u"Help")),
+          "The refused tooltip leaves neither its id nor the source id taken");
+}
+void pageMemberRemovedDuringTheCaptureFailsTheCreation() {
+    for (const bool navigation : {false, true}) {
+        CaptureAction world;
+        auto& ui = world.ui;
+        const auto member = test::requireValue(ui.addButton({.id = "member", .label = u"Member"}));
+        world.action = [&] { check(bool(member.remove()), "The reader removes a member of the page"); };
+        const auto refused = [&] {
+            const std::vector<TabPage> pages{{{"one"}, u"One", true, {member}}};
+            return navigation ? ui.addNavigationList({.id = "pages"}, pages, {"one"}).status
+                              : ui.addTabs({.id = "pages"}, pages).status;
+        }();
+        check(refused == Status::invalidValue && !ui.stopReason(),
+              navigation ? "A navigation list whose member the capture removed is refused"
+                         : "Tabs whose member the capture removed are refused");
+        check(bool(ui.addLabel({.id = "pages", .label = u"Free"})), "The refused creation leaves its id free");
+    }
+}
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {
     std::map<std::string, std::function<void()>> listeners;
@@ -771,6 +835,9 @@ int main() {
         {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
         {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
         {"creation during the capture of another", creationDuringTheCaptureCannotTakeTheIdInProgress},
+        {"#311 dialog member removed during the capture", dialogMemberRemovedDuringTheCaptureFailsTheCreation},
+        {"#311 tooltip source removed during the capture", tooltipSourceRemovedDuringTheCaptureFailsTheCreation},
+        {"#311 page member removed during the capture", pageMemberRemovedDuringTheCaptureFailsTheCreation},
         {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
         {"page error marks across removal and ID reuse", pageErrorMarkFollowsTheMembersItHolds},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},

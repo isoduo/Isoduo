@@ -32,7 +32,7 @@ public:
         if (!display_) throw StartupError{{StartupFailureKind::window, {}, {}, u"Unable to connect to the Wayland display"}};
         try {
             clipboard_ = std::make_unique<WaylandClipboard>(display_, [this](auto result) { clipboardDelivered(std::move(result)); });
-            ime_ = std::make_unique<WaylandIme>([this](auto edit) { imeEdited(std::move(edit)); });
+            ime_ = std::make_unique<WaylandIme>(display_, [this](auto edit) { imeEdited(std::move(edit)); });
             logicalWidth_ = pendingWidth_ = config.width;
             logicalHeight_ = pendingHeight_ = config.height;
             registry_ = wl_display_get_registry(display_);

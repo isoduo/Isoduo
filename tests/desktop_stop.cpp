@@ -3,7 +3,7 @@
 #include "isoduo/semantics.hpp"
 #include "renderer.hpp"
 #ifdef _WIN32
-#include "desktop_host.hpp"
+#include "uncovered_desktop.hpp"
 #else
 #include "desktop_linux_test.hpp"
 #endif
@@ -80,6 +80,9 @@ void appearancePaintFailure(DesktopConfig config) {
          result.failure->kind == StartupFailureKind::contextVersion)) std::exit(77);
     check(bool(result.desktop), "Open a desktop with the custom appearance");
     desktop = std::move(result.desktop);
+#ifdef _WIN32
+    test::ignoreDesktopStacking(*desktop);
+#endif
     appearance.onPaint = [&] {
         paintedNormally = true;
         if (!queued) {
@@ -111,6 +114,9 @@ std::unique_ptr<Desktop> open(Ui& ui, std::function<layout::Node()> page, Scroll
         (result.failure->kind == StartupFailureKind::renderBackendUnavailable ||
          result.failure->kind == StartupFailureKind::contextVersion)) std::exit(77);
     check(bool(result.desktop), "Open the test window");
+#ifdef _WIN32
+    test::ignoreDesktopStacking(*result.desktop);
+#endif
     const auto caps = result.desktop->capabilities();
     check(caps.renderBackend == config.renderBackend, "Use the requested renderer");
 #ifdef __linux__

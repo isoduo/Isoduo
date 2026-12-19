@@ -15,6 +15,7 @@
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "focus_marks.hpp"
+#include "geometry.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -23,6 +24,7 @@
 #include <vector>
 using namespace isoduo;
 using test::check;
+using test::inside;
 namespace {
 const Appearance* const builtins[] = {&webAppearance(), &materialAppearance()};
 const ThemeVariant variants[] = {ThemeVariant::light(), ThemeVariant::dark()};
@@ -147,7 +149,6 @@ void focusNeedsThreeToOneOnEverySurface() {
 using detail::PaintRole;
 bool hasRole(PaintRole value, PaintRole bit) { return (static_cast<unsigned>(value) & static_cast<unsigned>(bit)) != 0; }
 int scaled(float scale, int dip) { return std::max(1, static_cast<int>(std::lround(dip * scale))); }
-bool inside(Rect part, Rect whole) { return part.x >= whole.x && part.y >= whole.y && part.x + part.w <= whole.x + whole.w && part.y + part.h <= whole.y + whole.h; }
 bool disjoint(Rect a, Rect b) { auto i = intersect(a, b); return i.w <= 0 || i.h <= 0; }
 
 struct Cmd { enum class Kind { fill, rounded, text } kind; Rect rect; int radius; Color color; PaintRole role; Rect clip; };

@@ -1,7 +1,7 @@
 #pragma once
 #include "check.hpp"
 #ifdef _WIN32
-#include "desktop_host.hpp"
+#include "uncovered_desktop.hpp"
 #else
 #include "desktop_linux_test.hpp"
 #include <X11/Xlib.h>
@@ -72,9 +72,17 @@ struct Fixture {
     CreateResult open(const DesktopConfig& config, bool inject = true, std::function<layout::Node()> page = {}) {
         if (!page) page = [label = label] { return layout::column({layout::component(label)}); };
         return boundary("Desktop::create", [&] {
-            if (!inject) return Desktop::create(ui, webAppearance(), page, scroll, config);
+            if (!inject) {
+                auto result = Desktop::create(ui, webAppearance(), page, scroll, config);
 #ifdef _WIN32
-            return DesktopHost::createForTest(ui, webAppearance(), page, scroll, config, &hooks);
+                if (result.desktop) ::test::ignoreDesktopStacking(*result.desktop);
+#endif
+                return result;
+            }
+#ifdef _WIN32
+            auto result = DesktopHost::createForTest(ui, webAppearance(), page, scroll, config, &hooks);
+            if (result.desktop) ::test::ignoreDesktopStacking(*result.desktop);
+            return result;
 #else
             return LinuxDesktopTest::create(ui, webAppearance(), page, scroll, config, &hooks);
 #endif

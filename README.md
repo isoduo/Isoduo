@@ -156,6 +156,12 @@ builder's `Node::status` for allocation failure. Passing a failed tree to `arran
 `Frame` and stops that UI. Invalid layout arguments still surface as `invalidValue` through `Frame::result`.
 Standalone `wrap`, `wrapMarked`, and `wrapLines` return queries with the lines on success.
 
+An open dialog's panel is never taller than the window less a margin. Content taller than the panel scrolls inside it
+by itself: the wheel, the scrollbar, the keyboard and focus movement (Tab, Shift+Tab, `focus()`) reach every component,
+and the application provides no `ScrollState` for it. The dialog keeps the scroll position, and each opening starts at
+the top. Content that fits is laid out as before. A dialog whose content is itself a `layout::scroll` node keeps that
+viewport and gets no second one.
+
 If you provide a custom `TextMeasure`, override `measureText` and `measureLineHeight`. Use
 `measureStyledText` and `measureTextApart` to customize styled runs and per-character justification.
 Direct measurement methods return queries, including when an implementation throws. If a custom measurement

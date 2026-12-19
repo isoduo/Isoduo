@@ -124,11 +124,15 @@ struct ValueDrag {
 
 class ComponentRead {
 public:
-    ComponentRead(UiState& ui, const Component& component) : ui_(ui), component_(component), id_(component.id), kind_(component.kind) {}
+    ComponentRead(UiState& ui, const Component& component) : ui_(ui), id_(component.id), kind_(component.kind) {}
+    // A component that is being created: the framework holds no record of it yet, so the layer reads the caller's.
+    struct Unadded {};
+    ComponentRead(UiState& ui, const Component& component, Unadded) : ComponentRead(ui, component) { unadded_ = &component; }
     // ---- The component itself.
-    // The component's record is the framework's and moves when application code adds a component: use it before running any,
-    // and ask the layer (which keeps the component's id) for what is needed after.
-    const Component& component() const noexcept { return component_; }
+    // The component's record is the framework's: it moves when application code adds a component and goes when application
+    // code removes this one. So the layer keeps the id and looks the record up on every call: a reference it returned
+    // holds only until application code runs. A removed component reads as a disabled, read-only one without content.
+    const Component& component() const { return unadded_ ? *unadded_ : record(); }
     const Id& id() const noexcept { return id_; }
     // The component's description now; nullopt when it no longer exists.
     std::optional<ComponentSnapshot> describe() const;
@@ -214,20 +218,22 @@ private:
     friend class UiState;
     friend class ComponentWrite;
     InstanceState* instance() const;
+    Component& record() const;  // by id_; a stand-in once the component is gone
     UiState& ui_;
-    const Component& component_;
+    const Component* unadded_ = nullptr;
     Id id_;
     ComponentKind kind_;
+    mutable std::shared_ptr<Component> removed_;  // the stand-in, made when first asked for
 };
 
 class ComponentWrite : public ComponentRead {
 public:
     using Action = std::function<Result()>;
-    ComponentWrite(UiState& ui, Component& component) : ComponentRead(ui, component), writable_(component) {}
+    ComponentWrite(UiState& ui, Component& component) : ComponentRead(ui, component) {}
     using ComponentRead::component;
     using ComponentRead::state;
     // ---- Change the component.
-    Component& component() noexcept { return writable_; }
+    Component& component() { return record(); }
     class Instance {
     public:
         explicit Instance(InstanceState* state) : state_(state) {}
@@ -347,7 +353,6 @@ private:
     friend class UiState;
     friend Result commandKeyDown(ComponentWrite& component, KeyPress key);
     friend void commandPointerDown(ComponentWrite& component);
-    Component& writable_;
 };
 // What the type dispatch gives a type to make its component's typed handle (ComponentType::handle), since the read layer
 // makes none. Only the foundation makes one, so a module cannot ask a type for a handle; it lasts for that one call.

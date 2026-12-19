@@ -86,9 +86,9 @@ void themeSwitchPreservesShowcaseGeometry() {
                   linesEqual(x.descriptionLines, y.descriptionLines) && linesEqual(x.errorLines, y.errorLines), "PV02 geometry unchanged");
         }
     }
-    editForm::Form controls(ids, true); controls.handles.tabs.activate({"v04"});
-    check(bool(controls.handles.dark.toggle()) && controls.ui.presentation().variant == ThemeVariant::dark(), "V04 switches to dark");
-    check(bool(controls.handles.dark.toggle()) && controls.ui.presentation().variant == ThemeVariant::light(), "V04 switches to light");
+    editForm::Form componentsForm(ids, true); componentsForm.handles.tabs.activate({"v04"});
+    check(bool(componentsForm.handles.dark.toggle()) && componentsForm.ui.presentation().variant == ThemeVariant::dark(), "V04 switches to dark");
+    check(bool(componentsForm.handles.dark.toggle()) && componentsForm.ui.presentation().variant == ThemeVariant::light(), "V04 switches to light");
 }
 
 void semanticTreeReadsRegisteredComponents() {
@@ -763,7 +763,7 @@ void v04FontChoiceAppliesAndReportsFallback() {
     check(bool(h.font.select({"mingliu"})), "Select MingLiU");
     check(form.ui.presentation().fontFamily == u"MingLiU" && test::requireValue(h.fontStatus.describe()).value.find(u"MingLiU") != std::u16string::npos, "Selected family is visible");
     check(bool(h.textSize.setValue(28)) && bool(h.dark.toggle()) && bool(h.resetV04.invoke()), "Reset presentation");
-    check(form.ui.presentation() == PresentationSettings{} && h.font.draft().value.value() == OptionValue{"default"} && test::requireValue(h.textSize.describe()).value == u"16" && test::requireValue(h.dark.describe()).value != u"true", "Reset updates controls and settings");
+    check(form.ui.presentation() == PresentationSettings{} && h.font.draft().value.value() == OptionValue{"default"} && test::requireValue(h.textSize.describe()).value == u"16" && test::requireValue(h.dark.describe()).value != u"true", "Reset updates components and settings");
 }
 
 void v04CatalogFontCanBeSelectedAndReset() {
@@ -900,7 +900,7 @@ void ps07ListAnchorSurvivesSizeChange() {
 
 void ps08LargeTextWrapsWithoutOverlap() {
     editForm::Form form(ids, true); test::FakeMeasure measure;
-    form.handles.name.setError(u"A long error message that must wrap onto multiple lines at the larger text size without overlapping the next control.");
+    form.handles.name.setError(u"A long error message that must wrap onto multiple lines at the larger text size without overlapping the next component.");
     auto settings = form.ui.presentation(); settings.textSize = 28; form.ui.setPresentation(settings);
     auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll, ids.name);
     auto* field = frame.find(form.handles.name); auto* next = frame.find(form.handles.notices);
@@ -909,7 +909,7 @@ void ps08LargeTextWrapsWithoutOverlap() {
     for (const auto& line : field->labelLines) check(test::inside(line.bounds, field->bounds) && intersect(line.bounds, editor).h == 0, "PS08 label fits without editor overlap");
     for (const auto& line : field->descriptionLines) check(test::inside(line.bounds, field->bounds) && intersect(line.bounds, editor).h == 0, "PS08 help fits without editor overlap");
     for (const auto& line : field->errorLines) check(test::inside(line.bounds, field->bounds) && intersect(line.bounds, editor).h == 0, "PS08 error fits without editor overlap");
-    check(next->bounds.y >= field->bounds.y + field->bounds.h, "PS08 following control does not overlap");
+    check(next->bounds.y >= field->bounds.y + field->bounds.h, "PS08 following component does not overlap");
 
 }
 
@@ -931,7 +931,7 @@ void longFieldLabelAndErrorKeepTheirAssociation() {
     for (const auto& line : p->labelLines) inside = inside && intersect(line.bounds, p->bounds) == line.bounds;
     for (const auto& line : p->errorLines) inside = inside && intersect(line.bounds, p->bounds) == line.bounds;
     check(inside && b->bounds.y >= p->bounds.y + p->bounds.h && b->bounds.y > before.find(next)->bounds.y,
-          "Remeasured field keeps all lines inside and pushes the next control down");
+          "Remeasured field keeps all lines inside and pushes the next component down");
     check(test::requireValue(field.describe()).name == title && test::requireValue(field.describe()).invalid && test::requireValue(label.describe()).target == "field" &&
           test::requireValue(error.describe()).target == "field" && test::requireValue(error.describe()).value == test::requireValue(field.describe()).error,
           "Public field and labels retain their semantic association");
@@ -1659,7 +1659,7 @@ void x04ScrollableTextInventory() {
     }
     check(std::find(visited.begin(), visited.end(), "long") != visited.end(), "X04 includes overflowing text");
     check(std::find(visited.begin(), visited.end(), "short") == visited.end(), "X04 excludes fitting text");
-    check(std::find(visited.begin(), visited.end(), "action") != visited.end(), "X04 includes ordinary focusable controls");
+    check(std::find(visited.begin(), visited.end(), "action") != visited.end(), "X04 includes ordinary focusable components");
 }
 void drawCommandStateMatrix() {
     editForm::Form inventoryForm(ids,true);
@@ -1852,7 +1852,7 @@ void paintedStatesAgreeWithSemantics() {
           !test::requireValue(h.mode.describe()).enabled && hasColor(disabledRadio, palette.muted) &&
           !test::requireValue(h.region.describe()).enabled && contains(disabledRegion, wording.disabledSuffix) && hasColor(disabledRegion, palette.muted) &&
           !test::requireValue(h.volume.describe()).enabled && contains(disabledVolume, wording.disabledSuffix) && hasColor(disabledVolume, palette.muted),
-          "X04 disabled controls use their restricted presentation");
+          "X04 disabled components use their restricted presentation");
 
     h.normal.invoke(); h.error.invoke();
     auto error = observe(h.name);
@@ -2458,7 +2458,7 @@ void visibleTextAgreesWithSemanticsOnEachPage() {
         auto frame = arrange(form.page(), form.ui, *appearance, measure, 960, 720, 1.f, form.scroll);
         for (const auto& item : frame.items) {
             auto semantic = host.describe(item.id);
-            check(bool(semantic), "X04 every arranged control has semantics");
+            check(bool(semantic), "X04 every arranged component has semantics");
             auto allRows = item;
             if (allRows.kind == ComponentKind::list) allRows.clip = allRows.bounds;
             PaintTextProbe paint(host, allRows, *semantic, *appearance, 1.f, true);
@@ -2855,7 +2855,7 @@ void dialogConfinesInputAndConfirmsOnce() {
     auto frame = arrange(form.page(), form.ui, *appearance, measure, 640, 480, 1.f, form.scroll);
     const auto* cancel = frame.find(h.dialogCancel);
     check(cancel && test::hitAt(frame, cancel->bounds.x + 2, cancel->bounds.y + 2) == cancel && !test::hitAt(frame, 1, 1),
-          "Dialog controls are above an input-blocking mask");
+          "Dialog components are above an input-blocking mask");
     check(h.progressFull.invoke().status == Status::blockedByModal &&
           h.tabs.activate({"v01"}).status == Status::blockedByModal && form.progress() == 50,
           "Background operations and page switching are blocked");
@@ -3034,7 +3034,7 @@ void bothAppearancesGiveSameResults() {
         outcomes.push_back(statuses);
     }
     check(outcomes[0] == outcomes[1], "Every operation result and the undo depth agree across appearances");
-    check(runs[0].size() == runs[1].size(), "Same controls under both appearances");
+    check(runs[0].size() == runs[1].size(), "Same components under both appearances");
     for (std::size_t i = 0; i < runs[0].size(); ++i) {
         const auto &a = runs[0][i], &b = runs[1][i];
         check(a.id == b.id && a.value == b.value && a.error == b.error && a.focused == b.focused && a.enabled == b.enabled &&

@@ -25,9 +25,9 @@ KeyPress ctrl(char16_t letter, bool shift = false) { return {.shift = shift, .ct
 KeyPress press(Key key, bool shift = false, bool control = false) { return {.key = key, .shift = shift, .ctrl = control}; }
 
 // Every field gets an explicit write timing, as an application would.
-TextFieldHandle connect(Ui& ui, ComponentConfig control) {
-    auto model = std::make_shared<std::u16string>(control.value);
-    auto query = ui.addTextField(std::move(control));
+TextFieldHandle connect(Ui& ui, ComponentConfig component) {
+    auto model = std::make_shared<std::u16string>(component.value);
+    auto query = ui.addTextField(std::move(component));
     check(bool(query), "Create the text field");
     auto field = test::requireValue(query);
     check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");

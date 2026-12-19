@@ -3,6 +3,7 @@
 #include "desktop_linux_test.hpp"
 #include "draw_list_fixture.hpp"
 #include "edit_form.hpp"
+#include "linux_render_verify_args.hpp"
 #include "list_page.hpp"
 #include "presentation_matrix.hpp"
 #include "render_role_checks.hpp"
@@ -373,14 +374,19 @@ bool verifyPresentationMatrix(DesktopConfig config, const Appearance& appearance
 }
 
 void verifyRecovery(DesktopConfig config) {
+    // The fence and present fault-injection hooks only exist on the Vulkan
+    // presentation path; on OpenGL no fault would ever trigger.
+    check(config.renderBackend == RenderBackendKind::vulkan,
+          "recovery is a Vulkan-only check; specify --vulkan");
     for (bool surfaceLost : {false,true}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         ScrollState scroll;
         RendererTestHooks hooks;
         if (surfaceLost) hooks.presentResultAtFrame={1,-1000000000};
         else hooks.fenceResultAtFrame=1;
-        bool rebuilt=false, compared=false;
+        bool faultTriggered=false, rebuilt=false, compared=false;
         config.onRendererFailed=[&](Desktop& desktop,const RendererFailure& failure) {
+            faultTriggered=true;
             check(failure.kind==(surfaceLost ? RendererFailureKind::presentFailed : RendererFailureKind::deviceReset),
                   "VK08 classifies late fence and lost surface");
             rebuilt=bool(desktop.rebuildRenderer());
@@ -391,7 +397,11 @@ void verifyRecovery(DesktopConfig config) {
             compared=LinuxDesktopTest::compareDrawList(*desktop,test::layeredDrawList(),8,6).passed;
             desktop->close();
         });
-        check(desktop->run().status==Status::ok && rebuilt && compared,"VK08 recovered frame matches CPU");
+        const auto runResult = desktop->run();
+        check(faultTriggered,"VK08 injected fault triggered renderer failure");
+        check(rebuilt,"VK08 renderer rebuilt after injected fault");
+        check(compared,"VK08 recovered frame matches CPU");
+        check(runResult.status==Status::ok,"VK08 desktop run completes after recovery");
     }
 }
 void diagnostics(DesktopConfig config, bool receiver) {
@@ -444,15 +454,11 @@ void diagnostics(DesktopConfig config, bool receiver) {
 
 int main(int argc, char** argv) {
     try {
-        check(argc >= 3, "Usage: isoduo_linux_render_verify <wayland|x11> <draw-list|compare|presentation-matrix|diagnostics|no-receiver> [evidence] [--vulkan]");
-        std::string_view backend = argv[1], mode = argv[2];
-        check(backend == "wayland" || backend == "x11", "Specify a native desktop backend");
+        const auto args = parseLinuxRenderVerifyArgs(argc, argv);
+        const std::string_view mode = args.mode;
         DesktopConfig config;
-        config.backend = backend == "wayland" ? DesktopBackendKind::wayland : DesktopBackendKind::x11;
-        if (argc == 5 && (std::string_view(argv[4]) == "--vulkan" || std::string_view(argv[4]) == "vulkan")) {
-            config.renderBackend = RenderBackendKind::vulkan;
-            --argc;
-        }
+        config.backend = args.backend;
+        config.renderBackend = args.renderBackend;
         config.title = u"Isoduo render verification";
         config.width = width;
         config.height = height;
@@ -462,15 +468,13 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (mode == "presentation-matrix") {
-            check(argc == 4, "Specify the presentation matrix evidence folder");
-            const std::filesystem::path folder(argv[3]);
+            const std::filesystem::path folder(std::string(args.evidence.value()));
             std::filesystem::create_directories(folder);
             const bool web = verifyPresentationMatrix(config, webAppearance(), "web", folder);
             const bool material = verifyPresentationMatrix(config, materialAppearance(), "material", folder);
             return web && material ? 0 : 1;
         }
-        check(argc == 4 && (mode == "draw-list" || mode == "compare"), "Specify comparison mode and evidence folder");
-        Report report(argv[3], config.renderBackend);
+        Report report(std::string(args.evidence.value()), config.renderBackend);
         config.debugContext = DebugContext::off;
         if (mode == "draw-list") drawList(config, report);
         else for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {

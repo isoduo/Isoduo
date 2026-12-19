@@ -44,9 +44,9 @@ struct Field {
     Ui& ui = *uiOwner; TextFieldHandle handle;
     explicit Field(std::u16string value, bool multiline = false, WordSegmentation mode = WordSegmentation::dictionary,
                    std::shared_ptr<const detail::WordBreaker> breaker = std::make_shared<PairBreaker>()) {
-        ComponentConfig control{.id = "t", .value = value, .multiline = multiline, .visibleLines = 4};
+        ComponentConfig component{.id = "t", .value = value, .multiline = multiline, .visibleLines = 4};
         auto model = std::make_shared<std::u16string>(std::move(value));
-        auto query = ui.addTextField(std::move(control));
+        auto query = ui.addTextField(std::move(component));
         check(bool(query), "Create the text field");
         handle = test::requireValue(query);
         check(bool(handle.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect a source");
@@ -478,7 +478,7 @@ void theSemanticLayerReportsADictionaryFallbackAndTheSameAdmission() {
     auto button = test::requireValue(f.ui.addButton({.id = "b", .label = u"OK"}));
     (void)button;
     check(!has(test::requireValue(tree.get({"b"})), Verb::selectWord) && tree.textUnit("b", TextUnitKind::word, 0).status == Status::notSupported && tree.wordStop("b", 0, true).status == Status::notSupported,
-          "Other controls have no word verbs or queries");
+          "Other components have no word verbs or queries");
 }
 
 void theSemanticLayerAnnouncesASegmentationChange() {

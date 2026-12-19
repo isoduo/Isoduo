@@ -105,7 +105,7 @@ Demo::Demo(AboutInfo about) : about_(std::move(about)), uiOwner_(example::create
     });
     focusColor.connectSource({[this]() -> std::optional<OptionValue> { return OptionValue{focusColorValue_}; }, subscribeTo(focusColorChanged_)});
     focusColor.connectImmediate([this](const Change<DropdownHandle>& c) { return setFocusColor(c.value ? c.value->id : "default"); });
-    refreshFocusControls();
+    refreshFocusComponents();
     preview_ = ui.addLabel({.id="appearance.preview",.value=u"Preview: 繁中 English \U0001f600 \U00020000",.textAlign=TextAlign::center}).value.value();
     resetAppearance_ = ui.addButton({.id="appearance.reset",.label=u"Reset Appearance Defaults"}).value.value();
     for (ComponentHandle member : {ComponentHandle{dark}, ComponentHandle{compact}, ComponentHandle{justifyLeft}, ComponentHandle{preview_}, ComponentHandle{resetAppearance_}}) nav.addMember({"appearance"}, member);
@@ -173,11 +173,11 @@ Demo::Demo(AboutInfo about) : about_(std::move(about)), uiOwner_(example::create
     name.onBlur([this] {
         auto draft = name.draft(); if (!draft) return;
         if (std::all_of(example::requireValue(draft).begin(), example::requireValue(draft).end(), [](char16_t c) { return c==u' ' || c==u'\t' || c==u'\u3000'; })) {
-            name.setError(u"Enter a display name"); updateHistoryControls(); return;
+            name.setError(u"Enter a display name"); updateHistoryComponents(); return;
         }
         name.setError(u"");
         if (nameValue_ != example::requireValue(draft)) { nameValue_=example::requireValue(draft); if (nameChanged_) nameChanged_(); dirty(); }
-        name.resetToSource(); updateHistoryControls();
+        name.resetToSource(); updateHistoryComponents();
     });
     notices.connectSource({[this] { return noticesValue_; }, subscribeTo(noticesChanged_)});
     notices.connectImmediate([this](const Change<CheckboxHandle>& c) { noticesValue_=c.value; if (noticesChanged_) noticesChanged_(); dirty(); return Result{}; });
@@ -302,7 +302,7 @@ Demo::Demo(AboutInfo about) : about_(std::move(about)), uiOwner_(example::create
         auto description = name.describe();
         if (description && !example::requireValue(description).error.empty()) {
             auto result=name.resetToSource(); if (!result) return result;
-            name.setError(u""); updateHistoryControls(); return Result{};
+            name.setError(u""); updateHistoryComponents(); return Result{};
         }
         if (undoHistory_.empty()) return Result{Status::emptyHistory, {}};
         redoHistory_.push_back(snapshot());
@@ -320,9 +320,9 @@ Demo::Demo(AboutInfo about) : about_(std::move(about)), uiOwner_(example::create
         name.resetToSource();
         Result applied;
         if (saved_ && snapshot() != *saved_) { auto target=*saved_; auto before=snapshot(); applied=apply(target); current_=before; dirty(); }
-        updateHistoryControls(); return applied;
+        updateHistoryComponents(); return applied;
     });
-    ui.onChange([this] { updateHistoryControls(); });
+    ui.onChange([this] { updateHistoryComponents(); });
     nav.focus();
 }
 Result Demo::refreshItems() {
@@ -431,9 +431,9 @@ Result Demo::presentationChanged() {
     for (auto* slot : {&fontChanged_, &textSizeChanged_, &darkChanged_, &compactChanged_, &justifyLeftChanged_,
                        &focusModeChanged_, &focusWidthChanged_, &focusRadiusSameChanged_, &focusRadiusChanged_})
         if (*slot) (*slot)();
-    return refreshFocusControls();
+    return refreshFocusComponents();
 }
-Result Demo::refreshFocusControls() {
+Result Demo::refreshFocusComponents() {
     // The indicator off leaves nothing to style: the four styling components are disabled but keep their values for when it comes back.
     const bool styling = ui.presentation().focusIndicator != FocusIndicatorMode::never;
     for (auto result : {focusWidth.enable(styling), focusRadiusSame.enable(styling), focusRadius.enable(styling), focusColor.enable(styling)})
@@ -448,7 +448,7 @@ void Demo::onDirtyChanged(std::function<void(bool)> callback) { dirtyChanged_ = 
 SettingsDocument Demo::snapshot() const {
     return {nameValue_, noticesValue_, modeValue_, regionValue_, volumeValue_, items_, nextItemId_, ui.presentation(), accentValue_, focusColorValue_};
 }
-void Demo::updateHistoryControls() {
+void Demo::updateHistoryComponents() {
     auto description = name.describe();
     undo_.enable(!undoHistory_.empty() || (description && !example::requireValue(description).error.empty())); redo_.enable(!redoHistory_.empty());
     auto draft = name.draft();
@@ -465,7 +465,7 @@ void Demo::dirty(bool coalesce) {
         if (undoHistory_.size() > 100) undoHistory_.erase(undoHistory_.begin());
         redoHistory_.clear();
     }
-    current_ = std::move(now); updateHistoryControls();
+    current_ = std::move(now); updateHistoryComponents();
 }
 Result Demo::apply(const SettingsDocument& value) {
     Result outcome;  // the first part that could not be applied; the others are still applied
@@ -482,11 +482,11 @@ Result Demo::apply(const SettingsDocument& value) {
     }
     note(std::move(palette));
     note(ui.setPresentation(value.presentation)); if (value.presentation.focusRingRadius) focusRadiusMemory_=*value.presentation.focusRingRadius;
-    note(presentationChanged()); note(refreshItems()); current_=value; updateHistoryControls();
+    note(presentationChanged()); note(refreshItems()); current_=value; updateHistoryComponents();
     return outcome;
 }
 Result Demo::loadDocument(const SettingsDocument& value) {
-    auto result = apply(value); saved_=value; current_=value; savedOnce_=true; undoHistory_.clear(); redoHistory_.clear(); updateHistoryControls();
+    auto result = apply(value); saved_=value; current_=value; savedOnce_=true; undoHistory_.clear(); redoHistory_.clear(); updateHistoryComponents();
     if (!result) showLoadNotice(u"Settings Were Partially Applied", u"Some settings could not be applied: " + result.message);
     return result;
 }
@@ -505,13 +505,13 @@ Result Demo::saveDocument() {
         if (saveHandler_) {
             auto error=saveHandler_(snapshot());
             if (!error.empty()) {
-                saveFailed_=true; updateHistoryControls();
+                saveFailed_=true; updateHistoryComponents();
                 auto message=u"Cannot write " + settingsPath_ + u": " + error + u". Your changes are still unsaved.";
                 errorMessage_.connectSource([message] { return message; }); errorDialog_.open();
                 return Result{Status::invalidValue, error};
             }
         }
-        saveFailed_=false; saved_ = snapshot(); savedOnce_ = true; updateHistoryControls(); return Result{};
+        saveFailed_=false; saved_ = snapshot(); savedOnce_ = true; updateHistoryComponents(); return Result{};
 }
 bool Demo::requestClose() {
     if (closeDialog.isOpen().value.value_or(false)) { closeDialog.settle(false); return false; }

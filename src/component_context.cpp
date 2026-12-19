@@ -12,6 +12,17 @@ std::optional<ComponentRead> readOf(UiState& ui, std::string_view id) {
     if (const auto* component = ui.find(id)) return ComponentRead(ui, *component);
     return std::nullopt;
 }
+Component& ComponentRead::record() const {
+    if (auto* current = ui_.find(id_)) return *current;
+    if (!removed_) {
+        ComponentConfig config;
+        config.id = id_;
+        config.enabled = false;
+        config.readOnly = true;
+        removed_ = std::make_shared<Component>(kind_, std::move(config));
+    }
+    return *removed_;
+}
 std::optional<ComponentSnapshot> ComponentRead::describe() const { return ui_.describe(id_); }
 Result ComponentRead::available(bool ignoreRendererFailure) const { return ui_.available(id_, ignoreRendererFailure); }
 Result ComponentRead::configurationAccess(bool readOnly) const { return ui_.configurationAccess(id_, readOnly); }

@@ -85,12 +85,6 @@ Key mapKey(WPARAM vk) {
     default: return Key::other;
     }
 }
-std::u16string composition(HIMC imc, DWORD kind) {
-    LONG bytes = ImmGetCompositionStringW(imc, kind, nullptr, 0);
-    if (bytes <= 0 || bytes > 8192 || bytes % 2) return {};
-    std::u16string value(static_cast<std::size_t>(bytes) / 2, u'\0');
-    return ImmGetCompositionStringW(imc, kind, value.data(), bytes) == bytes ? value : std::u16string{};
-}
 std::wstring wide(std::u16string_view text) { return std::wstring(text.begin(), text.end()); }
 
 LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM w, LPARAM l) noexcept {
@@ -162,11 +156,11 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         refreshSystemAnimations();
         claim_.state().setClickClock([] { return static_cast<std::uint64_t>(GetTickCount64()); });  // multi-click counting
         refreshVisibility();
-        claim_.state().onInvalidate([this] { ++layoutRevision_; if (window_) { scheduleTimer(); InvalidateRect(window_, nullptr, FALSE); } });
+        claim_.state().onInvalidate([this] { ++layoutRevision_; if (window_) { scheduleTimer(); requestRedraw(); } });
         // Cursor keys need the current wrapping; a key can arrive before the paint that would settle it.
         claim_.state().onRelayout([this] { relayout(); });
         claim_.state().onSemanticPending([this] { if (window_) PostMessageW(window_, WM_APP + 45, 0, 0); });
-        claim_.state().onReveal([this](const Id& id) { hostSession_.reveal(id); if (window_) InvalidateRect(window_, nullptr, FALSE); });
+        claim_.state().onReveal([this](const Id& id) { hostSession_.reveal(id); if (window_) requestRedraw(); });
         atlasTextSize_ = ui_.presentation().textSize;
         atlasFontFamily_ = ui_.presentation().fontFamily;
         claim_.state().onPresentation([this] {
@@ -235,7 +229,7 @@ std::vector<const AtlasPage*> DesktopHost::rendererAtlasPages() const {
 }
 void DesktopHost::resumeAfterRendererRebuild() {
     scheduleTimer();
-    InvalidateRect(window_, nullptr, FALSE);
+    requestRedraw();
 }
 void DesktopHost::stopTimers() {
     pendingPaintTime_.reset();
@@ -469,7 +463,7 @@ void DesktopHost::runTimer() {
     hostSession_.runDueTimers(reached);
     if (!hidden_ && !recovery_.failed() && hostSession_.animationDue(reached)) {
         if (hostSession_.transitionFramePending() || GetUpdateRect(window_, nullptr, FALSE)) {
-            InvalidateRect(window_, nullptr, FALSE);
+            requestRedraw();
         } else {
             // Only frame callbacks are due: run them without drawing unless they change something.
             auto& state = claim_.state();
@@ -505,7 +499,7 @@ void DesktopHost::followFocus() {
     const bool revealing = hostSession_.followFocus();
     if (!revealing && detail::access(ui_).focused() == syncedFocus_) return;
     syncIme();
-    InvalidateRect(window_, nullptr, FALSE);
+    requestRedraw();
 }
 void DesktopHost::pump() {
     if (finishStop()) return;
@@ -527,9 +521,16 @@ ClientGeometry DesktopHost::geometry() const {
     if (painting_ && perfEnabled_ && perfOffscreen_ && client.right > 0 && client.bottom > 0) return {3840, 2160, 2.f};
     return {client.right, client.bottom, scale()};
 }
+// The one redraw request of the window. Without a window (the host was closed) it asks for nothing: a null handle would
+// ask every window of the system to redraw.
 void DesktopHost::requestRedraw() {
-    if (window_) InvalidateRect(window_, nullptr, FALSE);
+    if (!window_) return;
+    if (redrawObserver_) redrawObserver_(window_);
+    InvalidateRect(window_, nullptr, FALSE);
 }
+// False once the application's code, run for the message being handled, has stopped the UI or closed the host: the window
+// and the claim on the Ui are gone, and nothing of the message may use either.
+bool DesktopHost::live() const { return !stopReason() && claim_.status() == Status::ok; }
 void DesktopHost::releasePointer() {
     if (GetCapture() != window_) return;
     releasingCapture_ = true;
@@ -706,6 +707,15 @@ template<class Target> void DesktopHost::draw(Target& canvas, const Frame& frame
                  observePaint_ && canvas.countInk ? &paintObservations_ : nullptr);
 }
 
+LONG DesktopHost::readComposition(HIMC imc, DWORD kind, void* buffer, DWORD bytes) const {
+    return compositionReader_ ? compositionReader_(kind, buffer, bytes) : ImmGetCompositionStringW(imc, kind, buffer, bytes);
+}
+std::u16string DesktopHost::compositionText(HIMC imc, DWORD kind) const {
+    LONG bytes = readComposition(imc, kind, nullptr, 0);
+    if (bytes <= 0 || bytes > 8192 || bytes % 2) return {};
+    std::u16string value(static_cast<std::size_t>(bytes) / 2, u'\0');
+    return readComposition(imc, kind, value.data(), bytes) == bytes ? value : std::u16string{};
+}
 void DesktopHost::logIme(const wchar_t* event, std::u16string_view detail) {
     const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
     std::wstring line = event;
@@ -725,7 +735,7 @@ void DesktopHost::finishComposition() {
             // The IME did not deliver a result synchronously: discard on both sides. The next paint
             // gives the field a new target.
             hostSession_.cancelComposition();
-            InvalidateRect(window_, nullptr, FALSE);
+            requestRedraw();
             logIme(L"host:complete-ignored-canceled");
         }
         ImmReleaseContext(window_, imc);
@@ -735,7 +745,7 @@ void DesktopHost::syncIme() {
     auto& state = claim_.state();
     const auto& id = state.focused();
     syncedFocus_ = id;
-    if (inputContext_ && ImmGetCompositionStringW(inputContext_, GCS_COMPSTR, nullptr, 0) > 0 &&
+    if ((inputContext_ || compositionReader_) && readComposition(inputContext_, GCS_COMPSTR, nullptr, 0) > 0 &&
         !hostSession_.composing()) {
         // Core dropped or never took this composition (focus moved, owner reset): keep the IME in step.
         ImmNotifyIME(inputContext_, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
@@ -789,7 +799,7 @@ void DesktopHost::openPointerMenu(int x, int y) {
     finishComposition();
     detail::openPointerMenu(detail::access(ui_), hostSession_.frame(), *target, x, y);
     afterInput(before);
-    if (detail::componentType(target->kind).hasRowCursor()) hostSession_.dropReveal();  // the pressed row is already visible
+    if (detail::pressNeedsNoReveal(target->kind, target->option)) hostSession_.dropReveal();  // the pressed option is already visible
 }
 // Scrolling moves a composing caret's line; the input method's window must move with it.
 void DesktopHost::followComposition() {
@@ -807,11 +817,11 @@ void DesktopHost::afterInput(const Id& focusBefore) {
     settleInput();
 }
 void DesktopHost::settleInput() {
-    if (stopReason() || claim_.status() != Status::ok) return;
+    if (!live()) return;
     // The input method anchors at the caret's wrapped line, so settle the lines this input changed first.
     if (const auto* focused = detail::access(ui_).find(detail::access(ui_).focused()); focused && focused->multiline) relayout();
     syncIme();
-    InvalidateRect(window_, nullptr, FALSE);
+    requestRedraw();
 }
 
 LRESULT DesktopHost::message(UINT msg, WPARAM w, LPARAM l) {
@@ -894,12 +904,12 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_ERASEBKGND: return 1;
-    case WM_SIZE: if (recovery_.renderer()) recovery_.renderer()->resized(); refreshVisibility(); InvalidateRect(window_, nullptr, FALSE); return 0;
+    case WM_SIZE: if (recovery_.renderer()) recovery_.renderer()->resized(); refreshVisibility(); requestRedraw(); return 0;
     case WM_SHOWWINDOW: case WM_WINDOWPOSCHANGED: refreshVisibility(); break;
     case WM_DPICHANGED: {
         auto r = reinterpret_cast<RECT*>(l);
         SetWindowPos(window_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
-        InvalidateRect(window_, nullptr, FALSE);
+        requestRedraw();
         return 0;
     }
     case WM_GETMINMAXINFO: {
@@ -925,13 +935,13 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         claim_.state().windowActive(true);
         POINT point{};
         if (GetFocus() == window_ && GetCursorPos(&point) && ScreenToClient(window_, &point)) updateHover(point.x, point.y);
-        syncIme(); InvalidateRect(window_, nullptr, FALSE); return 0;
+        syncIme(); requestRedraw(); return 0;
     }
     case WM_TIMER:
         if (w == presentRetryTimer) {
             KillTimer(window_, presentRetryTimer);
             refreshVisibility();
-            if (!hidden_) InvalidateRect(window_, nullptr, FALSE);
+            if (!hidden_) requestRedraw();
             return 0;
         }
         if (w == sessionTimer) {
@@ -951,35 +961,35 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         claim_.state().windowActive(false);
         detail::access(ui_).cancelInput();
         cancelPointer();
-        InvalidateRect(window_, nullptr, FALSE);
+        requestRedraw();
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) {
             detail::access(ui_).cancelInput();
             cancelPointer();  // an interrupted slider drag returns its thumb to the value's tick
-            InvalidateRect(window_, nullptr, FALSE);
+            requestRedraw();
         }
         break;
     case WM_CANCELMODE:
         detail::access(ui_).cancelInput();
         cancelPointer();
-        InvalidateRect(window_, nullptr, FALSE);
+        requestRedraw();
         return 0;
     case WM_CAPTURECHANGED:
         if (reinterpret_cast<HWND>(l) != window_ && !releasingCapture_) {
             detail::access(ui_).cancelInput();
             cancelPointer();
-            InvalidateRect(window_, nullptr, FALSE);
+            requestRedraw();
         }
         return 0;
     case WM_MOUSEWHEEL:
         sendWheel(w, l, false);
         followComposition();
-        InvalidateRect(window_, nullptr, FALSE);
+        requestRedraw();
         return 0;
     case WM_MOUSEHWHEEL:
         sendWheel(w, l, true);
-        InvalidateRect(window_, nullptr, FALSE);
+        requestRedraw();
         return 0;
     case WM_SETTINGCHANGE:  // one case for every system setting we follow (a second label would not compile)
         refreshSystemAnimations();  // "Show animations in Windows"
@@ -1014,6 +1024,8 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN: {
         SetFocus(window_);
         finishComposition();  // only the host can ask the native IME, so before the session sees the press
+        // The focus change and the commit of the composition run application code, which can close the host.
+        if (!live()) return 0;
         pendingHigh_ = 0;
         // Core counts the clicks and picks a caret, a word or a paragraph, from the current Windows settings.
         claim_.state().setClickSettings({GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)});
@@ -1036,7 +1048,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (menu) updateHover(x, y, touch);
         sendPointer(PointerAction::move, x, y, w);
         if (w & MK_LBUTTON) followComposition();  // a drag may have scrolled the composing caret's line
-        if (menu || (w & MK_LBUTTON)) InvalidateRect(window_, nullptr, FALSE);
+        if (menu || (w & MK_LBUTTON)) requestRedraw();
         return 0;
     }
     case WM_LBUTTONUP:
@@ -1103,28 +1115,28 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_IME_STARTCOMPOSITION: logIme(L"wm:ime-start"); return 0;
     case WM_IME_COMPOSITION: {
         auto imc = ImmGetContext(window_);
-        if (!imc) return 0;
+        if (!imc && !compositionReader_) return 0;
         detail::ImeEdit edit{.target = imeTarget_.value_or(0)};  // targets count from 1
         edit.replacePreedit = (l & (GCS_RESULTSTR | GCS_COMPSTR)) != 0;
-        if (l & GCS_RESULTSTR) edit.commit = composition(imc, GCS_RESULTSTR);
+        if (l & GCS_RESULTSTR) edit.commit = compositionText(imc, GCS_RESULTSTR);
         if (l & GCS_COMPSTR) {
-            edit.preedit = composition(imc, GCS_COMPSTR);
-            auto caret = ImmGetCompositionStringW(imc, GCS_CURSORPOS, nullptr, 0);
+            edit.preedit = compositionText(imc, GCS_COMPSTR);
+            auto caret = readComposition(imc, GCS_CURSORPOS, nullptr, 0);
             edit.cursor = static_cast<unsigned>(std::max(0L, caret));
         }
-        ImmReleaseContext(window_, imc);
+        if (imc) ImmReleaseContext(window_, imc);
         const auto result = edit.commit, preedit = edit.preedit;
         hostSession_.editIme(std::move(edit));
         if (l & GCS_RESULTSTR) logIme(L"wm:ime-result", result);
         if (l & GCS_COMPSTR) logIme(L"wm:ime-compose", preedit);
-        InvalidateRect(window_, nullptr, FALSE);
+        requestRedraw();
         return 0;
     }
     case WM_IME_ENDCOMPOSITION:
         // Changes nothing after a result; discards a canceled preedit.
         hostSession_.editIme({.target = imeTarget_.value_or(0), .replacePreedit = true});
         logIme(L"wm:ime-end");
-        InvalidateRect(window_, nullptr, FALSE);
+        requestRedraw();
         return 0;
     case WM_IME_CHAR: return 0;  // results arrive through GCS_RESULTSTR; avoid double insertion
     case WM_IME_REQUEST:

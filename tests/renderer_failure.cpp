@@ -594,6 +594,12 @@ static void commandClosesTheHost(const Appearance& appearance) {
     check(closed && !IsWindow(window), "the unhandled failure closes the host during the command");
     check(!ui.stopReason() && GetCapture() == nullptr, "the click ends without a stop or a held capture");
 }
+// What the real window keeps of PS10: no frame is drawn while the renderer is down, and the first frame the rebuilt
+// renderer draws uses the stored presentation (real font and density metrics, dark text color, CPU and GPU agreeing).
+// That the failed renderer accepts the presentation, refuses an invalid one without a change and refuses the component
+// that writes it, and that the first layout after the rebuild uses it, are checked on a fake window in
+// tests/host_session_ime_recovery.cpp (presentationDuringARendererFailureIsKeptAndUsedAfterTheRebuild) and
+// tests/tests.cpp (rendererFailureAdmission).
 static void presentationDuringFailure(const Appearance& appearance) {
     editForm::Form form(editForm::defaultIds(), true);
     check(bool(form.handles.name.setValue(u"Station W")), "PS10 prepare Latin text");
@@ -608,10 +614,7 @@ static void presentationDuringFailure(const Appearance& appearance) {
     const auto& families = test::requireValue(systemFontCatalog())->families();
     auto font = std::find_if(families.begin(), families.end(), [](const FontFamily& family) { return family.key != u"Segoe UI"; });
     settings.fontFamily = font == families.end() ? u"Isoduo missing PS10 font" : font->key;
-    check(bool(form.ui.setPresentation(settings)) && form.ui.presentation() == settings, "PS10 settings accepted while failed");
-    auto invalid = settings; invalid.textSize = 29;
-    check(form.ui.setPresentation(invalid).status == Status::invalidValue && form.ui.presentation() == settings, "PS10 invalid settings remain atomic");
-    check(form.handles.dark.toggle().status == Status::rendererFailed && form.ui.presentation() == settings, "PS10 presentation control remains blocked");
+    check(bool(form.ui.setPresentation(settings)), "PS10 settings stored while failed");  // setup for the frames below
     host.paint();
     check(host.frames() == frames && host.rendererFailed(), "PS10 failure suppresses drawing");
     hooks.errorAtFrame = 0;
