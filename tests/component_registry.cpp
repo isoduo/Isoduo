@@ -689,7 +689,10 @@ void aProgressBarDescribesItselfWhenItsSourceAddsComponents() {
     auto& ui = *uiOwner;
     auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
     ButtonAdder adder{ui};
-    check(bool(progress.connectSource(Source<int>{[&] { adder(); return 40; }, [](std::function<void()>) { return std::function<void()>([] {}); }})), "the progress source is connected");
+    Source<int> source;
+    source.read = [&] { adder(); return 40; };
+    source.subscribe = [](std::function<void()>) { return std::function<void()>([] {}); };
+    check(bool(progress.connectSource(std::move(source))), "the progress source is connected");
     adder.armed = true;
     const auto snapshot = test::requireValue(progress.describe());
     check(adder.added == 64, "the source added every button while the progress bar was described");

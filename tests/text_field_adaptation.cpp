@@ -139,12 +139,21 @@ struct Page {
     detail::UiState& state() { return detail::access(ui); }
     // A source and an immediate write, which editing needs.
     void connect() {
-        check(bool(field.connectSource({[this] { return model; }, [this](std::function<void()> callback) { changed = std::move(callback); return [] {}; }})) &&
+        Source<std::u16string> source;
+        source.read = [this] { return model; };
+        source.subscribe = [this](std::function<void()> callback) {
+            changed = std::move(callback);
+            return [] {};
+        };
+        check(bool(field.connectSource(std::move(source))) &&
                   bool(field.connectImmediate([this](const Change<TextFieldHandle>& change) { model = change.value; return Result{}; })),
               "The text field is connected");
     }
     void connectRich() {
-        check(bool(field.connectRichSource({[] { return RichText{u"first line of text\nsecond line", {}}; }, [](std::function<void()>) { return [] {}; }})) &&
+        Source<RichText> source;
+        source.read = [] { return RichText{u"first line of text\nsecond line", {}}; };
+        source.subscribe = [](std::function<void()>) { return [] {}; };
+        check(bool(field.connectRichSource(std::move(source))) &&
                   bool(field.connectRichImmediate([](const Change<TextFieldHandle, RichText>&) { return Result{}; })),
               "The rich text field is connected");
     }
