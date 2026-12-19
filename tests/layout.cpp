@@ -772,8 +772,16 @@ void longDropdownViewport() {
         test::check(closedOption && !test::requireValue(closedOption).visible && !test::requireValue(closedOption).bounds, "collapsed option is offscreen before the next layout");
     }
 }
+void insideRequiresTheWholeRectToLieWithinTheOuterOne() {
+    const Rect outer{0, 0, 10, 10};
+    test::check(test::inside({2, 3, 4, 5}, outer) && test::inside(outer, outer), "A rect within the outer one is inside");
+    test::check(test::inside({10, 0, 0, 5}, outer) && test::inside({0, 10, 5, 0}, outer), "A zero-area rect on the edge is inside");
+    test::check(!test::inside({15, 0, 0, 5}, outer) && !test::inside({0, 15, 5, 0}, outer), "A zero-area rect beyond the outer one is outside");
+    test::check(!test::inside({-1, 0, 4, 4}, outer) && !test::inside({0, -1, 4, 4}, outer) && !test::inside({8, 0, 4, 4}, outer) && !test::inside({0, 8, 4, 4}, outer), "A rect crossing any edge is outside");
+}
 int main() {
-    const test::Case cases[] = {{"frame input failure contracts", frameInputDistinguishesMissUsageAndInternalFailure},
+    const test::Case cases[] = {{"test::inside rejects a zero-area rect beyond the outer one", insideRequiresTheWholeRectToLieWithinTheOuterOne},
+        {"frame input failure contracts", frameInputDistinguishesMissUsageAndInternalFailure},
         {"thumb position rounding", thumbPositionRoundsAndClamps},
         {"modal long dropdown", modalLongDropdown}, {"long dropdown viewport", longDropdownViewport},
         {"multiple dialog layout", multipleDialogLayout},

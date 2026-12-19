@@ -3,6 +3,7 @@
 #include "fake_measure.hpp"
 #include "fake_renderer_failure.hpp"
 #include "fake_window.hpp"
+#include "geometry.hpp"
 #include "isoduo/appearance.hpp"
 
 using namespace isoduo;
@@ -1079,11 +1080,6 @@ void transitionFramesAreToldApartFromRequests() {
 }
 }
 
-bool inside(const Rect& inner, const Rect& outer) {
-    return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w &&
-           inner.y + inner.h <= outer.y + outer.h;
-}
-
 void imeTargetFollowsFocus() {
     World world;
     const auto first = world.addField({.id = "first", .label = u"First", .value = u"one"});
@@ -1099,7 +1095,7 @@ void imeTargetFollowsFocus() {
     check(world.window.ime.has_value(), "The focused field becomes the target");
     const auto onFirst = *world.window.ime;
     check(onFirst.text == u"one" && !onFirst.multiline, "The target carries the field's text");
-    check(inside(onFirst.caret, placementOf(world, first)), "The caret is in the field");
+    check(test::inside(onFirst.caret, placementOf(world, first)), "The caret is in the field");
     world.session.syncIme(true);
     check(world.window.ime->target == onFirst.target, "The same field keeps its target");
 
@@ -1107,7 +1103,7 @@ void imeTargetFollowsFocus() {
     world.session.syncIme(true);
     check(world.window.ime && world.window.ime->target != onFirst.target, "The next field is a new target");
     check(world.window.ime->text == u"two\nlines" && world.window.ime->multiline, "It carries that field's text");
-    check(inside(world.window.ime->caret, placementOf(world, second)), "The caret moved with the focus");
+    check(test::inside(world.window.ime->caret, placementOf(world, second)), "The caret moved with the focus");
 
     check(bool(button.focus()), "Focus the button");
     world.session.syncIme(true);

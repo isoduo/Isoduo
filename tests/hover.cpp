@@ -8,6 +8,7 @@
 #include "render.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
+#include "geometry.hpp"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -320,7 +321,6 @@ std::vector<const Placement*> paintedPlacements(const Frame& frame) {
     for (const auto& item : frame.overlays) if (!item.tooltip) all.push_back(&item);
     return all;
 }
-bool inside(Rect inner, Rect outer) { return intersect(inner, outer) == inner; }
 Rect rectOf(const detail::DrawCommand& c) { return c.rect; }
 
 // The points a pointer can rest on for one placement: the component, and each of its items.
@@ -373,7 +373,7 @@ void hoverCommandsFollowTheTargetEverywhere() {
                         auto index = std::find_if(semantics->items.begin(), semantics->items.end(), [&](const auto& o) { return o.value == *target->item; }) - semantics->items.begin();
                         region = q->options.at(static_cast<std::size_t>(index) - q->optionStart);
                     }
-                    check(inside(rectOf(command), region) || q->kind == ComponentKind::slider, (context + ": hover stays inside the hovered component or item").c_str());
+                    check(test::inside(rectOf(command), region) || q->kind == ComponentKind::slider, (context + ": hover stays inside the hovered component or item").c_str());
                 }
             }
         }
