@@ -616,8 +616,9 @@ void preferredScale(FakeCompositor& compositor, int scale) {
 void surfaceTakesTheLargestOutputScale() {
     FakeCompositor compositor({.fractionalScale = 0});
     compositor.open();
-    auto* two = addOutput(compositor, "two", 2);
+    // The denser output is announced first, so the largest scale is not merely the last one looked at.
     auto* three = addOutput(compositor, "three", 3);
+    auto* two = addOutput(compositor, "two", 2);
     compositor.take();
     expectSize(compositor, 400, 300, 1, "An output the surface is not on has no say");
     wl_surface_send_enter(compositor.surface(), two);
