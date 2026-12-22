@@ -1277,17 +1277,6 @@ float detail::UiState::textOffset(std::string_view id) const {
     auto* state = textState(id);
     return !state ? 0.f : state->textOffset();
 }
-void detail::UiState::setTextOffset(std::string_view id, float offset) {
-    OperationScope operation(this);
-    if (auto* state = textState(id)) state->setTextOffset(offset);
-}
-unsigned detail::UiState::textAnchor(std::string_view id, int textSize) const {
-    auto* state = textState(id);
-    return state ? state->textAnchor(textSize) : 0;
-}
-void detail::UiState::setTextAnchor(std::string_view id, int textSize, unsigned anchor) {
-    if (auto* state = textState(id)) state->setTextAnchor(textSize, anchor);
-}
 const TextFieldView* detail::UiState::fieldView(std::string_view id) const {
     auto* state = textState(id);
     return state ? state->view() : nullptr;
@@ -1607,11 +1596,11 @@ Result detail::UiState::editKey(KeyPress key) {
     if (key.ctrl && !key.letter && (key.key == Key::left || key.key == Key::right || key.key == Key::backspace || key.key == Key::del)) {
         const bool forward = key.key == Key::right || key.key == Key::del;
         if (key.key == Key::left || key.key == Key::right)
-            return move(nextWordStop(session.text, editor.words(dictionary()), session.selection.caret, forward));
+            return move(editor.wordStop(session.selection.caret, forward, dictionary()));
         TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         if (session.begin() == session.end())
-            editor.select(session.selection.caret, nextWordStop(session.text, field->words(dictionary()), session.selection.caret, forward));
+            editor.select(session.selection.caret, field->wordStop(session.selection.caret, forward, dictionary()));
         if (session.begin() == session.end()) return {};
         return replaceSelection(focus_, *field, u"");
     }

@@ -1,6 +1,6 @@
 #pragma once
-// The text field owns its session, layout, history and source values. Shared editing services request
-// changes through its operations and can borrow a read-only session for the host and semantic tree.
+// The text field owns its session, layout, history and source values. The text field module and the shared editing services
+// request changes through its operations, which keep the related values together, and read them through its queries.
 #include "../async_clipboard.hpp"
 #include "../field_connection.hpp"
 #include "../rich_text.hpp"
@@ -9,7 +9,6 @@
 #include <variant>
 
 namespace isoduo::detail {
-template <class Handle> struct TypeModule;
 template <> struct FieldPolicy<TextFieldHandle> {
     static constexpr std::string_view readSite = "sourceChanged: text read";
     static constexpr std::string_view richReadSite = "sourceChanged: rich read";  // a field created with Component::rich
@@ -45,10 +44,9 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
         const auto* instance = c.state<Instance>();
         return instance ? &instance->connection : nullptr;
     }
+    // What a drag grows the selection by.
+    enum class Unit { character, word, paragraph };
 private:
-    friend struct TypeModule<TextFieldHandle>;
-    friend class TextField;
-    friend class isoduo::TextFieldHandle;
     std::u16string sourceValue_, origin_;
     EditSession session_;
     std::vector<TextFieldHistoryEntry> past_, future_;  // field history; never shared between fields
@@ -72,7 +70,7 @@ private:
     } multi_;
     WordSegmentation segmentation_ = WordSegmentation::dictionary;
     // A double or triple click arms a drag that grows by that unit while the selection stays as the click left it.
-    struct UnitDrag { enum class Unit { character, word, paragraph } unit = Unit::character; TextSpan origin; Selection last; } drag_;
+    struct UnitDrag { Unit unit = Unit::character; TextSpan origin; Selection last; } drag_;
     bool rich_ = false;                     // Component::rich
     std::vector<StyleSpan> spans_, sourceSpans_, originSpans_;  // committed styles, last source value, last written value
     std::optional<TextStyle> typing_;       // the temporary typing style, valid while the selection has not moved
@@ -80,26 +78,75 @@ private:
     std::vector<NamedColor> colors_;
 
 public:
-    // Shared services borrow an immutable session for host queries. The field owns all changes.
+    // The initial content of a component that is being created.
+    void start(std::u16string text, bool rich) { session_.text = std::move(text); rich_ = rich; }
+
+    // ---- The draft. The session is read-only here: the field owns all changes.
     const EditSession& editing() const { return session_; }
+    const std::vector<StyleSpan>& styles() const { return spans_; }  // the committed styles of a rich field
+    RichText draftValue() const { return {session_.text, spans_}; }
+    bool holdsPlain(std::u16string_view value) const { return session_.text == value && spans_.empty(); }
     bool composing() const { return session_.composing; }
     bool isRich() const { return rich_; }
     void updateComposition(std::u16string preedit, unsigned caret) { setComposition(session_, std::move(preedit), caret); }
     void cancelComposition() { session_.cancelComposition(); }
     void select(unsigned anchor, unsigned caret) { session_.select(anchor, caret); }
     void placeCaret(unsigned caret, bool upstream) { session_.caretUpstream = upstream && session_.selection.caret == caret; }
+
+    // ---- History. travel() is one step through it: forward redoes, backward undoes. The caller writes the draft.
+    bool canTravel(bool forward) const { return !(forward ? future_ : past_).empty(); }
+    void travel(bool forward);
+
+    // ---- Words, paragraphs and the drag that grows by them.
+    WordSegmentation segmentation() const { return segmentation_; }
+    void setSegmentation(WordSegmentation mode) { segmentation_ = mode; endDrag(); }
+    WordSegmentation segmentationInUse(const WordBreaker& dictionary) const {
+        return detail::segmentationInUse(session_.text, segmentation_, dictionary);
+    }
+    Words words(const WordBreaker& dictionary) const { return segmentWords(session_.text, segmentation_, dictionary); }
+    TextSpan wordAt(unsigned offset, const WordBreaker& dictionary) const { return wordSpan(session_.text, words(dictionary), offset); }
+    TextSpan paragraphAt(unsigned offset) const { return paragraphSpan(session_.text, offset); }
+    unsigned wordStop(unsigned offset, bool forward, const WordBreaker& dictionary) const {
+        return nextWordStop(session_.text, words(dictionary), offset, forward);
+    }
+    // Selects the span of a unit; `arm`: as a double or triple click, so that a drag grows the selection by that unit.
+    void selectUnit(Unit unit, TextSpan span, bool arm) {
+        select(span.begin, span.end);
+        endDrag();
+        if (arm) drag_ = {unit, span, session_.selection};
+    }
     void endDrag() { drag_ = {}; }
     bool draggingUnit() const;
     Result extendDrag(unsigned cell, const WordBreaker& dictionary);
-    Words words(const WordBreaker& dictionary) const { return segmentWords(session_.text, segmentation_, dictionary); }
+
+    // ---- The clipboard and a rich field's named colors.
     ClipboardData selectionData() const;
+    const std::vector<NamedColor>& colors() const { return colors_; }
+    void setColors(std::vector<NamedColor> colors) { colors_ = std::move(colors); }
     std::optional<Color> namedColor(std::string_view name, bool dark) const;
 
+
+    // ---- The sideways scroll of a single line.
     float textOffset() const { return offset_; }
     void setTextOffset(float next) { offset_ = std::max(0.f, next); }
     unsigned textAnchor(int size) const { return offsetTextSize_ && offsetTextSize_ != size ? offsetAnchor_ : 0; }
     void setTextAnchor(int size, unsigned anchor) { offsetTextSize_ = size; offsetAnchor_ = anchor; }
+
+    // ---- The lines of a multi-line field.
     const TextFieldView* view() const { return multi_.placed ? &multi_.view : nullptr; }
+    unsigned lineCount() const { return multi_.placed ? static_cast<unsigned>(multi_.view.lines.size()) : 0; }
+    unsigned scrollLine() const { return multi_.pendingFirst.value_or(multi_.first); }
+    // Whether `first` is a scroll position. Before the first arrange every line is: that arrange clamps it.
+    bool canScrollTo(unsigned first) const { return !multi_.placed || first <= lastScrollLine(); }
+    void requestScrollLine(unsigned first) { multi_.pendingFirst = first; }  // taken by the next arrange
+    // Takes a new page size into lines already arranged, and answers the first line to show until the next arrange.
+    std::optional<unsigned> resizeLines(unsigned visibleLines) {
+        if (!multi_.placed) return std::nullopt;
+        multi_.view.visible = visibleLines;
+        return std::min(multi_.first, lastScrollLine());
+    }
+    // Writable, and the same object for as long as the field lives: layout keeps a pointer to it in the frame's scroll
+    // region, and the shared scrolling writes the pixel offset through that pointer.
     ScrollState& lineScroll() { return multi_.scroll; }
     void settleLines(TextFieldView& layout, int textSize, int width, unsigned revision);
     bool scrollLinesTo(unsigned first);
@@ -115,6 +162,11 @@ public:
         sourceSpans_ = std::move(latest.spans);
     }
     RichText latestValue() const { return {sourceValue_, sourceSpans_}; }
+    // The source moved away from the value the draft started from, and the draft does not match it.
+    bool sourceConflict() const {
+        return connected && (origin_ != sourceValue_ || originSpans_ != sourceSpans_) && !sourceMatches();
+    }
+    // The source value becomes the one a draft starts from, text and styles together.
     void rememberSource() { origin_ = sourceValue_; originSpans_ = sourceSpans_; }
     void acceptValue(RichText value) {
         origin_ = std::move(value.text);
@@ -167,6 +219,11 @@ public:
         past_.push_back({session_.text, undoSelection.value_or(session_.selection), spans_});
         future_.clear();
     }
+    // The temporary typing style, which holds until the selection moves.
+    void setTypingStyle(TextStyle style) {
+        typing_ = std::move(style);
+        typingMoves_ = session_.selectionChanges;
+    }
     bool applyStyle(std::vector<StyleSpan>&& next) {
         if (next == spans_) return false;
         beginEdit();
@@ -211,6 +268,11 @@ public:
         if (!session_.composing) return spans_;
         return compositionSpans(spans_, session_.begin(), session_.end(), static_cast<unsigned>(session_.preedit.size()),
                                 insertionStyle(session_.begin(), session_.end()));
+    }
+private:
+    unsigned lastScrollLine() const {  // of the lines as arranged
+        const auto count = static_cast<unsigned>(multi_.view.lines.size());
+        return count > multi_.view.visible ? count - multi_.view.visible : 0;
     }
 };
 

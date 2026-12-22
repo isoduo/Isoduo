@@ -361,7 +361,7 @@ static_assert(std::is_same_v<decltype(std::declval<detail::TextFieldState&>().ed
 static_assert(std::is_same_v<decltype(std::declval<detail::UiState&>().edit("field")), const EditSession*>);
 
 template <class Layer> concept ReadsPages = requires(Layer& c, const ComponentHandle& handle) {
-    c.pageCandidate(handle); c.pageHasError(0); c.focusInPage(0);
+    c.eligiblePageMember(handle); c.pageHasError(0); c.focusInPage(0);
 };
 template <class Layer> concept HoldsMembers = requires(Layer& c, const ComponentHandle& member) { c.holdPageMember(member, 0); };
 template <class Layer> concept PullsFocus = requires(Layer& c) { c.pullFocus(); };
@@ -1008,7 +1008,7 @@ public:
         if (key.key == Key::right) { c.requestReveal(); return {}; }
         if (key.key == Key::left) { applicationReturned = c.callApplication("Asker::keyDown: application", application); return {}; }
         const auto ask = [&](const char* what, bool answer) { log.push_back(std::string(what) + (answer ? " yes" : " no")); };
-        ask("candidate", c.pageCandidate(member).has_value());
+        ask("page member", c.eligiblePageMember(member).has_value());
         ask("page error", c.pageHasError(0));
         ask("label error", !c.labelTargetError().empty());
         ask("focusInPage", c.focusInPage(0));
@@ -1036,9 +1036,9 @@ void readsStayWithinTheComponentsRelationships() {
     check(bool(host.focus("asker")), "the unrelated type takes the focus");
     asker.member = loose;
     host.keyDown({.key = Key::up});
-    check(asker.log == std::vector<std::string>({"candidate no", "page error no", "label error no",
+    check(asker.log == std::vector<std::string>({"page member no", "page error no", "label error no",
                                                 "focusInPage no", "menu no", "rendererFailed no", "option 0"}),
-          "a non-container cannot inspect a candidate or another page, and a non-label cannot read an error");
+          "a non-container cannot inspect a page member or another page, and a non-label cannot read an error");
     auto elsewhere = test::createUi();
     auto foreign = test::requireValue(elsewhere->addButton({.id = "loose"}));
     check(tabs.addMember({"b"}, foreign).status == Status::invalidValue && bool(tabs.addMember({"b"}, loose)),
