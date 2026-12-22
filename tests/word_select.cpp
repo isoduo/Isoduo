@@ -326,6 +326,8 @@ void draggingAUnitWaitsForTheInputMethod() {
     check(bool(f.handle.doubleClick(4)) && bool(f.host().compositionUpdate(u"x", 1)), "Compose over the double-clicked word");
     check(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y()).status == Status::busy && f.selection().anchor == 3 && f.selection().caret == 6,
           "A drag leaves the selection alone while the input method composes");
+    check(f.host().textPointerDrag("t", {9, false}, 9).status == Status::busy && f.selection().anchor == 3 && f.selection().caret == 6,
+          "So does the drag the shared foundation runs");
 }
 
 void aNewSegmentationOrTheSameSelectionEndsTheUnitDrag() {
