@@ -691,6 +691,7 @@ void incrementalDataIsReceived() {
     s.announceIncremental(request, 1000);  // a lower bound
     s.notify(request, request.property);   // a repeated notification does not restart the transfer
     s.pump();
+    check(s.deliveries.empty(), "A repeated notification during a transfer completes nothing");
     s.parts(request, text.utf8, 4093);     // parts split characters
     check(s.deliveries.empty(), "Parts alone complete nothing");
     s.end(request);
