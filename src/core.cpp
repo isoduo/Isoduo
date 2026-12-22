@@ -1123,6 +1123,8 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requ
     return s;
 }
 std::vector<Verb> detail::UiState::snapshotVerbs(const Component& component, const ComponentSnapshot& s, bool item) {
+    // `component` is held across the type's three questions: they answer from stored state and read no source, so no
+    // application code runs that could move the record.
     std::vector<Verb> verbs;
     if (!s.enabled || available(component.id, true).status == Status::hidden || (modal_ && component.page != "dialog")) return verbs;
     const auto& type = componentType(component.kind);
@@ -1138,8 +1140,10 @@ std::vector<Verb> detail::UiState::snapshotVerbs(const Component& component, con
 std::u16string detail::UiState::text(std::string_view id) {
     const auto* component = find(id);
     if (!component) return {};
-    if (auto shown = componentType(component->kind).displayText(ComponentRead(*this, *component))) return *shown;
-    return component->value;
+    // displayText may read a source that adds components and then fails: the value comes from the record found again.
+    const ComponentRead read(*this, *component);
+    if (auto shown = componentType(component->kind).displayText(read)) return *shown;
+    return read.component().value;
 }
 detail::Component* detail::UiState::find(std::string_view id) {
     auto it = std::find_if(components_.begin(), components_.end(), [&](const auto& component) { return component.id == id; });
@@ -2031,7 +2035,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
     if (frame.modal && !activeDialog_.empty()) semanticBounds_[activeDialog_] = frame.modalPanel;
 #ifndef NDEBUG
     for (const auto& id : semanticOrder_) {
-        auto c = find(id); auto s = describe(id);
+        auto s = describe(id); auto c = find(id);  // describe() reads sources, which may move the record
         if (c && s && componentType(c->kind).needsName() && s->name.empty() && diagnosedNames_.insert(id).second)
         {
             auto message = id + " has no name";
