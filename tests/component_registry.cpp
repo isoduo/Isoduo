@@ -656,8 +656,8 @@ Placement arrangedLabel(const ComponentConfig& config, bool adds) {
 }
 
 void aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents() {
-    const auto placed = arrangedLabel({.id = "label", .lineSpacing = 2.0, .paragraphSpacing = 10,
-                                       .textAlign = TextAlign::center}, true);
+    const auto placed = arrangedLabel({.id = "label", .textAlign = TextAlign::center, .lineSpacing = 2.0,
+                                       .paragraphSpacing = 10}, true);
     // 16 px text in the fake measure: a line is 24 px, a character 8 px. Line spacing 2 makes a 48 px row, and the
     // second paragraph starts 10 px below the first; both lines are centred in the 300 px offered.
     check(placed.lines.size() == 2 && placed.lines[0].text == u"12" && placed.lines[1].text == u"bb",
