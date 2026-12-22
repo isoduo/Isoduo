@@ -56,6 +56,9 @@ struct World {
     std::unique_ptr<detail::DesktopHost> host;
     Clock::time_point stopAnimatingAt = Clock::now() + guard;
     bool animating = false, hidden = false;
+    // A frame that takes longer than the session's frame interval leaves its timer due at the next paint. Without
+    // this, a paint can do the timer's work first and set the timer again before it is ever due.
+    bool slowFrames = false;
     int frameCalls = 0, activations = 0;
     Clock::duration longestPump{};
     // What a case expects, looked at from every frame while the animation runs: what only happens once it has
@@ -74,8 +77,10 @@ struct World {
               bool(notes.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect the field");
         button.bind([this] { ++activations; return Result{}; });
         // A redraw request without a draw function asks for nothing.
-        check(bool(spinner.onDraw([](const DrawingEnvironment& env) { return env.fillRect({0, 0, 10, 10}, {1, 2, 3}); })),
-              "Draw the spinner");
+        check(bool(spinner.onDraw([this](const DrawingEnvironment& env) {
+            if (slowFrames) std::this_thread::sleep_for(25ms);
+            return env.fillRect({0, 0, 10, 10}, {1, 2, 3});
+        })), "Draw the spinner");
         spinner.onFrame([this](const FrameInfo&) {
             ++frameCalls;
             if (!animating || Clock::now() >= stopAnimatingAt) return Result{};
@@ -182,13 +187,14 @@ struct World {
 void tooltip(bool animated) {
     World world;
     check(bool(world.ui.addTooltip("tip", world.button, u"Tip", 200)), "Add a tooltip");
+    world.slowFrames = animated;
     if (animated) world.animate();
     check(bool(world.ui.simulateHover(world.button)), "Hover the button");
     delivered.clear();
-    const bool shown = world.expect([&] { return world.tooltipShown(); });
+    const bool shown = world.expect([&] { return world.tooltipShown() && delivered[sessionTimer] > 0; });
     world.report("tooltip", shown);
-    check(shown, "The tooltip shows when its delay is over");
-    check(delivered[sessionTimer] > 0, "The session timer is delivered");
+    check(world.tooltipShown(), "The tooltip shows when its delay is over");
+    check(shown, "The session timer is delivered");
     world.checkBounded();
     if (animated) world.stillAnimating();
 }
@@ -273,6 +279,7 @@ void playbackAndInput() {
 void runDeliversDueTimers() {
     World world;
     check(bool(world.ui.addTooltip("tip", world.button, u"Tip", 200)), "Add a tooltip");
+    world.slowFrames = true;
     bool shownWhileAnimating = false;
     int shownAt = 0;
     const auto deadline = Clock::now() + budget;
