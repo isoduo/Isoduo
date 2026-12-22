@@ -62,6 +62,7 @@ template <> struct TypeModule<ListHandle> {
                 const auto list = c.handle<ListHandle>();
                 auto origin = c.readSource(field.source.read, "ListHandle::select: read");
                 if (!origin) return {Status::failed, {}};
+                if (auto access = c.configurationAccess(true); !access) return access;  // read may have removed the list
                 if (*origin == value) { state.cursor = value; c.invalidate(); return {}; }
                 Change<ListHandle> change{list, value, std::move(*origin)};
                 const auto result = field.writeThrough(c, "ListHandle::select: write", change);
@@ -101,6 +102,7 @@ template <> struct TypeModule<ListHandle> {
             [&value](ComponentWrite& c) -> Result {
                 auto& state = stateOf(c);
                 if (auto result = c.focus(); !result) return result;
+                if (auto access = c.configurationAccess(true); !access) return access;  // focus runs application code
                 state.cursor = value;
                 c.requestReveal();
                 c.invalidate();
@@ -141,6 +143,7 @@ template <> struct TypeModule<ListHandle> {
                 if (selected && !exists(*selected)) {
                     Change<ListHandle> change{list, std::nullopt, selected};
                     if (auto result = field.writeThrough(c, "ListHandle::setItems: write", change); !result) return result;
+                    if (auto access = c.configurationAccess(); !access) return access;  // the items are still to be replaced
                 }
                 if (state.cursor && !exists(*state.cursor)) {
                     auto old = item(field.policy.items, *state.cursor);

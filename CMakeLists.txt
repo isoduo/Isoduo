@@ -670,7 +670,7 @@ if(ISODUO_BUILD_TESTS)
   add_executable(isoduo_component_registry_tests tests/component_registry.cpp)
   isoduo_target(isoduo_component_registry_tests)
   target_include_directories(isoduo_component_registry_tests PRIVATE src tests)
-  target_link_libraries(isoduo_component_registry_tests PRIVATE isoduo_test_probe)
+  target_link_libraries(isoduo_component_registry_tests PRIVATE isoduo_test_probe isoduo_appearance_web)
   add_test(NAME component_registry COMMAND isoduo_component_registry_tests)
 endif()
 

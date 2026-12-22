@@ -2,6 +2,7 @@
 // type does today (key policy, semantic roles, verbs, debug names) through public seams, and runs a
 // registered test-only type through the same dispatch points. `--print` writes the observed tables instead of checking them.
 #include "isoduo/core.hpp"
+#include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
@@ -636,6 +637,142 @@ void aTypeAsksAboutItsRecordAfterReadingItsSource() {
           "the type reads its own record after the source");
 }
 
+// A label arranged while its source adds components: what it places must be what the same label places without the
+// additions. The arrange keeps a record across the source read only if it was bound before it.
+Placement arrangedLabel(const ComponentConfig& config, bool adds) {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto label = test::requireValue(ui.addLabel(config));
+    ButtonAdder adder{ui};
+    check(bool(label.connectSource([&] { adder(); return std::u16string(u"12\nbb"); })), "connect the label's source");
+    adder.armed = adds;
+    test::FakeMeasure measure;
+    ScrollState scroll;
+    const auto frame = arrange(layout::component(label), ui, webAppearance(), measure, 300, 400, 1.f, scroll);
+    check(adder.added == (adds ? 64 : 0), "the source added its buttons while the label was arranged");
+    const auto* placed = frame.find(label);
+    check(placed != nullptr, "the label was placed");
+    return *placed;
+}
+
+void aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents() {
+    const auto placed = arrangedLabel({.id = "label", .lineSpacing = 2.0, .paragraphSpacing = 10,
+                                       .textAlign = TextAlign::center}, true);
+    // 16 px text in the fake measure: a line is 24 px, a character 8 px. Line spacing 2 makes a 48 px row, and the
+    // second paragraph starts 10 px below the first; both lines are centred in the 300 px offered.
+    check(placed.lines.size() == 2 && placed.lines[0].text == u"12" && placed.lines[1].text == u"bb",
+          "the label shows its source's two paragraphs");
+    check(placed.lines[1].bounds.y - placed.lines[0].bounds.y == 58, "line and paragraph spacing are the label's");
+    check(placed.lines[0].bounds.x - placed.bounds.x == 142 && placed.lines[0].bounds.w == 16,
+          "the alignment is the label's");
+    check(placed.bounds.h == 106, "the height follows the label's spacing");
+}
+
+void aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents() {
+    const ComponentConfig config{.id = "label", .lineSpacing = 2.0, .paragraphSpacing = 10,
+                                 .writingMode = WritingMode::vertical, .verticalDigits = 2};
+    const auto expected = arrangedLabel(config, false);
+    const auto placed = arrangedLabel(config, true);
+    check(placed.columnLayout.columns.size() == 2 && expected.columnLayout.columns.size() == 2, "one column a paragraph");
+    check(placed.columnLayout.columns[0].pieces.size() == 1, "the two digits stand together, as the label asks");
+    check(placed.bounds.w == expected.bounds.w && placed.bounds.h == expected.bounds.h &&
+              placed.columnLayout.pitch == expected.columnLayout.pitch &&
+              placed.columnLayout.columns[0].bounds.x == expected.columnLayout.columns[0].bounds.x &&
+              placed.columnLayout.columns[1].bounds.x == expected.columnLayout.columns[1].bounds.x,
+          "the columns are placed by the label's settings");
+}
+
+// text() chooses between what the type shows and the component's own value; a source that fails after it added
+// components leaves the value of the same component.
+void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
+    for (const auto& shown : {std::optional<std::u16string>(u"Shown"), std::optional<std::u16string>(u""),
+                              std::optional<std::u16string>()}) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        auto label = test::requireValue(ui.addLabel({.id = "label", .value = u"A value long enough to live on the heap"}));
+        ButtonAdder adder{ui};
+        check(bool(label.connectSource([&] {
+                  adder();
+                  if (!shown) throw std::runtime_error("source failed");
+                  return *shown;
+              })), "connect the label's source");
+        adder.armed = true;
+        const auto text = detail::access(ui).text("label");
+        check(adder.added == 64, "the source added every button");
+        check(text == (shown ? *shown : std::u16string(u"A value long enough to live on the heap")),
+              "the source's text, else the label's own value");
+    }
+}
+
+// The questions that say which verbs a node offers read no built-in type's source, so the record they are handed
+// stays where it is.
+void theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto& host = detail::access(ui);
+    int reads = 0;
+    ButtonAdder adder{ui};
+    const auto source = [&]<class T>(T value) {
+        return Source<T>{[&, value] { ++reads; adder(); return value; },
+                         [](std::function<void()>) { return std::function<void()>([] {}); }};
+    };
+    const auto accepted = [](const auto&) { return Result{}; };
+    auto field = test::requireValue(ui.addTextField({.id = "text", .label = u"Text"}));
+    check(bool(field.connectSource(source(std::u16string(u"x")))) && bool(field.connectConfirmed(accepted)), "text field");
+    auto checkbox = test::requireValue(ui.addCheckbox({.id = "checkbox", .label = u"Check"}));
+    check(bool(checkbox.connectSource(source(false))) && bool(checkbox.connectConfirmed(accepted)), "checkbox");
+    auto radio = test::requireValue(ui.addRadioGroup({.id = "radio", .label = u"Radio"}, twoOptions()));
+    check(bool(radio.connectSource(source(std::optional<OptionValue>(OptionValue{"a"})))) &&
+              bool(radio.connectConfirmed(accepted)), "radio group");
+    auto slider = test::requireValue(ui.addSlider({.id = "slider", .label = u"Slider"}, {0, 100, 10}));
+    check(bool(slider.connectSource(source(20))) && bool(slider.connectConfirmed(accepted)), "slider");
+    auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown", .label = u"Drop"}, twoOptions()));
+    check(bool(dropdown.connectSource(source(std::optional<OptionValue>(OptionValue{"a"})))) &&
+              bool(dropdown.connectConfirmed(accepted)), "dropdown");
+    auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, twoOptions()));
+    check(bool(list.connectSource(source(std::optional<OptionValue>(OptionValue{"a"})))) &&
+              bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "list");
+    auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
+    check(bool(progress.connectSource(source(20))), "progress");
+    auto label = test::requireValue(ui.addLabel({.id = "label"}));
+    check(bool(label.connectSource(source(std::u16string(u"Label")))), "label");
+    auto button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    button.bind([] { return Result{}; });
+    test::requireValue(ui.addTabs({.id = "tabs", .label = u"Tabs"}, twoPages()));
+    test::requireValue(ui.addNavigationList({.id = "navigation_list", .label = u"Nav"}, twoPages(), {"a"}));
+    for (const std::string id : {"text", "checkbox", "radio", "slider", "dropdown", "list", "progress", "label",
+                                 "button", "tabs", "navigation_list"}) {
+        const auto snapshot = host.describe(id);
+        check(snapshot.has_value(), "describe");
+        for (bool item : {false, true}) {
+            const auto before = host.snapshotVerbs(*host.find(id), *snapshot, item);
+            reads = 0;
+            adder.armed = true;
+            const auto verbs = host.snapshotVerbs(*host.find(id), *snapshot, item);
+            check(reads == 0 && adder.added == 0, "no source is read while the verbs are asked");
+            check(verbs == before && (item || verbs == snapshot->verbs), "the verbs are the component's");
+            adder.armed = false;
+        }
+    }
+}
+
+// The debug build's missing-name check asks each placed component for its description after it is arranged.
+void aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck() {
+    AsksAfterItsRead type;
+    detail::ScopedComponentType registration(asksAfterItsReadKind, type);
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    auto& host = detail::access(ui);
+    detail::TestProbe::seedTestComponents(host, {{asksAfterItsReadKind, {.id = "asks", .label = u"A label long enough to live on the heap"}}});
+    ButtonAdder adder{ui};
+    type.source = [&] { adder(); return 5; };
+    adder.armed = true;
+    test::FakeMeasure measure;
+    ScrollState scroll;
+    const auto handle = host.handleFor<ButtonHandle>("asks");
+    arrange(layout::component(handle), ui, webAppearance(), measure, 300, 400, 1.f, scroll);
+}
+
 // A source may remove the component it is read for. The layer then answers for a component that takes no input.
 void theLayerAnswersForARecordItsSourceRemoved() {
     auto uiOwner = test::createUi();
@@ -1110,6 +1247,11 @@ int main(int argc, char** argv) {
         {"the read layer keeps the same field when a source adds components", theReadLayerKeepsTheSameFieldWhenASourceAddsComponents},
         {"the layer finds its record again after a source adds components", theLayerFindsItsRecordAgainAfterASourceAddsComponents},
         {"a type asks about its record after reading its source", aTypeAsksAboutItsRecordAfterReadingItsSource},
+        {"a horizontal label keeps its layout settings when its source adds components", aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents},
+        {"a vertical label keeps its layout settings when its source adds components", aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents},
+        {"the text falls back to the same component's value when its source fails", theTextFallsBackToTheSameComponentsValueWhenItsSourceFails},
+        {"the verbs of a built-in type are asked without reading its source", theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource},
+        {"a placed type that reads its source when described survives the name check", aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck},
         {"the layer answers for a record its source removed", theLayerAnswersForARecordItsSourceRemoved},
         {"a label describes itself when its source adds components", aLabelDescribesItselfWhenItsSourceAddsComponents},
         {"a text field describes itself when its name label's source adds components", aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents},

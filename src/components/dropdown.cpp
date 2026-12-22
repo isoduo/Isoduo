@@ -70,6 +70,7 @@ template <> struct TypeModule<DropdownHandle> {
             [](ComponentWrite& c) -> Result {
                 auto& state = at(c);
                 if (auto r = c.focus(); !r) return r;
+                if (auto r = c.configurationAccess(true); !r) return r;  // focus runs application code
                 c.openPopup();
                 const auto& value = state.connection.value;
                 const auto& items = state.connection.policy.items;
