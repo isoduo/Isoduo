@@ -28,5 +28,7 @@ jobs:
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape)'
       - name: Run the X11 event translation tests
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_events$'
+      - name: Run the Wayland window listener tests
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_window$'
       - name: Run the native renderer fault sweep
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererFaultSweep.cmake
