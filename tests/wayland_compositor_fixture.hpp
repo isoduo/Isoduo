@@ -127,8 +127,8 @@ public:
 
     // The version the window bound, or 0 when it did not bind the global.
     std::uint32_t boundVersion(const std::string& key) const {
-        const auto* resource = find(key);
-        return resource ? static_cast<std::uint32_t>(wl_resource_get_version(resource)) : 0;
+        auto* resource = find(key);
+        return resource ?static_cast<std::uint32_t>(wl_resource_get_version(resource)) : 0;
     }
     bool alive(const std::string& key) const { return find(key) != nullptr; }
     wl_resource* resource(const std::string& key) const {
