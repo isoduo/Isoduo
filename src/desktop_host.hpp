@@ -46,8 +46,8 @@ public:
     HWND window() const { return window_; }
     void attach(HWND window) { window_ = window; }  // from WM_NCCREATE, before CreateWindowExW returns
     int run();                              // GetMessage loop until quit or a UI stop
-    void dispatch(MSG& message);            // TranslateMessage + DispatchMessage, as run() does
-    void pump();                            // dispatch everything already queued
+    void dispatch(MSG& message);            // as run() does; due timers go before a paint
+    void pump();                            // dispatch everything already queued, at most one paint of each window
     void clientSize(int widthDip, int heightDip);
     float scale() const;
     void forceScale(float scale) { forcedScale_ = scale; }  // 0 follows the window DPI
@@ -224,6 +224,7 @@ private:
     bool synthesizedByTouch() const;  // the message being handled came from touch or pen
     std::function<bool()> touchSource_;
     void followFocus();               // notice focus moved by application or semantic calls
+    void dispatchDueTimers();         // before a paint, which would otherwise keep them waiting
     std::string syncedFocus_;
     std::function<bool()> animationReader_, hiddenReader_;
     std::function<bool()> coveredReader_;
