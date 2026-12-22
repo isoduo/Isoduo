@@ -335,6 +335,17 @@ void externalSourceChangesAndConflictsCoverStyles() {
     check(spansOf(field) == Spans{bold(0, 2)}, "A source value that is not valid (span past the text) is ignored");
 }
 
+void resettingToTheSourceRestartsTheDraftFromItsStyles() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto model = std::make_shared<RichModel>();
+    auto field = connectRich(ui, richComponent("note", u"abc"), model);
+    field.setStyle(0, 1, {.bold = true});
+    model->value = {u"xyz", {italic(1, 2)}}; model->notify();
+    check(bool(field.resetToSource()) && bool(field.confirm()) && model->lastWritten == RichText{u"xyz", {italic(1, 2)}} &&
+          model->lastOrigin == RichText{u"xyz", {italic(1, 2)}},
+          "A write after a reset starts from the source text and styles");
+}
+
 void confirmedAndImmediateWritesCarryTheRichValue() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto model = std::make_shared<RichModel>();
@@ -886,6 +897,7 @@ const test::Case cases[] = {
     {"the_field_takes_ctrl_b_before_an_application_shortcut", theFieldTakesCtrlBBeforeAnApplicationShortcut},
     {"a_color_name_resolves_per_theme_and_unknown_names_keep_their_name", aColorNameResolvesPerThemeAndUnknownNamesKeepTheirName},
     {"external_source_changes_and_conflicts_cover_styles", externalSourceChangesAndConflictsCoverStyles},
+    {"a_reset_restarts_the_draft_from_the_source_styles", resettingToTheSourceRestartsTheDraftFromItsStyles},
     {"confirmed_and_immediate_writes_carry_the_rich_value", confirmedAndImmediateWritesCarryTheRichValue},
     {"a_confirmation_group_takes_a_rich_field_in_the_mixed_form", aConfirmationGroupTakesARichFieldInTheMixedForm},
     {"copy_and_paste_keep_styles_between_rich_fields", copyAndPasteKeepStylesBetweenRichFields},

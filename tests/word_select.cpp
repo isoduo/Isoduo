@@ -319,6 +319,29 @@ void aSelectionChangeEndsTheUnitDrag() {
     check(f.selection().anchor == 3 && f.selection().caret != 11, "After the button is released a stray drag is by character");
 }
 
+void draggingAUnitWaitsForTheInputMethod() {
+    Field f(u"aa bb cc dd");
+    f.host().focus("t");
+    Laid laid(f);
+    check(bool(f.handle.doubleClick(4)) && bool(f.host().compositionUpdate(u"x", 1)), "Compose over the double-clicked word");
+    check(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y()).status == Status::busy && f.selection().anchor == 3 && f.selection().caret == 6,
+          "A drag leaves the selection alone while the input method composes");
+}
+
+void aNewSegmentationOrTheSameSelectionEndsTheUnitDrag() {
+    Field f(u"aa bb cc dd");
+    f.host().focus("t");
+    Laid laid(f);
+    f.handle.doubleClick(4);
+    check(bool(f.handle.select(3, 6)), "Select the same range by program");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y())) && f.selection().anchor == 3 && f.selection().caret != 11,
+          "Selecting by program ends the word drag even when the selection is the same");
+    f.handle.doubleClick(4);
+    check(bool(f.handle.setWordSegmentation(WordSegmentation::scriptRun)), "Change the segmentation");
+    check(test::requireValue(laid.frame.selectTo(f.ui, f.handle, laid.xOf(9), laid.y())) && f.selection().anchor == 3 && f.selection().caret != 11,
+          "A new segmentation ends the word drag");
+}
+
 void clicksCountByTimeDistanceAndTarget() {
     Field f(u"aa bb cc");
     auto second = test::requireValue(f.ui.addTextField({.id = "u", .value = u"aa bb cc"}));
@@ -721,6 +744,8 @@ int main(int argc, char** argv) {
         {"dragging_after_a_double_click_grows_by_words_and_keeps_the_first_word", draggingAfterADoubleClickGrowsByWordsAndKeepsTheFirstWord},
         {"dragging_after_a_triple_click_grows_by_paragraphs", draggingAfterATripleClickGrowsByParagraphs},
         {"a_selection_change_ends_the_unit_drag", aSelectionChangeEndsTheUnitDrag},
+        {"dragging_a_unit_waits_for_the_input_method", draggingAUnitWaitsForTheInputMethod},
+        {"a_new_segmentation_or_the_same_selection_ends_the_unit_drag", aNewSegmentationOrTheSameSelectionEndsTheUnitDrag},
         {"clicks_count_by_time_distance_and_target", clicksCountByTimeDistanceAndTarget},
         {"uia_units_are_the_double_click_words_and_paragraphs_in_every_mode", uiaUnitsAreTheDoubleClickWordsAndParagraphsInEveryMode},
         {"the_semantic_layer_reads_selects_and_queries_like_the_typed_handle", theSemanticLayerReadsSelectsAndQueriesLikeTheTypedHandle},
