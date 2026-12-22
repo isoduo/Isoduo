@@ -363,9 +363,8 @@ public:
         if (c.settle) {
             auto write = c.write();
             auto& settled = Module::field(write);
-            settled.setTextOffset(offset / c.scale);
             auto stop = std::find_if(p.run.stops.begin(), p.run.stops.end(), [offset](const auto& item) { return item.second >= offset - 0.01f; });
-            settled.setTextAnchor(p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
+            settled.settleOffset(offset / c.scale, p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
         }
         p.offset = offset;
         // Text that fits is placed by its alignment; text that does not fit scrolls from its start as before.

@@ -128,9 +128,13 @@ public:
 
     // ---- The sideways scroll of a single line.
     float textOffset() const { return offset_; }
-    void setTextOffset(float next) { offset_ = std::max(0.f, next); }
     unsigned textAnchor(int size) const { return offsetTextSize_ && offsetTextSize_ != size ? offsetAnchor_ : 0; }
-    void setTextAnchor(int size, unsigned anchor) { offsetTextSize_ = size; offsetAnchor_ = anchor; }
+    // Keeps where the last arrange put the line, with the text size and the character at its left edge.
+    void settleOffset(float offset, int textSize, unsigned anchor) {
+        offset_ = std::max(0.f, offset);
+        offsetTextSize_ = textSize;
+        offsetAnchor_ = anchor;
+    }
 
     // ---- The lines of a multi-line field.
     const TextFieldView* view() const { return multi_.placed ? &multi_.view : nullptr; }
