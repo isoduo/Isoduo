@@ -378,7 +378,7 @@ A running `Ui` can have one host at a time. While a `Desktop` owns it, another
 `Desktop::create` or `runDesktop` returns `Status::busy`. An environmental
 startup failure releases the `Ui` immediately so the application can retry with
 different settings. After ordinary closure or destruction of an unrun desktop,
-a new desktop can host the same controls with their values, focus and page
+a new desktop can host the same components with their values, focus and page
 selection preserved.
 
 A stopped `Ui` retains its first `stopReason()` and discards queued semantic
@@ -499,8 +499,9 @@ the bars over 100 ms under `noPreference` and shows the final value immediately 
 `reduce` or `off`. Honor platform preferences in application animations (EN 301 549 §11.7).
 For moving content that starts automatically, lasts more than five seconds and appears
 alongside other content, provide a way to pause, stop or hide it unless the movement is
-essential (WCAG 2.2 SC 2.2.2). Put that control outside the drawing area, for example in a
-Pause button that calls `cancelFrame()` on each animated area.
+essential (WCAG 2.2 SC 2.2.2). Place the component for pausing, stopping or hiding the
+animation outside the drawing area. For example, use a Pause button that calls
+`cancelFrame()` on each animated area.
 
 ```cpp
 std::optional<std::chrono::steady_clock::time_point> start;
