@@ -37,6 +37,7 @@ namespace test {
 // The versions the compositor announces. Zero leaves the global out.
 struct WaylandGlobals {
     std::uint32_t compositor = 6, shell = 6, seat = 8, output = 4, fractionalScale = 1, viewporter = 1, textInput = 1;
+    std::uint32_t dataDeviceManager = 0;  // the clipboard tests announce it
 };
 
 class FakeCompositor {
@@ -51,11 +52,15 @@ public:
             announce("wp_fractional_scale_manager_v1", &wp_fractional_scale_manager_v1_interface, globals.fractionalScale);
         if (globals.textInput)
             announce("zwp_text_input_manager_v3", &zwp_text_input_manager_v3_interface, globals.textInput);
+        if (globals.dataDeviceManager)
+            announce("wl_data_device_manager", &wl_data_device_manager_interface, globals.dataDeviceManager);
         if (globals.seat) announce("wl_seat", &wl_seat_interface, globals.seat);
         if (globals.output) announce("wl_output", &wl_output_interface, globals.output);
     }
     ~FakeCompositor() {
         window_.reset();
+        for (const auto& receive : receives)
+            if (receive.fd >= 0) ::close(receive.fd);
         if (client_) wl_client_destroy(client_);
         wl_display_destroy(server_);
     }
@@ -169,7 +174,33 @@ public:
         wl_resource_destroy(callback);
     }
 
+    // A data offer of the window's data device, to be announced with wl_data_offer.offer and selected by the test.
+    wl_resource* dataOffer() {
+        static const auto implementation = [] {
+            struct wl_data_offer_interface offer{};
+            offer.receive = [](wl_client*, wl_resource* resource, const char* format, std::int32_t fd) {
+                owner(resource).receives.push_back({format, fd});
+            };
+            offer.destroy = destroyRequest;
+            return offer;
+        }();
+        auto* device = resource("wl_data_device");
+        auto* offer = create(&wl_data_offer_interface, wl_resource_get_version(device), 0, "wl_data_offer",
+                             &implementation);
+        wl_data_device_send_data_offer(device, offer);
+        return offer;
+    }
+
     // What the window asked for, in order.
+    struct Receive {
+        std::string format;
+        int fd;  // the writing end; a test that takes it sets -1
+    };
+    std::vector<Receive> receives;
+    // The formats of each data source, by creation order; source N has the key "sourceN".
+    std::vector<std::vector<std::string>> sourceFormats;
+    // wl_data_device.set_selection: the source's number and the serial.
+    std::vector<std::pair<int, std::uint32_t>> selections;
     std::vector<std::uint32_t> acks, pongs;
     std::vector<int> bufferScales;
     std::vector<std::pair<int, int>> destinations;
@@ -228,6 +259,7 @@ private:
         else if (name == "wp_viewporter") implementation = &viewporterImplementation();
         else if (name == "wp_fractional_scale_manager_v1") implementation = &fractionalImplementation();
         else if (name == "zwp_text_input_manager_v3") implementation = &textInputImplementation();
+        else if (name == "wl_data_device_manager") implementation = &dataManagerImplementation();
         self.create(global.real, static_cast<int>(version), id, global.key, implementation);
     }
 
@@ -314,6 +346,49 @@ private:
             nullptr,
             releaseRequest
         };
+        return implementation;
+    }
+    static const struct wl_data_device_manager_interface& dataManagerImplementation() {
+        static const auto implementation = [] {
+            struct wl_data_device_manager_interface manager{};
+            manager.create_data_source = [](wl_client*, wl_resource* resource, std::uint32_t id) {
+                auto& self = owner(resource);
+                const auto number = self.sourceFormats.size();
+                self.sourceFormats.emplace_back();
+                self.create(&wl_data_source_interface, wl_resource_get_version(resource), id,
+                            "source" + std::to_string(number), &dataSourceImplementation());
+            };
+            manager.get_data_device = [](wl_client*, wl_resource* resource, std::uint32_t id, wl_resource*) {
+                owner(resource).create(&wl_data_device_interface, wl_resource_get_version(resource), id,
+                                       "wl_data_device", &dataDeviceImplementation());
+            };
+            return manager;
+        }();
+        return implementation;
+    }
+    static int sourceNumber(wl_resource* source) {
+        return std::stoi(static_cast<Object*>(wl_resource_get_user_data(source))->key.substr(6));
+    }
+    static const struct wl_data_source_interface& dataSourceImplementation() {
+        static const auto implementation = [] {
+            struct wl_data_source_interface source{};
+            source.offer = [](wl_client*, wl_resource* resource, const char* format) {
+                owner(resource).sourceFormats.at(sourceNumber(resource)).emplace_back(format);
+            };
+            source.destroy = destroyRequest;
+            return source;
+        }();
+        return implementation;
+    }
+    static const struct wl_data_device_interface& dataDeviceImplementation() {
+        static const auto implementation = [] {
+            struct wl_data_device_interface device{};
+            device.set_selection = [](wl_client*, wl_resource* resource, wl_resource* source, std::uint32_t serial) {
+                owner(resource).selections.emplace_back(source ? sourceNumber(source) : -1, serial);
+            };
+            device.release = releaseRequest;
+            return device;
+        }();
         return implementation;
     }
     static const struct wp_viewporter_interface& viewporterImplementation() {

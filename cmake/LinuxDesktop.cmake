@@ -223,4 +223,25 @@ if(ISODUO_BUILD_TESTS)
     PkgConfig::ISODUO_LINUX_DESKTOP PkgConfig::ISODUO_WAYLAND_SERVER)
   add_test(NAME wayland_window COMMAND isoduo_wayland_window_tests)
   set_tests_properties(wayland_window PROPERTIES TIMEOUT 60)
+  # Needs no compositor either: the same fixture serves the data device.
+  add_executable(isoduo_wayland_clipboard_event_tests tests/wayland_clipboard_events.cpp)
+  isoduo_target(isoduo_wayland_clipboard_event_tests)
+  foreach(protocol IN ITEMS xdg-shell text-input-v3 fractional-scale-v1 viewporter)
+    target_sources(isoduo_wayland_clipboard_event_tests PRIVATE "${PROJECT_BINARY_DIR}/generated/${protocol}-server-protocol.h")
+  endforeach()
+  target_include_directories(isoduo_wayland_clipboard_event_tests PRIVATE src "${PROJECT_BINARY_DIR}/generated")
+  target_link_libraries(isoduo_wayland_clipboard_event_tests PRIVATE isoduo_desktop isoduo_appearance_web
+    PkgConfig::ISODUO_LINUX_DESKTOP PkgConfig::ISODUO_WAYLAND_SERVER)
+  # Both test programs compile the generated headers; generate them once, before either.
+  add_dependencies(isoduo_wayland_clipboard_event_tests isoduo_wayland_window_tests)
+  add_test(NAME wayland_clipboard_events COMMAND isoduo_wayland_clipboard_event_tests)
+  set_tests_properties(wayland_clipboard_events PROPERTIES TIMEOUT 60)
+  # Two X11 connections in their own Xvfb server, never the desktop's clipboard. Never skipped.
+  add_executable(isoduo_linux_x11_clipboard_event_tests tests/linux_x11_clipboard_events.cpp)
+  isoduo_target(isoduo_linux_x11_clipboard_event_tests)
+  target_include_directories(isoduo_linux_x11_clipboard_event_tests PRIVATE src)
+  target_link_libraries(isoduo_linux_x11_clipboard_event_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP)
+  add_test(NAME linux_x11_clipboard_events COMMAND "${CMAKE_COMMAND}"
+    "-DPROGRAM=$<TARGET_FILE:isoduo_linux_x11_clipboard_event_tests>" -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
+  set_tests_properties(linux_x11_clipboard_events PROPERTIES TIMEOUT 60)
 endif()

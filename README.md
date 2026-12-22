@@ -89,6 +89,15 @@ CTest `linux_x11_events` checks how the X11 window translates native events. It 
 ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^linux_x11_events$'
 ```
 
+CTest `linux_x11_clipboard_events` and `wayland_clipboard_events` check reading, supplying and losing the clipboard
+in the two native backends, without touching the desktop's clipboard. The X11 one runs two connections in its own
+Xvfb server; the Wayland one serves the protocol from inside the test process. Neither covers a real desktop's
+clipboard manager or compositor; `isoduo_linux_clipboard_native` remains the manual check for that.
+
+```sh
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R 'clipboard_events$'
+```
+
 `DesktopConfig::backend` is a `std::optional<DesktopBackendKind>` and is empty by
 default, which selects the backend automatically. On Linux this
 uses `XDG_SESSION_TYPE` when it names Wayland or X11, then checks for a configured
