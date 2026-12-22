@@ -85,7 +85,7 @@ class TextField final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component& c) const override {
         auto state = std::make_unique<Module::State>();
-        state->connection.session_.text = c.value; state->connection.rich_ = c.rich;
+        state->connection.start(c.value, c.rich);
         return state;
     }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::readOnly, S::error, S::conflict}); }
@@ -97,7 +97,7 @@ public:
     // The caret's own line, also in a multi-line field.
     std::optional<Rect> keyboardAnchor(const ComponentRead& c, const Placement& target, const std::optional<OptionValue>&, int) const override {
         if (const auto* field = Module::state(c)) {
-            const auto caret = target.caretRect(field->session_.visibleCaret());
+            const auto caret = target.caretRect(field->editing().visibleCaret());
             return Rect{caret.x, caret.y, 0, caret.h};
         }
         return Rect{target.bounds.x, target.bounds.y + target.textField.editor.y, 0, target.textField.editor.h};
@@ -108,13 +108,13 @@ public:
         if (!state) throw std::logic_error("Component has no field state");
         const auto& field = *state;
         const bool editable = textEditable(c.component(), field);
-        const bool selected = field.session_.begin() != field.session_.end();
+        const bool selected = field.editing().begin() != field.editing().end();
         auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
         auto add = [&](const char* id, std::u16string label, char16_t key, std::u16string hint, bool enabled) {
             raw.push_back({id, std::move(label), std::move(hint), enabled, false, key});
         };
-        add(menuUndo, u"Undo", u'U', u"Ctrl+Z", editable && !field.past_.empty());
-        add(menuRedo, u"Redo", u'R', u"Ctrl+Y", editable && !field.future_.empty());
+        add(menuUndo, u"Undo", u'U', u"Ctrl+Z", editable && field.canTravel(false));
+        add(menuRedo, u"Redo", u'R', u"Ctrl+Y", editable && field.canTravel(true));
         separator();
         add(menuCut, u"Cut", u'T', u"Ctrl+X", editable && selected);
         add(menuCopy, u"Copy", u'C', u"Ctrl+C", selected);
@@ -122,7 +122,7 @@ public:
         add(menuDelete, u"Delete", u'D', u"Del", editable && selected);
         separator();
         add(menuSelectAll, u"Select All", u'A', u"Ctrl+A", true);
-        if (field.rich_) {  // Windows rich-edit style: the character styles follow the editing items. U is shared with Undo.
+        if (field.isRich()) {  // Windows rich-edit style: the character styles follow the editing items. U is shared with Undo.
             separator();
             add(menuBold, u"Bold", u'B', u"Ctrl+B", editable);
             add(menuItalic, u"Italic", u'I', u"Ctrl+I", editable);
@@ -142,12 +142,12 @@ public:
         if (command == menuSelectAll) {
             const auto* field = Module::state(c);
             if (!field) return {Status::invalidValue, u"Component is not a text field"};
-            return c.perform(Module::select(0, static_cast<unsigned>(field->session_.text.size())));
+            return c.perform(Module::select(0, static_cast<unsigned>(field->editing().text.size())));
         }
         return {Status::notFound, u"Menu item not found"};
     }
     std::optional<std::u16string> displayText(const ComponentRead& c) const override {
-        if (const auto* field = Module::state(c)) return field->session_.text;
+        if (const auto* field = Module::state(c)) return field->editing().text;
         return std::nullopt;
     }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
@@ -156,13 +156,9 @@ public:
         const auto* state = Module::state(c);
         if (!state) return;
         const auto& field = *state;
-        if (component.multiline) {
-            const auto& m = field.multi_;
-            s.scroll = TextFieldScroll{m.pendingFirst.value_or(m.first), component.visibleLines,
-                                  m.placed ? static_cast<unsigned>(m.view.lines.size()) : 0};
-        }
-        s.sourceConflict = field.connected && (field.origin_ != field.sourceValue_ || field.originSpans_ != field.sourceSpans_) && !field.sourceMatches();
-        s.rich = field.rich_;
+        if (component.multiline) s.scroll = TextFieldScroll{field.scrollLine(), component.visibleLines, field.lineCount()};
+        s.sourceConflict = field.sourceConflict();
+        s.rich = field.isRich();
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
         const auto* state = Module::state(c);
@@ -172,23 +168,23 @@ public:
         const auto& field = *state;
         if (textEditable(c.component(), field)) {
             out.insert(out.end(), {Admission::edit, Admission::cut, Admission::paste});
-            if (field.rich_) out.push_back(Admission::style);
-            if (!field.past_.empty()) out.push_back(Admission::undo);
-            if (!field.future_.empty()) out.push_back(Admission::redo);
+            if (field.isRich()) out.push_back(Admission::style);
+            if (field.canTravel(false)) out.push_back(Admission::undo);
+            if (field.canTravel(true)) out.push_back(Admission::redo);
         }
     }
     void describeNode(const ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
         const auto* state = Module::state(c);
         if (!state) return;
         const auto& field = *state;
-        n.textSelection = field.session_.selection; n.textRevision = field.session_.revision;
-        if (field.rich_) {
-            n.styles = field.spans_;
-            n.typingStyle = field.insertionStyle(field.session_.begin(), field.session_.end());
+        n.textSelection = field.editing().selection; n.textRevision = field.editing().revision;
+        if (field.isRich()) {
+            n.styles = field.styles();
+            n.typingStyle = field.insertionStyle(field.editing().begin(), field.editing().end());
         }
         if (!ref.item) {
-            n.wordSegmentation = field.segmentation_;
-            n.wordSegmentationInUse = segmentationInUse(field.session_.text, field.segmentation_, c.dictionary());
+            n.wordSegmentation = field.segmentation();
+            n.wordSegmentationInUse = field.segmentationInUse(c.dictionary());
         }
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
@@ -347,14 +343,14 @@ public:
         p.labelLines = std::move(label); p.descriptionLines = std::move(description); p.errorLines = std::move(error);
         p.bounds = {0, 0, c.width, p.textField.height};
         const auto& field = *Module::state(read);
-        const auto& session = field.session_;
+        const auto& session = field.editing();
         if (component.multiline) { arrangeLines(c, line, row); return; }
         p.run = c.measure.measure(compositionText(session), p.textSize);
         p.textTop = (row - line) / 2;
-        float offset = field.offset_ * c.scale;
+        float offset = field.textOffset() * c.scale;
         if (!read.focused()) {
             // The anchor of the size the offset was set at: a different text size keeps the same text on screen.
-            const unsigned textAnchor = field.offsetTextSize_ && field.offsetTextSize_ != p.textSize ? field.offsetAnchor_ : 0;
+            const unsigned textAnchor = field.textAnchor(p.textSize);
             if (textAnchor) offset = p.run.x(textAnchor);
         }
         float room = static_cast<float>(p.textField.editor.w - static_cast<int>(std::lround(c.presentation().inset * c.scale)));
@@ -367,10 +363,8 @@ public:
         if (c.settle) {
             auto write = c.write();
             auto& settled = Module::field(write);
-            settled.offset_ = std::max(0.f, offset / c.scale);
             auto stop = std::find_if(p.run.stops.begin(), p.run.stops.end(), [offset](const auto& item) { return item.second >= offset - 0.01f; });
-            settled.offsetTextSize_ = p.textSize;
-            settled.offsetAnchor_ = stop == p.run.stops.end() ? 0 : stop->first;
+            settled.settleOffset(offset / c.scale, p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
         }
         p.offset = offset;
         // Text that fits is placed by its alignment; text that does not fit scrolls from its start as before.
@@ -395,7 +389,7 @@ public:
         const int slack = scaled(c.scale, c.presentation().inset);  // room for a caret at a line end
         const int wrapWidth = std::max(1, view.text.w - slack);
         const auto& field = *Module::state(read);
-        const auto visibleText = compositionText(field.session_);
+        const auto visibleText = compositionText(field.editing());
         if (c.component.rich) {  // wrap and measure every run in its own face
             const auto styles = field.visibleStyleSpans();
             view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, &styles);
@@ -441,7 +435,7 @@ public:
         const auto& item = c.placement;
         const auto& view = item.view;
         const auto p = c.palette();
-        const auto* session = &Module::state(c.read())->session_;
+        const auto* session = &Module::state(c.read())->editing();
         const bool focused = c.semantics.focused, enabled = c.semantics.enabled;
         auto d = [&](int value) { return scaled(c.scale, value); };
         const int inset = d(c.presentation().inset);
@@ -527,7 +521,7 @@ public:
         drawing.paintLabel(c);
         drawing.paintMessages(c);
         if (item.multiline) { paintLinesOf(c); return; }
-        const auto* session = &Module::state(c.read())->session_;
+        const auto* session = &Module::state(c.read())->editing();
         c.clip(editor);
         auto at = [&](unsigned position) { return item.caretX(position); };
         if (focused) {
@@ -621,8 +615,8 @@ Query<RichText> TextFieldHandle::richValue() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<RichText> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         const auto& field = detail::textOf(c);
-        if (!field.rich_) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-        return {Status::ok, {}, RichText{field.session_.text, field.spans_}};
+        if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+        return {Status::ok, {}, field.draftValue()};
     });
 }
 Result TextFieldHandle::resetToSource() const {
@@ -678,8 +672,7 @@ Query<unsigned> TextFieldHandle::scrollLine() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
-        const auto& m = detail::textOf(c).multi_;
-        return {Status::ok, {}, m.pendingFirst.value_or(m.first)};
+        return {Status::ok, {}, detail::textOf(c).scrollLine()};
     });
 }
 Result TextFieldHandle::setTextAlign(TextAlign align) const {
@@ -704,14 +697,13 @@ Result TextFieldHandle::setWordSegmentation(WordSegmentation mode) const {
 Query<WordSegmentation> TextFieldHandle::wordSegmentation() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        return {Status::ok, {}, detail::textOf(c).segmentation_};
+        return {Status::ok, {}, detail::textOf(c).segmentation()};
     });
 }
 Query<WordSegmentation> TextFieldHandle::wordSegmentationInUse() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = detail::textOf(c);
-        return {Status::ok, {}, detail::segmentationInUse(field.session_.text, field.segmentation_, c.dictionary())};
+        return {Status::ok, {}, detail::textOf(c).segmentationInUse(c.dictionary())};
     });
 }
 Query<TextSpan> TextFieldHandle::wordAt(unsigned offset) const {
@@ -778,8 +770,8 @@ Query<TextStyle> TextFieldHandle::typingStyle() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<TextStyle> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         const auto& field = detail::textOf(c);
-        if (!field.rich_) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-        return {Status::ok, {}, field.insertionStyle(field.session_.begin(), field.session_.end())};
+        if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+        return {Status::ok, {}, field.insertionStyle(field.editing().begin(), field.editing().end())};
     });
 }
 Result TextFieldHandle::setTypingStyle(TextStyle style) const {
@@ -792,8 +784,8 @@ Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::vector<NamedColor>> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         const auto& field = detail::textOf(c);
-        if (!field.rich_) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-        return {Status::ok, {}, field.colors_};
+        if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+        return {Status::ok, {}, field.colors()};
     });
 }
 }

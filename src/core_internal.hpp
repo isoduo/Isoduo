@@ -532,16 +532,13 @@ public:
     Result compositionUpdate(std::u16string preedit, unsigned caret);
     Result compositionCommit(std::u16string_view text, unsigned before = 0, unsigned after = 0);
     Result compositionCancel();
-    // Horizontal display offset of a field in DIP. View state owned here so owner resets clear it.
+    // Horizontal display offset of a field in DIP; 0 for anything but a text field.
     float textOffset(std::string_view id) const;
-    void setTextOffset(std::string_view id, float offset);
-    unsigned textAnchor(std::string_view id, int textSize) const;
-    void setTextAnchor(std::string_view id, int textSize, unsigned anchor);
     // Multi-line view state. arrange hands over the lines it measured and gets the settled first
     // visible line back (view.first): layout is the only place that knows where lines break.
     void settleLines(std::string_view id, TextFieldView& view, int textSize, int width);
     const TextFieldView* fieldView(std::string_view id) const;  // lines as last arranged; null for other kinds
-    ScrollState& lineScroll(const Id& id);
+    ScrollState& lineScroll(const Id& id);  // writable for the shared scrolling (TextFieldState::lineScroll says why)
     bool scrollLinesTo(std::string_view id, unsigned first);  // clamps; true when the position changed
     // A pointer click or drag: like select, but may place the caret at the end of a wrapped line.
     Result selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream);

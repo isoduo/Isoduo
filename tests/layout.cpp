@@ -389,6 +389,32 @@ void longTextKeepsCaretVisibleAndResetClearsOffset() {
 }
 }
 
+// An unfocused field keeps the same text at its left edge when the text size changes.
+void anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto nameField = ui.addTextField({.id = "name", .value = std::u16string(60, u'A')}).value.value();
+    (void)ui.addButton({.id = "apply"}).value.value();
+    nameField.connectSource({[] { return std::u16string(60, u'A'); }, [](std::function<void()>) { return [] {}; }});
+    nameField.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
+    FakeMeasure measure;
+    ScrollState scroll;
+    auto page = layout::column({hostComponent(ui, "name"), hostComponent(ui, "apply")});
+    detail::access(ui).focus("name");
+    detail::access(ui).select("name", 60, 60);
+    arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+    detail::access(ui).focus("apply");
+    auto frame = arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+    auto field = detail::findPlacement(frame, "name");
+    const auto first = std::find_if(field->run.stops.begin(), field->run.stops.end(),
+                                    [&](const auto& stop) { return stop.second >= field->offset - 0.01f; })->first;
+    check(first > 0, "The field is scrolled");
+    auto settings = ui.presentation(); settings.textSize = 28;
+    check(bool(ui.setPresentation(settings)), "Larger text");
+    frame = arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+    field = detail::findPlacement(frame, "name");
+    check(field->offset == field->run.x(first), "The same character stays at the left edge");
+}
+
 void radioOptionsShareGeometryWithPointerInput() {
     for (auto* look : {&webAppearance(), &materialAppearance()}) {
         std::optional<OptionValue> model;
@@ -814,6 +840,7 @@ int main() {
         {"AC13 scrolling reveals focus and clips hits", scrollingRevealsFocusAndClipsHits},
         {"R06 resize after deep scroll settles in the first frame", resizeAfterDeepScrollSettlesInTheFirstFrame},
         {"AC08 pointer hits map to the painted caret positions", pointerHitsMapToThePaintedCaretPositions},
+        {"an unfocused field keeps its first text across a text size change", anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange},
         {"AC04 long text keeps caret visible and reset clears offset", longTextKeepsCaretVisibleAndResetClearsOffset},
     };
     return test::run("layout", cases);

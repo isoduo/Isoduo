@@ -66,7 +66,7 @@ bool ComponentRead::hasMenu() const {
 }
 bool ComponentRead::rendererFailed() const { return ui_.rendererFailed(); }
 Result ComponentRead::availableOption(const OptionValue& value) const { return ui_.availableOption(id_, value); }
-std::optional<Id> ComponentRead::pageCandidate(const ComponentHandle& handle) const {
+std::optional<Id> ComponentRead::eligiblePageMember(const ComponentHandle& handle) const {
     if (kind_ != ComponentKind::tabs && kind_ != ComponentKind::navigationList) return std::nullopt;
     auto member = ui_.layoutId(handle);
     if (!member || ui_.removalPending(*member) || ui_.pageMembers_.contains(*member)) return std::nullopt;
@@ -204,7 +204,7 @@ void ComponentWrite::armPointer(std::optional<std::size_t> option, std::optional
 Id ComponentWrite::holdPageMember(const ComponentHandle& member, std::size_t page) {
     if (kind_ != ComponentKind::tabs && kind_ != ComponentKind::navigationList)
         throw std::logic_error("Only a paged component can hold a page member");
-    auto key = ui_.layoutId(member).value();  // admitted by pageCandidate before applying
+    auto key = ui_.layoutId(member).value();  // admitted by eligiblePageMember before applying
     ui_.pageMembers_.emplace(key, std::make_pair(id(), page));
     return key;
 }
