@@ -169,6 +169,7 @@ void HostSession::syncIme(bool active, bool externalChange) {
     const auto& id = state.focused();
     const auto* field = state.find(id);
     const auto* session = state.edit(id);
+    if (!claimed()) return;  // reading the edit session runs the application's sources, which may close the host
     const auto* placement = findPlacement(frame_, id);
     if (!field || !field->enabled || field->readOnly || !session || !placement || state.menuOpen()) {
         cancelComposition();

@@ -30,6 +30,8 @@ constexpr UINT_PTR presentRetryTimer = 4;
 constexpr UINT_PTR sessionTimer = 1;     // set for the next time HostSession reports
 // Only the Win32 timer id: HostSession owns the drag and its deadline (dragDeadline), scheduleDragScroll arms this timer to it.
 constexpr UINT_PTR dragScrollTimer = 2;  // keeps a text drag scrolling while the pointer rests outside the field
+// Enough for every timer of the host and a few of the application's; a timer due again at once waits for the next paint.
+constexpr int timersPerPaint = 8;
 // Windows "Show animations in Windows" (SPI_GETCLIENTAREAANIMATION). When it cannot be read, the
 // Windows default (on) applies.
 bool systemClientAnimations() {
@@ -416,7 +418,21 @@ int DesktopHost::run() {
     if (claim_.status() == Status::ok) finishStop();
     return result < 0 || failed_ ? 1 : quit_ ? 0 : static_cast<int>(msg.wParam);
 }
+// Windows hands out WM_TIMER only when no WM_PAINT is pending, and a window whose every frame asks for the next always
+// has one. Input and posted messages still come before both, so taking the due timers here keeps their order.
+void DesktopHost::dispatchDueTimers() {
+    MSG timer{};
+    for (int taken = 0; taken < timersPerPaint && !finishStop() && !quit_; ++taken) {
+        if (!PeekMessageW(&timer, nullptr, WM_TIMER, WM_TIMER, PM_REMOVE)) return;
+        if (timer.message == WM_QUIT) {  // a filter does not hold it back; the loop takes it in its turn
+            PostQuitMessage(static_cast<int>(timer.wParam));
+            return;
+        }
+        DispatchMessageW(&timer);
+    }
+}
 void DesktopHost::dispatch(MSG& message) try {
+    if (message.message == WM_PAINT) dispatchDueTimers();
     TranslateMessage(&message);
     DispatchMessageW(&message);
     if (!finishStop() && window_) {
@@ -505,8 +521,15 @@ void DesktopHost::pump() {
     if (finishStop()) return;
     followFocus();
     MSG msg{};
+    std::vector<HWND> painted;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) { failed_ = true; break; }
+        // One frame of each window per call. Everything else queued has been handled by the time a window paints again
+        // (WM_PAINT stays pending until then), so a window whose every frame asks for the next cannot hold the caller.
+        if (msg.message == WM_PAINT) {
+            if (std::find(painted.begin(), painted.end(), msg.hwnd) != painted.end()) break;
+            painted.push_back(msg.hwnd);
+        }
         dispatch(msg);
         if (stopReason()) return;
     }
@@ -753,7 +776,7 @@ void DesktopHost::syncIme() {
     }
     // Only a field in the frame can be the target, and input can focus one before the next paint.
     if (!recovery_.failed() && state.edit(id) && !detail::findPlacement(hostSession_.frame(), id)) relayout();
-    if (stopReason()) return;
+    if (!live()) return;  // the page ran, and may have closed the host
     hostSession_.syncIme(!recovery_.failed());
     if (!imeTarget_) associateIme(false);
 }
@@ -931,11 +954,22 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (!stopReason() && decision == CloseDecision::close) quit_ = true;
         return 0;
     }
+    // The focus messages change the Ui in one operation of their own. Its captures of the semantic tree read the
+    // application's sources, which may close the host: the first one runs before anything changes. A host that has
+    // already closed gets neither message, having detached itself from its window before destroying it.
     case WM_SETFOCUS: {
-        claim_.state().windowActive(true);
-        POINT point{};
-        if (GetFocus() == window_ && GetCursorPos(&point) && ScreenToClient(window_, &point)) updateHover(point.x, point.y);
-        syncIme(); requestRedraw(); return 0;
+        auto& state = claim_.state();
+        {
+            const detail::UiState::OperationScope operation(&state);
+            if (!live()) return 0;
+            state.windowActive(true);
+            POINT point{};
+            if (GetFocus() == window_ && GetCursorPos(&point) && ScreenToClient(window_, &point)) updateHover(point.x, point.y);
+        }
+        if (!live()) return 0;
+        syncIme();
+        if (live()) requestRedraw();
+        return 0;
     }
     case WM_TIMER:
         if (w == presentRetryTimer) {
@@ -956,13 +990,20 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         break;
-    case WM_KILLFOCUS:
+    case WM_KILLFOCUS: {
         logIme(L"wm:killfocus");
-        claim_.state().windowActive(false);
-        detail::access(ui_).cancelInput();
-        cancelPointer();
-        requestRedraw();
+        if (!live()) return 0;  // reading the edit session captures the semantic tree too
+        auto& state = claim_.state();
+        {
+            const detail::UiState::OperationScope operation(&state);
+            if (!live()) return 0;
+            state.windowActive(false);
+            state.cancelInput();
+            cancelPointer();
+        }
+        if (live()) requestRedraw();
         return 0;
+    }
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) {
             detail::access(ui_).cancelInput();

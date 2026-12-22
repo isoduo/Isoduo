@@ -106,6 +106,110 @@ void pressThatClosesTheHostWhileFinishingTheComposition() {
     check(!close && host.window() == nullptr, "Finishing the composition closed the host");
     check(!redraws.askedForNoWindow(), "The closed host asked for no window to be redrawn");
 }
+// The focus messages read the application's sources whenever the Ui captures the semantic tree, before and after each
+// operation, and syncing the input method can run the page. Whichever of those closes the host, the message ends there
+// (#331).
+struct FocusPage : Page {
+    ButtonHandle button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    TextFieldHandle name = test::requireValue(ui.addTextField({.id = "name", .label = u"Name", .value = u"ab"}));
+    TooltipHandle tip = test::requireValue(ui.addTooltip("tip", button, u"Tip", 100));
+    ListHandle reader = test::requireValue(ui.addList({.id = "reader", .label = u"Reader"}, {{{"a"}, u"A"}}));
+    int reads = 0;
+    std::function<void()> onRead;
+    detail::DesktopHost host{ui, webAppearance(), [this] {
+        return layout::column({layout::component(button), layout::component(name), layout::component(reader)}, 0, 0);
+    }, scroll, config, false, true, nullptr};
+    Redraws redraws;
+    Subscription subscription;
+
+    FocusPage() {
+        redraws.watch(host);
+        check(bool(reader.connectSource({[this] {
+                  ++reads;
+                  if (onRead) onRead();
+                  return std::optional<OptionValue>{};
+              }, test::ignoreNotifications})), "Connect a reader");
+        subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+        host.paint();
+    }
+    // How often one operation on the Ui that changes nothing reads the source: half before it and half after it.
+    int readsOfOneOperation() {
+        reads = 0;
+        detail::access(ui).cancelInput();
+        return reads;
+    }
+};
+
+enum class Capture { before, after };
+
+// Closes the host in one capture of the message's `operation`th operation on the Ui.
+void closeDuring(FocusPage& page, UINT message, int operation, Capture capture) {
+    const int perOperation = page.readsOfOneOperation();
+    check(perOperation > 0 && perOperation % 2 == 0, "An operation reads the source before and after");
+    const int closeAt = (operation - 1) * perOperation + (capture == Capture::before ? 1 : perOperation / 2 + 1);
+    const HWND window = page.host.window();
+    page.reads = 0;
+    page.onRead = [&] { if (page.reads == closeAt) page.host.close(); };
+    SendMessageW(window, message, 0, 0);
+    page.onRead = {};
+    check(page.host.window() == nullptr, "Reading the source closed the host");
+    check(!page.redraws.askedForNoWindow(), "The closed host asked for no window to be redrawn");
+    check(page.reads == operation * perOperation, "The message ran no operation on the Ui after the one the host closed in");
+}
+
+// A Ui no host has activated shows no tooltip.
+void checkLeftInactive(FocusPage& page) {
+    check(bool(page.ui.simulateHover(page.button)), "Rest the pointer on the button");
+    detail::access(page.ui).tooltipTime(1000);
+    check(!test::requireValue(page.tip.visible()), "The closed host left the released Ui inactive");
+}
+
+// A focus gain changes the Ui in one operation.
+void focusGainThatClosesTheHost(Capture capture) {
+    FocusPage page;
+    closeDuring(page, WM_SETFOCUS, 1, capture);
+    checkLeftInactive(page);
+}
+
+// With a focused field, syncing the input method then reads the edit session twice: the host's read (the second
+// operation) and the session's (the third).
+void focusGainThatClosesTheHostWhileSyncingTheInputMethod(int operation, Capture capture) {
+    FocusPage page;
+    check(bool(page.name.focus()) && !page.host.imeAssociated(), "The field has the focus; the input method is not synced");
+    closeDuring(page, WM_SETFOCUS, operation, capture);
+    check(!page.host.imeAssociated(), "The closed host attached no input context");
+}
+
+// A focus loss reads the edit session for the input method's log first, then changes the Ui in one operation.
+void focusLossThatClosesTheHost(int operation, Capture capture) {
+    FocusPage page;
+    SendMessageW(page.host.window(), WM_SETFOCUS, 0, 0);
+    closeDuring(page, WM_KILLFOCUS, operation, capture);
+}
+
+// Syncing the input method arranges a focused field that the last frame does not have, which runs the page.
+void focusThatClosesTheHostFromThePage() {
+    Page page;
+    auto& ui = page.ui;
+    auto name = test::requireValue(ui.addTextField({.id = "name", .label = u"Name", .value = u"ab"}));
+    auto button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    bool showName = false;
+    std::function<void()> onPage;
+    detail::DesktopHost host(ui, webAppearance(), [&] {
+        if (auto run = std::exchange(onPage, {})) run();
+        return showName ? layout::column({layout::component(button), layout::component(name)}, 0, 0)
+                        : layout::column({layout::component(button)}, 0, 0);
+    }, page.scroll, page.config, false, true, nullptr);
+    Redraws redraws;
+    redraws.watch(host);
+    host.paint();
+    showName = true;
+    check(bool(name.focus()) && host.frame().find(name) == nullptr, "The focused field is not arranged yet");
+    onPage = [&] { host.close(); };
+    SendMessageW(host.window(), WM_SETFOCUS, 0, 0);
+    check(!onPage && host.window() == nullptr, "The page closed the host");
+    check(!redraws.askedForNoWindow(), "The closed host asked for no window to be redrawn");
+}
 }
 
 int main() {
@@ -113,6 +217,21 @@ int main() {
     const test::Case cases[] = {
         {"a move that closes the host requests no redraw", moveThatClosesTheHostRequestsNoRedraw},
         {"a press that closes the host while finishing the composition", pressThatClosesTheHostWhileFinishingTheComposition},
+        {"a focus gain closed by the capture before it", [] { focusGainThatClosesTheHost(Capture::before); }},
+        {"a focus gain closed by the capture after it", [] { focusGainThatClosesTheHost(Capture::after); }},
+        {"a focus gain closed by the capture before the host's read of the edit session",
+         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(2, Capture::before); }},
+        {"a focus gain closed by the capture after the host's read of the edit session",
+         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(2, Capture::after); }},
+        {"a focus gain closed by the capture before the session's read of the edit session",
+         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(3, Capture::before); }},
+        {"a focus gain closed by the capture after the session's read of the edit session",
+         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(3, Capture::after); }},
+        {"a focus gain closed by the page", focusThatClosesTheHostFromThePage},
+        {"a focus loss closed by the capture before the log's read",
+         [] { focusLossThatClosesTheHost(1, Capture::before); }},
+        {"a focus loss closed by the capture before it", [] { focusLossThatClosesTheHost(2, Capture::before); }},
+        {"a focus loss closed by the capture after it", [] { focusLossThatClosesTheHost(2, Capture::after); }},
     };
     return test::run("desktop_closed_host", cases);
 }
