@@ -45,6 +45,8 @@ public:
     virtual void deferFrame() { discardFrame(); }
     virtual bool x11InputMethodOpen() const { return false; }
     virtual void fullscreenForTest() {}
+    // X11 only: chooses how key releases are read, whatever the server offered at creation.
+    virtual void detectableRepeatForTest(bool) {}
     // Windows without a window manager all open at the same origin. Wayland has no client positioning.
     virtual void placeForTest(int, int) {}
     virtual void pointerToClient(NativeEvent&) const {}

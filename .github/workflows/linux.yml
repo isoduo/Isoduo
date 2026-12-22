@@ -26,5 +26,7 @@ jobs:
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release
       - name: Run static analysis checks
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape)'
+      - name: Run the X11 event translation tests
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_events$'
       - name: Run the native renderer fault sweep
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererFaultSweep.cmake

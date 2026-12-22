@@ -82,6 +82,13 @@ cmake --workflow --preset linux-clang-release
 
 The desktop workflow builds without running tests. Use `linux-clang-debug` for Debug. With GCC, use `linux-gcc-release` or `linux-gcc-debug`.
 
+CTest `linux_x11_events` checks how the X11 window translates native events. It runs in its own Xvfb server
+(Ubuntu packages `xvfb` and `xauth`) and fails without one:
+
+```sh
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^linux_x11_events$'
+```
+
 `DesktopConfig::backend` is a `std::optional<DesktopBackendKind>` and is empty by
 default, which selects the backend automatically. On Linux this
 uses `XDG_SESSION_TYPE` when it names Wayland or X11, then checks for a configured

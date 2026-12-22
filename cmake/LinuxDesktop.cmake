@@ -195,4 +195,12 @@ if(ISODUO_BUILD_TESTS)
   target_include_directories(isoduo_linux_key_tests PRIVATE src)
   target_link_libraries(isoduo_linux_key_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP)
   add_test(NAME linux_keys COMMAND isoduo_linux_key_tests)
+  # Runs in its own Xvfb server. Without xvfb-run the test fails; it is never skipped.
+  add_executable(isoduo_linux_x11_event_tests tests/linux_x11_events.cpp)
+  isoduo_target(isoduo_linux_x11_event_tests)
+  target_include_directories(isoduo_linux_x11_event_tests PRIVATE src)
+  target_link_libraries(isoduo_linux_x11_event_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP)
+  add_test(NAME linux_x11_events COMMAND "${CMAKE_COMMAND}"
+    "-DPROGRAM=$<TARGET_FILE:isoduo_linux_x11_event_tests>" -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
+  set_tests_properties(linux_x11_events PROPERTIES TIMEOUT 60)
 endif()
