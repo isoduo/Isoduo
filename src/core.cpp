@@ -1410,6 +1410,8 @@ Result detail::UiState::moveFocus(Id next) {
         // E01 default, matching the native IME on blur: leftover preedit is committed once.
         auto preedit = fieldAt<TextFieldHandle>(composing_).editing().preedit;
         compositionCommit(preedit);
+        // The write-back is application code: it may have removed the component that was about to take the focus.
+        if (!next.empty() && removalPending(next)) return {Status::notFound, std::u16string(componentGone)};
     }
     auto previous = std::exchange(focus_, std::move(next));
     refreshTooltips();
@@ -1664,12 +1666,14 @@ TextFieldView detail::UiState::verticalView(const Id& id) {
 Result detail::UiState::moveLineEdge(const Id& id, bool end, bool shift) {
     OperationScope operation(this);
     auto view = verticalView(id);
+    if (removalPending(id)) return {Status::notFound, std::u16string(componentGone)};  // the relayout runs application code
     fieldAt<TextFieldHandle>(id).moveLineEdge(view, end, shift);
     return {};
 }
 Result detail::UiState::moveLines(const Id& id, int direction, unsigned count, bool shift) {
     OperationScope operation(this);
     auto view = verticalView(id);
+    if (removalPending(id)) return {Status::notFound, std::u16string(componentGone)};  // as above
     if (fieldAt<TextFieldHandle>(id).moveLines(view, direction, count, shift) && invalidate_) invalidate_();
     return {};
 }
@@ -1728,7 +1732,8 @@ void detail::UiState::cancelPointer() {
 Result detail::UiState::setError(std::string_view id, std::u16string message) {
     OperationScope operation(this);
     const auto* component = find(id);
-    if (!component) return {Status::notFound, u"Component no longer exists"};
+    // A write-back or a confirmation may finish after application code removed the field: nothing more is written to it.
+    if (!component || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
     if (!componentType(component->kind).acceptsError()) return {Status::notSupported, u"Labels cannot have errors"};
     if (message.empty()) { if (auto it = errors_.find(id); it != errors_.end()) errors_.erase(it); }
     else errors_.insert_or_assign(component->id, std::move(message));

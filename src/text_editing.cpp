@@ -146,6 +146,8 @@ Result UiState::writeSelection(std::string_view id, TextFieldState& field, Clipb
         : clipboardCallback("Clipboard::write", [&] { return clipboard_->writeText(data.text); }));
     if (stopped()) return {Status::failed, {}};
     if (!written) return {Status::failed, u"Cannot write to the clipboard"};
+    // The clipboard is application code: a cut still has to change the field, which it may have removed.
+    if (action == ClipboardAction::cut && removalPending(id)) return {Status::notFound, std::u16string(componentGone)};
     return action == ClipboardAction::cut ? replaceSelection(id, field, u"") : Result{};
 }
 Result UiState::pasteClipboard(std::string_view id) {
