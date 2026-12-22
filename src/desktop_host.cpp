@@ -753,7 +753,7 @@ void DesktopHost::syncIme() {
     }
     // Only a field in the frame can be the target, and input can focus one before the next paint.
     if (!recovery_.failed() && state.edit(id) && !detail::findPlacement(hostSession_.frame(), id)) relayout();
-    if (stopReason()) return;
+    if (!live()) return;  // the page ran, and may have closed the host
     hostSession_.syncIme(!recovery_.failed());
     if (!imeTarget_) associateIme(false);
 }
@@ -931,11 +931,22 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (!stopReason() && decision == CloseDecision::close) quit_ = true;
         return 0;
     }
+    // The focus messages change the Ui in one operation of their own. Its captures of the semantic tree read the
+    // application's sources, which may close the host: the first one runs before anything changes. A host that has
+    // already closed gets neither message, having detached itself from its window before destroying it.
     case WM_SETFOCUS: {
-        claim_.state().windowActive(true);
-        POINT point{};
-        if (GetFocus() == window_ && GetCursorPos(&point) && ScreenToClient(window_, &point)) updateHover(point.x, point.y);
-        syncIme(); requestRedraw(); return 0;
+        auto& state = claim_.state();
+        {
+            const detail::UiState::OperationScope operation(&state);
+            if (!live()) return 0;
+            state.windowActive(true);
+            POINT point{};
+            if (GetFocus() == window_ && GetCursorPos(&point) && ScreenToClient(window_, &point)) updateHover(point.x, point.y);
+        }
+        if (!live()) return 0;
+        syncIme();
+        if (live()) requestRedraw();
+        return 0;
     }
     case WM_TIMER:
         if (w == presentRetryTimer) {
@@ -956,13 +967,20 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         break;
-    case WM_KILLFOCUS:
+    case WM_KILLFOCUS: {
         logIme(L"wm:killfocus");
-        claim_.state().windowActive(false);
-        detail::access(ui_).cancelInput();
-        cancelPointer();
-        requestRedraw();
+        if (!live()) return 0;  // reading the edit session captures the semantic tree too
+        auto& state = claim_.state();
+        {
+            const detail::UiState::OperationScope operation(&state);
+            if (!live()) return 0;
+            state.windowActive(false);
+            state.cancelInput();
+            cancelPointer();
+        }
+        if (live()) requestRedraw();
         return 0;
+    }
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) {
             detail::access(ui_).cancelInput();

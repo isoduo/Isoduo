@@ -101,6 +101,7 @@ public:
     void compositionSource(CompositionReader reader) { compositionReader_ = std::move(reader); }
     // Test seam: sees the window handle of every redraw request the host makes.
     void redrawObserver(std::function<void(HWND)> observer) { redrawObserver_ = std::move(observer); }
+    bool imeAssociated() const { return imeAssociated_; }
     UINT scheduledTimerDelay() const { return timerDelay_; }  // 0 while HostSession reports no time
     void deliverTimerForTest();
     bool windowHidden() const { return hidden_; }
