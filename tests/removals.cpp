@@ -949,9 +949,11 @@ void clipboardRemovingTheFieldStopsTheEdit() {
         int writes = 0;
         check(bool(field.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect the write");
         check(bool(field.select(0, 4)) && bool(field.focus()), "Select");
-        const auto removeField = [&] { check(bool(field.remove()), "Removal is accepted inside the clipboard call"); };
+        bool removed = false;
+        const auto removeField = [&] { removed = true; check(bool(field.remove()), "Removal is accepted inside the clipboard call"); };
         (call == 2 ? clipboard.onRead : clipboard.onWrite) = removeField;
         const auto result = call == 0 ? field.cut() : call == 1 ? field.copy() : host.keyDown({.ctrl = true, .letter = u'V'});
+        check(removed, "The clipboard was called, which removed the field");
         check(result.status == (call == 1 ? Status::ok : Status::notFound), "Only a finished copy succeeds");
         check(writes == 0, "Nothing is written back for a removed field");
         host.setClipboard(nullptr);
@@ -994,10 +996,13 @@ void blurRemovingTheTargetStopsWhatFollows() {
         check(bool(dropdown.connectSource(source)) && bool(list.connectSource(source)), "Connect");
         check(bool(dropdown.connectImmediate([](const auto&) { return Result{}; })), "Connect the write");
         check(bool(other.focus()), "Focus the other field");
+        bool removed = false;
         check(bool(other.onBlur([&] {
+            removed = true;
             check(bool(call == 0 ? dropdown.remove() : list.remove()), "Removal is accepted inside the blur callback");
         })), "Set the blur callback");
         const auto result = call == 0 ? dropdown.open() : call == 1 ? list.focus({"b"}) : list.focus();
+        check(removed, "Taking the focus ran the blur callback, which removed the target");
         // Taking the focus was all the last one had to do.
         check(result.status == (call == 2 ? Status::ok : Status::notFound), "What was still to be written answers notFound");
     }
