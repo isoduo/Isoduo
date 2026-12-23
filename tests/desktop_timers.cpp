@@ -355,6 +355,69 @@ void timerMayPostQuit() {
     check(world.host->run() == 9 && Clock::now() < deadline, "run() returns the code the timer posted");
 }
 
+// Windows offers WM_PAINT for one window of a thread, the upper one here, for as long as it has a paint pending.
+struct TwoWindows {
+    World below, above;
+    TwoWindows() {
+        check(SetWindowPos(above.host->window(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE,
+              "Put one window above the other");
+    }
+    // Pumps through one host until done() or the upper animation gives up, with at most one paint of each window per call.
+    template <class Done> bool pumpWhileAnimating(World& caller, Done done) {
+        while (Clock::now() < above.stopAnimatingAt) {
+            const int upper = above.host->paintMessages(), lower = below.host->paintMessages();
+            MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            check(caller.pumpOnce() < boundedPump, "pump() returns in bounded time");
+            check(above.host->paintMessages() - upper <= 1 && below.host->paintMessages() - lower <= 1,
+                  "One call paints each window at most once");
+            if (done()) return true;
+        }
+        return false;
+    }
+};
+
+void redrawReachesTheWindowBelow() {
+    TwoWindows windows;
+    World &below = windows.below, &above = windows.above;
+    above.animate();
+    above.stillAnimating();
+    for (World* caller : {&above, &below}) {
+        const int paints = below.host->paintMessages();
+        below.spinner.requestRedraw();
+        check(windows.pumpWhileAnimating(*caller, [&] { return below.host->paintMessages() > paints; }),
+              "A redraw of the window below is painted while the one above animates");
+    }
+}
+
+void bothWindowsAnimate() {
+    TwoWindows windows;
+    World &below = windows.below, &above = windows.above;
+    below.animate();
+    above.animate();
+    for (World* caller : {&above, &below}) {
+        const int upper = above.frameCalls, lower = below.frameCalls;
+        check(windows.pumpWhileAnimating(*caller, [&] { return above.frameCalls >= upper + 3 && below.frameCalls >= lower + 3; }),
+              "Both animations advance");
+    }
+}
+
+void runPaintsTheWindowBelow() {
+    TwoWindows windows;
+    World &below = windows.below, &above = windows.above;
+    const auto deadline = Clock::now() + guard;
+    const int lower = below.frameCalls;
+    bool advanced = false;
+    below.animate();
+    above.spinner.onFrame([&](const FrameInfo&) {
+        advanced = advanced || (Clock::now() < deadline && below.frameCalls >= lower + 3);
+        if (advanced || Clock::now() >= deadline) PostMessageW(above.host->window(), WM_CLOSE, 0, 0);
+        above.spinner.requestRedraw();
+        return Clock::now() >= deadline ? Result{} : above.spinner.requestFrame();
+    });
+    check(bool(above.spinner.requestFrame()) && bool(above.spinner.requestRedraw()), "Start the upper animation");
+    check(above.host->run() == 0 && advanced, "run() advances the window below while the one above animates");
+}
+
 void tooltipStopped() { tooltip(false); }
 void tooltipAnimating() { tooltip(true); }
 void dragStopped() { dragScroll(false); }
@@ -390,6 +453,9 @@ int main(int argc, char** argv) {
         {"run_keeps_wm_quit", runKeepsQuit},
         {"timer_may_close_the_host", timerMayCloseTheHost},
         {"timer_may_post_quit", timerMayPostQuit},
+        {"redraw_reaches_the_window_below", redrawReachesTheWindowBelow},
+        {"both_windows_animate", bothWindowsAnimate},
+        {"run_paints_the_window_below", runPaintsTheWindowBelow},
     };
     const int result = hook ? test::run("desktop_timers", cases) : 1;
     if (hook) UnhookWindowsHookEx(hook);
