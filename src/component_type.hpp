@@ -55,7 +55,8 @@ namespace isoduo::detail {
 // The record of the component being arranged, found again at every access. Arranging runs application code (a source read,
 // a text measure, an appearance), which may change the component or add others and so move every record. So a module may
 // keep this handle across that code, but no reference it gets through it: that holds only until application code runs.
-// A removal is committed after the pass, so the record is there for the whole of it.
+// A removal is committed after the pass, so the record is there for the whole of it, unless application code dispatches
+// semantic events during the pass, which commits removals at once: an access after that throws.
 class LayoutRecord {
 public:
     LayoutRecord(UiState& state, const Component& placed) : ui_(state), id_(placed.id) {}
