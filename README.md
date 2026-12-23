@@ -683,10 +683,11 @@ diagnostic enqueue failure during UI stop, alongside ordinary teardown and
 device-loss controls. The demo cannot inject these failures.
 
 The Windows CTests `desktop_timers_opengl` and `desktop_timers_vulkan` check that window timers (tooltips, drag
-scrolling and the retry of a deferred frame) still run while an animation keeps the window painting. They open a
-real window, so run them on an interactive desktop without other window tests. A skip of `desktop_timers_vulkan`
-means that no suitable Vulkan 1.3 renderer started, so nothing was checked for Vulkan. Only the Vulkan run covers
-the deferred frame, with an injected timeout.
+scrolling and the retry of a deferred frame) still run while an animation keeps the window painting. They also check
+that a second window of the same thread is still painted while the other keeps repainting, under both `pump()` and
+`run()`. They open real windows, so run them on an interactive desktop without other window tests. A skip of
+`desktop_timers_vulkan` means that no suitable Vulkan 1.3 renderer started, so nothing was checked for Vulkan. Only
+the Vulkan run covers the deferred frame, with an injected timeout.
 
 ```sh
 ctest --test-dir <build-dir> --output-on-failure -R "^desktop_timers_"
