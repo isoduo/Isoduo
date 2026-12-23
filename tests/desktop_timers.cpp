@@ -20,6 +20,9 @@
 
 using namespace isoduo;
 using namespace std::chrono_literals;
+using detail::dragScrollTimer;
+using detail::presentRetryTimer;
+using detail::sessionTimer;
 using test::check;
 
 namespace {
@@ -27,7 +30,6 @@ using Clock = std::chrono::steady_clock;
 constexpr auto budget = 6s;         // how long a case may wait for what it expects
 constexpr auto guard = 4s;          // the animation gives up by itself after this, so a starved loop still returns
 constexpr auto boundedPump = 1500ms; // far above a frame, far below the guard
-constexpr UINT_PTR sessionTimer = 1, dragScrollTimer = 2, presentRetryTimer = 4;  // the host's timer ids
 
 RenderBackendKind backend = RenderBackendKind::openGL;
 

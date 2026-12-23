@@ -26,10 +26,6 @@ bool systemKeyboardCues() {
     return SystemParametersInfoW(SPI_GETKEYBOARDCUES, 0, &on, 0) && on;
 }
 const wchar_t* windowClass = L"Isoduo.DesktopHost";
-constexpr UINT_PTR presentRetryTimer = 4;
-constexpr UINT_PTR sessionTimer = 1;     // set for the next time HostSession reports
-// Only the Win32 timer id: HostSession owns the drag and its deadline (dragDeadline), scheduleDragScroll arms this timer to it.
-constexpr UINT_PTR dragScrollTimer = 2;  // keeps a text drag scrolling while the pointer rests outside the field
 // Enough for every timer of the host and a few of the application's; a timer due again at once waits for the next paint.
 constexpr int timersPerPaint = 8;
 // Windows "Show animations in Windows" (SPI_GETCLIENTAREAANIMATION). When it cannot be read, the
