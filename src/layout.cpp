@@ -716,8 +716,9 @@ struct Arranger {
         if (child.kind == Node::Kind::component && placed.size() == 1) region.component = placed.front().component;
         if (scrollableText && placed.size() == 1) {  // one Up/Down step is one row, line spacing included
             const auto* label = ui.find(placed.front().id);
+            const double spacing = label ? label->lineSpacing : 1.0;  // read before the measure, which may move the record
             ui.setScrollableText(placed.front().id, state, region.maximum,
-                                   detail::textRow(measure.lineHeight(placed.front().textSize), label ? label->lineSpacing : 1.0));
+                                   detail::textRow(measure.lineHeight(placed.front().textSize), spacing));
         }
         int offset = std::clamp(state.offset, 0, region.maximum);
         bool sizeChanged = state.textSize != 0 && state.textSize != ui.presentation().textSize;

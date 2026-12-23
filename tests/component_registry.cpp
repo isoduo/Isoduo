@@ -575,8 +575,9 @@ struct ButtonAdder {
     Ui& ui;
     bool armed = false;
     int added = 0;
+    int skip = 0; // reads let through before the additions
     void operator()() {
-        if (!armed) return;
+        if (!armed || skip-- > 0) return;
         armed = false;
         for (int i = 0; i < 64; ++i)
             if (ui.addButton({.id = "added" + std::to_string(i)})) ++added;
@@ -835,6 +836,246 @@ void aProgressBarDescribesItselfWhenItsSourceAddsComponents() {
     check(adder.added == 64, "the source added every button while the progress bar was described");
     check(snapshot.id == "progress" && snapshot.numericValue == 40 && snapshot.value == u"40%", "the snapshot holds the value the source returned");
     check(snapshot.verbs == test::requireValue(ui.semantics().get({"progress"})).verbs, "the verbs match a later read");
+}
+
+// Layout runs application code whenever it reads a source (the component's own, or that of a label naming it) and
+// whenever it measures text. The code may add components, which moves every record, or remove the component being
+// arranged. Every built-in type is arranged
+// directly (placing), in a scroll viewport (a measuring pass first) and in a row (naturalWidth, measuring and placing),
+// with the application code acting at each of its calls in turn; the frame must be the one undisturbed code gives.
+struct Subject {
+    const char* name;
+    ComponentHandle (*make)(Ui&, const std::function<void()>& onRead);
+    bool readsSource = true; // the type's own arranging does; a drawing area is read by the debug name check alone
+    bool removable = true; // tabs and navigation lists have no remove()
+};
+template <class Handle> ComponentHandle namedBySource(Ui& ui, Handle handle, const std::function<void()>& onRead) {
+    auto name = test::requireValue(ui.addLabel({.id = "name", .target = "subject", .labelKind = LabelKind::name}));
+    check(bool(name.connectSource(std::function<std::u16string()>([onRead] { onRead(); return std::u16string(u"Name from the source"); }))),
+          "connect the name label's source");
+    return handle;
+}
+const char16_t* const longLabel = u"A label long enough to live on the heap";
+ComponentConfig subjectConfig() { return {.id = "subject", .label = longLabel, .enabled = false}; }
+const Subject subjects[] = {
+    {"label", [](Ui& ui, const std::function<void()>& onRead) -> ComponentHandle {
+         auto label = test::requireValue(ui.addLabel({.id = "subject", .textAlign = TextAlign::center, .lineSpacing = 2.0}));
+         check(bool(label.connectSource(std::function<std::u16string()>([onRead] { onRead(); return std::u16string(u"12\nbb"); }))), "label source");
+         return label;
+     }},
+    {"justified label", [](Ui& ui, const std::function<void()>& onRead) -> ComponentHandle {
+         auto label = test::requireValue(ui.addLabel({.id = "subject", .textAlign = TextAlign::distribute,
+                                                      .justifyMethod = JustifyMethod::perCharacter}));
+         check(bool(label.connectSource(std::function<std::u16string()>([onRead] { onRead(); return std::u16string(u"ab cd\nef"); }))), "label source");
+         return label;
+     }},
+    {"vertical label", [](Ui& ui, const std::function<void()>& onRead) -> ComponentHandle {
+         auto label = test::requireValue(ui.addLabel({.id = "subject", .writingMode = WritingMode::vertical, .verticalDigits = 2}));
+         check(bool(label.connectSource(std::function<std::u16string()>([onRead] {
+                   onRead();
+                   return std::u16string(u"12\n12\n12\n12\n12\n12\n12\n12\n12\n12\n12\n12\n12\n12\n12\n12");
+               }))), "label source");
+         return label;
+     }},
+    {"text field", [](Ui& ui, const std::function<void()>& onRead) {
+         auto config = subjectConfig();
+         config.value = u"A value long enough to live on the heap";
+         config.readOnly = true;
+         return namedBySource(ui, test::requireValue(ui.addTextField(config)), onRead);
+     }},
+    {"multi-line text field", [](Ui& ui, const std::function<void()>& onRead) {
+         auto config = subjectConfig();
+         config.value = u"first paragraph\nsecond paragraph";
+         config.multiline = true;
+         config.textAlign = TextAlign::center;
+         config.lineSpacing = 2.0;
+         config.paragraphSpacing = 10;
+         return namedBySource(ui, test::requireValue(ui.addTextField(config)), onRead);
+     }},
+    {"button", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addButton(subjectConfig())), onRead);
+     }},
+    {"checkbox", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addCheckbox(subjectConfig())), onRead);
+     }},
+    {"radio group", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addRadioGroup(subjectConfig(), twoOptions())), onRead);
+     }},
+    {"slider", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addSlider(subjectConfig(), {0, 100, 10})), onRead);
+     }},
+    {"dropdown", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addDropdown(subjectConfig(), twoOptions())), onRead);
+     }},
+    {"list", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addList(subjectConfig(), twoOptions())), onRead);
+     }},
+    {"tabs", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addTabs(subjectConfig(), twoPages())), onRead);
+     }, true, false},
+    {"navigation list", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addNavigationList(subjectConfig(), twoPages(), {"a"})), onRead);
+     }, true, false},
+    {"progress", [](Ui& ui, const std::function<void()>& onRead) {
+         auto progress = test::requireValue(ui.addProgress(subjectConfig()));
+         Source<int> source;
+         source.read = [onRead] { onRead(); return 40; };
+         source.subscribe = [](std::function<void()>) { return std::function<void()>([] {}); };
+         check(bool(progress.connectSource(std::move(source))), "progress source");
+         return namedBySource(ui, progress, onRead);
+     }},
+    {"drawing area", [](Ui& ui, const std::function<void()>& onRead) {
+         return namedBySource(ui, test::requireValue(ui.addDrawingArea(subjectConfig())), onRead);
+     }, false},
+};
+enum class Arrangement { direct, scrolled, inRow };
+enum class Interference { none, adds, removes, removesAndAdds };
+enum class Caller { source, measure };
+
+// The fake measure, calling application code of the test's before it answers.
+struct CallingMeasure final : TextMeasure {
+    std::function<void()> call;
+    test::FakeMeasure fake;
+    TextRun measureText(std::u16string_view text, int pixels) override { call(); return fake.measureText(text, pixels); }
+    int measureLineHeight(int pixels) override { call(); return fake.measureLineHeight(pixels); }
+};
+
+// Every placed number and string of the frame's items.
+std::string placed(const Frame& frame) {
+    std::ostringstream out;
+    const auto rect = [&](const Rect& r) { out << r.x << ',' << r.y << ',' << r.w << ',' << r.h << ' '; };
+    const auto text = [&](std::u16string_view value) { for (const char16_t unit : value) out << static_cast<int>(unit) << '.'; };
+    const auto lines = [&](const std::vector<Line>& all) {
+        out << '[';
+        for (const auto& line : all) { rect(line.bounds); text(line.text); out << ' '; }
+        out << ']';
+    };
+    for (const auto& p : frame.items) {
+        out << p.id << ':' << p.textSize << ' ' << p.captionSize << ' ';
+        rect(p.bounds);
+        lines(p.lines); lines(p.labelLines); lines(p.descriptionLines); lines(p.errorLines);
+        for (const auto& option : p.options) rect(option);
+        rect(p.sliderTrack); rect(p.progressTrack); rect(p.progressFill);
+        rect(p.textField.editor); rect(p.view.text); rect(p.view.track);
+        for (const auto& line : p.view.lines) out << line.begin << '-' << line.end << '@' << line.top << '+' << line.shift << ' ';
+        out << p.run.width << ' ' << p.offset << ' ' << p.shift << ' ' << p.textTop << ';';
+    }
+    return out.str();
+}
+struct Arranged { std::string frame; bool acted = false, kept = false; int added = 0; };
+Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interference interference, int skip,
+                        Caller caller = Caller::source) {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    ButtonAdder adder{ui};
+    Arranged result;
+    bool armed = false;
+    int remaining = skip;
+    ComponentHandle handle;
+    const std::function<void()> act = [&] {
+        if (!armed || remaining-- > 0) return;
+        armed = false;
+        result.acted = true;
+        if (interference == Interference::removes || interference == Interference::removesAndAdds)
+            check(std::visit([](const auto& target) {
+                      if constexpr (requires { target.remove(); }) return bool(target.remove());
+                      else return false;
+                  }, handle), "the source removed the component");
+        if (interference == Interference::adds || interference == Interference::removesAndAdds) {
+            adder.armed = true;
+            adder();
+        }
+    };
+    handle = subject.make(ui, [&] { if (caller == Caller::source) act(); });
+    auto node = std::visit([&](const auto& target) -> layout::Node {
+        if constexpr (std::is_same_v<std::decay_t<decltype(target)>, std::monostate>) return {};
+        else if constexpr (std::is_same_v<std::decay_t<decltype(target)>, LabelHandle>) {
+            // The shorter height a sideways-scrolling vertical label wraps for.
+            return std::string_view(subject.name) == "vertical label" ? layout::verticalText(target, 90) : layout::component(target);
+        }
+        else if constexpr (std::is_same_v<std::decay_t<decltype(target)>, DrawingAreaHandle>) return layout::drawingArea(target, 40);
+        else return layout::component(target);
+    }, handle);
+    ScrollState scroll;
+    if (arrangement == Arrangement::scrolled) node = layout::scroll(std::move(node));
+    if (arrangement == Arrangement::inRow) node = layout::row({std::move(node)});
+    CallingMeasure measure;
+    measure.call = [&] { if (caller == Caller::measure) act(); };
+    armed = interference != Interference::none;
+    const auto frame = arrange(node, ui, webAppearance(), measure, 300, 400, 1.f, scroll);
+    check(bool(frame.result), "the page is arranged");
+    result.frame = placed(frame);
+    result.kept = detail::access(ui).find("subject") != nullptr;
+    result.added = adder.added;
+    return result;
+}
+void layoutSurvivesApplicationCode(Interference interference, Interference reference, Caller caller) {
+    for (const auto& subject : subjects)
+        if (subject.removable || interference == Interference::adds)
+        for (const auto arrangement : {Arrangement::direct, Arrangement::scrolled, Arrangement::inRow}) {
+            const auto context = std::string(subject.name) + ", arrangement " + std::to_string(static_cast<int>(arrangement));
+            int reads = 0;
+            for (;; ++reads) {
+                const auto disturbed = arrangeSubject(subject, arrangement, interference, reads, caller);
+                if (!disturbed.acted) break;
+                const auto expected = arrangeSubject(subject, arrangement, reference, reads, caller);
+                const auto at = context + ", call " + std::to_string(reads + 1);
+                if (interference != Interference::removes) check(disturbed.added == 64, (at + ": every button was added").c_str());
+                check(disturbed.kept == (interference == Interference::adds), (at + ": the component is kept unless removed").c_str());
+                check(disturbed.frame == expected.frame, (at + ": the frame is the component's own").c_str());
+            }
+            if (caller == Caller::source && subject.readsSource)
+                check(reads > 0, (context + ": arranging reads the source").c_str());
+        }
+}
+void everyTypeKeepsItsLayoutWhenASourceAddsComponents() {
+    layoutSurvivesApplicationCode(Interference::adds, Interference::none, Caller::source);
+}
+void everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents() {
+    layoutSurvivesApplicationCode(Interference::adds, Interference::none, Caller::measure);
+}
+// A removal made while arranging is committed after the pass, so what the pass places does not depend on whether the
+// same code also added components.
+void everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents() {
+    layoutSurvivesApplicationCode(Interference::removesAndAdds, Interference::removes, Caller::source);
+}
+// What a removal alone does: placed directly, the pass still places the component it started on. In a viewport or a
+// row, a pass ahead of the placement sees the removal and the component is left out.
+void aSourceThatRemovesTheArrangedComponentEndsItAfterThePass() {
+    for (const auto& subject : subjects) {
+        if (!subject.readsSource || !subject.removable) continue;
+        for (const auto arrangement : {Arrangement::direct, Arrangement::scrolled, Arrangement::inRow}) {
+            const auto context = std::string(subject.name) + ", arrangement " + std::to_string(static_cast<int>(arrangement));
+            const auto whole = arrangeSubject(subject, arrangement, Interference::none, 0);
+            const auto removed = arrangeSubject(subject, arrangement, Interference::removes, 0);
+            check(removed.acted && !removed.kept, (context + ": the component is gone after the pass").c_str());
+            check(removed.frame == (arrangement == Arrangement::direct ? whole.frame : std::string()),
+                  (context + ": placed, or left out, as the pass saw the removal").c_str());
+        }
+    }
+}
+
+// A scrolling text's viewport asks the measure for a line height and the label for its line spacing to set the step of
+// one arrow key.
+void aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents() {
+    for (int skip = 0;; ++skip) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        auto label = test::requireValue(ui.addLabel({.id = "subject", .value = u"1\n2\n3\n4\n5\n6\n7\n8", .lineSpacing = 2.0}));
+        ButtonAdder adder{ui};
+        adder.skip = skip;
+        adder.armed = true;
+        CallingMeasure measure;
+        measure.call = [&] { adder(); };
+        ScrollState page, inner;
+        const auto frame = arrange(layout::scrollText(label, inner, 100), ui, webAppearance(), measure, 300, 400, 1.f, page);
+        check(bool(frame.result), "the page is arranged");
+        if (!adder.added) break;
+        auto& host = detail::access(ui);
+        check(adder.added == 64 && bool(host.focus("subject")) && bool(host.keyDown({.key = Key::down})),
+              "the overflowing label takes the key");
+        check(inner.offset == 48, ("call " + std::to_string(skip + 1) + ": one step is the label's own row").c_str());
+    }
 }
 
 void theReadLayerReadsTheSourceAsApplicationCode() {
@@ -1256,6 +1497,11 @@ int main(int argc, char** argv) {
         {"a label describes itself when its source adds components", aLabelDescribesItselfWhenItsSourceAddsComponents},
         {"a text field describes itself when its name label's source adds components", aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents},
         {"a progress bar describes itself when its source adds components", aProgressBarDescribesItselfWhenItsSourceAddsComponents},
+        {"a source that removes the arranged component ends it after the pass", aSourceThatRemovesTheArrangedComponentEndsItAfterThePass},
+        {"every type keeps its layout when a source adds components", everyTypeKeepsItsLayoutWhenASourceAddsComponents},
+        {"every type keeps its layout when a source removes it and adds components", everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents},
+        {"every type keeps its layout when its text measure adds components", everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents},
+        {"a scrolling label keeps its row when its text measure adds components", aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents},
         {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
         {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
         {"reads stay within the component relationships", readsStayWithinTheComponentsRelationships},

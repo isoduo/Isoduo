@@ -59,7 +59,10 @@ struct ComponentLayout {
                     Placement& out, int availableWidth, float renderScale, bool settles = true)
         : component(placed), appearance(look), measure(textMeasure), placement(out), width(availableWidth),
           scale(renderScale), settle(settles), ui_(state) {}
-    const Component& component;
+    // A copy of the record, taken before arrange() or naturalWidth() runs. Both call application code (a source read, a text
+    // measure, an appearance), which may add components and so move the framework's record; a copy stays this component's.
+    // What that code changes in the component is laid out by the next pass.
+    const Component component;
     const Appearance& appearance;
     LayoutMeasure& measure;
     Placement& placement;
