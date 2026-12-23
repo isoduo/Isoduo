@@ -18,7 +18,6 @@ using namespace test::sample;
 namespace {
 constexpr std::string_view markerPrefix = "application/x-isoduo-selection-";
 
-
 // One end of a pipe, closed with the object.
 class Pipe {
 public:
@@ -312,9 +311,9 @@ void aFailedTextTransferFails() {
     host.expectReadable(3);
 }
 
-// A known difference, reported from isoduo/Isoduo-issues#328: the UTF-8 conversion (utf.hpp) drops an incomplete last
-// character without an error, so a source that closes its pipe inside a character completes the read as a success.
-// Change the expectation with the fix.
+// A known difference, found while working on isoduo/Isoduo-issues#328 and not fixed there: the UTF-8 conversion
+// (utf.hpp) drops an incomplete last character without an error, so a source that closes its pipe inside a character
+// completes the read as a success. Change the expectation with the fix.
 void textCutInItsLastCharacterIsAccepted() {
     Host host;
     host.offer({utf8MimeName});

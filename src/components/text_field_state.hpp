@@ -125,7 +125,6 @@ public:
     void setColors(std::vector<NamedColor> colors) { colors_ = std::move(colors); }
     std::optional<Color> namedColor(std::string_view name, bool dark) const;
 
-
     // ---- The sideways scroll of a single line.
     float textOffset() const { return offset_; }
     unsigned textAnchor(int size) const { return offsetTextSize_ && offsetTextSize_ != size ? offsetAnchor_ : 0; }

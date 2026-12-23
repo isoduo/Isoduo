@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 using namespace isoduo;
@@ -418,6 +419,34 @@ void runPaintsTheWindowBelow() {
     check(above.host->run() == 0 && advanced, "run() advances the window below while the one above animates");
 }
 
+// The window painted beside the one from the queue can stop the pumping host's UI: pump() dispatches nothing more.
+void stopFromTheWindowBelowEndsThePump() {
+    TwoWindows windows;
+    World &below = windows.below, &above = windows.above;
+    constexpr UINT queued = WM_APP + 100;
+    const int upper = above.host->paintMessages();
+    above.button.bind([]() -> Result { throw std::runtime_error("stop"); });
+    bool armed = true, upperPaintedFirst = false;
+    below.spinner.onFrame([&](const FrameInfo&) {
+        if (!armed) return Result{};
+        armed = false;
+        upperPaintedFirst = above.host->paintMessages() > upper;
+        MSG earlier{};  // whatever the paints have posted so far, so that the next message taken is this one
+        while (PeekMessageW(&earlier, nullptr, 0, 0, PM_REMOVE | PM_QS_POSTMESSAGE)) DispatchMessageW(&earlier);
+        check(PostThreadMessageW(GetCurrentThreadId(), queued, 0, 0) != FALSE, "Queue a message");
+        check(!above.button.invoke(), "Stop the upper UI from below");
+        return Result{};
+    });
+    check(bool(below.spinner.requestFrame()) && bool(below.spinner.requestRedraw()) &&
+          bool(above.spinner.requestRedraw()), "Leave a paint pending in each window");
+    above.host->pump();
+    check(!armed && upperPaintedFirst, "The window below is painted beside the one above");
+    check(above.ui.stopReason() && !above.host->window(), "The stopped host releases its window");
+    MSG message{};
+    check(PeekMessageW(&message, reinterpret_cast<HWND>(-1), queued, queued, PM_REMOVE) != FALSE,
+          "The queued message is still in the queue");
+}
+
 void tooltipStopped() { tooltip(false); }
 void tooltipAnimating() { tooltip(true); }
 void dragStopped() { dragScroll(false); }
@@ -456,6 +485,7 @@ int main(int argc, char** argv) {
         {"redraw_reaches_the_window_below", redrawReachesTheWindowBelow},
         {"both_windows_animate", bothWindowsAnimate},
         {"run_paints_the_window_below", runPaintsTheWindowBelow},
+        {"stop_from_the_window_below_ends_the_pump", stopFromTheWindowBelowEndsThePump},
     };
     const int result = hook ? test::run("desktop_timers", cases) : 1;
     if (hook) UnhookWindowsHookEx(hook);

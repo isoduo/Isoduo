@@ -551,7 +551,10 @@ void DesktopHost::pump() {
         }
         dispatch(msg);
         if (stopReason()) return;
-        if (paint) paintOtherWindows(painted);
+        if (paint) {
+            paintOtherWindows(painted);  // runs application code, which may stop the UI
+            if (finishStop()) return;
+        }
     }
     diagnostics_.drain([this] { return bool(stopReason()); });
     finishStop();

@@ -655,8 +655,9 @@ void aFailedTextTransferFails() {
     s.expectReadable(5);
 }
 
-// A known difference, reported from isoduo/Isoduo-issues#328: the UTF-8 conversion (utf.hpp) drops an incomplete last
-// character without an error, so this cut text completes as a success. Change the expectation with the fix.
+// A known difference, found while working on isoduo/Isoduo-issues#328 and not fixed there: the UTF-8 conversion
+// (utf.hpp) drops an incomplete last character without an error, so this cut text completes as a success. Change the
+// expectation with the fix.
 void textCutInItsLastCharacterIsAccepted() {
     Session s;
     s.own();
