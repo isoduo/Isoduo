@@ -1,7 +1,8 @@
 // The X11 clipboard backend (linux_x11_clipboard.cpp) against a second client of the same X server. One connection
 // runs the production X11Clipboard and hands every event it receives to dispatch(); the other is the test's peer,
 // which owns or asks for CLIPBOARD with plain Xlib requests. It replaces the clipboard of its server, so it needs a
-// server of its own (tests/xvfb_session.cmake). Every step synchronizes both connections; no case waits on time.
+// server of its own (tests/xvfb_session.cmake). Every step synchronizes both connections. The one wait on time is in
+// writeFailsWhenANewerOwnerWins, for the server's timestamp to move on.
 #include "linux_clipboard_fixture.hpp"
 #include "linux_x11_clipboard.hpp"
 #include <X11/Xatom.h>
@@ -33,6 +34,7 @@ struct Property {
 
 // The production clipboard and a peer client. `app` belongs to the clipboard, `peer` to the test.
 struct Session {
+    const test::StoppedClock stopped;
     std::shared_ptr<Display> app = connect(), peer = connect();
     test::Deliveries deliveries;
     std::vector<Window> ownerAtDelivery;
@@ -60,9 +62,11 @@ struct Session {
         XSelectInput(peer.get(), result, PropertyChangeMask);
         return result;
     }
+    // The peer's requests reach the server first; its second round trip brings in what the app's requests sent it.
     void sync() {
         XSync(peer.get(), False);
         XSync(app.get(), False);
+        XSync(peer.get(), False);
     }
     // Hands the clipboard everything the server has for it, including what that handling causes.
     void pump() {

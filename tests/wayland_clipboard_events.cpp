@@ -44,6 +44,7 @@ private:
 };
 
 struct Host {
+    const test::StoppedClock stopped;
     FakeCompositor compositor;
     test::Deliveries deliveries;
     std::uint32_t pointerSerial = 100;
@@ -270,7 +271,6 @@ void aFailedStyledTransferKeepsThePlainText() {
     expectDelivery(host.deliveries, 0, 1, ok, text16, "", "A stalled styled transfer leaves the text");
 
     // With the clock stopped no deadline passes, however slowly the bytes move: only the size limit can end this.
-    const test::StoppedClock stopped;
     host.startRead(2, true);
     text = host.receiving(utf8MimeName);
     rich = host.receiving(richName);

@@ -1,7 +1,8 @@
 #pragma once
 // Shared by the X11 and Wayland clipboard event tests: the sample values, format names and outcomes, what a backend
 // delivered to its ClipboardSink, the predicate both use for it, and a monotonic clock the test can move forward or
-// stop, so that transfer deadlines need no waiting and pass only when a test says so.
+// stop. Each test's Session or Host holds a StoppedClock, so that transfer deadlines need no waiting and pass only when
+// the test says so.
 // Include it from one translation unit of a program: it defines clock_gettime.
 #include "check.hpp"
 #include "linux_clipboard.hpp"
