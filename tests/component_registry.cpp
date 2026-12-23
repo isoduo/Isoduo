@@ -776,7 +776,14 @@ void aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck() {
     test::FakeMeasure measure;
     ScrollState scroll;
     const auto handle = host.handleFor<ButtonHandle>("asks");
-    arrange(layout::component(handle), ui, webAppearance(), measure, 300, 400, 1.f, scroll);
+    const auto frame = arrange(layout::component(handle), ui, webAppearance(), measure, 300, 400, 1.f, scroll);
+    check(bool(frame.result) && frame.find(handle), "the type is placed");
+#ifndef NDEBUG
+    check(adder.added == 64, "the name check read the source, which added every button");
+#else
+    // The check is left out of this build, so arranging this type runs no source.
+    check(adder.armed && adder.added == 0, "arranging the type reads no source");
+#endif
 }
 
 // A source may remove the component it is read for. The layer then answers for a component that takes no input.
@@ -853,6 +860,7 @@ struct Subject {
     ComponentHandle (*make)(Ui&, const std::function<void()>& onRead);
     bool readsSource = true; // the type's own arranging does; a drawing area is read by the debug name check alone
     bool removable = true; // tabs and navigation lists have no remove()
+    bool measures = true; // a drawing area places no text, so arranging it never calls the text measure
 };
 template <class Handle> ComponentHandle namedBySource(Ui& ui, Handle handle, const std::function<void()>& onRead) {
     auto name = test::requireValue(ui.addLabel({.id = "name", .target = "subject", .labelKind = LabelKind::name}));
@@ -931,7 +939,7 @@ const Subject subjects[] = {
      }},
     {"drawing area", [](Ui& ui, const std::function<void()>& onRead) {
          return namedBySource(ui, test::requireValue(ui.addDrawingArea(subjectConfig())), onRead);
-     }, false},
+     }, false, true, false},
 };
 enum class Arrangement { direct, scrolled, inRow };
 // removesEarlier: a component whose record is ahead of the subject's is removed for good while the subject is arranged.
@@ -1052,7 +1060,9 @@ void layoutSurvivesApplicationCode(Interference interference, Interference basel
                 check(disturbed.kept == !removesSubject, (at + ": the component is kept unless removed").c_str());
                 check(disturbed.frame == expected.frame, (at + ": the frame is the component's own").c_str());
             }
-            if (caller == Caller::source && subject.readsSource)
+            if (caller == Caller::measure)
+                check((reads > 0) == subject.measures, (context + ": arranging calls the text measure or not, as named").c_str());
+            else if (subject.readsSource)
                 check(reads > 0, (context + ": arranging reads the source").c_str());
         }
 }
@@ -1062,8 +1072,8 @@ void everyTypeKeepsItsLayoutWhenASourceAddsComponents() {
 void everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents() {
     layoutSurvivesApplicationCode(Interference::adds, Interference::none, Caller::measure);
 }
-// A removal made while arranging is committed after the pass, so what the pass places does not depend on whether the
-// same code also added components.
+// A removal made while arranging is committed after the pass, unless that code also dispatches semantic events (the
+// cases below). So what the pass places here does not depend on whether the same code also added components.
 void everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents() {
     layoutSurvivesApplicationCode(Interference::removesAndAdds, Interference::removes, Caller::source);
 }
@@ -1094,7 +1104,8 @@ void aSourceThatRemovesTheArrangedComponentEndsItAfterThePass() {
 // A scrolling text's viewport asks the measure for a line height and the label for its line spacing to set the step of
 // one arrow key.
 void aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents() {
-    for (int skip = 0;; ++skip) {
+    int calls = 0;
+    for (int skip = 0;; ++skip, ++calls) {
         auto uiOwner = test::createUi();
         auto& ui = *uiOwner;
         auto label = test::requireValue(ui.addLabel({.id = "subject", .value = u"1\n2\n3\n4\n5\n6\n7\n8", .lineSpacing = 2.0}));
@@ -1112,6 +1123,7 @@ void aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents() {
               "the overflowing label takes the key");
         check(inner.offset == 48, ("call " + std::to_string(skip + 1) + ": one step is the label's own row").c_str());
     }
+    check(calls > 0, "arranging the scrolling label calls the text measure");
 }
 
 // What arranging takes from the record after application code ran is what that code left there: a change a source or a
@@ -1199,7 +1211,8 @@ void aChangeMadeWhileArrangingIsLaidOutByTheSamePass() {
 // The step of a scrolling text's arrow key follows the line spacing its text measure left, at whichever call it changed it.
 void aScrollingLabelStepsByTheSpacingItsTextMeasureLeft() {
     std::string stale;
-    for (int skip = 0;; ++skip) {
+    int calls = 0;
+    for (int skip = 0;; ++skip, ++calls) {
         auto uiOwner = test::createUi();
         auto& ui = *uiOwner;
         auto label = test::requireValue(ui.addLabel({.id = "subject", .value = u"1\n2\n3\n4\n5\n6\n7\n8"}));
@@ -1218,6 +1231,7 @@ void aScrollingLabelStepsByTheSpacingItsTextMeasureLeft() {
         check(bool(host.focus("subject")) && bool(host.keyDown({.key = Key::down})), "the overflowing label takes the key");
         if (inner.offset != 48) stale += "call " + std::to_string(skip + 1) + " stepped " + std::to_string(inner.offset) + "; ";
     }
+    check(calls > 0, "arranging the scrolling label calls the text measure");
     check(stale.empty(), stale.c_str());
 }
 
