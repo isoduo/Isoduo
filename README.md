@@ -89,6 +89,14 @@ CTest `linux_x11_events` checks how the X11 window translates native events. It 
 ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^linux_x11_events$'
 ```
 
+CTest `wayland_window` checks how the Wayland window handles keyboard, pointer, seat, shell, surface, output, scale,
+frame and registry events. The test serves the protocol from inside its own process, so it needs no compositor and
+skips nothing. It does not show how a real compositor behaves.
+
+```sh
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^wayland_window$'
+```
+
 CTest `linux_x11_clipboard_events` and `wayland_clipboard_events` check reading, supplying and losing the clipboard
 in the two native backends, without touching the desktop's clipboard. The X11 one runs two connections in its own
 Xvfb server; the Wayland one serves the protocol from inside the test process. Neither covers a real desktop's
@@ -673,6 +681,16 @@ reason available on `Ui`. With a live window, the stop diagnostic precedes
 window closure. The Vulkan subprocess also checks termination on a secondary
 diagnostic enqueue failure during UI stop, alongside ordinary teardown and
 device-loss controls. The demo cannot inject these failures.
+
+The Windows CTests `desktop_timers_opengl` and `desktop_timers_vulkan` check that window timers (tooltips, drag
+scrolling and the retry of a deferred frame) still run while an animation keeps the window painting. They open a
+real window, so run them on an interactive desktop without other window tests. A skip of `desktop_timers_vulkan`
+means that no suitable Vulkan 1.3 renderer started, so nothing was checked for Vulkan. Only the Vulkan run covers
+the deferred frame, with an injected timeout.
+
+```sh
+ctest --test-dir <build-dir> --output-on-failure -R "^desktop_timers_"
+```
 
 The Windows CTest `clipboard_contract` exercises native clipboard formats in a
 private window station. It requires Windows Secondary Logon to start the local

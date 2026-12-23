@@ -1,6 +1,7 @@
 #pragma once
-// Shared by the X11 and Wayland clipboard event tests: what a backend delivered to its ClipboardSink, the predicate
-// both use for it, and a monotonic clock the test can move forward, so that transfer deadlines need no waiting.
+// Shared by the X11 and Wayland clipboard event tests: the sample values, format names and outcomes, what a backend
+// delivered to its ClipboardSink, the predicate both use for it, and a monotonic clock the test can move forward or
+// stop, so that transfer deadlines need no waiting and pass only when a test says so.
 // Include it from one translation unit of a program: it defines clock_gettime.
 #include "check.hpp"
 #include "linux_clipboard.hpp"
@@ -10,8 +11,28 @@
 #include <ctime>
 #include <unistd.h>
 
+// Written out here instead of taken from the backends, so that a renamed format or message fails the tests.
+namespace test::sample {
+inline const isoduo::Result ok{};
+inline const isoduo::Result failed{isoduo::Status::failed, u"Clipboard transfer failed"};
+inline const isoduo::Result noText{isoduo::Status::notSupported, u"Clipboard has no text"};
+
+inline constexpr char x11Utf8Name[] = "UTF8_STRING";
+inline constexpr char utf8MimeName[] = "text/plain;charset=utf-8";
+inline constexpr char plainName[] = "text/plain";
+inline constexpr char richName[] = "Isoduo.RichText.1";
+inline constexpr char richMimeName[] = "application/x-isoduo-rich-text;version=1";
+inline constexpr char legacyName[] = "LcarsUI.RichText.1";
+inline constexpr char legacyMimeName[] = "application/x-lcarsui-rich-text;version=1";
+
+inline constexpr char16_t text16[] = u"繁體中文 é 🙂\nIsoduo";
+inline constexpr char text8[] = "繁體中文 é 🙂\nIsoduo";
+inline const std::string richBytes = "{\"text\":\"繁體中文\",\"bold\":[0,4]}";
+}
+
 namespace test {
 inline std::atomic<long> clockOffsetSeconds{0};
+inline std::atomic<long long> clockStoppedAt{0};  // nanoseconds of the real monotonic clock; 0 while it runs
 // std::chrono::steady_clock reads CLOCK_MONOTONIC through the definition below, so this moves ClipboardClock.
 inline void advanceClock(std::chrono::seconds amount) { clockOffsetSeconds += static_cast<long>(amount.count()); }
 inline void requireMovableClock() {
@@ -19,6 +40,18 @@ inline void requireMovableClock() {
     advanceClock(std::chrono::hours(1));
     check(isoduo::detail::ClipboardClock::now() - before >= std::chrono::hours(1), "The test can move the clock");
 }
+// While one lives, the monotonic clock moves only by advanceClock, however long the test takes.
+class StoppedClock {
+public:
+    StoppedClock() {
+        timespec now{};
+        check(syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &now) == 0, "Read the clock to stop it");
+        clockStoppedAt = now.tv_sec * 1'000'000'000LL + now.tv_nsec;
+    }
+    ~StoppedClock() { clockStoppedAt = 0; }
+    StoppedClock(const StoppedClock&) = delete;
+    StoppedClock& operator=(const StoppedClock&) = delete;
+};
 
 // The notifications in the order the sink received them.
 using Deliveries = std::vector<isoduo::detail::ClipboardDelivery>;
@@ -64,6 +97,12 @@ inline std::string largeBytes(std::size_t size, unsigned seed = 0) {
 
 extern "C" int clock_gettime(clockid_t id, timespec* result) noexcept {
     const auto status = static_cast<int>(syscall(SYS_clock_gettime, id, result));
-    if (status == 0 && id == CLOCK_MONOTONIC) result->tv_sec += test::clockOffsetSeconds.load();
+    if (status == 0 && id == CLOCK_MONOTONIC) {
+        if (const auto stopped = test::clockStoppedAt.load()) {
+            result->tv_sec = static_cast<time_t>(stopped / 1'000'000'000);
+            result->tv_nsec = static_cast<long>(stopped % 1'000'000'000);
+        }
+        result->tv_sec += test::clockOffsetSeconds.load();
+    }
     return status;
 }

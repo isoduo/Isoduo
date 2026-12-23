@@ -61,12 +61,6 @@ void addSeat(FakeCompositor& compositor, std::uint32_t capabilities) {
     wl_seat_send_capabilities(compositor.seat(), capabilities);
     compositor.pump();
 }
-void enterKeyboard(FakeCompositor& compositor) {
-    wl_array keys;
-    wl_array_init(&keys);
-    wl_keyboard_send_enter(compositor.keyboard(), compositor.serial(), compositor.surface(), &keys);
-    wl_array_release(&keys);
-}
 void leaveKeyboard(FakeCompositor& compositor) {
     wl_keyboard_send_leave(compositor.keyboard(), compositor.serial(), compositor.surface());
 }
@@ -88,7 +82,7 @@ void openWithKeyboard(FakeCompositor& compositor) {
     compositor.open();
     addSeat(compositor, WL_SEAT_CAPABILITY_KEYBOARD);
     sendKeymap(compositor);
-    enterKeyboard(compositor);
+    compositor.enterKeyboard();
     compositor.take();
 }
 
@@ -112,7 +106,7 @@ void keyboardFocusIsReported() {
     compositor.open();
     addSeat(compositor, WL_SEAT_CAPABILITY_KEYBOARD);
     compositor.take();
-    enterKeyboard(compositor);
+    compositor.enterKeyboard();
     auto events = compositor.take();
     expectKinds(events, {Kind::focus}, "Enter reports one focus event");
     check(events[0].focused, "Enter gives the focus");
@@ -426,7 +420,7 @@ void keyboardComesAndGoes() {
     addSeat(compositor, WL_SEAT_CAPABILITY_KEYBOARD);
     check(compositor.keyboard() == first && compositor.released["wl_keyboard"] == 0, "A repeated capability keeps it");
     sendKeymap(compositor);
-    enterKeyboard(compositor);
+    compositor.enterKeyboard();
     repeatInfo(compositor, 0);
     sendKey(compositor, KEY_A, true);
     compositor.take();
@@ -745,7 +739,7 @@ void fractionalScalingNeedsBothGlobals() {
 
 void globalsAreBoundAtSupportedVersions() {
     FakeCompositor compositor({.compositor = 99, .shell = 99, .seat = 99, .output = 99, .fractionalScale = 99,
-                               .viewporter = 99, .textInput = 99});
+                               .viewporter = 99, .textInput = 99, .dataDeviceManager = 99});
     compositor.announceUnknown("unknown");
     compositor.open();
     check(compositor.boundVersion("wl_compositor") == 6, "wl_compositor is capped at 6");
@@ -753,6 +747,7 @@ void globalsAreBoundAtSupportedVersions() {
           static_cast<std::uint32_t>(std::min(xdg_wm_base_interface.version, 6)), "xdg_wm_base is capped");
     check(compositor.boundVersion("wl_seat") == 8, "wl_seat is capped at 8");
     check(compositor.boundVersion("wl_output") == 2, "wl_output is bound at 2");
+    check(compositor.boundVersion("wl_data_device_manager") == 3, "wl_data_device_manager is capped at 3");
     check(compositor.boundVersion("wp_viewporter") == 1 &&
           compositor.boundVersion("wp_fractional_scale_manager_v1") == 1 &&
           compositor.boundVersion("zwp_text_input_manager_v3") == 1, "The other managers are bound at 1");

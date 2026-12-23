@@ -13,24 +13,11 @@ using detail::NativeEvent;
 using test::check;
 using test::expectDelivery;
 using test::FakeCompositor;
+using namespace test::sample;
 
 namespace {
-const Result ok{};
-const Result failed{Status::failed, u"Clipboard transfer failed"};
-const Result noText{Status::notSupported, u"Clipboard has no text"};
-
-constexpr char utf8Name[] = "text/plain;charset=utf-8";
-constexpr char plainName[] = "text/plain";
-constexpr char x11Name[] = "UTF8_STRING";
-constexpr char richName[] = "Isoduo.RichText.1";
-constexpr char richMimeName[] = "application/x-isoduo-rich-text;version=1";
-constexpr char legacyName[] = "LcarsUI.RichText.1";
-constexpr char legacyMimeName[] = "application/x-lcarsui-rich-text;version=1";
 constexpr std::string_view markerPrefix = "application/x-isoduo-selection-";
 
-constexpr char16_t text16[] = u"繁體中文 é 🙂\nIsoduo";
-constexpr char text8[] = "繁體中文 é 🙂\nIsoduo";
-const std::string richBytes = "{\"text\":\"繁體中文\",\"bold\":[0,4]}";
 
 // One end of a pipe, closed with the object.
 class Pipe {
@@ -74,10 +61,7 @@ struct Host {
                 if (event.kind == NativeEvent::Kind::clipboard) deliveries.push_back(std::move(*event.clipboard));
     }
     void focus() {
-        wl_array keys;
-        wl_array_init(&keys);
-        wl_keyboard_send_enter(compositor.keyboard(), compositor.serial(), compositor.surface(), &keys);
-        wl_array_release(&keys);
+        compositor.enterKeyboard();
         pump();
     }
     void unfocus() {
@@ -127,10 +111,10 @@ struct Host {
         pump(4);
     }
     void expectReadable(std::uint64_t request) {
-        offer({utf8Name});
+        offer({utf8MimeName});
         const auto before = deliveries.size();
         startRead(request, false);
-        auto pipe = receiving(utf8Name);
+        auto pipe = receiving(utf8MimeName);
         finish(pipe, text8);
         expectDelivery(deliveries, before, request, ok, text16, "", "A later read completes");
     }
@@ -160,7 +144,7 @@ struct Host {
     std::size_t publish(std::uint64_t request, std::u16string text, std::string rich = {}) {
         const auto source = startWrite(request, std::move(text), std::move(rich));
         const auto before = deliveries.size();
-        offer({utf8Name, marker(source)});
+        offer({utf8MimeName, marker(source)});
         expectDelivery(deliveries, before, request, ok, u"", "", "The marked selection confirms the write once");
         return source;
     }
@@ -207,11 +191,11 @@ struct Host {
 
 void plainAndRichTextAreRead() {
     Host host;
-    host.offer({utf8Name, richMimeName});
+    host.offer({utf8MimeName, richMimeName});
     check(host.clipboard().hasText(), "The offered text is announced");
     host.startRead(7, true);
     check(host.compositor.receives.size() == 2, "Text and styled data are received together");
-    auto text = host.receiving(utf8Name), rich = host.receiving(richMimeName);
+    auto text = host.receiving(utf8MimeName), rich = host.receiving(richMimeName);
     host.finish(text, text8);
     check(host.deliveries.empty(), "Text alone does not complete a rich read");
     host.finish(rich, richBytes);
@@ -219,7 +203,7 @@ void plainAndRichTextAreRead() {
 
     host.startRead(8, false);
     check(host.compositor.receives.size() == 1, "A plain read receives text only");
-    text = host.receiving(utf8Name);
+    text = host.receiving(utf8MimeName);
     host.finish(text, text8);
     expectDelivery(host.deliveries, 1, 8, ok, text16, "", "The text is delivered");
 
@@ -229,10 +213,10 @@ void plainAndRichTextAreRead() {
         const auto before = host.deliveries.size();
         auto* offer = host.compositor.dataOffer();
         for (auto format = preference.end(); format != first;) wl_data_offer_send_offer(offer, *--format);
-        wl_data_offer_send_offer(offer, utf8Name);
+        wl_data_offer_send_offer(offer, utf8MimeName);
         host.select(offer);
         host.startRead(request, true);
-        text = host.receiving(utf8Name);
+        text = host.receiving(utf8MimeName);
         rich = host.receiving(*first);
         host.finish(text, text8);
         host.finish(rich, richBytes);
@@ -240,7 +224,8 @@ void plainAndRichTextAreRead() {
     }
 
     const std::pair<std::vector<const char*>, const char*> texts[] = {
-        {{plainName, x11Name, utf8Name}, utf8Name}, {{plainName, x11Name}, x11Name}, {{plainName}, plainName}};
+        {{plainName, x11Utf8Name, utf8MimeName}, utf8MimeName}, {{plainName, x11Utf8Name}, x11Utf8Name},
+        {{plainName}, plainName}};
     for (const auto& [offered, read] : texts) {
         const auto before = host.deliveries.size();
         auto* offer = host.compositor.dataOffer();
@@ -265,7 +250,7 @@ void anAbsentTextFormatIsNotAFailure() {
     expectNone("Without a selection the read answers at once");
     host.offer({"image/png", richMimeName});
     expectNone("A selection without a text format is unsupported");
-    host.offer({utf8Name});
+    host.offer({utf8MimeName});
     host.select(nullptr);
     expectNone("A cleared selection has no text");
     host.expectReadable(2);
@@ -273,9 +258,9 @@ void anAbsentTextFormatIsNotAFailure() {
 
 void aFailedStyledTransferKeepsThePlainText() {
     Host host;
-    host.offer({utf8Name, richName});
+    host.offer({utf8MimeName, richName});
     host.startRead(1, true);
-    auto text = host.receiving(utf8Name), rich = host.receiving(richName);
+    auto text = host.receiving(utf8MimeName), rich = host.receiving(richName);
     host.finish(text, text8);
     host.write(rich, "{\"partial\"");
     test::advanceClock(4s);
@@ -285,8 +270,10 @@ void aFailedStyledTransferKeepsThePlainText() {
     host.pump();
     expectDelivery(host.deliveries, 0, 1, ok, text16, "", "A stalled styled transfer leaves the text");
 
+    // With the clock stopped no deadline passes, however slowly the bytes move: only the size limit can end this.
+    const test::StoppedClock stopped;
     host.startRead(2, true);
-    text = host.receiving(utf8Name);
+    text = host.receiving(utf8MimeName);
     rich = host.receiving(richName);
     host.finish(text, text8);
     // One byte more than a clipboard value may hold; the backend stops reading there.
@@ -305,9 +292,9 @@ void aFailedStyledTransferKeepsThePlainText() {
 
 void aFailedTextTransferFails() {
     Host host;
-    host.offer({utf8Name, richName});
+    host.offer({utf8MimeName, richName});
     host.startRead(1, true);
-    auto text = host.receiving(utf8Name), rich = host.receiving(richName);
+    auto text = host.receiving(utf8MimeName), rich = host.receiving(richName);
     host.write(text, "partial");
     host.finish(rich, richBytes);
     test::advanceClock(4s);
@@ -319,7 +306,7 @@ void aFailedTextTransferFails() {
     check(text.abandoned(), "The clipboard closes the stalled pipe");
 
     host.startRead(2, false);
-    text = host.receiving(utf8Name);
+    text = host.receiving(utf8MimeName);
     host.finish(text, "bad \xff byte");
     expectDelivery(host.deliveries, 1, 2, failed, u"", "", "Text that is not UTF-8 fails");
     host.expectReadable(3);
@@ -330,9 +317,9 @@ void aFailedTextTransferFails() {
 // Change the expectation with the fix.
 void textCutInItsLastCharacterIsAccepted() {
     Host host;
-    host.offer({utf8Name});
+    host.offer({utf8MimeName});
     host.startRead(1, false);
-    auto text = host.receiving(utf8Name);
+    auto text = host.receiving(utf8MimeName);
     host.finish(text, "cut \xe7\xb9");
     expectDelivery(host.deliveries, 0, 1, ok, u"cut ", "", "The incomplete character is dropped");
 }
@@ -341,11 +328,11 @@ void aChangedSourceFailsTheRead() {
     Host host;
     std::uint64_t request = 1;
     for (const int change : {0, 1, 2}) {
-        host.offer({utf8Name});
+        host.offer({utf8MimeName});
         host.startRead(request, false);
-        auto old = host.receiving(utf8Name);
+        auto old = host.receiving(utf8MimeName);
         host.write(old, "old source ");
-        if (change == 0) host.offer({utf8Name});
+        if (change == 0) host.offer({utf8MimeName});
         else if (change == 1) host.select(nullptr);
         else {
             host.focus();
@@ -360,12 +347,12 @@ void aChangedSourceFailsTheRead() {
 
 void staleAndRepeatedNotificationsAreIgnored() {
     Host host;
-    auto* offer = host.offer({utf8Name});
+    auto* offer = host.offer({utf8MimeName});
     host.startRead(1, false);
-    auto first = host.receiving(utf8Name);
+    auto first = host.receiving(utf8MimeName);
     host.startRead(2, false);
     check(first.abandoned(), "A new read drops the replaced one");
-    auto second = host.receiving(utf8Name);
+    auto second = host.receiving(utf8MimeName);
     host.select(offer);  // the same selection again
     check(host.deliveries.empty(), "A repeated selection does not fail the read");
     host.finish(second, text8);
@@ -380,9 +367,9 @@ void largeDataIsReceived() {
     Host host;
     const auto value = test::largeText(300'000);
     const auto styles = test::largeBytes(200'000);
-    host.offer({utf8Name, richName});
+    host.offer({utf8MimeName, richName});
     host.startRead(1, true);
-    auto text = host.receiving(utf8Name), rich = host.receiving(richName);
+    auto text = host.receiving(utf8MimeName), rich = host.receiving(richName);
     host.finish(rich, styles);
     host.finish(text, value.utf8);
     expectDelivery(host.deliveries, 0, 1, ok, value.utf16, styles, "Both values arrive byte for byte");
@@ -418,20 +405,20 @@ void aWriteIsConfirmedByItsOwnMarker() {
     host.focus();
     const auto source = host.startWrite(1, text16, richBytes);
     const auto marker = host.marker(source);
-    check(host.compositor.sourceFormats[source] == std::vector<std::string>{utf8Name, plainName, x11Name, richName,
-          richMimeName, marker}, "The source offers each format and its marker");
+    check(host.compositor.sourceFormats[source] == std::vector<std::string>{utf8MimeName, plainName,
+          x11Utf8Name, richName, richMimeName, marker}, "The source offers each format and its marker");
     host.pump(2);
     check(host.deliveries.empty(), "set_selection alone confirms nothing");
-    host.offer({utf8Name, plainName, std::string(markerPrefix) + "1-999999"});
+    host.offer({utf8MimeName, plainName, std::string(markerPrefix) + "1-999999"});
     check(host.deliveries.empty(), "Another source's marker confirms nothing");
-    auto* echo = host.offer({utf8Name, marker});
+    auto* echo = host.offer({utf8MimeName, marker});
     expectDelivery(host.deliveries, 0, 1, ok, u"", "", "Its own marker confirms the write");
     host.select(echo);
     host.offer({marker});
     check(host.deliveries.size() == 1, "A confirmed write is reported once");
 
     const auto plain = host.startWrite(2, text16);
-    check(host.compositor.sourceFormats[plain] == std::vector<std::string>{utf8Name, plainName, x11Name,
+    check(host.compositor.sourceFormats[plain] == std::vector<std::string>{utf8MimeName, plainName, x11Utf8Name,
           host.marker(plain)}, "A value without styles offers no styled format");
     check(host.marker(plain) != marker, "Each source has its own marker");
 }
@@ -475,13 +462,13 @@ void requestedFormatsAreSupplied() {
     Host host;
     host.focus();
     const auto source = host.publish(1, text16, richBytes);
-    for (const auto* format : {utf8Name, plainName, x11Name}) host.expectSupplied(source, format, text8);
+    for (const auto* format : {utf8MimeName, plainName, x11Utf8Name}) host.expectSupplied(source, format, text8);
     for (const auto* format : {richName, richMimeName}) host.expectSupplied(source, format, richBytes);
     for (const auto& format : {std::string("image/png"), std::string(legacyName), host.marker(source)})
         host.expectSupplied(source, format, "");
     const auto plain = host.publish(2, u"plain only");
     for (const auto* format : {richName, richMimeName}) host.expectSupplied(plain, format, "");
-    host.expectSupplied(plain, utf8Name, "plain only");
+    host.expectSupplied(plain, utf8MimeName, "plain only");
     check(host.deliveries.size() == 2, "Supplying data reports nothing");
 }
 
@@ -490,7 +477,7 @@ void aFullPipeResumes() {
     host.focus();
     const auto value = test::largeText(300'000);
     const auto source = host.publish(1, value.utf16, test::largeBytes(200'000));
-    auto text = host.request(source, utf8Name, 4096);
+    auto text = host.request(source, utf8MimeName, 4096);
     auto rich = host.request(source, richName, 4096);
     host.pump(10);  // both pipes are full and the backend keeps them
     check(host.drain(text) == value.utf8, "The text arrives byte for byte after the pipe was full");
@@ -505,7 +492,7 @@ void aPeerThatClosesEarlyIsHarmless() {
     // SIGPIPE keeps its default action, which would end this program.
     struct sigaction action{};
     check(sigaction(SIGPIPE, nullptr, &action) == 0 && action.sa_handler == SIG_DFL, "SIGPIPE is not ignored");
-    auto early = host.request(source, utf8Name, 4096);
+    auto early = host.request(source, utf8MimeName, 4096);
     host.pump(2);
     early.close();
     host.pump(4);
@@ -513,11 +500,11 @@ void aPeerThatClosesEarlyIsHarmless() {
         int fds[2];
         check(pipe2(fds, O_CLOEXEC) == 0, "Create a pipe");
         close(fds[0]);  // closed before the first write
-        wl_data_source_send_send(host.source(source), utf8Name, fds[1]);
+        wl_data_source_send_send(host.source(source), utf8MimeName, fds[1]);
         close(fds[1]);
         host.pump(4);
     }
-    host.expectSupplied(source, utf8Name, value.utf8);
+    host.expectSupplied(source, utf8MimeName, value.utf8);
 }
 
 void aStalledSendExpires() {
@@ -525,9 +512,9 @@ void aStalledSendExpires() {
     host.focus();
     const auto value = test::largeText(300'000);
     const auto source = host.publish(1, value.utf16);
-    auto stalled = host.request(source, utf8Name, 4096);
+    auto stalled = host.request(source, utf8MimeName, 4096);
     host.pump(2);
-    auto patient = host.request(source, utf8Name, 4096);
+    auto patient = host.request(source, utf8MimeName, 4096);
     test::advanceClock(4s);
     host.pump(2);
     check(host.drain(patient) == value.utf8, "A send is alive before its deadline");
@@ -536,7 +523,7 @@ void aStalledSendExpires() {
     const auto received = host.drain(stalled);
     check(received.size() < value.utf8.size() && value.utf8.starts_with(received),
           "An expired send closes its pipe with what it had written");
-    host.expectSupplied(source, utf8Name, value.utf8);
+    host.expectSupplied(source, utf8MimeName, value.utf8);
 }
 
 void losingOwnershipLeavesTheNewSource() {
@@ -544,20 +531,20 @@ void losingOwnershipLeavesTheNewSource() {
     host.focus();
     const auto first = test::largeText(300'000, 'a');
     const auto old = host.publish(1, first.utf16);
-    auto inFlight = host.request(old, utf8Name, 4096);
+    auto inFlight = host.request(old, utf8MimeName, 4096);
     const auto pending = host.startWrite(2, u"second");
     host.cancel(old);
     check(!host.sourceAlive(old) && host.sourceAlive(pending), "Only the cancelled source is destroyed");
     check(host.deliveries.size() == 1, "Cancelling the old source leaves the pending write");
     host.offer({host.marker(pending)});
     expectDelivery(host.deliveries, 1, 2, ok, u"", "", "The new write is confirmed");
-    host.expectSupplied(pending, utf8Name, "second");
+    host.expectSupplied(pending, utf8MimeName, "second");
     check(host.drain(inFlight) == first.utf8, "A send in progress finishes from the source it started with");
 
     const auto third = host.publish(3, u"third");
     host.cancel(pending);
     check(!host.sourceAlive(pending) && host.deliveries.size() == 3, "A lost, confirmed source reports nothing");
-    host.expectSupplied(third, utf8Name, "third");
+    host.expectSupplied(third, utf8MimeName, "third");
 }
 
 void withoutADataDeviceTheClipboardIsUnsupported() {

@@ -15,24 +15,9 @@ using detail::ClipboardData;
 using detail::X11Clipboard;
 using test::check;
 using test::expectDelivery;
+using namespace test::sample;
 
 namespace {
-const Result ok{};
-const Result failed{Status::failed, u"Clipboard transfer failed"};
-const Result noText{Status::notSupported, u"Clipboard has no text"};
-
-constexpr char utf8Name[] = "UTF8_STRING";
-constexpr char plainUtf8Name[] = "text/plain;charset=utf-8";
-constexpr char plainName[] = "text/plain";
-constexpr char richName[] = "Isoduo.RichText.1";
-constexpr char richMimeName[] = "application/x-isoduo-rich-text;version=1";
-constexpr char legacyName[] = "LcarsUI.RichText.1";
-constexpr char legacyMimeName[] = "application/x-lcarsui-rich-text;version=1";
-
-constexpr char16_t text16[] = u"繁體中文 é 🙂\nIsoduo";
-constexpr char text8[] = "繁體中文 é 🙂\nIsoduo";
-const std::string richBytes = "{\"text\":\"繁體中文\",\"bold\":[0,4]}";
-
 std::shared_ptr<Display> connect() {
     std::shared_ptr<Display> display(XOpenDisplay(nullptr), [](Display* value) { if (value) XCloseDisplay(value); });
     check(display != nullptr, "The test session has an X server");
@@ -306,8 +291,8 @@ struct Session {
         own();
         const auto before = deliveries.size();
         startRead(request, false);
-        answerTargets({utf8Name});
-        reply(asked(utf8Name), text8);
+        answerTargets({x11Utf8Name});
+        reply(asked(x11Utf8Name), text8);
         pump();
         expectDelivery(deliveries, before, request, ok, text16, "", "A later read completes");
     }
@@ -337,7 +322,7 @@ void writeFailsWhenANewerOwnerWins() {
     expectDelivery(s.deliveries, 0, 1, failed, u"", "", "A publication the server ignores is reported as failed");
     check(s.owner() == s.requestor, "The newer owner keeps the selection");
     s.write(2, text16);
-    s.expectSupplied(utf8Name, text8);
+    s.expectSupplied(x11Utf8Name, text8);
 }
 
 void aReplacedWriteIsNeverReported() {
@@ -346,7 +331,7 @@ void aReplacedWriteIsNeverReported() {
     check(s.clipboard->write(2, {u"second", {}}).status == Status::ok, "The second write is admitted");
     s.pump();
     expectDelivery(s.deliveries, 0, 2, ok, u"", "", "Only the latest write is reported, once");
-    s.expectSupplied(utf8Name, "second");
+    s.expectSupplied(x11Utf8Name, "second");
 }
 
 void targetsAndFormatsAreSupplied() {
@@ -360,10 +345,10 @@ void targetsAndFormatsAreSupplied() {
     auto targets = s.convert(s.atom("TARGETS"));
     check(targets != None, "TARGETS is supplied");
     auto value = s.read(s.requestor, targets);
-    auto expected = atoms({"TARGETS", "TIMESTAMP", "MULTIPLE", utf8Name, plainUtf8Name, plainName, "STRING", richName,
+    auto expected = atoms({"TARGETS", "TIMESTAMP", "MULTIPLE", x11Utf8Name, utf8MimeName, plainName, "STRING", richName,
                            richMimeName});
     check(value.type == XA_ATOM && value.format == 32 && value.values == expected, "TARGETS lists every format");
-    for (const auto* format : {utf8Name, plainUtf8Name, plainName}) s.expectSupplied(format, "Caf\xc3\xa9\nIsoduo");
+    for (const auto* format : {x11Utf8Name, utf8MimeName, plainName}) s.expectSupplied(format, "Caf\xc3\xa9\nIsoduo");
     s.expectSupplied("STRING", "Caf\xe9\nIsoduo");
     for (const auto* format : {richName, richMimeName}) s.expectSupplied(format, richBytes);
     for (const auto* format : {"image/png", legacyName, legacyMimeName})
@@ -372,8 +357,8 @@ void targetsAndFormatsAreSupplied() {
     check(time.type == XA_INTEGER && time.format == 32 && time.values.size() == 1 && time.values[0] != 0,
           "TIMESTAMP is the time of the publication");
 
-    const std::vector<unsigned long> pairs{s.atom(utf8Name), s.atom("ISODUO_A"), s.atom("image/png"), s.atom("ISODUO_B"),
-                                           s.atom(richName), s.atom("ISODUO_C")};
+    const std::vector<unsigned long> pairs{s.atom(x11Utf8Name), s.atom("ISODUO_A"), s.atom("image/png"),
+                                           s.atom("ISODUO_B"), s.atom(richName), s.atom("ISODUO_C")};
     s.put(s.requestor, s.atom("ISODUO_PAIRS"), s.atom("ATOM_PAIR"), 32, pairs.data(), pairs.size());
     check(s.convert(s.atom("MULTIPLE"), s.requestor, "ISODUO_PAIRS") == s.atom("ISODUO_PAIRS"), "MULTIPLE is supplied");
     value = s.read(s.requestor, s.atom("ISODUO_PAIRS"));
@@ -385,9 +370,9 @@ void targetsAndFormatsAreSupplied() {
 
     s.write(2, text16);
     value = s.read(s.requestor, s.convert(s.atom("TARGETS")));
-    expected = atoms({"TARGETS", "TIMESTAMP", "MULTIPLE", utf8Name, plainUtf8Name, plainName});
+    expected = atoms({"TARGETS", "TIMESTAMP", "MULTIPLE", x11Utf8Name, utf8MimeName, plainName});
     check(value.values == expected, "Text outside Latin-1 without styles offers UTF-8 only");
-    s.expectSupplied(utf8Name, text8);
+    s.expectSupplied(x11Utf8Name, text8);
     for (const auto* format : {"STRING", richName, richMimeName})
         s.expectRefused(s.atom(format), "A format that was not offered is refused");
     check(s.deliveries.size() == 2, "Supplying data reports nothing");
@@ -398,10 +383,10 @@ void largeDataIsSuppliedInParts() {
     const auto text = test::largeText(200'000);
     const auto rich = test::largeBytes(150'000);
     s.write(1, text.utf16, rich);
-    auto window = s.startIncremental(utf8Name, text.utf8.size());
-    check(s.convert(s.atom(utf8Name), window) == None, "A property with a transfer in progress is refused");
+    auto window = s.startIncremental(x11Utf8Name, text.utf8.size());
+    check(s.convert(s.atom(x11Utf8Name), window) == None, "A property with a transfer in progress is refused");
     s.sync();
-    check(s.collect(window, utf8Name) == text.utf8, "The text arrives byte for byte");
+    check(s.collect(window, x11Utf8Name) == text.utf8, "The text arrives byte for byte");
     XWindowAttributes attributes{};
     check(XGetWindowAttributes(s.app.get(), window, &attributes) && attributes.your_event_mask == 0,
           "The finished transfer stops watching the requestor");
@@ -414,43 +399,43 @@ void newContentsDoNotMixIntoATransfer() {
     Session s;
     const auto first = test::largeText(200'000, 'a'), second = test::largeText(150'000, 'b');
     s.write(1, first.utf16);
-    const auto window = s.startIncremental(utf8Name, first.utf8.size());
+    const auto window = s.startIncremental(x11Utf8Name, first.utf8.size());
     Property part;
-    check(s.nextPart(window, utf8Name, part) && !part.bytes.empty(), "The first part arrives");
+    check(s.nextPart(window, x11Utf8Name, part) && !part.bytes.empty(), "The first part arrives");
     auto received = part.bytes;
     s.write(2, second.utf16);
-    received += s.collect(window, utf8Name);
+    received += s.collect(window, x11Utf8Name);
     check(received == first.utf8, "A transfer in progress keeps the source it started with");
-    const auto next = s.startIncremental(utf8Name, second.utf8.size());
-    check(s.collect(next, utf8Name) == second.utf8, "A new request gets the new source");
+    const auto next = s.startIncremental(x11Utf8Name, second.utf8.size());
+    check(s.collect(next, x11Utf8Name) == second.utf8, "A new request gets the new source");
 }
 
 void anAbandonedTransferExpires() {
     Session s;
     const auto text = test::largeText(200'000);
     s.write(1, text.utf16);
-    const auto window = s.startIncremental(utf8Name, text.utf8.size());
+    const auto window = s.startIncremental(x11Utf8Name, text.utf8.size());
     int wait = -1;
     s.clipboard->limitWait(wait);
     check(wait > 0 && wait <= 5000, "The host's wait is bounded by the transfer's deadline");
     test::advanceClock(4s);
     s.expire();
     Property part;
-    check(s.nextPart(window, utf8Name, part) && !part.bytes.empty(), "The transfer is alive before its deadline");
+    check(s.nextPart(window, x11Utf8Name, part) && !part.bytes.empty(), "The transfer is alive before its deadline");
     test::advanceClock(2s);
     s.expire();
-    check(!s.nextPart(window, utf8Name, part), "An expired transfer writes nothing more");
+    check(!s.nextPart(window, x11Utf8Name, part), "An expired transfer writes nothing more");
     wait = -1;
     s.clipboard->limitWait(wait);
     check(wait == -1, "An expired transfer limits no wait");
 
-    const auto closed = s.startIncremental(utf8Name, text.utf8.size());
+    const auto closed = s.startIncremental(x11Utf8Name, text.utf8.size());
     XDestroyWindow(s.peer.get(), closed);
     s.pump();
     test::advanceClock(6s);
     s.expire();
-    const auto later = s.startIncremental(utf8Name, text.utf8.size());
-    check(s.collect(later, utf8Name) == text.utf8, "A later request completes");
+    const auto later = s.startIncremental(x11Utf8Name, text.utf8.size());
+    check(s.collect(later, x11Utf8Name) == text.utf8, "A later request completes");
     check(s.deliveries.size() == 1, "Abandoned transfers report nothing");
 }
 
@@ -461,7 +446,7 @@ void askOwner(Session& s, Window owner) {
     event.xselectionrequest.owner = owner;
     event.xselectionrequest.requestor = s.requestor;
     event.xselectionrequest.selection = s.atom("CLIPBOARD");
-    event.xselectionrequest.target = s.atom(utf8Name);
+    event.xselectionrequest.target = s.atom(x11Utf8Name);
     event.xselectionrequest.property = s.atom("ISODUO_TEST");
     XSendEvent(s.peer.get(), owner, False, 0, &event);
 }
@@ -471,12 +456,14 @@ void losingTheSelectionStopsTheOldContents() {
     s.write(1, u"old");
     const auto old = s.owner();
     askOwner(s, old);
-    check(s.notified(s.atom(utf8Name), s.requestor) != None && s.read(s.requestor, s.atom("ISODUO_TEST")).bytes == "old",
+    check(s.notified(s.atom(x11Utf8Name), s.requestor) != None &&
+          s.read(s.requestor, s.atom("ISODUO_TEST")).bytes == "old",
           "The owner window serves while it owns the selection");
     s.own();
     s.pump();
     askOwner(s, old);
-    check(s.notified(s.atom(utf8Name), s.requestor) == None, "After SelectionClear the old contents are not supplied");
+    check(s.notified(s.atom(x11Utf8Name), s.requestor) == None,
+          "After SelectionClear the old contents are not supplied");
     check(s.deliveries.size() == 1, "Losing the selection reports nothing");
 }
 
@@ -489,12 +476,12 @@ void aLateSelectionClearKeepsTheNewContents() {
     check(XCheckTypedEvent(s.app.get(), SelectionClear, &cleared), "The takeover sends SelectionClear");
     s.write(2, u"new");
     check(s.clipboard->dispatch(cleared), "The clipboard takes the late event");
-    s.expectSupplied(utf8Name, "new");
+    s.expectSupplied(x11Utf8Name, "new");
 
     // A SelectionClear that names the current owner window while it still owns the selection is stale too.
     cleared.xselectionclear.window = s.owner();
     check(s.clipboard->dispatch(cleared), "The clipboard takes the stale event");
-    s.expectSupplied(utf8Name, "new");
+    s.expectSupplied(x11Utf8Name, "new");
 }
 
 // ---- reading ----
@@ -504,8 +491,8 @@ void plainAndRichTextAreRead() {
     s.own();
     check(s.clipboard->hasText(), "An owned clipboard may have text");
     s.startRead(7, true);
-    s.answerTargets({utf8Name, richMimeName});
-    s.reply(s.asked(utf8Name), text8);
+    s.answerTargets({x11Utf8Name, richMimeName});
+    s.reply(s.asked(x11Utf8Name), text8);
     s.pump();
     check(s.deliveries.empty(), "Text alone does not complete a rich read");
     s.reply(s.asked(richMimeName), richBytes);
@@ -513,8 +500,8 @@ void plainAndRichTextAreRead() {
     expectDelivery(s.deliveries, 0, 7, ok, text16, richBytes, "Text and styled data are delivered");
 
     s.startRead(8, false);
-    s.answerTargets({utf8Name, richMimeName});
-    s.reply(s.asked(utf8Name), text8);
+    s.answerTargets({x11Utf8Name, richMimeName});
+    s.reply(s.asked(x11Utf8Name), text8);
     s.pump();
     s.expectNothingAsked();
     expectDelivery(s.deliveries, 1, 8, ok, text16, "", "A plain read asks for text only");
@@ -525,12 +512,12 @@ void plainAndRichTextAreRead() {
         const auto before = s.deliveries.size();
         s.startRead(request, true);
         auto targets = s.asked("TARGETS");
-        std::vector<unsigned long> atoms{s.atom(utf8Name)};
+        std::vector<unsigned long> atoms{s.atom(x11Utf8Name)};
         for (auto format = preference.end(); format != first;) atoms.push_back(s.atom(*--format));
         s.put(targets.requestor, targets.property, XA_ATOM, 32, atoms.data(), atoms.size());
         s.notify(targets, targets.property);
         s.pump();
-        s.reply(s.asked(utf8Name), text8);
+        s.reply(s.asked(x11Utf8Name), text8);
         s.pump();
         s.reply(s.asked(*first), richBytes);
         s.pump();
@@ -538,8 +525,8 @@ void plainAndRichTextAreRead() {
     }
 
     s.startRead(20, false);
-    s.answerTargets({plainName, plainUtf8Name});
-    s.reply(s.asked(plainUtf8Name), text8);
+    s.answerTargets({plainName, utf8MimeName});
+    s.reply(s.asked(utf8MimeName), text8);
     s.pump();
     expectDelivery(s.deliveries, 6, 20, ok, text16, "", "UTF-8 plain text is preferred over text/plain");
     s.startRead(21, false);
@@ -556,13 +543,13 @@ void plainAndRichTextAreRead() {
     s.startRead(23, false);
     s.refuse(s.asked("TARGETS"));
     s.pump();
-    s.reply(s.asked(utf8Name), text8);
+    s.reply(s.asked(x11Utf8Name), text8);
     s.pump();
     expectDelivery(s.deliveries, 9, 23, ok, text16, "", "An owner without TARGETS is asked for UTF-8");
     s.startRead(24, false);
     s.refuse(s.asked("TARGETS"));
     s.pump();
-    s.refuse(s.asked(utf8Name));
+    s.refuse(s.asked(x11Utf8Name));
     s.pump();
     s.reply(s.asked("STRING"), "old owner");
     s.pump();
@@ -591,8 +578,8 @@ void aFailedStyledTransferKeepsThePlainText() {
     std::uint64_t request = 1;
     const auto throughText = [&] {
         s.startRead(request, true);
-        s.answerTargets({utf8Name, richName});
-        s.reply(s.asked(utf8Name), text8);
+        s.answerTargets({x11Utf8Name, richName});
+        s.reply(s.asked(x11Utf8Name), text8);
         s.pump();
         return s.asked(richName);
     };
@@ -630,18 +617,18 @@ void aFailedTextTransferFails() {
     Session s;
     s.own();
     s.startRead(1, false);
-    s.answerTargets({utf8Name});
-    s.refuse(s.asked(utf8Name));
+    s.answerTargets({x11Utf8Name});
+    s.refuse(s.asked(x11Utf8Name));
     s.pump();
     expectDelivery(s.deliveries, 0, 1, failed, u"", "", "A refused text format fails");
     s.startRead(2, false);
-    s.answerTargets({utf8Name});
-    s.reply(s.asked(utf8Name), "bad \xff byte");
+    s.answerTargets({x11Utf8Name});
+    s.reply(s.asked(x11Utf8Name), "bad \xff byte");
     s.pump();
     expectDelivery(s.deliveries, 1, 2, failed, u"", "", "Text that is not UTF-8 fails");
     s.startRead(3, false);
-    s.answerTargets({utf8Name});
-    auto text = s.asked(utf8Name);
+    s.answerTargets({x11Utf8Name});
+    auto text = s.asked(x11Utf8Name);
     const unsigned long tooLarge = 16 * 1024 * 1024 + 1;
     s.put(text.requestor, text.property, s.atom("INCR"), 32, &tooLarge, 1);
     s.notify(text, text.property);
@@ -660,7 +647,7 @@ void aFailedTextTransferFails() {
     s.expire();
     expectDelivery(s.deliveries, 3, 4, failed, u"", "", "An owner that never answers fails");
     XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });  // the request's window is gone
-    s.offer(targets, {utf8Name});
+    s.offer(targets, {x11Utf8Name});
     s.pump();
     XSetErrorHandler(nullptr);
     check(s.deliveries.size() == 4, "A late answer reports nothing");
@@ -674,8 +661,8 @@ void textCutInItsLastCharacterIsAccepted() {
     Session s;
     s.own();
     s.startRead(1, false);
-    s.answerTargets({utf8Name});
-    s.reply(s.asked(utf8Name), "cut \xe7\xb9");
+    s.answerTargets({x11Utf8Name});
+    s.reply(s.asked(x11Utf8Name), "cut \xe7\xb9");
     s.pump();
     expectDelivery(s.deliveries, 0, 1, ok, u"cut ", "", "The incomplete character is dropped");
 }
@@ -686,8 +673,8 @@ void incrementalDataIsReceived() {
     const auto text = test::largeText(200'000);
     const auto rich = test::largeBytes(150'000);
     s.startRead(1, true);
-    s.answerTargets({utf8Name, richName});
-    auto request = s.asked(utf8Name);
+    s.answerTargets({x11Utf8Name, richName});
+    auto request = s.asked(x11Utf8Name);
     s.announceIncremental(request, 1000);  // a lower bound
     s.notify(request, request.property);   // a repeated notification does not restart the transfer
     s.pump();
@@ -708,8 +695,8 @@ void anIncompleteTextTransferFails() {
     s.own();
     const auto start = [&](std::uint64_t id, unsigned long minimum) {
         s.startRead(id, false);
-        s.answerTargets({utf8Name});
-        const auto request = s.asked(utf8Name);
+        s.answerTargets({x11Utf8Name});
+        const auto request = s.asked(x11Utf8Name);
         s.announceIncremental(request, minimum);
         s.parts(request, "partial", 7);
         return request;
@@ -748,8 +735,8 @@ void anOwnerChangeBetweenTextAndStyledDataFails() {
     // Replaced while the text is in flight.
     s.own();
     s.startRead(1, true);
-    s.answerTargets({utf8Name, richName});
-    auto text = s.asked(utf8Name);
+    s.answerTargets({x11Utf8Name, richName});
+    auto text = s.asked(x11Utf8Name);
     s.reply(text, text8);
     s.own(other);
     s.pump();
@@ -761,8 +748,8 @@ void anOwnerChangeBetweenTextAndStyledDataFails() {
         const std::uint64_t id = answers ? 2 : 3;
         s.own();
         s.startRead(id, true);
-        s.answerTargets({utf8Name, richName});
-        s.reply(s.asked(utf8Name), text8);
+        s.answerTargets({x11Utf8Name, richName});
+        s.reply(s.asked(x11Utf8Name), text8);
         s.pump();
         const auto rich = s.asked(richName);
         s.own(other);
@@ -778,14 +765,14 @@ void staleAndRepeatedNotificationsAreIgnored() {
     Session s;
     s.own();
     s.startRead(1, false);
-    s.offer(s.asked("TARGETS"), {utf8Name});  // answered, but not dispatched before the next read
+    s.offer(s.asked("TARGETS"), {x11Utf8Name});  // answered, but not dispatched before the next read
     s.startRead(2, false);
     s.pump();
     check(s.deliveries.empty(), "The replaced read's answer completes nothing");
     const auto targets = s.asked("TARGETS");
-    s.offer(targets, {utf8Name});
+    s.offer(targets, {x11Utf8Name});
     s.pump();
-    const auto text = s.asked(utf8Name);
+    const auto text = s.asked(x11Utf8Name);
     s.notify(targets, targets.property);  // repeated while the text is awaited
     s.pump();
     check(s.deliveries.empty(), "A repeated notification for another target completes nothing");

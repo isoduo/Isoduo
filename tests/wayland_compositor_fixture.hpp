@@ -150,6 +150,13 @@ public:
     wl_resource* pointer() const { return resource("wl_pointer"); }
     wl_resource* frame() const { return resource("frame"); }
     std::uint32_t serial() { return wl_display_next_serial(server_); }
+    // wl_keyboard.enter on the window's surface, with no key held. Delivered at the next pump.
+    void enterKeyboard() {
+        wl_array keys;
+        wl_array_init(&keys);
+        wl_keyboard_send_enter(keyboard(), serial(), surface(), &keys);
+        wl_array_release(&keys);
+    }
 
     // xdg_toplevel.configure followed by the xdg_surface.configure that applies it. Returns the latter's serial.
     std::uint32_t configure(int width, int height, std::initializer_list<std::uint32_t> states = {}) {
