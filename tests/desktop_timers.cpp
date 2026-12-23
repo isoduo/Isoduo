@@ -227,12 +227,8 @@ void dragScroll(bool animated) {
     check(first() == ended && delivered[dragScrollTimer] == 0, "Ending the drag ends the scrolling");
 }
 
-// A deferred frame schedules a retry. Only Vulkan defers one.
+// A deferred frame schedules a retry. Only Vulkan defers one, so these cases run for that backend alone.
 void presentRetry(bool animated) {
-    if (backend != RenderBackendKind::vulkan) {
-        std::cout << "  presentRetry: never scheduled, the OpenGL renderer has no deferred frame\n";
-        return;
-    }
     World world;
     if (animated) world.animate();
     world.pumpFor(200ms);
@@ -476,8 +472,6 @@ int main(int argc, char** argv) {
         {"tooltip_falls_due_while_animating", tooltipAnimating},
         {"drag_scrolls_when_stopped", dragStopped},
         {"drag_scrolls_while_animating", dragAnimating},
-        {"deferred_frame_retries_when_stopped", retryStopped},
-        {"deferred_frame_retries_while_animating", retryAnimating},
         {"playback_and_input", playbackAndInput},
         {"run_delivers_due_timers", runDeliversDueTimers},
         {"run_keeps_wm_quit", runKeepsQuit},
@@ -488,7 +482,12 @@ int main(int argc, char** argv) {
         {"run_paints_the_window_below", runPaintsTheWindowBelow},
         {"stop_from_the_window_below_ends_the_pump", stopFromTheWindowBelowEndsThePump},
     };
-    const int result = hook ? test::run("desktop_timers", cases) : 1;
+    const test::Case deferredFrameCases[] = {
+        {"deferred_frame_retries_when_stopped", retryStopped},
+        {"deferred_frame_retries_while_animating", retryAnimating},
+    };
+    int result = hook ? test::run("desktop_timers", cases) : 1;
+    if (hook && backend == RenderBackendKind::vulkan) result |= test::run("desktop_timers deferred frames", deferredFrameCases);
     if (hook) UnhookWindowsHookEx(hook);
     {
         std::lock_guard lock(mutex);
