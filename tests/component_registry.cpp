@@ -569,16 +569,21 @@ void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
     check(bool(read->focusable()), "the original field still accepts focus");
 }
 
-// A source that adds 64 buttons the first time the application reads it while armed. It moves every component record, which
-// is what a describe() that keeps a record, or an iterator over the components, across the read then touches.
+// Application code (a source read or a text measure) that acts once: at the first call it gets while armed, after letting
+// `skip` calls through. It runs `first` and then adds 64 buttons, which moves every component record: what a describe() that
+// keeps a record, or an iterator over the components, across the call then touches.
 struct ButtonAdder {
     Ui& ui;
     bool armed = false;
     int added = 0;
-    int skip = 0; // reads let through before the additions
+    int skip = 0;
+    std::function<void()> first{};
+    bool adds = true;
     void operator()() {
         if (!armed || skip-- > 0) return;
         armed = false;
+        if (first) first();
+        if (!adds) return;
         for (int i = 0; i < 64; ++i)
             if (ui.addButton({.id = "added" + std::to_string(i)})) ++added;
     }
@@ -937,6 +942,10 @@ struct CallingMeasure final : TextMeasure {
     std::function<void()> call;
     test::FakeMeasure fake;
     TextRun measureText(std::u16string_view text, int pixels) override { call(); return fake.measureText(text, pixels); }
+    TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle style) override {
+        call();
+        return fake.measureStyledText(text, pixels, style);
+    }
     int measureLineHeight(int pixels) override { call(); return fake.measureLineHeight(pixels); }
 };
 
@@ -945,9 +954,14 @@ std::string placed(const Frame& frame) {
     std::ostringstream out;
     const auto rect = [&](const Rect& r) { out << r.x << ',' << r.y << ',' << r.w << ',' << r.h << ' '; };
     const auto text = [&](std::u16string_view value) { for (const char16_t unit : value) out << static_cast<int>(unit) << '.'; };
+    const auto segments = [&](const std::vector<TextSegment>& all) {
+        for (const auto& part : all) out << part.begin << '-' << part.end << '@' << part.x << '+' << part.width << ' ';
+    };
     const auto lines = [&](const std::vector<Line>& all) {
         out << '[';
-        for (const auto& line : all) { rect(line.bounds); text(line.text); out << ' '; }
+        for (const auto& line : all) {
+            rect(line.bounds); text(line.text); segments(line.segments); out << ' ';
+        }
         out << ']';
     };
     for (const auto& p : frame.items) {
@@ -957,7 +971,10 @@ std::string placed(const Frame& frame) {
         for (const auto& option : p.options) rect(option);
         rect(p.sliderTrack); rect(p.progressTrack); rect(p.progressFill);
         rect(p.textField.editor); rect(p.view.text); rect(p.view.track);
-        for (const auto& line : p.view.lines) out << line.begin << '-' << line.end << '@' << line.top << '+' << line.shift << ' ';
+        for (const auto& line : p.view.lines) {
+            out << line.begin << '-' << line.end << '@' << line.top << '+' << line.shift << ' ';
+            segments(line.segments);
+        }
         out << p.run.width << ' ' << p.offset << ' ' << p.shift << ' ' << p.textTop << ';';
     }
     return out.str();
@@ -967,24 +984,17 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
                         Caller caller = Caller::source) {
     auto uiOwner = test::createUi();
     auto& ui = *uiOwner;
-    ButtonAdder adder{ui};
+    ButtonAdder act{ui};
     Arranged result;
-    bool armed = false;
-    int remaining = skip;
     ComponentHandle handle;
-    const std::function<void()> act = [&] {
-        if (!armed || remaining-- > 0) return;
-        armed = false;
-        result.acted = true;
+    act.skip = skip;
+    act.adds = interference == Interference::adds || interference == Interference::removesAndAdds;
+    act.first = [&] {
         if (interference == Interference::removes || interference == Interference::removesAndAdds)
             check(std::visit([](const auto& target) {
                       if constexpr (requires { target.remove(); }) return bool(target.remove());
                       else return false;
                   }, handle), "the source removed the component");
-        if (interference == Interference::adds || interference == Interference::removesAndAdds) {
-            adder.armed = true;
-            adder();
-        }
     };
     handle = subject.make(ui, [&] { if (caller == Caller::source) act(); });
     auto node = std::visit([&](const auto& target) -> layout::Node {
@@ -1001,15 +1011,17 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
     if (arrangement == Arrangement::inRow) node = layout::row({std::move(node)});
     CallingMeasure measure;
     measure.call = [&] { if (caller == Caller::measure) act(); };
-    armed = interference != Interference::none;
+    const bool disturbs = interference != Interference::none;
+    act.armed = disturbs;
     const auto frame = arrange(node, ui, webAppearance(), measure, 300, 400, 1.f, scroll);
     check(bool(frame.result), "the page is arranged");
     result.frame = placed(frame);
     result.kept = detail::access(ui).find("subject") != nullptr;
-    result.added = adder.added;
+    result.acted = disturbs && !act.armed;
+    result.added = act.added;
     return result;
 }
-void layoutSurvivesApplicationCode(Interference interference, Interference reference, Caller caller) {
+void layoutSurvivesApplicationCode(Interference interference, Interference baseline, Caller caller) {
     for (const auto& subject : subjects)
         if (subject.removable || interference == Interference::adds)
         for (const auto arrangement : {Arrangement::direct, Arrangement::scrolled, Arrangement::inRow}) {
@@ -1018,7 +1030,7 @@ void layoutSurvivesApplicationCode(Interference interference, Interference refer
             for (;; ++reads) {
                 const auto disturbed = arrangeSubject(subject, arrangement, interference, reads, caller);
                 if (!disturbed.acted) break;
-                const auto expected = arrangeSubject(subject, arrangement, reference, reads, caller);
+                const auto expected = arrangeSubject(subject, arrangement, baseline, reads, caller);
                 const auto at = context + ", call " + std::to_string(reads + 1);
                 if (interference != Interference::removes) check(disturbed.added == 64, (at + ": every button was added").c_str());
                 check(disturbed.kept == (interference == Interference::adds), (at + ": the component is kept unless removed").c_str());
@@ -1076,6 +1088,113 @@ void aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents() {
               "the overflowing label takes the key");
         check(inner.offset == 48, ("call " + std::to_string(skip + 1) + ": one step is the label's own row").c_str());
     }
+}
+
+// What arranging takes from the record after application code ran is what that code left there: a change a source or a
+// text measure makes to the component being arranged is laid out by the same pass.
+struct Change {
+    const char* name;
+    ComponentHandle (*make)(Ui&, const std::function<void()>& onRead);
+    Result (*apply)(const ComponentHandle&);
+    bool byMeasure = true; // false: the value is taken before the first text measure of the pass
+};
+const char16_t* const wrappingText = u"aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm\nnn";
+ComponentHandle flowLabel(Ui& ui, const std::function<void()>& onRead) {
+    auto label = test::requireValue(ui.addLabel({.id = "subject", .textAlign = TextAlign::justify}));
+    check(bool(label.connectSource(std::function<std::u16string()>([onRead] { onRead(); return std::u16string(wrappingText); }))),
+          "label source");
+    return label;
+}
+ComponentHandle columnLabel(Ui& ui, const std::function<void()>& onRead) {
+    auto label = test::requireValue(ui.addLabel({.id = "subject", .writingMode = WritingMode::vertical}));
+    check(bool(label.connectSource(std::function<std::u16string()>([onRead] { onRead(); return std::u16string(u"123\n45"); }))),
+          "label source");
+    return label;
+}
+ComponentHandle singleLineField(Ui& ui, const std::function<void()>& onRead) {
+    return namedBySource(ui, test::requireValue(ui.addTextField({.id = "subject", .value = u"ab"})), onRead);
+}
+ComponentHandle multiLineField(Ui& ui, const std::function<void()>& onRead) {
+    return namedBySource(ui, test::requireValue(ui.addTextField({.id = "subject", .value = wrappingText, .multiline = true,
+                                                                 .textAlign = TextAlign::justify})), onRead);
+}
+template <class Handle> const Handle& as(const ComponentHandle& handle) { return std::get<Handle>(handle); }
+const Change changes[] = {
+    {"label alignment", flowLabel, [](const ComponentHandle& h) { return as<LabelHandle>(h).setTextAlign(TextAlign::right); }, false},
+    {"label justify method", flowLabel, [](const ComponentHandle& h) { return as<LabelHandle>(h).setJustifyMethod(JustifyMethod::perCharacter); }},
+    {"label line spacing", flowLabel, [](const ComponentHandle& h) { return as<LabelHandle>(h).setLineSpacing(2.0); }},
+    {"label paragraph spacing", flowLabel, [](const ComponentHandle& h) { return as<LabelHandle>(h).setParagraphSpacing(10); }},
+    {"label vertical digits", columnLabel, [](const ComponentHandle& h) { return as<LabelHandle>(h).setVerticalDigits(0); }},
+    {"text field enabled", singleLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).enable(false); }},
+    {"text field read-only", singleLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).readOnly(true); }},
+    {"text field alignment", singleLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).setTextAlign(TextAlign::right); }},
+    {"text field line spacing", singleLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).setLineSpacing(2.0); }},
+    {"multi-line enabled", multiLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).enable(false); }},
+    {"multi-line read-only", multiLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).readOnly(true); }},
+    {"multi-line alignment", multiLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).setTextAlign(TextAlign::right); }},
+    {"multi-line justify method", multiLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).setJustifyMethod(JustifyMethod::perCharacter); }},
+    {"multi-line line spacing", multiLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).setLineSpacing(2.0); }},
+    {"multi-line paragraph spacing", multiLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).setParagraphSpacing(10); }},
+    {"multi-line visible lines", multiLineField, [](const ComponentHandle& h) { return as<TextFieldHandle>(h).setVisibleLines(7); }},
+};
+enum class ChangeAt { never, before, sourceRead, measure };
+std::string arrangeChanged(const Change& change, ChangeAt at) {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    ComponentHandle handle;
+    ButtonAdder act{ui};
+    act.adds = false; // nothing moves: only the change itself is at stake
+    act.first = [&] { check(bool(change.apply(handle)), (std::string(change.name) + ": the change is accepted").c_str()); };
+    handle = change.make(ui, [&] { if (at == ChangeAt::sourceRead) act(); });
+    if (at == ChangeAt::before) check(bool(change.apply(handle)), "the change is accepted");
+    const auto node = std::visit([](const auto& target) -> layout::Node {
+        if constexpr (std::is_same_v<std::decay_t<decltype(target)>, std::monostate>) return {};
+        else return layout::component(target);
+    }, handle);
+    CallingMeasure measure;
+    measure.call = [&] { if (at == ChangeAt::measure) act(); };
+    act.armed = at == ChangeAt::sourceRead || at == ChangeAt::measure;
+    ScrollState scroll;
+    const auto frame = arrange(node, ui, webAppearance(), measure, 300, 400, 1.f, scroll);
+    check(bool(frame.result), "the page is arranged");
+    check(!act.armed, (std::string(change.name) + ": the application code ran").c_str());
+    return placed(frame);
+}
+void aChangeMadeWhileArrangingIsLaidOutByTheSamePass() {
+    std::string stale;
+    for (const auto& change : changes) {
+        const auto unchanged = arrangeChanged(change, ChangeAt::never);
+        const auto changed = arrangeChanged(change, ChangeAt::before);
+        check(unchanged != changed, (std::string(change.name) + ": the change shows in the layout").c_str());
+        if (arrangeChanged(change, ChangeAt::sourceRead) != changed) stale += std::string(change.name) + " (source); ";
+        if (change.byMeasure && arrangeChanged(change, ChangeAt::measure) != changed) stale += std::string(change.name) + " (measure); ";
+    }
+    check(stale.empty(), ("laid out without the change: " + stale).c_str());
+}
+
+// The step of a scrolling text's arrow key follows the line spacing its text measure left, at whichever call it changed it.
+void aScrollingLabelStepsByTheSpacingItsTextMeasureLeft() {
+    std::string stale;
+    for (int skip = 0;; ++skip) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        auto label = test::requireValue(ui.addLabel({.id = "subject", .value = u"1\n2\n3\n4\n5\n6\n7\n8"}));
+        ButtonAdder act{ui};
+        act.adds = false;
+        act.skip = skip;
+        act.first = [&] { check(bool(label.setLineSpacing(2.0)), "the change is accepted"); };
+        act.armed = true;
+        CallingMeasure measure;
+        measure.call = [&] { act(); };
+        ScrollState page, inner;
+        const auto frame = arrange(layout::scrollText(label, inner, 100), ui, webAppearance(), measure, 300, 400, 1.f, page);
+        check(bool(frame.result), "the page is arranged");
+        if (act.armed) break;
+        auto& host = detail::access(ui);
+        check(bool(host.focus("subject")) && bool(host.keyDown({.key = Key::down})), "the overflowing label takes the key");
+        if (inner.offset != 48) stale += "call " + std::to_string(skip + 1) + " stepped " + std::to_string(inner.offset) + "; ";
+    }
+    check(stale.empty(), stale.c_str());
 }
 
 void theReadLayerReadsTheSourceAsApplicationCode() {
@@ -1502,6 +1621,8 @@ int main(int argc, char** argv) {
         {"every type keeps its layout when a source removes it and adds components", everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents},
         {"every type keeps its layout when its text measure adds components", everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents},
         {"a scrolling label keeps its row when its text measure adds components", aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents},
+        {"a change made while arranging is laid out by the same pass", aChangeMadeWhileArrangingIsLaidOutByTheSamePass},
+        {"a scrolling label steps by the spacing its text measure left", aScrollingLabelStepsByTheSpacingItsTextMeasureLeft},
         {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
         {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
         {"reads stay within the component relationships", readsStayWithinTheComponentsRelationships},

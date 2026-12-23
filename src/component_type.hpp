@@ -52,17 +52,28 @@
 #include <vector>
 
 namespace isoduo::detail {
+// The record of the component being arranged, found again at every access. Arranging runs application code (a source read,
+// a text measure, an appearance), which may change the component or add others and so move every record. So a module may
+// keep this handle across that code, but no reference it gets through it: that holds only until application code runs.
+// A removal is committed after the pass, so the record is there for the whole of it.
+class LayoutRecord {
+public:
+    LayoutRecord(UiState& state, const Component& placed) : ui_(state), id_(placed.id) {}
+    const Component& operator*() const;
+    const Component* operator->() const { return &**this; }
+private:
+    UiState& ui_;
+    Id id_;
+};
 // The four contexts below keep the UiState behind them to themselves (ADR 0024): a module reaches the shared UI
 // foundation through the layer a context hands out.
 struct ComponentLayout {
     ComponentLayout(UiState& state, const Component& placed, const Appearance& look, LayoutMeasure& textMeasure,
                     Placement& out, int availableWidth, float renderScale, bool settles = true)
-        : component(placed), appearance(look), measure(textMeasure), placement(out), width(availableWidth),
+        : component(state, placed), appearance(look), measure(textMeasure), placement(out), width(availableWidth),
           scale(renderScale), settle(settles), ui_(state) {}
-    // A copy of the record, taken before arrange() or naturalWidth() runs. Both call application code (a source read, a text
-    // measure, an appearance), which may add components and so move the framework's record; a copy stays this component's.
-    // What that code changes in the component is laid out by the next pass.
-    const Component component;
+    // Each access reads what the record holds now (see LayoutRecord).
+    const LayoutRecord component;
     const Appearance& appearance;
     LayoutMeasure& measure;
     Placement& placement;
