@@ -59,12 +59,15 @@ namespace isoduo::detail {
 // semantic events during the pass, which commits removals at once: an access after that throws.
 class LayoutRecord {
 public:
-    LayoutRecord(UiState& state, const Component& placed) : ui_(state), id_(placed.id) {}
+    // `placed` is the framework's record, not a copy of it.
+    LayoutRecord(UiState& state, const Component& placed);
     const Component& operator*() const;
     const Component* operator->() const { return &**this; }
 private:
     UiState& ui_;
     Id id_;
+    // Where the record was last found, so that an access need not search all of them. Only a removal ahead of it moves it.
+    mutable std::size_t position_;
 };
 // The four contexts below keep the UiState behind them to themselves (ADR 0024): a module reaches the shared UI
 // foundation through the layer a context hands out.

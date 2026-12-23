@@ -934,7 +934,8 @@ const Subject subjects[] = {
      }, false},
 };
 enum class Arrangement { direct, scrolled, inRow };
-enum class Interference { none, adds, removes, removesAndAdds };
+// removesEarlier: a component whose record is ahead of the subject's is removed for good while the subject is arranged.
+enum class Interference { none, adds, removes, removesAndAdds, removesEarlier };
 enum class Caller { source, measure };
 
 // The fake measure, calling application code of the test's before it answers.
@@ -988,15 +989,29 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
     Arranged result;
     ComponentHandle handle;
     act.skip = skip;
-    act.adds = interference == Interference::adds || interference == Interference::removesAndAdds;
+    act.adds = interference == Interference::adds || interference == Interference::removesAndAdds ||
+               interference == Interference::removesEarlier;
+    std::optional<ButtonHandle> earlier;
+    Subscription subscription;
+    if (interference == Interference::removesEarlier) earlier = test::requireValue(ui.addButton({.id = "earlier"}));
     act.first = [&] {
         if (interference == Interference::removes || interference == Interference::removesAndAdds)
             check(std::visit([](const auto& target) {
                       if constexpr (requires { target.remove(); }) return bool(target.remove());
                       else return false;
                   }, handle), "the source removed the component");
+        if (earlier) {
+            check(bool(earlier->remove()), "the earlier component is removed");
+            ui.semantics().dispatchEvents(); // commits the removal at once, shifting every later record
+            check(!detail::access(ui).find("earlier"), "its record is gone during the pass");
+        }
     };
     handle = subject.make(ui, [&] { if (caller == Caller::source) act(); });
+    if (earlier) {
+        // The record that takes the subject's old place, and an undelivered event for dispatchEvents() to send.
+        subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+        check(bool(ui.addButton({.id = "later", .label = u"Another component"})), "the later component is added");
+    }
     auto node = std::visit([&](const auto& target) -> layout::Node {
         if constexpr (std::is_same_v<std::decay_t<decltype(target)>, std::monostate>) return {};
         else if constexpr (std::is_same_v<std::decay_t<decltype(target)>, LabelHandle>) {
@@ -1022,8 +1037,9 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
     return result;
 }
 void layoutSurvivesApplicationCode(Interference interference, Interference baseline, Caller caller) {
+    const bool removesSubject = interference == Interference::removes || interference == Interference::removesAndAdds;
     for (const auto& subject : subjects)
-        if (subject.removable || interference == Interference::adds)
+        if (subject.removable || !removesSubject)
         for (const auto arrangement : {Arrangement::direct, Arrangement::scrolled, Arrangement::inRow}) {
             const auto context = std::string(subject.name) + ", arrangement " + std::to_string(static_cast<int>(arrangement));
             int reads = 0;
@@ -1033,7 +1049,7 @@ void layoutSurvivesApplicationCode(Interference interference, Interference basel
                 const auto expected = arrangeSubject(subject, arrangement, baseline, reads, caller);
                 const auto at = context + ", call " + std::to_string(reads + 1);
                 if (interference != Interference::removes) check(disturbed.added == 64, (at + ": every button was added").c_str());
-                check(disturbed.kept == (interference == Interference::adds), (at + ": the component is kept unless removed").c_str());
+                check(disturbed.kept == !removesSubject, (at + ": the component is kept unless removed").c_str());
                 check(disturbed.frame == expected.frame, (at + ": the frame is the component's own").c_str());
             }
             if (caller == Caller::source && subject.readsSource)
@@ -1050,6 +1066,14 @@ void everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents() {
 // same code also added components.
 void everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents() {
     layoutSurvivesApplicationCode(Interference::removesAndAdds, Interference::removes, Caller::source);
+}
+// Semantic events dispatched while arranging commit a removal at once. One ahead of the component shifts its record,
+// and every later access still reads that record.
+void everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent() {
+    layoutSurvivesApplicationCode(Interference::removesEarlier, Interference::none, Caller::source);
+}
+void everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent() {
+    layoutSurvivesApplicationCode(Interference::removesEarlier, Interference::none, Caller::measure);
 }
 // What a removal alone does: placed directly, the pass still places the component it started on. In a viewport or a
 // row, a pass ahead of the placement sees the removal and the component is left out.
@@ -1620,6 +1644,8 @@ int main(int argc, char** argv) {
         {"every type keeps its layout when a source adds components", everyTypeKeepsItsLayoutWhenASourceAddsComponents},
         {"every type keeps its layout when a source removes it and adds components", everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents},
         {"every type keeps its layout when its text measure adds components", everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents},
+        {"every type keeps its layout when a source removes an earlier component", everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent},
+        {"every type keeps its layout when its text measure removes an earlier component", everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent},
         {"a scrolling label keeps its row when its text measure adds components", aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents},
         {"a change made while arranging is laid out by the same pass", aChangeMadeWhileArrangingIsLaidOutByTheSamePass},
         {"a scrolling label steps by the spacing its text measure left", aScrollingLabelStepsByTheSpacingItsTextMeasureLeft},
