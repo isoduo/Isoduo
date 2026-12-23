@@ -56,7 +56,8 @@ namespace isoduo::detail {
 // a text measure, an appearance), which may change the component or add others and so move every record. So a module may
 // keep this handle across that code, but no reference it gets through it: that holds only until application code runs.
 // A removal is committed after the pass, so the record is there for the whole of it, unless application code dispatches
-// semantic events during the pass, which commits removals at once: once this component's is, an access throws.
+// semantic events during the pass, which commits removals at once: once this component's is, an access throws, unless
+// the same id has been added again since, whose record the access then reads.
 class LayoutRecord {
 public:
     // `placed` is the framework's record, not a copy of it.
