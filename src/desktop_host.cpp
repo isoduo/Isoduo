@@ -26,10 +26,6 @@ bool systemKeyboardCues() {
     return SystemParametersInfoW(SPI_GETKEYBOARDCUES, 0, &on, 0) && on;
 }
 const wchar_t* windowClass = L"Isoduo.DesktopHost";
-constexpr UINT_PTR presentRetryTimer = 4;
-constexpr UINT_PTR sessionTimer = 1;     // set for the next time HostSession reports
-// Only the Win32 timer id: HostSession owns the drag and its deadline (dragDeadline), scheduleDragScroll arms this timer to it.
-constexpr UINT_PTR dragScrollTimer = 2;  // keeps a text drag scrolling while the pointer rests outside the field
 // Enough for every timer of the host and a few of the application's; a timer due again at once waits for the next paint.
 constexpr int timersPerPaint = 8;
 // Windows "Show animations in Windows" (SPI_GETCLIENTAREAANIMATION). When it cannot be read, the
@@ -88,6 +84,24 @@ Key mapKey(WPARAM vk) {
     }
 }
 std::wstring wide(std::u16string_view text) { return std::wstring(text.begin(), text.end()); }
+
+constexpr std::size_t extraPaints = 64;  // room in the list for the windows painted beside the one from the queue
+BOOL CALLBACK paintIfPending(HWND window, LPARAM list) {
+    auto& painted = *reinterpret_cast<std::vector<HWND>*>(list);
+    if (painted.size() == painted.capacity()) return FALSE;  // never allocate inside the system's callback
+    if (std::find(painted.begin(), painted.end(), window) == painted.end() && GetUpdateRect(window, nullptr, FALSE)) {
+        painted.push_back(window);
+        UpdateWindow(window);
+    }
+    return TRUE;
+}
+// Windows offers WM_PAINT for the same window of a thread for as long as it has a paint pending, and an animating
+// window has one again as soon as it has painted. So a paint taken from the queue brings the thread's other pending
+// windows with it. Adds the windows it paints to `painted`, which holds those that have had their paint already.
+void paintOtherWindows(std::vector<HWND>& painted) {
+    painted.reserve(painted.size() + extraPaints);
+    EnumThreadWindows(GetCurrentThreadId(), paintIfPending, reinterpret_cast<LPARAM>(&painted));
+}
 
 LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM w, LPARAM l) noexcept {
     auto host = reinterpret_cast<DesktopHost*>(GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -414,6 +428,10 @@ int DesktopHost::run() {
         waitingForMessage_ = false;
         if (result <= 0) break;
         dispatch(msg);
+        if (msg.message == WM_PAINT) {
+            std::vector<HWND> painted{msg.hwnd};
+            paintOtherWindows(painted);
+        }
     }
     if (claim_.status() == Status::ok) finishStop();
     return result < 0 || failed_ ? 1 : quit_ ? 0 : static_cast<int>(msg.wParam);
@@ -526,12 +544,14 @@ void DesktopHost::pump() {
         if (msg.message == WM_QUIT) { failed_ = true; break; }
         // One frame of each window per call. Everything else queued has been handled by the time a window paints again
         // (WM_PAINT stays pending until then), so a window whose every frame asks for the next cannot hold the caller.
-        if (msg.message == WM_PAINT) {
+        const bool paint = msg.message == WM_PAINT;
+        if (paint) {
             if (std::find(painted.begin(), painted.end(), msg.hwnd) != painted.end()) break;
             painted.push_back(msg.hwnd);
         }
         dispatch(msg);
         if (stopReason()) return;
+        if (paint) paintOtherWindows(painted);
     }
     diagnostics_.drain([this] { return bool(stopReason()); });
     finishStop();

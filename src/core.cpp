@@ -1722,7 +1722,7 @@ Result detail::UiState::setError(std::string_view id, std::u16string message) {
     OperationScope operation(this);
     const auto* component = find(id);
     // A write-back or a confirmation may finish after application code removed the field: nothing more is written to it.
-    if (!component || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
+    if (!component || removalPending(id)) return {Status::notFound, std::u16string(componentGone)};
     if (!componentType(component->kind).acceptsError()) return {Status::notSupported, u"Labels cannot have errors"};
     if (message.empty()) { if (auto it = errors_.find(id); it != errors_.end()) errors_.erase(it); }
     else errors_.insert_or_assign(component->id, std::move(message));

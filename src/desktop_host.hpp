@@ -19,6 +19,11 @@
 #include <vector>
 
 namespace isoduo::detail {
+// The window timers of a host. The window tests read the same ids.
+inline constexpr UINT_PTR sessionTimer = 1;       // set for the next time HostSession reports
+// Only the Win32 timer id: HostSession owns the drag and its deadline (dragDeadline), scheduleDragScroll arms this timer to it.
+inline constexpr UINT_PTR dragScrollTimer = 2;    // keeps a text drag scrolling while the pointer rests outside the field
+inline constexpr UINT_PTR presentRetryTimer = 4;  // tries a deferred frame again
 class UiaBridge;
 class WindowsClipboard final : public Clipboard {
 public:
