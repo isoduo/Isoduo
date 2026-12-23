@@ -160,17 +160,14 @@ void arrangeVertical(ComponentLayout& c) {
     const auto params = verticalParams(c.component, c.scale);
     const int pitch = std::max(1, static_cast<int>(std::lround(c.measure.lineHeight(em) * params.lineSpacing)));
     const int bar = scaled(c.scale, 10), gap = scaled(c.scale, 4);
-    // The label's source may add components, which moves the record c.component names: from here the record is the one
-    // the read layer finds again.
     const auto read = c.read();
     const auto text = read.text();
-    const auto& component = read.component();
     auto contentWidth = [&](const std::vector<VerticalColumn>& columns) {
         int width = 0;
         for (std::size_t i = 0; i < columns.size(); ++i) width += pitch + (columns[i].lastInParagraph && i + 1 < columns.size() ? params.paragraphSpacing : 0);
         return width;
     };
-    auto columns = flowVertical(c.measure, text, em, component.verticalDigits, c.verticalHeight);
+    auto columns = flowVertical(c.measure, text, em, c.component.verticalDigits, c.verticalHeight);
     int content = contentWidth(columns);
     const bool sideways = content > c.width;
     // A label that scrolls can take focus and is framed by the ring at the edge of its box: the columns, the bar and
@@ -178,7 +175,7 @@ void arrangeVertical(ComponentLayout& c) {
     const int ring = sideways ? read.focusRingWidth(c.appearance, c.scale) : 0;
     const int barRoom = sideways ? bar + gap : 0;
     if (sideways && c.verticalHeight > 0) {  // the bar and the ring take some of the height: wrap again for the shorter columns
-        columns = flowVertical(c.measure, text, em, component.verticalDigits, std::max(em, c.verticalHeight - barRoom - 2 * ring));
+        columns = flowVertical(c.measure, text, em, c.component.verticalDigits, std::max(em, c.verticalHeight - barRoom - 2 * ring));
         content = contentWidth(columns);
     }
     int tallest = 0;
@@ -250,11 +247,9 @@ public:
         auto& p = c.placement;
         if (c.component.writingMode == WritingMode::vertical) { arrangeVertical(c); return; }  // justify/distribute read as top there (verticalParams)
         if (c.settle) c.write().clearVerticalScroll();
-        // As in arrangeVertical: the source may add components, so the record is found again after it.
         const auto read = c.read();
         const auto text = read.text();
-        const auto& component = read.component();
-        auto flowed = flowedBlock(c.measure, text, p.textSize, c.width, component, c.scale, drawnTextAlign(component, read.settings()));
+        auto flowed = flowedBlock(c.measure, text, p.textSize, c.width, c.component, c.scale, drawnTextAlign(c.component, read.settings()));
         p.lines = std::move(flowed.lines);
         p.bounds = {0, 0, c.width, flowed.height};
     }
