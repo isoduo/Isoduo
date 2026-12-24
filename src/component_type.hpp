@@ -8,7 +8,10 @@
 // takes (handlesKey, keyDown) and its press and release (pointerDown, pointerUp); its part of the semantic tree
 // (describe, describeAdmissions, describeNode, verbs, perform); and the host, layout and menu questions at the end of
 // ComponentType. The defaults describe a type with nothing special. ScopedComponentType registers a test-only type the
-// same way. A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
+// same way. A type whose parts an appearance can arrange (the radio group, the checkbox and the text field so far) asks the
+// appearance's adaptation to arrange and draw them and checks the answer; keys, selection and the semantic tree stay with
+// the type
+// (appearance_adaptation.hpp). A type reaches the shared UI foundation through the component context (component_context.hpp, ADR 0024),
 // never through a UiState: the questions that take a ComponentRead (handlesKey, describe, describeAdmissions,
 // displayText, describeNode, confirmPending, ignoresPress), the input that takes a ComponentWrite (keyDown, pointerDown,
 // pointerUp), and the layout, paint, verb and perform contexts, which hand out a layer through read() and write(). handle
@@ -67,6 +70,8 @@ struct ComponentLayout {
     int verticalHeight = 0; // physical pixels given by layout::verticalText; 0 = columns never wrap
     // The appearance's sizes and texts for the density in force now.
     ComponentPresentation presentation() const;
+    // The density in force now. It may change where and how big a part is, never which parts there are.
+    Density density() const;
     // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentRead read() const;
     // The write layer, for what arranging settles in the component's own persistent view state (a scroll position, an offset).

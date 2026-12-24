@@ -8,6 +8,7 @@
 #include "render.hpp"
 #include "check.hpp"
 #include "fake_measure.hpp"
+#include "geometry.hpp"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -320,7 +321,6 @@ std::vector<const Placement*> paintedPlacements(const Frame& frame) {
     for (const auto& item : frame.overlays) if (!item.tooltip) all.push_back(&item);
     return all;
 }
-bool inside(Rect inner, Rect outer) { return intersect(inner, outer) == inner; }
 Rect rectOf(const detail::DrawCommand& c) { return c.rect; }
 
 // The points a pointer can rest on for one placement: the component, and each of its items.
@@ -373,7 +373,7 @@ void hoverCommandsFollowTheTargetEverywhere() {
                         auto index = std::find_if(semantics->items.begin(), semantics->items.end(), [&](const auto& o) { return o.value == *target->item; }) - semantics->items.begin();
                         region = q->options.at(static_cast<std::size_t>(index) - q->optionStart);
                     }
-                    check(inside(rectOf(command), region) || q->kind == ComponentKind::slider, (context + ": hover stays inside the hovered component or item").c_str());
+                    check(test::inside(rectOf(command), region) || q->kind == ComponentKind::slider, (context + ": hover stays inside the hovered component or item").c_str());
                 }
             }
         }
@@ -741,7 +741,7 @@ void hoverKeepsTextAndAccentReadableOnEveryHoveredSurface() {
                 if (ratio < required) failures += context + ": " + what + " " + std::to_string(ratio).substr(0, 4) + ":1 (needs " + std::to_string(required).substr(0, 3) + "); ";
             };
             expect("text", p.text, 4.5);
-            // #86: the edge that identifies a control keeps 3:1 on the hovered surface it is drawn on.
+            // #86: the edge that identifies a component keeps 3:1 on the hovered surface it is drawn on.
             if (std::string(surface.name) != "selection") expect("outline", p.outline, 3.0);
             if (std::string(surface.name) == "surface") { expect("muted", p.muted, 4.5); expect("accent", p.accent, 3.0); }
         }

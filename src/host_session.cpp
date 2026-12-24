@@ -239,11 +239,13 @@ void HostSession::editIme(ImeEdit edit) {
 
 void HostSession::pointer(const PointerInput& input) {
     if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
+    // The commit writes the field, which is application code: it can close the host.
+    if (!claimed()) return;
     const Id focusBefore = hostInput().focused();
-    const bool onRow = routePointer(input);
+    const bool needsNoReveal = routePointer(input);
     afterInput(focusBefore);
-    // Revealing the list's entry cursor would move the row before the release and redirect the click.
-    if (onRow) dropReveal();
+    // Revealing the pressed component would move its option before the release and redirect the click.
+    if (needsNoReveal) dropReveal();
 }
 
 bool HostSession::routePointer(const PointerInput& input) {
@@ -268,10 +270,27 @@ bool HostSession::routePointer(const PointerInput& input) {
         if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
         return false;
     }
+    // Application code runs at each step of a press: a source read by a semantic capture, a command, a write, a blur. It can
+    // close the host or cancel the press (a modal window opened on blur). This is the one check after each call: the event
+    // goes on only while the host is there and, for a press, the press is held. A closed host lets go of the pointer; a
+    // canceled press disarms what it armed. Nothing is recorded as a drag once the check fails.
+    bool pressNoReveal = false;  // what the press that ends here answers: read before the frame can change
+    const auto goesOn = [&] {
+        if (!claimed()) {
+            clearDrag();
+            pressNoReveal = false;
+            return false;
+        }
+        if (input.action == PointerAction::press && !leftPressed_) {
+            state.cancelPointer();
+            return false;
+        }
+        return true;
+    };
     // Hovering reads application sources, which can arrange a new frame: the hit test comes after it.
     if (input.action == PointerAction::move || input.action == PointerAction::press)
         state.pointerOver(frame_, input.x, input.y, input.touch);
-    if (!claimed()) return false;
+    if (!goesOn()) return pressNoReveal;
     const Placement* hit = nullptr;
     std::optional<std::size_t> option;
     Id id;
@@ -285,9 +304,9 @@ bool HostSession::routePointer(const PointerInput& input) {
     hitTest();
     if (input.action == PointerAction::rightRelease) {
         if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
-            const bool onRow = componentType(target->kind).hasRowCursor(); // read before the frame can change
+            const bool needsNoReveal = pressNeedsNoReveal(target->kind, target->option); // read before the frame can change
             openPointerMenu(state, frame_, *target, input.x, input.y);
-            return onRow;
+            return needsNoReveal;
         }
     } else if (input.action == PointerAction::move) {
         if (input.leftUp) return false;
@@ -297,39 +316,36 @@ bool HostSession::routePointer(const PointerInput& input) {
         else if (thumbDrag_ && dragThumb(ui_, frame_, *thumbDrag_, input.x, input.y)) invalidate();
     } else if (input.action == PointerAction::press) {
         if (!hit || !hit->dropdownPanel) {
-            // Closing captures the semantic tree for its subscribers. The sources that capture reads can close the
-            // host or arrange a new frame, which replaces what hit points into.
+            // Closing captures the semantic tree for its subscribers. The frame it leaves is the one to hit.
             state.closePopup();
-            if (!claimed()) return false;
+            if (!goesOn()) return pressNoReveal;
             hitTest();
         }
         if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
+        pressNoReveal = pressNeedsNoReveal(hit->kind, option);
         if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;
-        const bool onRow = type.hasRowCursor();
-        // The application ran: it may have closed the host, or canceled the press (a modal window on blur).
-        if (!claimed()) return false;
-        if (!leftPressed_) {
-            state.cancelPointer();
-            return onRow;
-        }
+        if (!goesOn()) return pressNoReveal;
         capture();
         // The press may have arranged the frame again, which replaces what hit points into.
         const auto* placed = findPlacement(frame_, id);
-        if (!placed) return onRow;
+        if (!placed) return pressNoReveal;
         if (selectsText) {
             auto handle = state.layoutHandle(id);
+            if (!goesOn()) return pressNoReveal;
             const auto* field = std::get_if<TextFieldHandle>(&handle);
             const auto caret = placementTextHit(frame_, id, input.x, input.y);
             const auto cell = placementTextCell(frame_, id, input.x, input.y);
             if (field && state.textPointerDown(id, caret, cell, input.x, input.y, input.shift)) {
+                if (!goesOn()) return pressNoReveal;
                 textDrag_ = *field;
                 if (!input.touch) state.hoverCapture(id);
             }
         } else if (state.beginValueDrag(*placed, input.x, geometry_.scale)) {
+            if (!goesOn()) return pressNoReveal;
             sliderDrag_ = id;
         }
-        return onRow;
+        return pressNoReveal;
     } else if (input.action == PointerAction::release) {
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
         if (const Id held = sliderDrag_; !held.empty()) {

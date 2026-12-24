@@ -2,9 +2,11 @@
 // only the translation of native messages into these calls.
 #include "check.hpp"
 #include "core_internal.hpp"
+#include "desktop_paint.hpp"
 #include "drawing_frame_checks.hpp"
 #include "fake_measure.hpp"
 #include "fake_window.hpp"
+#include "geometry.hpp"
 #include "isoduo/appearance.hpp"
 #include <algorithm>
 #include <memory>
@@ -58,10 +60,6 @@ template <class Handle> const Placement& placed(const World& world, const Handle
     check(item != nullptr, "The component is placed");
     static const Placement none;
     return item ? *item : none;
-}
-bool within(Rect inner, Rect outer) {
-    return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w &&
-           inner.y + inner.h <= outer.y + outer.h;
 }
 std::vector<OptionItem> numberedItems(int count) {
     std::vector<OptionItem> items;
@@ -159,7 +157,7 @@ void resizeAfterADeepScrollSettlesInTheFirstFrame() {
         check(first.items[i].bounds == second.items[i].bounds && first.items[i].clip == second.items[i].clip,
               "Every component is where the first frame put it");
     const auto last = placed(world, buttons.back()).bounds;
-    check(within(last, {0, 0, 700, 600}), "The last button is inside the new window");
+    check(test::inside(last, {0, 0, 700, 600}), "The last button is inside the new window");
 }
 
 void dropdownPanelScrollsByWheelAndThumb() {
@@ -195,7 +193,7 @@ void dropdownPanelScrollsByWheelAndThumb() {
     check(world.scroll.offset == 0 && test::requireValue(dropdown.describe()).expanded,
           "At the end of the options the wheel over the panel still leaves the page alone");
     const auto lastRow = world.session.frame().overlays.back().options.back();
-    check(within(lastRow, region.viewport), "The last option is inside the panel");
+    check(test::inside(lastRow, region.viewport), "The last option is inside the panel");
     world.clickCenter(lastRow);
     check(value == OptionValue{"149"}, "The scrolled row under the pointer is the one chosen");
 }
@@ -233,7 +231,7 @@ void listScrollsByWheelAndThumbAndClampsWhenItShrinks() {
     world.dragThumbTo(region.thumb, region.thumb.x + region.thumb.w / 2, region.track.y + region.track.h + 100);
     check(page.inner.offset == page.region().maximum, "Dragging the thumb reaches the end of the list");
     const auto last = placed(world, page.list).options.back();
-    check(within(last, page.region().clip), "The last row is inside the list's box");
+    check(test::inside(last, page.region().clip), "The last row is inside the list's box");
     world.clickCenter(last);
     check(page.selected == OptionValue{"99"}, "A click selects the row the list scrolled to");
 
@@ -251,7 +249,7 @@ void endRevealsItsRowThroughBothViewportsAndTheWheelMovesOn() {
     world.key(Key::end);
     check(page.selected == OptionValue{"99"}, "End selects the last item");
     const auto row = placed(world, page.list).options.back();
-    check(page.inner.offset > 0 && world.scroll.offset > 0 && within(row, placed(world, page.list).clip),
+    check(page.inner.offset > 0 && world.scroll.offset > 0 && test::inside(row, placed(world, page.list).clip),
           "Both the list and the page scroll until the whole row is visible");
 
     const int inner = page.inner.offset;
@@ -359,7 +357,7 @@ void menuFlipsAtTheCornerAndScrollsInASmallWindow() {
     check(bool(world.ui.openContextMenu(button, MenuPosition{20, 20})), "Open the menu in a small window");
     world.session.arrange();
     panel = world.session.frame().menuPanel();
-    check(panel && within(panel->bounds, {0, 0, 300, 140}) && panel->menuMaximum > 0, "The menu scrolls inside the window");
+    check(panel && test::inside(panel->bounds, {0, 0, 300, 140}) && panel->menuMaximum > 0, "The menu scrolls inside the window");
     if (!panel) return;
     const int firstRow = panel->menuRows.front().bounds.y;
     const int x = panel->bounds.x + 4, y = panel->bounds.y + 4;
@@ -417,6 +415,124 @@ void openDialogKeepsThePageStill() {
     check(world.session.frame().modal && world.session.frame().maximum > 0, "The page behind the dialog overflows");
     world.wheel(5, 5, -48);
     check(world.scroll.offset == 0 && test::requireValue(dialog.isOpen()), "The wheel does not move the page behind a dialog");
+}
+
+// A dialog of `rowCount` buttons with an OK button below them, in a window too short to show it all. The dialog has no
+// scroll node of its own: the framework has to make the content reachable.
+struct TallDialog {
+    World world;
+    std::vector<ButtonHandle> rows;
+    ButtonHandle ok, opener;
+    DialogHandle dialog;
+    int okRuns = 0;
+    explicit TallDialog(int rowCount, int initialRow = 0) {
+        std::vector<ComponentHandle> members;
+        for (int i = 0; i < rowCount; ++i) {
+            rows.push_back(test::requireValue(world.ui.addButton({.id = "row" + std::to_string(i), .label = u"Row"})));
+            members.push_back(rows.back());
+        }
+        ok = test::requireValue(world.ui.addButton({.id = "ok", .label = u"OK"}));
+        opener = test::requireValue(world.ui.addButton({.id = "opener", .label = u"Open"}));
+        members.push_back(ok);
+        check(bool(ok.bind([this] { ++okRuns; return Result{}; })), "Connect the OK button");
+        dialog = test::requireValue(world.ui.addDialog("dialog", members, rows[initialRow], opener, [](bool) {}));
+        world.page = [this] {
+            std::vector<layout::Node> nodes;
+            for (const auto& row : rows) nodes.push_back(layout::component(row));
+            nodes.push_back(layout::component(ok));
+            return layout::modal(layout::component(opener), layout::column(std::move(nodes)), dialog);
+        };
+        world.window.client = {600, 300, 1.f};
+        world.session.arrange();
+        openDialog();
+    }
+    // Opens the way an application does: the host notices the focus the dialog took and follows it.
+    void openDialog() {
+        check(bool(dialog.open(opener)), "Open the dialog");
+        world.session.followFocus();
+        world.session.arrange();
+    }
+    const Frame& frame() { return world.session.frame(); }
+    // The one scroll region that belongs to the dialog's content.
+    const ScrollRegion* contentRegion() {
+        const ScrollRegion* found = nullptr;
+        for (const auto& region : frame().regions)
+            if (region.modalContent && !region.horizontal && region.textField.empty()) found = &region;
+        return found;
+    }
+    bool shown(const ButtonHandle& button) { return test::requireValue(button.describe()).visible; }
+};
+
+void tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt() {
+    TallDialog page(8);
+    auto& world = page.world;
+    check(page.frame().modal && !page.shown(page.ok), "The short window leaves the OK button outside the dialog");
+    for (int i = 0; i < 20 && test::requireValue(page.ok.describe()).focused == false; ++i) world.key(Key::tab);
+    check(test::requireValue(page.ok.describe()).focused, "Tab reaches the OK button");
+    const auto panel = page.frame().modalPanel;
+    check(page.shown(page.ok) && test::inside(placed(world, page.ok).bounds, panel), "The OK button is scrolled inside the panel");
+    world.key(Key::enter);
+    check(page.okRuns == 1, "Enter presses it");
+}
+
+void wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton() {
+    TallDialog page(8);
+    auto& world = page.world;
+    const auto* region = page.contentRegion();
+    check(region && region->maximum > 0 && region->offset == 0, "The dialog content scrolls and starts at its top");
+    if (!region) return;
+    const auto panel = page.frame().modalPanel;
+    world.wheel(panel.x + panel.w / 2, panel.y + panel.h / 2, -100000);
+    region = page.contentRegion();
+    check(region && region->offset == region->maximum, "The wheel reaches the end of the content");
+    check(test::inside(placed(world, page.ok).bounds, panel), "The OK button is inside the panel");
+    world.clickCenter(placed(world, page.ok).bounds);
+    check(page.okRuns == 1, "A click presses it");
+}
+
+void dialogScrollbarIsDrawnOnThePanelItBelongsTo() {
+    TallDialog page(8);
+    const auto* region = page.contentRegion();
+    check(region && region->thumb.h > 0, "The dialog content has a scrollbar");
+    if (!region) return;
+    detail::Text text;
+    detail::ShapedMeasure shaped(text);
+    detail::RecordingCanvas canvas(600, 300, {0, 0, 0});
+    detail::paintDesktop(canvas, page.frame(), 1.f, true, page.world.ui, webAppearance(), text, shaped);
+    const auto drawnAt = [&](Rect rect) {
+        const auto& commands = canvas.list.commands;
+        const auto it = std::find_if(commands.begin(), commands.end(), [&](const detail::DrawCommand& command) {
+            return command.type == detail::DrawCommand::Type::rounded && command.rect == rect;
+        });
+        return it == commands.end() ? -1 : static_cast<int>(it - commands.begin());
+    };
+    const int panel = drawnAt(page.frame().modalPanel), thumb = drawnAt(region->thumb);
+    check(panel >= 0 && thumb > panel, "The scrollbar is drawn after the panel, not under it");
+}
+
+void largerTextKeepsTheFocusedDialogButtonInView() {
+    TallDialog page(8);
+    auto& world = page.world;
+    for (int i = 0; i < 20 && !test::requireValue(page.ok.describe()).focused; ++i) world.key(Key::tab);
+    check(page.shown(page.ok), "The OK button is in view");
+    auto settings = world.ui.presentation();
+    settings.textSize += 8;
+    check(bool(world.ui.setPresentation(settings)), "Enlarge the text");
+    world.session.arrange();
+    check(page.shown(page.ok) && test::inside(placed(world, page.ok).bounds, page.frame().modalPanel),
+          "The focused button stays inside the panel");
+}
+
+void reopeningADialogStartsAtItsTop() {
+    TallDialog page(8, 1);
+    auto& world = page.world;
+    const auto panel = page.frame().modalPanel;
+    world.wheel(panel.x + panel.w / 2, panel.y + panel.h / 2, -100000);
+    check(page.contentRegion() && page.contentRegion()->offset > 0, "The first opening is scrolled down");
+    check(bool(page.dialog.settle(false)), "Close the dialog");
+    world.session.arrange();
+    page.openDialog();
+    check(page.contentRegion() && page.contentRegion()->offset == 0, "The second opening starts at the top");
 }
 
 void scrollingHidesTheTooltipAndRestartsItsDelay() {
@@ -478,6 +594,13 @@ int main() {
          sidewaysLabelStartsAtTheTextStartAndFollowsWheelsAndThumb},
         {"multiline_field_follows_typing_wheel_and_thumb", multilineFieldFollowsTypingWheelAndThumb},
         {"menu_flips_at_the_corner_and_scrolls_in_a_small_window", menuFlipsAtTheCornerAndScrollsInASmallWindow},
+        {"tab_scrolls_the_bottom_button_into_a_short_dialog_and_enter_presses_it",
+         tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt},
+        {"wheel_scrolls_a_dialog_to_its_end_where_a_click_presses_the_bottom_button",
+         wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton},
+        {"dialog_scrollbar_is_drawn_on_the_panel_it_belongs_to", dialogScrollbarIsDrawnOnThePanelItBelongsTo},
+        {"larger_text_keeps_the_focused_dialog_button_in_view", largerTextKeepsTheFocusedDialogButtonInView},
+        {"reopening_a_dialog_starts_at_its_top", reopeningADialogStartsAtItsTop},
         {"scrolling_the_page_closes_an_open_dropdown", scrollingThePageClosesAnOpenDropdown},
         {"open_dialog_keeps_the_page_still", openDialogKeepsThePageStill},
         {"scrolling_hides_the_tooltip_and_restarts_its_delay", scrollingHidesTheTooltipAndRestartsItsDelay},

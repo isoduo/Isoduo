@@ -86,13 +86,17 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
         detail::componentType(item.kind).paint(adapter);
         if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.endGroup();
     }
-    for (const auto& region : frame.regions) {
+    auto drawScrollbar = [&](const ScrollRegion& region) {
         canvas.clip = intersect(region.clip, whole);
         if (region.thumb.h) {
             canvas.rounded(region.track, region.track.w / 2, p.panel);
             canvas.rounded(region.thumb, region.thumb.w / 2, p.outline);
         }
-    }
+    };
+    // A scrollbar of the open dialog's content lies on the dialog's panel, so it is drawn after the panel.
+    auto onDialogPanel = [](const ScrollRegion& region) { return region.modalContent && !region.horizontal && region.textField.empty(); };
+    for (const auto& region : frame.regions)
+        if (!onDialogPanel(region)) drawScrollbar(region);
     if (frame.modal) {
         canvas.clip = whole;
         if constexpr (std::is_same_v<Target, RecordingCanvas>) {
@@ -102,6 +106,8 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
                 for (int x = 0; x < canvas.width; ++x) canvas.blend(x, y, p.scrim, p.scrimAlpha);
         }
         canvas.rounded(frame.modalPanel, static_cast<int>(AppearanceCalls(appearance, state).radius() * s), p.surface);
+        for (const auto& region : frame.regions)
+            if (onDialogPanel(region)) drawScrollbar(region);
     }
     for (const auto& item : frame.overlays) {
         canvas.clip = intersect(item.clip, whole);

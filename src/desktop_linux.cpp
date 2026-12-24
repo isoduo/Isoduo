@@ -619,6 +619,9 @@ void LinuxDesktopTest::setVisible(Desktop& desktop, bool visible) {
     event.visible = visible;
     desktop.impl_->dispatch(event, desktop);
 }
+void LinuxDesktopTest::placeWindow(Desktop& desktop, int x, int y) {
+    desktop.impl_->window->placeForTest(x, y);
+}
 void LinuxDesktopTest::queueCloseRequest(Desktop& desktop) {
     desktop.impl_->window->events.emplace_back(NativeEvent::Kind::close);
 }

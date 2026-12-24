@@ -1,6 +1,7 @@
 // The radio group component type module (module.hpp says what a module holds).
 #include "module.hpp"
 #include "radio_group_state.hpp"
+#include "../appearance_adaptation.hpp"
 
 namespace isoduo {
 namespace detail {
@@ -88,6 +89,52 @@ template <> struct TypeModule<RadioGroupHandle> {
 };
 
 namespace {
+// The radio group's base appearance: the circle on the left, the option text to its right, the sizes and wording from the
+// component presentation. Both official appearances use it.
+class BaseRadioGroup final : public RadioGroupAdaptation {
+public:
+    void arrange(ComponentLayout& c, const ComponentSnapshot& semantics) const override {
+        auto& p = c.placement;
+        // The ring frames one option row: the row is tall enough for the label and the circle plus a ring above and below,
+        // and both keep a ring's thickness from the row's edges.
+        const int ring = c.read().focusRingWidth(c.appearance, c.scale), size = scaled(c.scale, c.presentation().indicator);
+        int line = c.measure.lineHeight(p.textSize), row = std::max({scaled(c.scale, 24), line + scaled(c.scale, c.presentation().gap), line + 2 * ring, size + 2 * ring});
+        const int circleX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
+        const int labelX = std::max(scaled(c.scale, c.presentation().radioLabelOffset), circleX + size + scaled(c.scale, c.presentation().gap));
+        p.lines.push_back({{0, 0, c.width, line}, semantics.name + (semantics.enabled ? u"" : c.presentation().disabledSuffix)});
+        int y = line + scaled(c.scale, c.presentation().gapSmall);
+        for (const auto& option : semantics.items) {
+            p.options.push_back({0, y, c.width, row});
+            p.lines.push_back({{labelX, y + (row - line) / 2, std::max(0, c.width - labelX - ring), line}, option.label + (option.enabled ? u"" : c.presentation().disabledSuffix)});
+            y += row;
+        }
+        y = conflictLines(c, y, semantics.sourceConflict);
+        y = errorLines(c, y, semantics);
+        p.bounds = {0, 0, c.width, y};
+    }
+    void paintLabel(ComponentPaint& c) const override {
+        const auto& item = c.placement;
+        if (!item.lines.empty()) c.text(item.lines[0].text, item.textSize, item.lines[0].bounds.x, item.lines[0].bounds.y, c.semantics.enabled ? c.palette().text : c.palette().muted);
+    }
+    void paintItem(ComponentPaint& c, std::size_t i) const override {
+        auto p = c.palette();
+        const auto& item = c.placement;
+        const auto& r = item.options[i]; const auto& option = c.semantics.items[i];
+        int size = scaled(c.scale, c.presentation().indicator), inset = scaled(c.scale, c.presentation().focus);
+        int x = r.x + std::max(scaled(c.scale, c.presentation().gapSmall), c.read().focusRingWidth(c.appearance, c.scale)), y = r.y + (r.h - size) / 2;
+        auto color = option.enabled && c.semantics.enabled ? p.outline : p.border;
+        c.rounded({x, y, size, size}, size / 2, color);
+        c.rounded({x + inset, y + inset, size - 2 * inset, size - 2 * inset}, size / 2, option.selected ? p.accent : p.surface);
+        const auto& label = item.lines[i + 1];
+        c.text(label.text, item.textSize, label.bounds.x, label.bounds.y, option.enabled && c.semantics.enabled ? p.text : p.muted);
+    }
+    void paintMessages(ComponentPaint& c) const override {
+        auto p = c.palette();
+        paintLines(c, c.placement.descriptionLines, c.placement.textSize, p.muted);
+        paintErrors(c, c.placement.errorLines, c.placement.textSize, p.error);
+    }
+};
+
 using Module = TypeModule<RadioGroupHandle>;
 using S = ComponentState;
 class RadioGroup final : public ComponentType {
@@ -126,30 +173,18 @@ public:
     Role role() const override { return Role::radioGroup; }
     std::optional<Role> itemRole() const override { return Role::radioOption; }
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<RadioGroupHandle>(); }
+    // The arranging and drawing go through the appearance's adaptation of the radio group, or the base appearance when it has
+    // none (appearance_adaptation.hpp). What the framework owns stays here: it checks the parts the adaptation answered with,
+    // and it draws each option's focus ring and hover from the option's area, which an adaptation cannot leave out.
     void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement;
-        auto semantics = *c.read().describe();
-        // The ring frames one option row: the row is tall enough for the label and the circle plus a ring above and below,
-        // and both keep a ring's thickness from the row's edges.
-        const int ring = c.read().focusRingWidth(c.appearance, c.scale), size = scaled(c.scale, c.presentation().indicator);
-        int line = c.measure.lineHeight(p.textSize), row = std::max({scaled(c.scale, 24), line + scaled(c.scale, c.presentation().gap), line + 2 * ring, size + 2 * ring});
-        const int circleX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
-        const int labelX = std::max(scaled(c.scale, c.presentation().radioLabelOffset), circleX + size + scaled(c.scale, c.presentation().gap));
-        p.lines.push_back({{0, 0, c.width, line}, semantics.name + (semantics.enabled ? u"" : c.presentation().disabledSuffix)});
-        int y = line + scaled(c.scale, c.presentation().gapSmall);
-        for (const auto& option : semantics.items) {
-            p.options.push_back({0, y, c.width, row});
-            p.lines.push_back({{labelX, y + (row - line) / 2, std::max(0, c.width - labelX - ring), line}, option.label + (option.enabled ? u"" : c.presentation().disabledSuffix)});
-            y += row;
-        }
-        y = conflictLines(c, y, semantics.sourceConflict);
-        y = errorLines(c, y, semantics);
-        p.bounds = {0, 0, c.width, y};
+        const auto semantics = *c.read().describe();
+        adaptationOr(c.appearance, baseRadioGroupAdaptation()).arrange(c, semantics);
+        checkParts(c, semantics);
     }
     void paint(ComponentPaint& c) const override {
-        auto p = c.palette();
+        const auto& adapted = adaptationOr(c.appearance, baseRadioGroupAdaptation());
         const auto& item = c.placement;
-        if (!item.lines.empty()) c.text(item.lines[0].text, item.textSize, item.lines[0].bounds.x, item.lines[0].bounds.y, c.semantics.enabled ? p.text : p.muted);
+        adapted.paintLabel(c);
         // The ring and keyboard input use the same enabled option, even when selection is disabled.
         std::optional<std::size_t> framed;
         if (c.focusVisible) {
@@ -158,23 +193,16 @@ public:
                 if (c.semantics.items[i].value == target) { framed = i; break; }
         }
         for (std::size_t i = 0; i < item.options.size(); ++i) {
-            const auto& r = item.options[i]; const auto& option = c.semantics.items[i];
-            int size = scaled(c.scale, c.presentation().indicator), inset = scaled(c.scale, c.presentation().focus);
-            int x = r.x + std::max(scaled(c.scale, c.presentation().gapSmall), c.read().focusRingWidth(c.appearance, c.scale)), y = r.y + (r.h - size) / 2;
-            Rect shown = r; int shownRadius = 0;  // what hover covers: the row, or what the ring leaves of it
+            const auto& r = item.options[i];
+            Rect shown = r; int shownRadius = 0;  // what hover covers: the option's area, or what the ring leaves of it
             if (framed == i) {
                 const auto shape = c.focusRing(r, scaled(c.scale, c.read().appearanceCalls(c.appearance).radius()), c.backdrop(), c.semantics.invalid);
                 shown = shape.inner; shownRadius = shape.innerRadius;
             }
-            if (c.hovered(option.value)) c.hover(shown, shownRadius);
-            auto color = option.enabled && c.semantics.enabled ? p.outline : p.border;
-            c.rounded({x, y, size, size}, size / 2, color);
-            c.rounded({x + inset, y + inset, size - 2 * inset, size - 2 * inset}, size / 2, option.selected ? p.accent : p.surface);
-            const auto& label = item.lines[i + 1];
-            c.text(label.text, item.textSize, label.bounds.x, label.bounds.y, option.enabled && c.semantics.enabled ? p.text : p.muted);
+            if (c.hovered(c.semantics.items[i].value)) c.hover(shown, shownRadius);
+            adapted.paintItem(c, i);
         }
-        paintLines(c, item.descriptionLines, item.textSize, p.muted);
-        paintErrors(c, item.errorLines, item.textSize, p.error);
+        adapted.paintMessages(c);
     }
     bool handlesKey(const ComponentRead&, KeyPress key) const override { return plainKey(key) && arrowKey(key.key); }
     Result keyDown(ComponentWrite& c, KeyPress key) const override {
@@ -198,7 +226,26 @@ public:
         if (!release.pressedOption || release.pressedOption != release.option || *release.option >= items.size()) return {};
         return Module::selectByUser(c, items[*release.option].value);
     }
+private:
+    // The framework's check of an arrangement. The parts a radio group has follow from its content alone: a group label, an
+    // option and an option text for each item, an error while it has a message and a description while its source has moved on. An
+    // adaptation may place them differently at each density but cannot add or drop one, so the parts before and after a
+    // density switch are the same ones. An internal framework error (ADR 0022), since only the framework's own adaptations exist.
+    static void checkParts(const ComponentLayout& c, const ComponentSnapshot& semantics) {
+        const auto& p = c.placement;
+        const std::size_t items = semantics.items.size();
+        auto fail = [](std::string_view what) { failAdaptation("the radio group", what); };
+        if (p.options.size() != items) fail("the options and their areas do not match one to one");
+        if (p.lines.size() != items + 1) fail("the group label or an option text is missing or extra");
+        checkMessageLines(c, semantics, "the radio group");
+        for (const auto& area : p.options)
+            if (!containsRect(p.bounds, area)) fail("an option's area lies outside the component");
+    }
 };
+}
+const RadioGroupAdaptation& baseRadioGroupAdaptation() {
+    static const BaseRadioGroup base;
+    return base;
 }
 const ComponentType& radioGroupType() {
     static const RadioGroup type;

@@ -80,8 +80,12 @@ struct PageModule {
                 auto old = t.pages[t.active].value;
                 t.active = t.candidate = next;
                 c.refreshTooltips();
-                if (t.changed && !c.callApplication("activateTab: notify", [&] { t.changed.get()(old, chosen); }))
-                    return {Status::failed, u"Page change notification failed"};
+                if (t.changed) {
+                    // Copy first: the callback may replace or clear itself, which destroys the stored copy.
+                    auto changed = t.changed.get();
+                    if (!c.callApplication("activateTab: notify", [&] { changed(old, chosen); }))
+                        return {Status::failed, u"Page change notification failed"};
+                }
                 c.invalidate();
                 return {};
             }};

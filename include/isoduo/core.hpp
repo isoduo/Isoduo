@@ -724,6 +724,8 @@ public:
     Result focus(OptionValue page) const;
     Query<OptionValue> active() const;
     Query<ComponentSnapshot> describe() const;
+    // Replacing or clearing the callback from inside it does not affect the notification already running;
+    // the new callback (or none, when cleared) serves the next page change.
     Result onPageChange(std::function<void(OptionValue, OptionValue)> callback) const;
     bool operator==(const TabsHandle& other) const = default;
 private:
@@ -743,6 +745,8 @@ public:
     Result focus(OptionValue page) const;
     Query<OptionValue> selected() const;
     Query<ComponentSnapshot> describe() const;
+    // Replacing or clearing the callback from inside it does not affect the notification already running;
+    // the new callback (or none, when cleared) serves the next page change.
     Result onPageChange(std::function<void(OptionValue, OptionValue)> callback) const;
     bool operator==(const NavigationListHandle& other) const = default;
 private:

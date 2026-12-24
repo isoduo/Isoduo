@@ -28,6 +28,11 @@ std::optional<PointerMenuTarget> pointerMenuTarget(HostInput ui, const Frame& fr
 // on the line the pointer is over.
 Result openPointerMenu(HostInput ui, const Frame& frame, const PointerMenuTarget& target, int x, int y);
 
+// Whether a press (or a right click) at a component needs no reveal of what it focused. One that lands on an option of the
+// component, or anywhere on a list (its rows have a cursor), already sees what it asked for. A reveal would scroll the page
+// before the release and put another option under the pointer, so the click would miss. `option` is the item under the pointer.
+bool pressNeedsNoReveal(ComponentKind kind, std::optional<std::size_t> option);
+
 // A scrollbar thumb held by the pointer. grabOffset is the distance from the thumb's start to the pointer.
 struct ThumbGrab {
     ScrollState* state = nullptr;

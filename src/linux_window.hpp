@@ -45,6 +45,8 @@ public:
     virtual void deferFrame() { discardFrame(); }
     virtual bool x11InputMethodOpen() const { return false; }
     virtual void fullscreenForTest() {}
+    // Windows without a window manager all open at the same origin. Wayland has no client positioning.
+    virtual void placeForTest(int, int) {}
     virtual void pointerToClient(NativeEvent&) const {}
     ClientGeometry geometry() const { return geometry_; }
     void observePreferences(LinuxPreferenceMonitor& monitor) { preferences_ = &monitor; }

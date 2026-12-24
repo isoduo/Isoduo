@@ -37,7 +37,9 @@ struct Window {
         field.connectConfirmed([](const auto&) { return Result{}; });
     }
 
-    void open(DesktopConfig config) {
+    // Hosts that are open together take different slots. Without a window manager every X11 window
+    // opens at the origin, and a window that covers the other one stops painting it.
+    void open(DesktopConfig config, int slot = 0) {
         config.width = 240;
         config.height = 160;
         auto page = [&] { return layout::component(field); };
@@ -54,6 +56,9 @@ struct Window {
         }
         require(bool(result.desktop), "Create the requested desktop");
         desktop = std::move(result.desktop);
+#ifndef _WIN32
+        LinuxDesktopTest::placeWindow(*desktop, slot * (config.width + 40), 0);
+#endif
         auto caps = desktop->capabilities();
         require(caps.renderBackend == config.renderBackend, "Use the requested renderer");
         std::osyncstream(std::cout) << utf8FromUtf16(caps.renderer) << " / " << utf8FromUtf16(caps.vendor)
@@ -115,7 +120,7 @@ void concurrent(std::string_view scenario, DesktopConfig config) {
                 failed.store(&desktop);
             };
         }
-        window.open(options);
+        window.open(options, side);
         require(bool(window.field.setValue(side ? u"Second" : u"First")), "Set distinct desktop content");
         bool sawClosedPeer = false;
         window.run([&] {
@@ -172,7 +177,7 @@ int main(int argc, char** argv) {
         first.open(options);
         require(bool(first.field.setValue(u"Retained draft")), "Edit the first host");
         Window other;
-        if (scenario == "sequential") other.open(config);
+        if (scenario == "sequential") other.open(config, 1);
         first.run([&] { first.compare(); return true; });
         if (scenario == "md5") first.open(config);
         auto& next = scenario == "md5" ? first : other;

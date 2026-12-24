@@ -49,18 +49,18 @@ std::vector<std::unique_ptr<Source>>& sources() { static std::vector<std::unique
 Source& newSource() { sources().push_back(std::make_unique<Source>()); return *sources().back(); }
 
 const std::vector<OptionItem> options = {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma"}};
-ComponentConfig control(const std::string& id, const char16_t* label) { ComponentConfig c; c.id = id; c.label = label; return c; }
+ComponentConfig component(const std::string& id, const char16_t* label) { ComponentConfig c; c.id = id; c.label = label; return c; }
 
 void putError(Ui& ui, const std::string& id, bool error) { if (error) check(bool(detail::access(ui).setError(id, longError)), "an error is set"); }
 
 const Subject subjects[] = {
     {"text", true, [](Ui& ui, const std::string& id, bool conflict, bool error) -> layout::Node {
-        auto field = ui.addTextField(control(id, u"Name")).value.value();
+        auto field = ui.addTextField(component(id, u"Name")).value.value();
         auto& source = newSource(); auto model = std::make_shared<std::u16string>(u"original");
         if (conflict) {
             field.connectSource({[model] { return *model; }, source.subscribe()});
             // A text field keeps a draft against a changed source only while a confirmation holds it.
-            auto confirm = ui.addButton(control(id + ".apply", u"Apply")).value.value();
+            auto confirm = ui.addButton(component(id + ".apply", u"Apply")).value.value();
             check(bool(ui.connectConfirmation(confirm, {field}, [](const std::vector<ConfirmFieldChange>&) { return ConfirmationResult{}; })), "the text field is confirmed");
             field.setValue(u"draft"); *model = u"newest"; source.notify();
             check(test::requireValue(field.describe()).sourceConflict, "the text field reports a conflict");
@@ -69,12 +69,12 @@ const Subject subjects[] = {
         return layout::component(field);
     }},
     {"checkbox", false, [](Ui& ui, const std::string& id, bool, bool error) -> layout::Node {
-        auto checkbox = ui.addCheckbox(control(id, u"Remember me")).value.value();
+        auto checkbox = ui.addCheckbox(component(id, u"Remember me")).value.value();
         putError(ui, id, error);
         return layout::component(checkbox);
     }},
     {"radio", true, [](Ui& ui, const std::string& id, bool conflict, bool error) -> layout::Node {
-        auto group = ui.addRadioGroup(control(id, u"Mode"), options).value.value();
+        auto group = ui.addRadioGroup(component(id, u"Mode"), options).value.value();
         auto& source = newSource(); auto model = std::make_shared<std::optional<OptionValue>>(OptionValue{"a"});
         if (conflict) {
             group.connectSource({[model] { return *model; }, source.subscribe()});
@@ -86,7 +86,7 @@ const Subject subjects[] = {
         return layout::component(group);
     }},
     {"dropdown", true, [](Ui& ui, const std::string& id, bool conflict, bool error) -> layout::Node {
-        auto box = ui.addDropdown(control(id, u"Region"), options).value.value();
+        auto box = ui.addDropdown(component(id, u"Region"), options).value.value();
         auto& source = newSource(); auto model = std::make_shared<std::optional<OptionValue>>(OptionValue{"a"});
         if (conflict) {
             box.connectSource({[model] { return *model; }, source.subscribe()});
@@ -98,7 +98,7 @@ const Subject subjects[] = {
         return layout::component(box);
     }},
     {"slider", true, [](Ui& ui, const std::string& id, bool conflict, bool error) -> layout::Node {
-        auto slider = ui.addSlider(control(id, u"Volume"), {0, 100, 5}).value.value();
+        auto slider = ui.addSlider(component(id, u"Volume"), {0, 100, 5}).value.value();
         auto& source = newSource(); auto model = std::make_shared<int>(0);
         if (conflict) {
             slider.connectSource({[model] { return *model; }, source.subscribe()});

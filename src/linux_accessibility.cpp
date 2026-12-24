@@ -156,7 +156,16 @@ struct NodeKey {
 };
 }
 
-struct LinuxAccessibility::Impl {
+// Application code that the bridge runs (a label's source, a component's action) can destroy the LinuxAccessibility on
+// the same thread. So every path that reaches application code holds the Impl until it returns: close() disconnects it
+// at once, and the object goes when the last holder lets it go.
+struct LinuxAccessibility::Impl : std::enable_shared_from_this<Impl> {
+    // GDBus defers each registration's user_data free func until every callback queued for that
+    // registration has run. The box handed to GDBus therefore outlives this Impl, and callbacks
+    // reaching it after destruction see impl == nullptr and bail out without touching the Impl.
+    struct BridgeState {
+        Impl* impl = nullptr;
+    };
     Ui& ui;
     LinuxWindow& native;
     const Frame& frame;
@@ -165,6 +174,7 @@ struct LinuxAccessibility::Impl {
     std::exception_ptr handlerFailure;
     Bus bus{nullptr, g_object_unref};
     Schema schema{nullptr, g_dbus_node_info_unref};
+    std::shared_ptr<BridgeState> bridgeState = std::make_shared<BridgeState>();
     guint subtree = 0, cache = 0;
     Subscription subscription;
     std::string title;
@@ -191,14 +201,18 @@ struct LinuxAccessibility::Impl {
         bus = connectAccessibilityBus();
         if (!bus) return;
         schema.reset(g_dbus_node_info_new_for_xml(atspi::interfaces, nullptr));
+        bridgeState->impl = this;
         static const GDBusSubtreeVTable dispatchTree{enumerate, introspect, dispatch, {}};
         subtree = g_dbus_connection_register_subtree(bus.get(), atspi::objectBase, &dispatchTree,
-            G_DBUS_SUBTREE_FLAGS_DISPATCH_TO_UNENUMERATED_NODES, this, nullptr, nullptr);
+            G_DBUS_SUBTREE_FLAGS_DISPATCH_TO_UNENUMERATED_NODES, bridgeBox(), &releaseBridge, nullptr);
         cache = g_dbus_connection_register_object(bus.get(), atspi::cachePath, info("Cache"), &vtable(),
-            this, nullptr, nullptr);
+            bridgeBox(), &releaseBridge, nullptr);
         if (!subtree || !cache) return;
         refreshTree(false);
-        auto observed = ui.semantics().subscribe([this](const SemanticEvent& event) { observe(event); });
+        auto observed = ui.semantics().subscribe([this](const SemanticEvent& event) {
+            const auto alive = shared_from_this();
+            alive->observe(event);
+        });
         if (!observed) return;
         subscription = std::move(*observed.get());
         // Registry discovery may set Application.Id on this same connection.
@@ -207,8 +221,10 @@ struct LinuxAccessibility::Impl {
             nullptr, nullptr, nullptr);
     }
 
-    ~Impl() {
+    // Ends the bridge: neither D-Bus nor the semantic layer reaches it afterwards.
+    void close() {
         subscription = Subscription{};
+        bridgeState->impl = nullptr;
         if (!bus) return;
         if (registered) {
             signal(window, windowEvents, "Destroy");
@@ -288,9 +304,19 @@ struct LinuxAccessibility::Impl {
         }
         return result;
     }
+    gpointer bridgeBox() const { return new std::shared_ptr<BridgeState>(bridgeState); }
+    static void releaseBridge(gpointer data) {
+        delete static_cast<std::shared_ptr<BridgeState>*>(data);
+    }
+    static std::shared_ptr<Impl> bridgeImpl(gpointer data) {
+        if (!data) return nullptr;
+        const auto* state = static_cast<const std::shared_ptr<BridgeState>*>(data)->get();
+        return state && state->impl ? state->impl->weak_from_this().lock() : nullptr;
+    }
     static gchar** enumerate(GDBusConnection*, const gchar*, const gchar*, gpointer data) {
-        auto& self = *static_cast<Impl*>(data);
-        if (self.handlerFailure) return g_new0(gchar*, 1);
+        const auto bridge = bridgeImpl(data);
+        if (!bridge || bridge->handlerFailure) return g_new0(gchar*, 1);
+        auto& self = *bridge;
         try {
             std::unique_ptr<gchar*, decltype(&g_strfreev)> names(g_new0(gchar*, self.nodes.size() + 3), g_strfreev);
             names.get()[0] = g_strdup("root");
@@ -306,8 +332,9 @@ struct LinuxAccessibility::Impl {
     }
     static GDBusInterfaceInfo** introspect(GDBusConnection*, const gchar*, const gchar*,
                                            const gchar* child, gpointer data) {
-        auto& self = *static_cast<Impl*>(data);
-        if (self.handlerFailure) return nullptr;
+        const auto bridge = bridgeImpl(data);
+        if (!bridge || bridge->handlerFailure) return nullptr;
+        auto& self = *bridge;
         try {
             auto id = child ? idOf(child) : std::nullopt;
             if (!id || (*id > window && !self.nodes.contains(*id))) return nullptr;
@@ -339,7 +366,13 @@ struct LinuxAccessibility::Impl {
 
     static void call(GDBusConnection*, const gchar*, const gchar* path, const gchar* iface, const gchar* method,
                      GVariant* args, GDBusMethodInvocation* invocation, gpointer data) {
-        auto& self = *static_cast<Impl*>(data);
+        const auto bridge = bridgeImpl(data);
+        if (!bridge) {
+            g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT,
+                "The accessible window is closing");
+            return;
+        }
+        auto& self = *bridge;
         // A prior call in this dispatch batch can already have requested shutdown.
         if (self.closing || self.handlerFailure) {
             g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT,
@@ -378,11 +411,12 @@ struct LinuxAccessibility::Impl {
     }
     static GVariant* getProperty(GDBusConnection*, const gchar*, const gchar* path, const gchar*,
         const gchar* property, GError** error, gpointer data) {
-        auto& self = *static_cast<Impl*>(data);
-        if (self.handlerFailure) {
+        const auto bridge = bridgeImpl(data);
+        if (!bridge || bridge->handlerFailure) {
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
             return nullptr;
         }
+        auto& self = *bridge;
         try {
             if (std::string_view(property) == "version") return g_variant_new_uint32(1);
             auto id = idOf(std::string_view(path).substr(std::char_traits<char>::length(atspi::objectBase) + 1));
@@ -401,11 +435,12 @@ struct LinuxAccessibility::Impl {
     }
     static gboolean setProperty(GDBusConnection*, const gchar* sender, const gchar* path, const gchar*,
         const gchar* property, GVariant* value, GError** error, gpointer data) {
-        auto& self = *static_cast<Impl*>(data);
-        if (self.closing || self.handlerFailure) {
+        const auto bridge = bridgeImpl(data);
+        if (!bridge || bridge->closing || bridge->handlerFailure) {
             g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT, "The accessible window is closing");
             return FALSE;
         }
+        auto& self = *bridge;
         try {
             if (std::string_view(property) == "Id") {
                 self.applicationId = g_variant_get_int32(value);
@@ -931,9 +966,12 @@ void LinuxAccessibility::Impl::flushLayout() {
 LinuxAccessibility::LinuxAccessibility(GMainContext* context, Ui& ui, LinuxWindow& native,
                                        const Frame& frame, std::u16string_view title, const bool& closing,
                                        RendererTestHooks* hooks)
-    : impl_(std::make_unique<Impl>(context, ui, native, frame, title, closing, hooks)) {}
-LinuxAccessibility::~LinuxAccessibility() = default;
-void LinuxAccessibility::flushLayout() { impl_->flushLayout(); }
+    : impl_(std::make_shared<Impl>(context, ui, native, frame, title, closing, hooks)) {}
+LinuxAccessibility::~LinuxAccessibility() { impl_->close(); }
+void LinuxAccessibility::flushLayout() {
+    const auto alive = impl_;
+    alive->flushLayout();
+}
 std::exception_ptr LinuxAccessibility::takeHandlerFailure() {
     if (!impl_->handlerFailure) return {};
     // GDBus can enqueue a property error only after its callback returns.

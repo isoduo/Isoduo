@@ -52,8 +52,12 @@ struct StopAndRethrow {
 };
 // The checks every component creation makes, in order, then the type's own `extra` (the slider's range). A refusal is
 // diagnosed under `operation`, except where the UI environment itself admits no creation.
-Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {});
-// UI-thread-owned controls addressed by logical IDs, never visual part paths.
+// `recheck`: the second validation of a creation (UiState::createValidated), which leaves out the id its own reservation holds.
+Result admitCreation(UiState& state, const Component& component, std::string_view operation, Result extra = {},
+                     bool recheck = false);
+// The type a creation's id is in use by while the creation is in progress: the component type's name, or "custom".
+std::string_view creationTypeName(ComponentKind kind);
+// UI-thread-owned components addressed by logical IDs, never visual part paths.
 class UiState {
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
     friend class HostClaim;
@@ -104,6 +108,14 @@ public:
             return validate();
         }
 
+        // The same for a creation, which has no component to find again: its own validation is the recheck, made only
+        // when the capture ran application code.
+        template <class Validate>
+        Result beginRechecked(Validate&& validate) {
+            if (!state_ || !enter()) return {};
+            return validate();
+        }
+
         template <class Validate>
         Result beginConfigured(std::string_view id, Validate&& validate, bool readOnly = false) {
             if (!state_) return {Status::wrongThread, u"Operation requires the UI thread"};
@@ -119,17 +131,21 @@ public:
         int uncaught_;
         bool active_ = false;
     };
-    // The operation of one component creation (a type module's create), with its id reserved from before the semantic
-    // capture until the component exists. Snapshot readers are application code: validateCreationId refuses a creation
+    // The operation of one creation (a component, a dialog or a tooltip), with its id reserved from before the semantic
+    // capture until the creation ends. Snapshot readers are application code: validateCreationId refuses a creation
     // one of them makes under the reserved id, so addInstance never replaces an instance and the subscriptions it holds.
+    // They can also remove what the creation was about to use, so the creation validates again after the capture
+    // (createValidated, the one way to make one).
     class CreationScope {
     public:
-        CreationScope(UiState& state, const Component& component) : reservation_(state, component), operation_(&state) {}
+        CreationScope(UiState& state, const Id& id, std::string_view type) : reservation_(state, id, type), operation_(&state, true) {}
+        template <class Validate>
+        Result capture(Validate&& validate) { return operation_.beginRechecked(std::forward<Validate>(validate)); }
     private:
         struct Reservation {
             UiState& state;
-            Reservation(UiState& owner, const Component& component) : state(owner) {
-                state.creating_.emplace_back(component.id, component.kind);
+            Reservation(UiState& owner, const Id& id, std::string_view type) : state(owner) {
+                state.creating_.emplace_back(id, type);
             }
             Reservation(const Reservation&) = delete;
             Reservation& operator=(const Reservation&) = delete;
@@ -137,6 +153,18 @@ public:
         } reservation_;
         OperationScope operation_;
     };
+    // The one order of every creation (#311), as OperationScope::beginValidated is of an operation on a component: validate,
+    // reserve the id, capture, validate again, then create. `validate(recheck)` answers why the arguments are refused
+    // (and has diagnosed it); the recheck, after the snapshot readers ran, leaves out the id the reservation holds.
+    // `create` runs inside the operation and cannot be refused.
+    template <class Validate, class Create>
+    Result createValidated(const Id& id, std::string_view type, Validate&& validate, Create&& create) {
+        if (auto result = validate(false); !result) return result;
+        CreationScope scope(*this, id, type);
+        if (auto result = scope.capture([&] { return validate(true); }); !result) return result;
+        create();
+        return {};
+    }
     // The notFound texts of a handle whose lifetime has ended. Each operation keeps the text it has always given (#94
     // decision 7): component handles, context menus and most others say componentGone, dialogs and tooltips uiGone,
     // and ListHandle::focus(OptionValue) answers without text (goneWithoutText).
@@ -257,7 +285,9 @@ public:
     void recordDiagnostic(const std::string& message);
     Query<ComponentSnapshot> handleDescribe(std::string_view id);
     Result focusError(const Id& id);
-    TooltipHandle addTooltip(ComponentHandle source, std::u16string text, unsigned delayMs);
+    // Whether `source` can take a tooltip with `text`, and the id of the source. A creation's validation (createValidated).
+    Result planTooltip(const ComponentHandle& source, const std::u16string& text, Id& sourceId) const;
+    TooltipHandle addTooltip(const ComponentHandle& source, std::u16string text, unsigned delayMs, const Id& sourceId);
     void tooltipTime(std::uint64_t now);
     void tooltipClock(std::function<std::uint64_t()> clock) { tooltipClock_ = std::move(clock); }
     std::optional<std::uint64_t> tooltipDeadline() const;
@@ -284,7 +314,16 @@ public:
     std::optional<PopupParts> popupParts(std::string_view id);
     PopupParts popupAt(std::string_view id);
     void popupScrolled() { if (invalidate_) invalidate_(); }
-    DialogHandle addDialog(std::string id, std::vector<ComponentHandle> members, ComponentHandle initial, ButtonHandle fallback, std::function<void(bool)> result, std::optional<LabelHandle> name);
+    // The components a dialog was asked to hold, by id.
+    struct DialogPlan {
+        Id initial, fallback;
+        std::vector<Id> members;  // distinct, in order
+        std::optional<Id> nameLabel;
+    };
+    // Whether these make a dialog, and what they are. A creation's validation (createValidated).
+    Result planDialog(const std::vector<ComponentHandle>& members, const ComponentHandle& initial, const ButtonHandle& fallback,
+                      const std::function<void(bool)>& result, const std::optional<LabelHandle>& name, DialogPlan& plan) const;
+    DialogHandle addDialog(std::string id, DialogPlan plan, std::function<void(bool)> result);
     NodeRef semanticParent(const NodeRef& ref) const;
     std::optional<std::string_view> dialogFor(std::string_view id) const;
     Result openDialog(const Id& id, const ComponentHandle* opener);
@@ -380,7 +419,8 @@ public:
     std::array<std::size_t, 9> storageCounts() const;
     Component* find(std::string_view id);
     const Component* find(std::string_view id) const;
-    Result validateCreationId(std::string_view id) const;
+    // `ownReservation`: the id is the innermost creation's own, which holds the reservation being checked.
+    Result validateCreationId(std::string_view id, bool ownReservation = false) const;
     Result rejectUsage(std::string_view operation, std::u16string message, std::string_view component = {},
                        bool writeDebugOutput = true);
     void onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback);
@@ -456,17 +496,17 @@ public:
     void onFocus(std::function<void(const Id& from, const Id& to)> callback) { focusMoved_ = std::move(callback); }
     // Native input methods must finalize before core changes the focused editing target.
     void beforeFocus(std::function<void()> callback) { beforeFocus_ = std::move(callback); }
-    // Focus. Declaration order is the Tab order; labels and unavailable controls are skipped.
+    // Focus. Declaration order is the Tab order; labels and unavailable components are skipped.
     const Id& focused() const { return focus_; }
     Result focus(std::string_view id);
     std::vector<Id> focusOrder() const;
-    // Input routed to the focused control. Hosts call these after translating native messages.
+    // Input routed to the focused component. Hosts call these after translating native messages.
     // Buttons: Enter activates on press, Space on release, pointer on release over the pressed
-    // control. A press belongs to the control that received it and dies with focus moves.
+    // component. A press belongs to the component that received it and dies with focus moves.
     Result addShortcut(Shortcut chord, ButtonHandle target, ComponentHandle scope);
     Result keyDown(KeyPress key);
     Result keyUp(Key key);
-    // The host hit-tests and passes the control under the pointer (empty when none).
+    // The host hit-tests and passes the component under the pointer (empty when none).
     Result pointerDown(std::string_view id, std::optional<std::size_t> option = std::nullopt);
     Result pointerUp(std::string_view id, std::optional<std::size_t> option = std::nullopt);
     // Native capture loss or window deactivation: drop every pending press.
@@ -530,11 +570,11 @@ public:
     void endTextDrag();
     // Owner (application) configuration. These are not user operations and skip admission checks.
     Result setError(std::string_view id, std::u16string message);  // empty clears
-    void enable(std::string_view id, bool enabled);  // disabling the focused control releases focus
+    void enable(std::string_view id, bool enabled);  // disabling the focused component releases focus
     void setReadOnly(std::string_view id, bool readOnly);
     void check(std::string_view id, bool checked);
     // Whether the component's type can hold its vertical writing properties.
-    static Result writingSupport(const Component& control);
+    static Result writingSupport(const Component& component);
     // Owner replaces a field's content: composition, history and display offset start over.
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
     void replaceRich(std::string_view id, RichText value);  // owner refresh of a text field: text and a rich field's spans
@@ -618,13 +658,18 @@ public:
     // ---- Context menu (src/context_menu.cpp). One menu is open per window; it never changes focus_.
     using MenuEntry = detail::MenuEntry;
     using MenuView = detail::MenuView;
-    bool hasMenu(const Component& control) const;
+    bool hasMenu(const Component& component) const;
     bool menuOpen() const { return menu_.has_value(); }
     Query<bool> menuOpenQuery() const;
     Query<MenuSnapshot> menuInfo();
     Query<ContextMenuHandle> attachMenu(const Id& target, std::vector<MenuItem> items, MenuMode mode);
     std::optional<MenuView> menuView();
     ScrollState* menuScroll() { return menu_ ? &menu_->scroll : nullptr; }
+    // The open dialog's content scroll, which the framework owns; null while no dialog is open.
+    ScrollState* dialogScroll() {
+        auto it = dialogs_.find(activeDialog_);
+        return it == dialogs_.end() ? nullptr : &it->second.scroll;
+    }
     bool menuReveal() { return menu_ && std::exchange(menu_->reveal, false); }
     // at: where to open (window pixels); none for the keyboard position. textOffset: the pointer's caret offset.
     Result openMenu(std::string_view id, std::optional<MenuPosition> at, std::optional<OptionValue> item,
@@ -746,6 +791,7 @@ private:
         Id initial, fallback, opener, nameLabel;
         std::function<void(bool)> result;
         bool configured = false, transitioning = false;
+        ScrollState scroll;  // where the content is scrolled while it is taller than the panel; layout keeps it, opening resets it
     };
     std::map<Id, DialogState, std::less<>> dialogs_;
     Id activeDialog_;
@@ -804,7 +850,7 @@ private:
         std::unique_ptr<InstanceState> state;
     };
     std::map<Id, ComponentInstance, std::less<>> instances_;
-    std::vector<std::pair<Id, ComponentKind>> creating_;  // the ids CreationScope reserves, innermost last
+    std::vector<std::pair<Id, std::string_view>> creating_;  // the ids CreationScope reserves with the type creating them, innermost last
     const std::shared_ptr<void>& componentLifetime(std::string_view id) const {
         const auto entry = instances_.find(id);
         if (entry == instances_.end()) throw std::logic_error("Component has no instance record");
@@ -878,7 +924,7 @@ private:
     std::function<std::uint64_t()> clickClock_;
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
     unsigned countClick(const Id& id, int x, int y);
-    Result focusable(const Component& control) const;
+    Result focusable(const Component& component) const;
     Result moveFocus(Id next);
     std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;

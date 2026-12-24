@@ -17,6 +17,7 @@ const std::u16string* LayoutPanel::tooltipText(std::string_view id) const { retu
 std::optional<MenuView> LayoutPanel::menuView() const { return ui_.menuView(); }
 
 ScrollState* LayoutPanel::menuScroll() { return ui_.menuScroll(); }
+ScrollState* LayoutPanel::dialogScroll() { return ui_.dialogScroll(); }
 bool LayoutPanel::menuReveal() { return ui_.menuReveal(); }
 PopupParts LayoutPanel::popupAt(std::string_view id) { return ui_.popupAt(id); }
 void LayoutPanel::closePopup() { ui_.closePopup(); }

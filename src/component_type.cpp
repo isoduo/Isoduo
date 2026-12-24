@@ -47,6 +47,7 @@ ComponentPresentation ComponentLayout::presentation() const {
     UiState& state = UiState::foundationOf(*this);
     return AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
 }
+Density ComponentLayout::density() const { return UiState::foundationOf(*this).presentation().density; }
 int textRow(int lineHeight, double lineSpacing) {
     return std::max(lineHeight, static_cast<int>(std::lround(lineHeight * lineSpacing)));
 }
@@ -169,8 +170,7 @@ void Command::arrange(ComponentLayout& c) const {
         y += line;
     }
 }
-void Command::paint(ComponentPaint& c) const {
-    const auto& item = c.placement;
+void Command::paintFrame(ComponentPaint& c) const {
     auto p = c.palette();
     auto d = [&](int value) { return scaled(c.scale, value); };
     bool focused = c.focusVisible, enabled = c.semantics.enabled;
@@ -180,7 +180,10 @@ void Command::paint(ComponentPaint& c) const {
     const auto shape = focused ? c.focusRing(box, radius, fill, c.semantics.invalid)
                                : c.frame(box, radius, d(c.presentation().thin), enabled ? p.border : p.background, fill);
     if (c.hovered()) c.hover(shape.inner, shape.innerRadius);
-    paintLines(c, item.lines, item.textSize, enabled ? p.text : p.muted);
+}
+void Command::paint(ComponentPaint& c) const {
+    paintFrame(c);
+    paintLines(c, c.placement.lines, c.placement.textSize, c.semantics.enabled ? c.palette().text : c.palette().muted);
 }
 int Command::naturalWidth(const ComponentLayout& c) const { return commandWidth(c); }
 namespace {

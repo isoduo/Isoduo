@@ -9,15 +9,15 @@ using test::check;
 
 namespace {
 // Application-owned source fixtures give legacy host input tests explicit write timing.
-void populate(Ui& ui, std::vector<detail::Component> controls) {
-    for (auto& control : controls) {
-        if (control.kind == ComponentKind::textField) {
-            auto model = std::make_shared<std::u16string>(control.value);
-            auto field = ui.addTextField(std::move(control)).value.value();
+void populate(Ui& ui, std::vector<detail::Component> components) {
+    for (auto& component : components) {
+        if (component.kind == ComponentKind::textField) {
+            auto model = std::make_shared<std::u16string>(component.value);
+            auto field = ui.addTextField(std::move(component)).value.value();
             check(bool(field.connectSource({[model] { return *model; }, test::ignoreNotifications})), "Connect fixture source");
             check(bool(field.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })), "Connect fixture write");
-        } else if (control.kind == ComponentKind::button) (void)ui.addButton(std::move(control)).value.value();
-        else (void)ui.addLabel(std::move(control)).value.value();
+        } else if (component.kind == ComponentKind::button) (void)ui.addButton(std::move(component)).value.value();
+        else (void)ui.addLabel(std::move(component)).value.value();
     }
 }
 std::vector<detail::Component> nameForm() {
@@ -55,10 +55,10 @@ void fieldErrorHasOneSource() {
 }
 
 std::vector<detail::Component> formWithButtons() {
-    auto controls = nameForm();
-    controls.push_back({ComponentKind::button, {.id = "apply", .label = u"套用"}});
-    controls.push_back({ComponentKind::button, {.id = "reset", .label = u"重設"}});
-    return controls;
+    auto components = nameForm();
+    components.push_back({ComponentKind::button, {.id = "apply", .label = u"套用"}});
+    components.push_back({ComponentKind::button, {.id = "reset", .label = u"重設"}});
+    return components;
 }
 KeyPress press(Key key, bool shift = false) { return {.key = key, .shift = shift}; }
 
@@ -75,7 +75,7 @@ void tabOrderSkipsLabelsAndDisabled() {
     detail::access(ui).focus("name");
     detail::access(ui).keyDown(press(Key::tab));
     check(detail::access(ui).focused() == "reset", "Disabled button leaves the Tab order");
-    check(detail::access(ui).focus("apply").status == Status::disabled && detail::access(ui).focused() == "reset", "Disabled control refuses focus");
+    check(detail::access(ui).focus("apply").status == Status::disabled && detail::access(ui).focused() == "reset", "Disabled component refuses focus");
     check(detail::access(ui).focus("note").status == Status::notSupported, "Labels never take focus");
     check(detail::access(ui).focus("missing").status == Status::notFound, "Unknown focus target is reported");
 }
@@ -121,9 +121,9 @@ void buttonActivatesOncePerPress() {
 
 KeyPress ctrl(char16_t letter, bool shift = false) { return {.shift = shift, .ctrl = true, .letter = letter}; }
 std::vector<detail::Component> twoFields() {
-    auto controls = formWithButtons();
-    controls.push_back({ComponentKind::textField, {.id = "alias", .value = u"別名"}});
-    return controls;
+    auto components = formWithButtons();
+    components.push_back({ComponentKind::textField, {.id = "alias", .value = u"別名"}});
+    return components;
 }
 
 void typingRecordsOneHistoryEntryPerInput() {
@@ -296,7 +296,7 @@ void disabledFieldRefusesEveryEntryAndKeepsData() {
     detail::access(ui).textInput(u"!");
     detail::access(ui).enable("name", false);
     detail::access(ui).enable("apply", false);
-    check(detail::access(ui).focused().empty(), "Disabling the focused control releases focus");
+    check(detail::access(ui).focused().empty(), "Disabling the focused component releases focus");
     std::vector<Status> refused{
         detail::access(ui).focus("name").status, detail::access(ui).pointerDown("name").status, detail::access(ui).select("name", 0, 1).status,
         detail::access(ui).copy("name").status, detail::access(ui).paste("name", u"x").status, detail::access(ui).undo("name").status,
@@ -1051,20 +1051,20 @@ void standaloneBooleanAndOptionConfirmation() {
     check(bool(box.confirm()) && bool(radio.confirm()) && enabled && mode == OptionValue{"b"}, "Each explicit confirm writes its typed draft");
 }
 
-void unconnectedSelectionControlsDoNotAdvertiseWrites() {
+void unconnectedSelectionComponentsDoNotAdvertiseWrites() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto box = ui.addCheckbox({.id = "box"}).value.value();
     auto radio = ui.addRadioGroup({.id = "radio"}, {{{"a"}, u"A"}}).value.value();
     auto has = [](const ComponentSnapshot& s, Verb op) { return std::find(s.verbs.begin(), s.verbs.end(), op) != s.verbs.end(); };
     check(!has(test::requireValue(box.describe()), Verb::toggle) && test::requireValue(ui.semantics().get({"radio", OptionValue{"a"}})).verbs.empty(),
-          "Unconnected controls do not advertise unavailable modifications");
+          "Unconnected components do not advertise unavailable modifications");
     box.connectSource({[] { return false; }, [](std::function<void()>) { return [] {}; }});
     radio.connectSource({[] { return std::optional<OptionValue>{}; }, [](std::function<void()>) { return [] {}; }});
     box.connectImmediate([](const Change<CheckboxHandle>&) { return Result{}; });
     radio.connectImmediate([](const Change<RadioGroupHandle>&) { return Result{}; });
     check(has(test::requireValue(box.describe()), Verb::toggle) &&
           test::requireValue(ui.semantics().get({"radio", OptionValue{"a"}})).verbs == std::vector<Verb>{Verb::select},
-          "Connected editable controls advertise their available modifications");
+          "Connected editable components advertise their available modifications");
 }
 
 void semanticFieldWritesRequestAFrameWithoutSourceNotifications() {
@@ -1392,6 +1392,110 @@ void tabChangeNotificationsDoNotRecurse() {
     tabs.onPageChange([&](OptionValue, OptionValue) { if (++calls == 1) nested = tabs.activate({"one"}).status; });
     check(bool(tabs.activate({"two"})) && nested == Status::busy && calls == 1 && test::requireValue(tabs.active()) == OptionValue{"two"},
           "A nested page switch is rejected while the change is being delivered");
+}
+
+// The counters below live outside the page change callback, so the sentinel destructor can record whether the
+// last copy carrying it died while the callback was running without reading the callback's captures.
+bool pageChangeCallbackRunning = false;
+int pageChangeSentinelsAlive = 0;
+bool pageChangeSentinelDiedWhileRunning = false;
+Status pageChangeReplacementStatus = Status::failed;
+struct PageChangeSentinel {
+    PageChangeSentinel() { ++pageChangeSentinelsAlive; }
+    PageChangeSentinel(const PageChangeSentinel&) { ++pageChangeSentinelsAlive; }
+    PageChangeSentinel(PageChangeSentinel&&) { ++pageChangeSentinelsAlive; }
+    PageChangeSentinel& operator=(const PageChangeSentinel&) = default;
+    PageChangeSentinel& operator=(PageChangeSentinel&&) = default;
+    ~PageChangeSentinel() {
+        if (--pageChangeSentinelsAlive == 0 && pageChangeCallbackRunning) pageChangeSentinelDiedWhileRunning = true;
+    }
+};
+void resetPageChangeSentinel() {
+    pageChangeCallbackRunning = false;
+    pageChangeSentinelsAlive = 0;
+    pageChangeSentinelDiedWhileRunning = false;
+    pageChangeReplacementStatus = Status::failed;
+}
+
+void pageChangeCallbackReplacingItself() {
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto tabs = ui.addTabs({.id = "self-replace-tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}).value.value();
+        int oldCalls = 0, newCalls = 0;
+        check(bool(tabs.onPageChange([sentinel = PageChangeSentinel{}, &tabs, &oldCalls, &newCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            // The last statement that reads a capture: replacing the callback may destroy this closure.
+            pageChangeReplacementStatus = tabs.onPageChange([&newCalls](OptionValue, OptionValue) { ++newCalls; }).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the tabs callback that replaces itself");
+        check(bool(tabs.activate({"two"})), "Activate the second tab");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && newCalls == 0 && !pageChangeSentinelDiedWhileRunning,
+              "Tabs: replacing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(tabs.activate({"three"})) && oldCalls == 1 && newCalls == 1,
+              "Tabs: the replacement serves the next page change");
+    }
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto navigation = ui.addNavigationList({.id = "self-replace-navigation"},
+            {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}, {"one"}).value.value();
+        int oldCalls = 0, newCalls = 0;
+        check(bool(navigation.onPageChange([sentinel = PageChangeSentinel{}, &navigation, &oldCalls, &newCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            pageChangeReplacementStatus = navigation.onPageChange([&newCalls](OptionValue, OptionValue) { ++newCalls; }).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the navigation callback that replaces itself");
+        check(bool(navigation.select({"two"})), "Select the second navigation page");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && newCalls == 0 && !pageChangeSentinelDiedWhileRunning,
+              "Navigation list: replacing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(navigation.select({"three"})) && oldCalls == 1 && newCalls == 1,
+              "Navigation list: the replacement serves the next page change");
+    }
+}
+
+void pageChangeCallbackClearingItself() {
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto tabs = ui.addTabs({.id = "self-clear-tabs"}, {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}).value.value();
+        int oldCalls = 0;
+        check(bool(tabs.onPageChange([sentinel = PageChangeSentinel{}, &tabs, &oldCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            pageChangeReplacementStatus = tabs.onPageChange(std::function<void(OptionValue, OptionValue)>{}).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the tabs callback that clears itself");
+        check(bool(tabs.activate({"two"})), "Activate the second tab");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && !pageChangeSentinelDiedWhileRunning,
+              "Tabs: clearing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(tabs.activate({"three"})) && oldCalls == 1,
+              "Tabs: no callback serves the next page change after clearing");
+    }
+    {
+        resetPageChangeSentinel();
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto navigation = ui.addNavigationList({.id = "self-clear-navigation"},
+            {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}, {{"three"}, u"Three", true, {}}}, {"one"}).value.value();
+        int oldCalls = 0;
+        check(bool(navigation.onPageChange([sentinel = PageChangeSentinel{}, &navigation, &oldCalls](OptionValue, OptionValue) mutable {
+            (void)sentinel;
+            ++oldCalls;
+            pageChangeCallbackRunning = true;
+            pageChangeReplacementStatus = navigation.onPageChange(std::function<void(OptionValue, OptionValue)>{}).status;
+            pageChangeCallbackRunning = false;
+        })), "Install the navigation callback that clears itself");
+        check(bool(navigation.select({"two"})), "Select the second navigation page");
+        check(pageChangeReplacementStatus == Status::ok && oldCalls == 1 && !pageChangeSentinelDiedWhileRunning,
+              "Navigation list: clearing the callback during its own notification keeps it alive until the notification ends");
+        check(bool(navigation.select({"three"})) && oldCalls == 1,
+              "Navigation list: no callback serves the next page change after clearing");
+    }
 }
 
 void tabsRespectModalAndDisabledPointerTargets() {
@@ -1905,6 +2009,8 @@ int main() {
         {"G07 deferred removal and stale identity", removalWaitsForActionAndStaleHandleStaysInvalid},
         {"C08 C09 list page admission", listMembersObeyPageScope},
         {"G07 page changes do not recurse", tabChangeNotificationsDoNotRecurse},
+        {"page change callback replacing itself", pageChangeCallbackReplacingItself},
+        {"page change callback clearing itself", pageChangeCallbackClearingItself},
         {"C09 disabled and modal admission", tabsRespectModalAndDisabledPointerTargets},
         {"G11 cross-page rejection", crossPageConfirmationRevealsFirstErrorAndMarksOtherPages},
         {"C09 manual tabs and hidden admission", tabsRequireExplicitActivationAndGuardHiddenPages},
@@ -1935,7 +2041,7 @@ int main() {
         {"slider request and application rejection have distinct diagnostics", sliderRequestAndApplicationRejectionHaveDistinctDiagnostics},
         {"C07 numeric draft and confirmation", sliderConnectedDraftIsConfirmedAsANumber},
         {"Semantic field writes request a frame", semanticFieldWritesRequestAFrameWithoutSourceNotifications},
-        {"G04 selection operations reflect write admission", unconnectedSelectionControlsDoNotAdvertiseWrites},
+        {"G04 selection operations reflect write admission", unconnectedSelectionComponentsDoNotAdvertiseWrites},
         {"G10 standalone typed confirmations", standaloneBooleanAndOptionConfirmation},
         {"G11 radio conflict and latest", radioSourceConflictCanBeResolved},
         {"G11 mixed rejection", mixedRejectionMarksEachFieldAndFocusesFirst},
