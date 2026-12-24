@@ -659,7 +659,7 @@ void aFailedTextTransferFails() {
     s.expectReadable(5);
 }
 
-void textCutInItsLastCharacterFails() {
+void textIsDeliveredWholeOrTheReadFails() {
     Session s;
     s.own();
     std::uint64_t request = 0;
@@ -822,7 +822,7 @@ int main() {
         {"an absent text format is not a failure", anAbsentTextFormatIsNotAFailure},
         {"a failed styled transfer keeps the plain text", aFailedStyledTransferKeepsThePlainText},
         {"a failed text transfer fails", aFailedTextTransferFails},
-        {"text cut in its last character fails", textCutInItsLastCharacterFails},
+        {"text is delivered whole or the read fails", textIsDeliveredWholeOrTheReadFails},
         {"incremental data is received", incrementalDataIsReceived},
         {"an incomplete text transfer fails", anIncompleteTextTransferFails},
         {"an owner change between text and styled data fails", anOwnerChangeBetweenTextAndStyledDataFails},

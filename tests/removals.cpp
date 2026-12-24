@@ -16,6 +16,7 @@
 
 using namespace isoduo;
 using test::check;
+using test::CallingMeasure;
 namespace {
 const std::vector<OptionItem> choices{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
 struct RemovableKind {
@@ -1020,17 +1021,6 @@ void relayoutRemovingTheFieldStopsTheCaret() {
 // ---- Semantic events dispatched while an operation runs (isoduo/Isoduo-issues#336).
 // The events are delivered, and an accepted removal still waits for the outermost operation to end.
 
-// The fake measure, running code of the test's before it answers.
-struct ActingMeasure final : TextMeasure {
-    std::function<void()> act = [] {};
-    test::FakeMeasure fake;
-    TextRun measureText(std::u16string_view text, int pixels) override { act(); return fake.measureText(text, pixels); }
-    TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle style) override {
-        act();
-        return fake.measureStyledText(text, pixels, style);
-    }
-    int measureLineHeight(int pixels) override { act(); return fake.measureLineHeight(pixels); }
-};
 enum class ArrangeCallback { measure, source };
 // Removes the field being arranged and dispatches, at each call arranging makes of the callback in turn.
 void dispatchWhileArrangingKeepsThePendingRecord() {
@@ -1050,8 +1040,8 @@ void dispatchWhileArrangingKeepsThePendingRecord() {
                 kept = host.find("field") != nullptr;
                 reused = ui.addButton({.id = "field", .label = u"Another kind"}).status;
             };
-            ActingMeasure measure;
-            if (callback == ArrangeCallback::measure) measure.act = act;
+            CallingMeasure measure;
+            if (callback == ArrangeCallback::measure) measure.call = act;
             else {
                 // A name label's source is one that arranging the field reads.
                 auto name = test::requireValue(ui.addLabel({.id = "name", .target = "field", .labelKind = LabelKind::name}));

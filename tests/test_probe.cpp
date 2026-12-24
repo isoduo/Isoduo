@@ -16,4 +16,5 @@ void TestProbe::seedTestComponents(UiState& ui, std::vector<Component> component
 void TestProbe::injectFault(UiState& ui, FaultPoint point, void (*raise)()) {
     ui.injectedFault_ = UiState::InjectedFault{point, raise};
 }
+bool TestProbe::readingSnapshot(const UiState& ui) { return ui.semanticInspecting_ && ui.operationDepth_ == 0; }
 }

@@ -31,7 +31,7 @@ inline Result noClipboardText() { return {Status::notSupported, u"Clipboard has 
 
 // The text an owner sent, or nothing unless all of it is UTF-8. utf16FromUtf8 drops a last character that was cut
 // short without reporting it, so the result must also convert back to the same bytes.
-inline std::optional<std::u16string> clipboardText(std::string_view bytes) {
+inline std::optional<std::u16string> decodeClipboardText(std::string_view bytes) {
     try {
         auto text = utf16FromUtf8(bytes);
         if (utf8FromUtf16(text) != bytes) return std::nullopt;

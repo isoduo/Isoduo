@@ -180,7 +180,7 @@ struct WaylandClipboard::State {
         if (incoming->text.failed || (incoming->text.active() && now >= incoming->deadline))
             return completeRead(clipboardFailure());
         if (incoming->text.active() || (incoming->rich.active() && now < incoming->deadline)) return;
-        auto text = clipboardText(incoming->text.bytes);
+        auto text = decodeClipboardText(incoming->text.bytes);
         if (!text) return completeRead(clipboardFailure());
         std::string rich;
         if (!incoming->rich.active() && !incoming->rich.failed) rich = std::move(incoming->rich.bytes);

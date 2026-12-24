@@ -311,7 +311,7 @@ void aFailedTextTransferFails() {
     host.expectReadable(3);
 }
 
-void textCutInItsLastCharacterFails() {
+void textIsDeliveredWholeOrTheReadFails() {
     Host host;
     host.offer({utf8MimeName});
     std::uint64_t request = 0;
@@ -570,7 +570,7 @@ int main() {
         {"an absent text format is not a failure", anAbsentTextFormatIsNotAFailure},
         {"a failed styled transfer keeps the plain text", aFailedStyledTransferKeepsThePlainText},
         {"a failed text transfer fails", aFailedTextTransferFails},
-        {"text cut in its last character fails", textCutInItsLastCharacterFails},
+        {"text is delivered whole or the read fails", textIsDeliveredWholeOrTheReadFails},
         {"a changed source fails the read", aChangedSourceFailsTheRead},
         {"stale and repeated notifications are ignored", staleAndRepeatedNotificationsAreIgnored},
         {"large data is received", largeDataIsReceived},

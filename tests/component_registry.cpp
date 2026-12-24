@@ -22,6 +22,7 @@
 #include <sstream>
 using namespace isoduo;
 using test::check;
+using test::CallingMeasure;
 
 namespace {
 bool printing = false;
@@ -947,18 +948,6 @@ enum class Arrangement { direct, scrolled, inRow };
 enum class Interference { none, adds, removes, removesAndAdds, removesEarlier };
 enum class Caller { source, measure };
 
-// The fake measure, calling application code of the test's before it answers.
-struct CallingMeasure final : TextMeasure {
-    std::function<void()> call;
-    test::FakeMeasure fake;
-    TextRun measureText(std::u16string_view text, int pixels) override { call(); return fake.measureText(text, pixels); }
-    TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle style) override {
-        call();
-        return fake.measureStyledText(text, pixels, style);
-    }
-    int measureLineHeight(int pixels) override { call(); return fake.measureLineHeight(pixels); }
-};
-
 // Every placed number and string of the frame's items.
 std::string placed(const Frame& frame) {
     std::ostringstream out;
@@ -1010,11 +999,12 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
                       else return false;
                   }, handle), "the source removed the component");
         if (earlier) {
+            // The pass holds the record until it ends. A snapshot reads sources in no operation, as the capture ahead of
+            // the pass does, so there remove() itself commits.
+            const bool outsideOperations = detail::TestProbe::readingSnapshot(detail::access(ui));
             check(bool(earlier->remove()), "the earlier component is removed");
-            // The pass holds the record until it ends. A source read of the capture ahead of the pass is in no operation
-            // yet, so there remove() itself commits.
             const bool pending = detail::access(ui).find("earlier") != nullptr;
-            check(pending || caller == Caller::source, "a removal by the text measure is left pending");
+            check(pending || outsideOperations, "a removal made during the pass is left pending");
             ui.semantics().dispatchEvents();
             check((detail::access(ui).find("earlier") != nullptr) == pending, "dispatching commits no pending removal");
         }

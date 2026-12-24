@@ -112,7 +112,7 @@ struct X11Clipboard::State {
         if (read.target == XA_STRING) {
             for (unsigned char ch : read.bytes) read.text += static_cast<char16_t>(ch);
         } else {
-            auto text = clipboardText(read.bytes);
+            auto text = decodeClipboardText(read.bytes);
             if (!text) return completeRead(clipboardFailure());
             read.text = std::move(*text);
         }

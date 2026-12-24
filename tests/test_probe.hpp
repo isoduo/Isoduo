@@ -11,5 +11,7 @@ struct TestProbe {
     // Arms the UI environment's one fault: the next time its code reaches `point`, `raise` runs there, once.
     // Arming again replaces a fault that has not run.
     static void injectFault(UiState& ui, FaultPoint point, void (*raise)());
+    // Whether a semantic snapshot is reading the components while no operation runs.
+    static bool readingSnapshot(const UiState& ui);
 };
 }
