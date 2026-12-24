@@ -1111,15 +1111,17 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
     bool waited = false;
     Status written = Status::ok;
-    check(bool(retiring.connectSource(Source<std::u16string>{
-              [] { return std::u16string(u"text"); },
-              [&](std::function<void()>) {
-                  return std::function<void()>([&] {
-                      ui.semantics().dispatchEvents();
-                      waited = host.find("waiting") != nullptr;
-                      written = retiring.enable(false).status;
-                  });
-              }})), "Connect the source");
+    // Named, because cl.exe 19.44 stops with an internal error when this is written inside the connectSource() call.
+    const Source<std::u16string> source{
+        [] { return std::u16string(u"text"); },
+        [&](std::function<void()>) {
+            return std::function<void()>([&] {
+                ui.semantics().dispatchEvents();
+                waited = host.find("waiting") != nullptr;
+                written = retiring.enable(false).status;
+            });
+        }};
+    check(bool(retiring.connectSource(source)), "Connect the source");
     auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
     test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
     check(bool(trigger.bind([&] {
