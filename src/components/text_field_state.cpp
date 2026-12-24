@@ -34,8 +34,7 @@ void TextFieldState::settleLines(TextFieldView& layout, int textSize, int width,
 bool TextFieldState::scrollLinesTo(unsigned first) {
     if (!multi_.placed) return false;
     auto& m = multi_;
-    const auto count = static_cast<unsigned>(m.view.lines.size());
-    first = std::min(first, count > m.view.visible ? count - m.view.visible : 0);
+    first = std::min(first, lastScrollLine());
     if (first == m.first) return false;
     m.first = m.view.first = first;
     m.anchor = m.view.lines[first].begin;
@@ -43,15 +42,29 @@ bool TextFieldState::scrollLinesTo(unsigned first) {
     return true;
 }
 
+void TextFieldState::travel(bool forward) {
+    auto& from = forward ? future_ : past_;
+    auto& to = forward ? past_ : future_;
+    startDraft();
+    to.push_back({session_.text, session_.selection, spans_});
+    auto snapshot = std::move(from.back());
+    from.pop_back();
+    if (session_.text != snapshot.text || spans_ != snapshot.spans) ++session_.revision;
+    session_.text = std::move(snapshot.text);
+    spans_ = std::move(snapshot.spans);
+    typing_.reset();
+    session_.select(snapshot.selection.anchor, snapshot.selection.caret);
+}
+
 bool TextFieldState::draggingUnit() const {
-    return drag_.unit != UnitDrag::Unit::character && drag_.last.anchor == session_.selection.anchor &&
+    return drag_.unit != Unit::character && drag_.last.anchor == session_.selection.anchor &&
            drag_.last.caret == session_.selection.caret;
 }
 Result TextFieldState::extendDrag(unsigned cell, const WordBreaker& dictionary) {
     if (session_.composing) return {Status::busy, u"Finish or cancel text composition first"};
     const auto& text = session_.text;
     cell = std::min<unsigned>(cell, static_cast<unsigned>(text.size()));
-    const TextSpan span = drag_.unit == UnitDrag::Unit::word ? wordSpan(text, words(dictionary), cell) : paragraphSpan(text, cell);
+    const TextSpan span = drag_.unit == Unit::word ? wordAt(cell, dictionary) : paragraphAt(cell);
     // The unit first selected always stays inside the selection; the pointer decides which side grows.
     const bool before = span.begin < drag_.origin.begin;
     const auto kept = drag_;

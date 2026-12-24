@@ -1123,6 +1123,8 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requ
     return s;
 }
 std::vector<Verb> detail::UiState::snapshotVerbs(const Component& component, const ComponentSnapshot& s, bool item) {
+    // `component` is held across the type's three questions: they answer from stored state and read no source, so no
+    // application code runs that could move the record.
     std::vector<Verb> verbs;
     if (!s.enabled || available(component.id, true).status == Status::hidden || (modal_ && component.page != "dialog")) return verbs;
     const auto& type = componentType(component.kind);
@@ -1138,8 +1140,10 @@ std::vector<Verb> detail::UiState::snapshotVerbs(const Component& component, con
 std::u16string detail::UiState::text(std::string_view id) {
     const auto* component = find(id);
     if (!component) return {};
-    if (auto shown = componentType(component->kind).displayText(ComponentRead(*this, *component))) return *shown;
-    return component->value;
+    // displayText may read a source that adds components and then fails: the value comes from the record found again.
+    const ComponentRead read(*this, *component);
+    if (auto shown = componentType(component->kind).displayText(read)) return *shown;
+    return read.component().value;
 }
 detail::Component* detail::UiState::find(std::string_view id) {
     auto it = std::find_if(components_.begin(), components_.end(), [&](const auto& component) { return component.id == id; });
@@ -1273,17 +1277,6 @@ float detail::UiState::textOffset(std::string_view id) const {
     auto* state = textState(id);
     return !state ? 0.f : state->textOffset();
 }
-void detail::UiState::setTextOffset(std::string_view id, float offset) {
-    OperationScope operation(this);
-    if (auto* state = textState(id)) state->setTextOffset(offset);
-}
-unsigned detail::UiState::textAnchor(std::string_view id, int textSize) const {
-    auto* state = textState(id);
-    return state ? state->textAnchor(textSize) : 0;
-}
-void detail::UiState::setTextAnchor(std::string_view id, int textSize, unsigned anchor) {
-    if (auto* state = textState(id)) state->setTextAnchor(textSize, anchor);
-}
 const TextFieldView* detail::UiState::fieldView(std::string_view id) const {
     auto* state = textState(id);
     return state ? state->view() : nullptr;
@@ -1406,6 +1399,8 @@ Result detail::UiState::moveFocus(Id next) {
         // E01 default, matching the native IME on blur: leftover preedit is committed once.
         auto preedit = fieldAt<TextFieldHandle>(composing_).editing().preedit;
         compositionCommit(preedit);
+        // The write-back is application code: it may have removed the component that was about to take the focus.
+        if (!next.empty() && removalPending(next)) return {Status::notFound, std::u16string(componentGone)};
     }
     auto previous = std::exchange(focus_, std::move(next));
     refreshTooltips();
@@ -1601,11 +1596,11 @@ Result detail::UiState::editKey(KeyPress key) {
     if (key.ctrl && !key.letter && (key.key == Key::left || key.key == Key::right || key.key == Key::backspace || key.key == Key::del)) {
         const bool forward = key.key == Key::right || key.key == Key::del;
         if (key.key == Key::left || key.key == Key::right)
-            return move(nextWordStop(session.text, editor.words(dictionary()), session.selection.caret, forward));
+            return move(editor.wordStop(session.selection.caret, forward, dictionary()));
         TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         if (session.begin() == session.end())
-            editor.select(session.selection.caret, nextWordStop(session.text, field->words(dictionary()), session.selection.caret, forward));
+            editor.select(session.selection.caret, field->wordStop(session.selection.caret, forward, dictionary()));
         if (session.begin() == session.end()) return {};
         return replaceSelection(focus_, *field, u"");
     }
@@ -1660,12 +1655,14 @@ TextFieldView detail::UiState::verticalView(const Id& id) {
 Result detail::UiState::moveLineEdge(const Id& id, bool end, bool shift) {
     OperationScope operation(this);
     auto view = verticalView(id);
+    if (removalPending(id)) return {Status::notFound, std::u16string(componentGone)};  // the relayout runs application code
     fieldAt<TextFieldHandle>(id).moveLineEdge(view, end, shift);
     return {};
 }
 Result detail::UiState::moveLines(const Id& id, int direction, unsigned count, bool shift) {
     OperationScope operation(this);
     auto view = verticalView(id);
+    if (removalPending(id)) return {Status::notFound, std::u16string(componentGone)};  // as above
     if (fieldAt<TextFieldHandle>(id).moveLines(view, direction, count, shift) && invalidate_) invalidate_();
     return {};
 }
@@ -1724,7 +1721,8 @@ void detail::UiState::cancelPointer() {
 Result detail::UiState::setError(std::string_view id, std::u16string message) {
     OperationScope operation(this);
     const auto* component = find(id);
-    if (!component) return {Status::notFound, u"Component no longer exists"};
+    // A write-back or a confirmation may finish after application code removed the field: nothing more is written to it.
+    if (!component || removalPending(id)) return {Status::notFound, std::u16string(componentGone)};
     if (!componentType(component->kind).acceptsError()) return {Status::notSupported, u"Labels cannot have errors"};
     if (message.empty()) { if (auto it = errors_.find(id); it != errors_.end()) errors_.erase(it); }
     else errors_.insert_or_assign(component->id, std::move(message));
@@ -2031,7 +2029,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
     if (frame.modal && !activeDialog_.empty()) semanticBounds_[activeDialog_] = frame.modalPanel;
 #ifndef NDEBUG
     for (const auto& id : semanticOrder_) {
-        auto c = find(id); auto s = describe(id);
+        auto s = describe(id); auto c = find(id);  // describe() reads sources, which may move the record
         if (c && s && componentType(c->kind).needsName() && s->name.empty() && diagnosedNames_.insert(id).second)
         {
             auto message = id + " has no name";

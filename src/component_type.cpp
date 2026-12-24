@@ -25,10 +25,21 @@ ComponentRead ComponentPaint::read() const {
     if (!component) throw std::logic_error("Painted component has no record");
     return ComponentRead(state, *component);
 }
-ComponentRead ComponentLayout::read() const { return ComponentRead(UiState::foundationOf(*this), component); }
+LayoutRecord::LayoutRecord(UiState& state, const Component& placed)
+    : ui_(state), id_(placed.id), position_(static_cast<std::size_t>(&placed - state.components().data())) {}
+const Component& LayoutRecord::operator*() const {
+    const auto& records = ui_.components();
+    // Ids are unique, so the same id at the remembered place is this component's record.
+    if (position_ < records.size() && records[position_].id == id_) return records[position_];
+    const Component* current = ui_.find(id_);
+    if (!current) throw std::logic_error("Arranged component has no record");
+    position_ = static_cast<std::size_t>(current - records.data());
+    return *current;
+}
+ComponentRead ComponentLayout::read() const { return ComponentRead(UiState::foundationOf(*this), *component); }
 ComponentWrite ComponentLayout::write() const {
     UiState& state = UiState::foundationOf(*this);
-    Component* writable = state.find(component.id);
+    Component* writable = state.find(component->id);
     if (!writable) throw std::logic_error("Arranged component has no record");
     return ComponentWrite(state, *writable);
 }
@@ -93,8 +104,8 @@ int heightOf(const std::vector<Line>& lines) {
     return lines.empty() ? 0 : lines.back().bounds.y + lines.back().bounds.h - lines.front().bounds.y;
 }
 std::u16string commandTitle(const ComponentLayout& c) {
-    auto title = c.component.label;
-    auto semantic = UiState::foundationOf(c).describe(c.component.id);
+    auto title = c.component->label;
+    auto semantic = UiState::foundationOf(c).describe(c.component->id);
     if (semantic && !semantic->enabled) title += c.presentation().disabledSuffix;
     if (semantic && semantic->executing) title += c.presentation().executingSuffix;
     return title;

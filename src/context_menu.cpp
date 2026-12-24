@@ -155,6 +155,8 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
             ? bool(clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); }))
             : asyncClipboard_ && asyncClipboard_->hasText();
     if (stopped()) return {Status::failed, {}};
+    // Reading the clipboard, or a source before it, is application code that may have removed the component.
+    if (removalPending(target)) return {Status::notFound, std::u16string(componentGone)};
     menu_ = std::move(menu);
     if (invalidate_) invalidate_();
     return {};

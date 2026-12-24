@@ -123,10 +123,10 @@ using Module = TypeModule<LabelHandle>;
 // the glyphs occupy: x is where the (aligned) text starts, y its top inside the row, h the font's line
 // height. A left-aligned line keeps the full width as before; the others are as wide as their text.
 struct Flowed { std::vector<Line> lines; int height = 0; };
-Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, int width, const Component& component, float scale, TextAlign align) {
+Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, int width, const LayoutRecord& component, float scale, TextAlign align) {
     Flowed out;
     if (text.empty()) return out;
-    const int line = measure.lineHeight(size), row = textRow(line, component.lineSpacing), gap = paragraphGap(component, scale);
+    const int line = measure.lineHeight(size), row = textRow(line, component->lineSpacing), gap = paragraphGap(*component, scale);
     int y = 0;
     const auto pieces = wrapMarked(measure, text, size, width);
     for (std::size_t i = 0; i < pieces.size(); ++i) {
@@ -138,7 +138,7 @@ Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, i
             placed.bounds.w = w;
         } else if (align == TextAlign::distribute || (align == TextAlign::justify && pieces[i].soft)) {
             // Stretched to the full width, in pieces; a line with nowhere to stretch stays left-aligned.
-            if (auto stretched = justifyLine(measure, pieces[i].text, size, measure.measure(pieces[i].text, size), static_cast<float>(width), component.justifyMethod))
+            if (auto stretched = justifyLine(measure, pieces[i].text, size, measure.measure(pieces[i].text, size), static_cast<float>(width), component->justifyMethod))
                 placed.segments = std::move(stretched->segments);
         }
         out.lines.push_back(std::move(placed));
@@ -157,24 +157,25 @@ void arrangeVertical(ComponentLayout& c) {
     auto& p = c.placement;
     p.vertical = true;
     const int em = std::max(1, p.textSize);
-    const auto params = verticalParams(c.component, c.scale);
+    const auto params = verticalParams(*c.component, c.scale);
     const int pitch = std::max(1, static_cast<int>(std::lround(c.measure.lineHeight(em) * params.lineSpacing)));
     const int bar = scaled(c.scale, 10), gap = scaled(c.scale, 4);
-    const auto text = c.read().text();
+    const auto read = c.read();
+    const auto text = read.text();
     auto contentWidth = [&](const std::vector<VerticalColumn>& columns) {
         int width = 0;
         for (std::size_t i = 0; i < columns.size(); ++i) width += pitch + (columns[i].lastInParagraph && i + 1 < columns.size() ? params.paragraphSpacing : 0);
         return width;
     };
-    auto columns = flowVertical(c.measure, text, em, c.component.verticalDigits, c.verticalHeight);
+    auto columns = flowVertical(c.measure, text, em, c.component->verticalDigits, c.verticalHeight);
     int content = contentWidth(columns);
     const bool sideways = content > c.width;
     // A label that scrolls can take focus and is framed by the ring at the edge of its box: the columns, the bar and
     // the reading position all keep a ring's thickness from that edge (the same room is kept focused or not).
-    const int ring = sideways ? c.read().focusRingWidth(c.appearance, c.scale) : 0;
+    const int ring = sideways ? read.focusRingWidth(c.appearance, c.scale) : 0;
     const int barRoom = sideways ? bar + gap : 0;
     if (sideways && c.verticalHeight > 0) {  // the bar and the ring take some of the height: wrap again for the shorter columns
-        columns = flowVertical(c.measure, text, em, c.component.verticalDigits, std::max(em, c.verticalHeight - barRoom - 2 * ring));
+        columns = flowVertical(c.measure, text, em, c.component->verticalDigits, std::max(em, c.verticalHeight - barRoom - 2 * ring));
         content = contentWidth(columns);
     }
     int tallest = 0;
@@ -244,9 +245,11 @@ public:
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<LabelHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        if (c.component.writingMode == WritingMode::vertical) { arrangeVertical(c); return; }  // justify/distribute read as top there (verticalParams)
+        if (c.component->writingMode == WritingMode::vertical) { arrangeVertical(c); return; }  // justify/distribute read as top there (verticalParams)
         if (c.settle) c.write().clearVerticalScroll();
-        auto flowed = flowedBlock(c.measure, c.read().text(), p.textSize, c.width, c.component, c.scale, drawnTextAlign(c.component, c.read().settings()));
+        const auto read = c.read();
+        const auto text = read.text();
+        auto flowed = flowedBlock(c.measure, text, p.textSize, c.width, c.component, c.scale, drawnTextAlign(*c.component, read.settings()));
         p.lines = std::move(flowed.lines);
         p.bounds = {0, 0, c.width, flowed.height};
     }

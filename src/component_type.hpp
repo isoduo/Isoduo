@@ -52,14 +52,33 @@
 #include <vector>
 
 namespace isoduo::detail {
+// The record of the component being arranged, found again at every access. Arranging runs application code (a source read,
+// a text measure, an appearance), which may change the component or add others and so move every record. So a module may
+// keep this handle across that code, but no reference it gets through it: that holds only until application code runs.
+// A removal is committed after the pass, so the record is there for the whole of it, unless application code dispatches
+// semantic events during the pass, which commits removals at once: once this component's is, an access throws, unless
+// the same id has been added again since, whose record the access then reads.
+class LayoutRecord {
+public:
+    // `placed` is the framework's record, not a copy of it.
+    LayoutRecord(UiState& state, const Component& placed);
+    const Component& operator*() const;
+    const Component* operator->() const { return &**this; }
+private:
+    UiState& ui_;
+    Id id_;
+    // Where the record was last found, so that an access need not search all of them. Only a removal ahead of it moves it.
+    mutable std::size_t position_;
+};
 // The four contexts below keep the UiState behind them to themselves (ADR 0024): a module reaches the shared UI
 // foundation through the layer a context hands out.
 struct ComponentLayout {
     ComponentLayout(UiState& state, const Component& placed, const Appearance& look, LayoutMeasure& textMeasure,
                     Placement& out, int availableWidth, float renderScale, bool settles = true)
-        : component(placed), appearance(look), measure(textMeasure), placement(out), width(availableWidth),
+        : component(state, placed), appearance(look), measure(textMeasure), placement(out), width(availableWidth),
           scale(renderScale), settle(settles), ui_(state) {}
-    const Component& component;
+    // Each access reads what the record holds now (see LayoutRecord).
+    const LayoutRecord component;
     const Appearance& appearance;
     LayoutMeasure& measure;
     Placement& placement;

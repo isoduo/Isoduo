@@ -93,7 +93,7 @@ jobs:
           isoduo_multi_desktop_tests isoduo_vulkan_startup_tests
           isoduo_host_verify isoduo_settings_demo_web
           isoduo_renderer_failure_tests isoduo_renderer_internal_error_tests
-          isoduo_desktop_stop_tests isoduo_diagnostic_queue_tests
+          isoduo_desktop_stop_tests isoduo_desktop_timers_tests isoduo_diagnostic_queue_tests
           isoduo_diagnostics_tests isoduo_settings_demo_revision
       - name: Check identifier names
         run: ctest --preset windows-clang-cl-debug -R '^identifier_naming'

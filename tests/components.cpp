@@ -722,6 +722,24 @@ void sourceConflictKeepsDraftUntilCancelled() {
           "Reset also returns a conflicted field to its current source");
 }
 
+// After a reset the source value is also the value the next write starts from.
+void resettingToTheSourceRestartsTheDraftFromIt() {
+    std::u16string model = u"original";
+    std::function<void()> changed;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto field = ui.addTextField({.id = "reset.field"}).value.value();
+    field.connectSource({[&] { return model; }, [&](std::function<void()> callback) {
+        changed = std::move(callback); return [&] { changed = {}; };
+    }});
+    std::optional<Change<TextFieldHandle>> written;
+    field.connectConfirmed([&](const Change<TextFieldHandle>& change) { written = change; return Result{}; });
+    field.setValue(u"draft");
+    model = u"newest";
+    changed();
+    check(bool(field.resetToSource()) && bool(field.confirm()) && written && written->value == u"newest" && written->origin == u"newest",
+          "A write after a reset starts from the source value");
+}
+
 void confirmationSubmitsDraftAndOriginAndKeepsHistory() {
     std::u16string model = u"before";
     std::function<void()> changed;
@@ -2068,6 +2086,7 @@ int main() {
         {"G11 confirmation blocks reentry but preserves new edits", confirmationBlocksReentryButPreservesNewEdits},
         {"G11 rejected group retains drafts and focuses first error", rejectedGroupKeepsDraftsAndFocusesFirstError},
         {"G11 confirmation submits draft and origin and keeps history", confirmationSubmitsDraftAndOriginAndKeepsHistory},
+        {"a reset restarts the draft from the source", resettingToTheSourceRestartsTheDraftFromIt},
         {"G11 source conflicts preserve drafts until cancel", sourceConflictKeepsDraftUntilCancelled},
         {"G10 source updates follow component lifetime", sourceUpdatesFollowTheComponentLifetime},
         {"G10 typed handles expire with their component tree", handlesExpireWithTheirComponentTree},

@@ -532,7 +532,7 @@ static void frozenOverlays(const Appearance& appearance) {
     check(test::requireValue(form.handles.progressTip.visible()), "tooltip shown before failure");
     host.paint();
     check(host.rendererFailed(), "overlay test failure");
-    SendMessageW(host.window(), WM_TIMER, 1, 0);
+    SendMessageW(host.window(), WM_TIMER, sessionTimer, 0);
     check(test::requireValue(form.handles.progressTip.visible()), "tooltip remains visible during failure");
     hooks.errorAtFrame = 0;
     check(bool(host.rebuildRenderer()), "overlay test recovery");

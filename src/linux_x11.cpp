@@ -126,6 +126,7 @@ public:
         XChangeProperty(display_, window_, state, XA_ATOM, 32, PropModeReplace,
             reinterpret_cast<const unsigned char*>(&fullscreen), 1);
     }
+    void detectableRepeatForTest(bool value) override { detectableRepeat_ = value; }
     void placeForTest(int x, int y) override {
         if (!window_) return;
         XMoveWindow(display_, window_, x, y);

@@ -49,7 +49,7 @@ template <> struct TypeModule<NavigationListHandle> {
                 !values.insert(page.value.id).second)
                 return refuse(u"pages must have distinct IDs that are neither empty nor whitespace");
             for (const auto& handle : page.members) {
-                auto member = c.pageCandidate(handle);
+                auto member = c.eligiblePageMember(handle);
                 if (!member || !members.insert(*member).second)
                     return refuse(u"pages must have distinct live members that belong to no page or dialog");
             }

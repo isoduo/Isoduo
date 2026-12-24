@@ -19,6 +19,11 @@
 #include <vector>
 
 namespace isoduo::detail {
+// The window timers of a host. The window tests read the same ids.
+inline constexpr UINT_PTR sessionTimer = 1;       // set for the next time HostSession reports
+// Only the Win32 timer id: HostSession owns the drag and its deadline (dragDeadline), scheduleDragScroll arms this timer to it.
+inline constexpr UINT_PTR dragScrollTimer = 2;    // keeps a text drag scrolling while the pointer rests outside the field
+inline constexpr UINT_PTR presentRetryTimer = 4;  // tries a deferred frame again
 class UiaBridge;
 class WindowsClipboard final : public Clipboard {
 public:
@@ -46,8 +51,8 @@ public:
     HWND window() const { return window_; }
     void attach(HWND window) { window_ = window; }  // from WM_NCCREATE, before CreateWindowExW returns
     int run();                              // GetMessage loop until quit or a UI stop
-    void dispatch(MSG& message);            // TranslateMessage + DispatchMessage, as run() does
-    void pump();                            // dispatch everything already queued
+    void dispatch(MSG& message);            // as run() does; due timers go before a paint
+    void pump();                            // dispatch everything already queued, at most one paint of each window
     void clientSize(int widthDip, int heightDip);
     float scale() const;
     void forceScale(float scale) { forcedScale_ = scale; }  // 0 follows the window DPI
@@ -101,6 +106,7 @@ public:
     void compositionSource(CompositionReader reader) { compositionReader_ = std::move(reader); }
     // Test seam: sees the window handle of every redraw request the host makes.
     void redrawObserver(std::function<void(HWND)> observer) { redrawObserver_ = std::move(observer); }
+    bool imeAssociated() const { return imeAssociated_; }
     UINT scheduledTimerDelay() const { return timerDelay_; }  // 0 while HostSession reports no time
     void deliverTimerForTest();
     bool windowHidden() const { return hidden_; }
@@ -223,6 +229,7 @@ private:
     bool synthesizedByTouch() const;  // the message being handled came from touch or pen
     std::function<bool()> touchSource_;
     void followFocus();               // notice focus moved by application or semantic calls
+    void dispatchDueTimers();         // before a paint, which would otherwise keep them waiting
     std::string syncedFocus_;
     std::function<bool()> animationReader_, hiddenReader_;
     std::function<bool()> coveredReader_;

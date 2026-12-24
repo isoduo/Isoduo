@@ -148,7 +148,7 @@ struct PageModule {
         return Operation{"addMember",
             [&page, &component](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.configurationAccess(); !r) return r;
-                if (!c.pageCandidate(component))
+                if (!c.eligiblePageMember(component))
                     return usage(u"The member must be live in this UI and belong to no page or dialog");
                 const auto& t = pagesOf(c);
                 if (indexOf(t, page) == t.pages.size()) return usage(u"Unknown page");

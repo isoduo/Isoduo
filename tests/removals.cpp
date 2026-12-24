@@ -826,6 +826,197 @@ void failedUnsubscribeAtRemovalStopsTheUi() {
           ui.stopReason()->message == "unsubscribe failed", "A failing unsubscribe stops the UI environment");
     check(feed.alive == 0, "The failed state is still released");
 }
+// ---- Writes that follow application code which removed their target (isoduo/Isoduo-issues#330).
+// From the moment a removal is accepted the target takes no further write, although its record stays until the
+// outermost operation ends. An operation that still had a write it needed answers notFound; one whose work was
+// already done keeps its result.
+struct ChangeCount {
+    int count = 0;
+    explicit ChangeCount(Ui& ui) { check(bool(ui.onChange([this] { ++count; })), "Observe change notifications"); }
+};
+void pendingTargetRefusesOwnerWrites() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field"}));
+    auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
+    check(bool(trigger.bind([&] {
+        check(bool(field.remove()), "Removal is accepted inside an action");
+        for (const auto& refused : {field.enable(false), field.readOnly(true), field.setTextAlign(TextAlign::right),
+                                    field.setError(u"Late"), field.setValue(u"Late")})
+            check(refused.status == Status::notFound, "A pending component refuses writes");
+        const auto* record = host.find("field");
+        check(record && record->enabled && !record->readOnly && record->textAlign == TextAlign::left,
+              "The record kept until the safe point is left unchanged");
+        return Result{Status::ok, u"done"};
+    })), "Bind the action");
+    const auto invoked = trigger.invoke();
+    check(invoked.status == Status::ok && invoked.message == u"done", "The action that removed another component keeps its result");
+    check(!host.find("field"), "The component is gone after the operation");
+}
+// The write-back was the operation's work: its answer stands, the notification is sent once, and nothing more is
+// written to the field it removed. An error label shows what was written: nothing.
+void writeBackRemovingItsFieldKeepsItsResult() {
+    for (bool accept : {true, false}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field"}));
+        auto error = test::requireValue(ui.addLabel({.id = "error", .target = "field", .labelKind = LabelKind::error}));
+        check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect");
+        int writes = 0, changes = 0;
+        std::u16string shown;
+        check(bool(field.connectImmediate([&](const auto&) {
+            ++writes;
+            check(bool(field.remove()), "Removal is accepted inside the write-back");
+            return accept ? Result{} : Result{Status::invalidValue, u"Refused"};
+        })), "Connect the write");
+        check(bool(ui.onChange([&] { ++changes; shown = test::requireValue(error.describe()).value; })), "Observe the change");
+        const auto result = field.setValue(u"New");
+        check(result.status == (accept ? Status::ok : Status::invalidValue), "The operation keeps the write-back's answer");
+        check(writes == 1 && changes == 1, "One write and one notification");
+        check(shown.empty(), "No error is written to a pending field");
+        check(field.describe().status == Status::notFound, "The field is removed");
+    }
+}
+void confirmationRemovingAMemberKeepsItsResult() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto box = test::requireValue(ui.addCheckbox({.id = "box", .label = u"Box"}));
+    auto error = test::requireValue(ui.addLabel({.id = "error", .target = "box", .labelKind = LabelKind::error}));
+    check(bool(box.connectSource({[] { return false; }, test::ignoreNotifications})), "Connect");
+    auto button = test::requireValue(ui.addButton({.id = "save", .label = u"Save"}));
+    check(bool(ui.connectConfirmation(button, {box}, [&](const auto&) {
+        check(bool(box.remove()), "Removal is accepted inside submit");
+        return ConfirmationResult{{Status::invalidValue, u"Refused"}, {{box, u"Refused"}}};
+    })), "Group the field");
+    check(bool(box.toggle()), "Edit the draft");
+    int changes = 0;
+    std::u16string shown;
+    check(bool(ui.onChange([&] { ++changes; shown = test::requireValue(error.describe()).value; })), "Observe the change");
+    const auto result = button.invoke();
+    check(result.status == Status::invalidValue && result.message == u"Refused", "The group's answer stands");
+    check(changes == 1, "One notification");
+    check(shown.empty(), "No error is written to a pending member");
+}
+struct ListFixture {
+    std::unique_ptr<Ui> owner = test::createUi();
+    ListHandle list = test::requireValue(owner->addList({.id = "list", .label = u"List"}, choices));
+    std::optional<OptionValue> value{{"a"}};
+    bool removeOnRead = false, removeOnWrite = false;
+    int writes = 0;
+    ListFixture() {
+        check(bool(list.connectSource({[this] {
+            if (removeOnRead) { removeOnRead = false; check(bool(list.remove()), "Removal is accepted inside read"); }
+            return value;
+        }, test::ignoreNotifications})), "Connect the list");
+        check(bool(list.connectImmediate([this](const auto&) {
+            ++writes;
+            if (removeOnWrite) check(bool(list.remove()), "Removal is accepted inside the write-back");
+            return Result{};
+        })), "Connect the write");
+    }
+};
+void listReadRemovingTheListStopsItsWrites() {
+    // A new selection, the current one, and new items that drop the selected one.
+    for (int call = 0; call < 3; ++call) {
+        ListFixture f; ChangeCount changes(*f.owner);
+        f.removeOnRead = true;
+        const auto result = call == 0 ? f.list.select({"b"}) : call == 1 ? f.list.select({"a"}) : f.list.setItems({{{"b"}, u"Beta"}});
+        check(result.status == Status::notFound, "A write that was still needed answers notFound");
+        check(f.writes == 0 && changes.count == 0, "Nothing is written back for a removed list");
+    }
+}
+void listWriteRemovingTheList() {
+    {
+        ListFixture f; ChangeCount changes(*f.owner);
+        f.removeOnWrite = true;
+        check(bool(f.list.select({"b"})), "The selection was written: its result stands");
+        check(f.writes == 1 && changes.count == 1, "One write and one notification");
+    }
+    ListFixture f;
+    f.removeOnWrite = true;
+    check(f.list.setItems({{{"b"}, u"Beta"}}).status == Status::notFound && f.writes == 1,
+          "Clearing the selection was only a step: the items were never replaced");
+}
+struct RemovingClipboard final : Clipboard {
+    std::function<void()> onWrite, onRead;
+    bool writeText(std::u16string_view) override { if (onWrite) onWrite(); return true; }
+    Query<std::u16string> readText() override { if (onRead) onRead(); return {Status::ok, {}, u"Pasted"}; }
+};
+void clipboardRemovingTheFieldStopsTheEdit() {
+    for (int call = 0; call < 3; ++call) {  // cut, copy, paste
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+        RemovingClipboard clipboard;
+        host.setClipboard(&clipboard);
+        auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field"}));
+        check(bool(field.connectSource({[] { return std::u16string(u"Text"); }, test::ignoreNotifications})), "Connect");
+        int writes = 0;
+        check(bool(field.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect the write");
+        check(bool(field.select(0, 4)) && bool(field.focus()), "Select");
+        bool removed = false;
+        const auto removeField = [&] { removed = true; check(bool(field.remove()), "Removal is accepted inside the clipboard call"); };
+        (call == 2 ? clipboard.onRead : clipboard.onWrite) = removeField;
+        const auto result = call == 0 ? field.cut() : call == 1 ? field.copy() : host.keyDown({.ctrl = true, .letter = u'V'});
+        check(removed, "The clipboard was called, which removed the field");
+        check(result.status == (call == 1 ? Status::ok : Status::notFound), "Only a finished copy succeeds");
+        check(writes == 0, "Nothing is written back for a removed field");
+        host.setClipboard(nullptr);
+    }
+}
+void menuOpeningWhoseTargetIsRemovedAnswersNotFound() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    RemovingClipboard clipboard;
+    host.setClipboard(&clipboard);
+    auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field"}));
+    clipboard.onRead = [&] { check(bool(field.remove()), "Removal is accepted while the menu reads the clipboard"); };
+    check(host.openMenu("field", std::nullopt, std::nullopt).status == Status::notFound, "No menu opens on a removed component");
+    host.setClipboard(nullptr);
+}
+// Moving the focus finishes a composition elsewhere, and that write-back removes the component about to take it.
+void focusTargetRemovedByTheCompositionWriteBack() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field"}));
+    auto next = test::requireValue(ui.addButton({.id = "next", .label = u"Next"}));
+    check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect");
+    check(bool(field.connectImmediate([&](const auto&) {
+        check(bool(next.remove()), "Removal is accepted inside the write-back");
+        return Result{};
+    })), "Connect the write");
+    check(bool(field.focus()) && bool(host.compositionUpdate(u"x", 1)), "Compose");
+    std::vector<std::string> moves;
+    host.onFocus([&](const auto&, const auto& to) { moves.push_back(to); });
+    check(next.focus().status == Status::notFound, "The focus cannot move to a removed component");
+    check(std::find(moves.begin(), moves.end(), "next") == moves.end(), "The removed component never takes the focus");
+}
+// Taking the focus runs the blur callback of the component that had it; these operations still have something to
+// write afterwards.
+void blurRemovingTheTargetStopsWhatFollows() {
+    for (int call = 0; call < 3; ++call) {  // open a dropdown, focus a list item, focus a list
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        auto other = test::requireValue(ui.addTextField({.id = "other", .label = u"Other"}));
+        auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, choices));
+        auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, choices));
+        const Source<std::optional<OptionValue>> source{[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications};
+        check(bool(dropdown.connectSource(source)) && bool(list.connectSource(source)), "Connect");
+        check(bool(dropdown.connectImmediate([](const auto&) { return Result{}; })), "Connect the write");
+        check(bool(other.focus()), "Focus the other field");
+        bool removed = false;
+        check(bool(other.onBlur([&] {
+            removed = true;
+            check(bool(call == 0 ? dropdown.remove() : list.remove()), "Removal is accepted inside the blur callback");
+        })), "Set the blur callback");
+        const auto result = call == 0 ? dropdown.open() : call == 1 ? list.focus({"b"}) : list.focus();
+        check(removed, "Taking the focus ran the blur callback, which removed the target");
+        // Taking the focus was all the last one had to do.
+        check(result.status == (call == 2 ? Status::ok : Status::notFound), "What was still to be written answers notFound");
+    }
+}
+void relayoutRemovingTheFieldStopsTheCaret() {
+    for (Key key : {Key::home, Key::up}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+        auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field", .multiline = true}));
+        check(bool(field.focus()), "Focus");
+        host.onRelayout([&] { check(bool(field.remove()), "Removal is accepted during the relayout"); });
+        check(host.keyDown({.key = key}).status == Status::notFound, "The caret of a removed field does not move");
+        host.onRelayout({});
+    }
+}
 }
 int main() {
     const test::Case cases[] = {
@@ -848,6 +1039,16 @@ int main() {
         {"registered type state ends with its component", registeredTypeStateEndsWithItsComponent},
         {"destroying the UI ends registered type subscriptions", destroyingTheUiEndsRegisteredTypeSubscriptions},
         {"failed unsubscribe at removal stops the UI", failedUnsubscribeAtRemovalStopsTheUi},
+        {"#330 a pending component refuses owner writes", pendingTargetRefusesOwnerWrites},
+        {"#330 a write-back that removes its field keeps its result", writeBackRemovingItsFieldKeepsItsResult},
+        {"#330 a confirmation that removes a member keeps its result", confirmationRemovingAMemberKeepsItsResult},
+        {"#330 a list read that removes the list", listReadRemovingTheListStopsItsWrites},
+        {"#330 a list write-back that removes the list", listWriteRemovingTheList},
+        {"#330 a clipboard call that removes the field", clipboardRemovingTheFieldStopsTheEdit},
+        {"#330 a menu opening whose target is removed", menuOpeningWhoseTargetIsRemovedAnswersNotFound},
+        {"#330 a composition write-back that removes the focus target", focusTargetRemovedByTheCompositionWriteBack},
+        {"#330 a blur callback that removes the target", blurRemovingTheTargetStopsWhatFollows},
+        {"#330 a relayout that removes the field", relayoutRemovingTheFieldStopsTheCaret},
     };
     return test::run("removals", cases);
 }

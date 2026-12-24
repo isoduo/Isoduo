@@ -82,6 +82,30 @@ cmake --workflow --preset linux-clang-release
 
 The desktop workflow builds without running tests. Use `linux-clang-debug` for Debug. With GCC, use `linux-gcc-release` or `linux-gcc-debug`.
 
+CTest `linux_x11_events` checks how the X11 window translates native events. It runs in its own Xvfb server
+(Ubuntu packages `xvfb` and `xauth`) and fails without one:
+
+```sh
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^linux_x11_events$'
+```
+
+CTest `wayland_window` checks how the Wayland window handles keyboard, pointer, seat, shell, surface, output, scale,
+frame and registry events. The test serves the protocol from inside its own process, so it needs no compositor and
+skips nothing. It does not show how a real compositor behaves.
+
+```sh
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^wayland_window$'
+```
+
+CTest `linux_x11_clipboard_events` and `wayland_clipboard_events` check reading, supplying and losing the clipboard
+in the two native backends, without touching the desktop's clipboard. The X11 one runs two connections in its own
+Xvfb server; the Wayland one serves the protocol from inside the test process. Neither covers a real desktop's
+clipboard manager or compositor; `isoduo_linux_clipboard_native` remains the manual check for that.
+
+```sh
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R 'clipboard_events$'
+```
+
 `DesktopConfig::backend` is a `std::optional<DesktopBackendKind>` and is empty by
 default, which selects the backend automatically. On Linux this
 uses `XDG_SESSION_TYPE` when it names Wayland or X11, then checks for a configured
@@ -378,7 +402,7 @@ A running `Ui` can have one host at a time. While a `Desktop` owns it, another
 `Desktop::create` or `runDesktop` returns `Status::busy`. An environmental
 startup failure releases the `Ui` immediately so the application can retry with
 different settings. After ordinary closure or destruction of an unrun desktop,
-a new desktop can host the same controls with their values, focus and page
+a new desktop can host the same components with their values, focus and page
 selection preserved.
 
 A stopped `Ui` retains its first `stopReason()` and discards queued semantic
@@ -499,8 +523,9 @@ the bars over 100 ms under `noPreference` and shows the final value immediately 
 `reduce` or `off`. Honor platform preferences in application animations (EN 301 549 §11.7).
 For moving content that starts automatically, lasts more than five seconds and appears
 alongside other content, provide a way to pause, stop or hide it unless the movement is
-essential (WCAG 2.2 SC 2.2.2). Put that control outside the drawing area, for example in a
-Pause button that calls `cancelFrame()` on each animated area.
+essential (WCAG 2.2 SC 2.2.2). Place the component for pausing, stopping or hiding the
+animation outside the drawing area. For example, use a Pause button that calls
+`cancelFrame()` on each animated area.
 
 ```cpp
 std::optional<std::chrono::steady_clock::time_point> start;
@@ -656,6 +681,17 @@ reason available on `Ui`. With a live window, the stop diagnostic precedes
 window closure. The Vulkan subprocess also checks termination on a secondary
 diagnostic enqueue failure during UI stop, alongside ordinary teardown and
 device-loss controls. The demo cannot inject these failures.
+
+The Windows CTests `desktop_timers_opengl` and `desktop_timers_vulkan` check that window timers (tooltips, drag
+scrolling and the retry of a deferred frame) still run while an animation keeps the window painting. They also check
+that a second window of the same thread is still painted while the other keeps repainting, under both `pump()` and
+`run()`. They open real windows, so run them on an interactive desktop without other window tests. A skip of
+`desktop_timers_vulkan` means that no suitable Vulkan 1.3 renderer started, so nothing was checked for Vulkan. Only
+the Vulkan run covers the deferred frame, with an injected timeout.
+
+```sh
+ctest --test-dir <build-dir> --output-on-failure -R "^desktop_timers_"
+```
 
 The Windows CTest `clipboard_contract` exercises native clipboard formats in a
 private window station. It requires Windows Secondary Logon to start the local
