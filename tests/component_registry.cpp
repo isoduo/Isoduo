@@ -1011,8 +1011,12 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
                   }, handle), "the source removed the component");
         if (earlier) {
             check(bool(earlier->remove()), "the earlier component is removed");
+            // The pass holds the record until it ends. A source read of the capture ahead of the pass is in no operation
+            // yet, so there remove() itself commits.
+            const bool pending = detail::access(ui).find("earlier") != nullptr;
+            check(pending || caller == Caller::source, "a removal by the text measure is left pending");
             ui.semantics().dispatchEvents();
-            check(detail::access(ui).find("earlier"), "its record is kept during the pass");
+            check((detail::access(ui).find("earlier") != nullptr) == pending, "dispatching commits no pending removal");
         }
     };
     handle = subject.make(ui, [&] { if (caller == Caller::source) act(); });
