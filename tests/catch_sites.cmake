@@ -46,8 +46,7 @@ set(allowedCatches
   src/linux_x11.cpp=1
   src/renderer_opengl.cpp=3
   # std::range_error from converting another program's text.
-  src/linux_wayland_clipboard.cpp=1
-  src/linux_x11_clipboard.cpp=1
+  src/linux_clipboard.hpp=1
   src/linux_x11_ime.cpp=1)
 
 # Fails unless every source under root/src and root/include has exactly the handlers listed in the remaining
