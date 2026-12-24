@@ -942,7 +942,8 @@ const Subject subjects[] = {
      }, false, true, false},
 };
 enum class Arrangement { direct, scrolled, inRow };
-// removesEarlier: a component whose record is ahead of the subject's is removed for good while the subject is arranged.
+// removesEarlier: a component whose record is ahead of the subject's is removed, and semantic events dispatched, while
+// the subject is arranged.
 enum class Interference { none, adds, removes, removesAndAdds, removesEarlier };
 enum class Caller { source, measure };
 
@@ -1010,8 +1011,8 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
                   }, handle), "the source removed the component");
         if (earlier) {
             check(bool(earlier->remove()), "the earlier component is removed");
-            ui.semantics().dispatchEvents(); // commits the removal at once, shifting every later record
-            check(!detail::access(ui).find("earlier"), "its record is gone during the pass");
+            ui.semantics().dispatchEvents();
+            check(detail::access(ui).find("earlier"), "its record is kept during the pass");
         }
     };
     handle = subject.make(ui, [&] { if (caller == Caller::source) act(); });
@@ -1039,6 +1040,12 @@ Arranged arrangeSubject(const Subject& subject, Arrangement arrangement, Interfe
     const auto frame = arrange(node, ui, webAppearance(), measure, 300, 400, 1.f, scroll);
     check(bool(frame.result), "the page is arranged");
     result.frame = placed(frame);
+    if (earlier && !act.armed && disturbs) {
+        check(!detail::access(ui).find("earlier"), "the earlier component is removed after the pass");
+        // Its record is gone, so every later one has moved.
+        check(placed(arrange(node, ui, webAppearance(), measure, 300, 400, 1.f, scroll)) == result.frame,
+              "the page is arranged the same after the records moved");
+    }
     result.kept = detail::access(ui).find("subject") != nullptr;
     result.acted = disturbs && !act.armed;
     result.added = act.added;
@@ -1072,13 +1079,14 @@ void everyTypeKeepsItsLayoutWhenASourceAddsComponents() {
 void everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents() {
     layoutSurvivesApplicationCode(Interference::adds, Interference::none, Caller::measure);
 }
-// A removal made while arranging is committed after the pass, unless that code also dispatches semantic events (the
-// cases below). So what the pass places here does not depend on whether the same code also added components.
+// A removal made while arranging is committed after the pass. So what the pass places here does not depend on whether
+// the same code also added components.
 void everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents() {
     layoutSurvivesApplicationCode(Interference::removesAndAdds, Interference::removes, Caller::source);
 }
-// Semantic events dispatched while arranging commit a removal at once. One ahead of the component shifts its record,
-// and every later access still reads that record.
+// Semantic events dispatched while arranging leave a removal pending, also of a component ahead of this one. Every
+// later access still reads the component's record, which the added buttons move during the pass and the committed
+// removal moves after it.
 void everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent() {
     layoutSurvivesApplicationCode(Interference::removesEarlier, Interference::none, Caller::source);
 }
