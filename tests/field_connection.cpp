@@ -923,6 +923,226 @@ template <class Kind> void statefulReaderKeepsItsStateBetweenReads() {
     for (std::size_t i = 0; i < seen.size(); ++i) counted = counted && seen[i] == static_cast<int>(i) + 1;
     check(counted, "Each read finds the count the read before it left");
 }
+// ---- isoduo/Isoduo-issues#340: a stored function that replaces itself.
+// Arms one call of a source's read or of a write to replace the function that is running, then records whether what that
+// function captured was still there when the replacement returned. The check is made from the running function's own
+// locals, so a build without AddressSanitizer reports a freed capture too.
+struct Replacing {
+    bool armed = false, ran = false, survived = false;
+    std::function<void()> replace;
+    template <class Answer> auto answering(Answer answer) {
+        return [this, token = std::make_shared<int>(0), answer](const auto&...) -> Answer {
+            if (!std::exchange(armed, false)) return answer;
+            Replacing& self = *this;
+            const std::weak_ptr<int> capture = token;
+            Answer result = answer;
+            self.replace();
+            self.survived = !capture.expired();
+            self.ran = true;
+            return result;
+        };
+    }
+    void expectSurvived(const char* what) const {
+        check(ran, what);
+        check(survived, what);
+    }
+};
+template <class T> Source<T> constantSource(T value) {
+    return {[value] { return value; }, test::ignoreNotifications};
+}
+
+// A label and a progress bar read on demand, so the first description still shows what the running read answered and the
+// next one shows the new source.
+void labelReadReplacingItsSource() {
+    for (const bool readOnly : {false, true}) {
+        Replacing replacing;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        const auto label = test::requireValue(ui.addLabel({.id = "label", .label = u"Label"}));
+        // Made in place: a copy kept by the test would keep the capture alive for the reader.
+        const auto read = [&] { return std::function<std::u16string()>(replacing.answering(std::u16string(u"old"))); };
+        check(bool(readOnly ? label.connectSource(read())
+                            : label.connectSource(Source<std::u16string>{read(), test::ignoreNotifications})), "Connect");
+        replacing.replace = [&] {
+            check(bool(label.connectSource(constantSource(std::u16string(u"new")))), "Reconnect inside read");
+        };
+        replacing.armed = true;
+        check(test::requireValue(label.describe()).value == u"old", "The read in progress answers");
+        replacing.expectSurvived("The label's running read outlives its replacement");
+        check(test::requireValue(label.describe()).value == u"new", "The new source takes effect afterwards");
+    }
+}
+void progressReadReplacingItsSource() {
+    Replacing replacing;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
+    check(bool(progress.connectSource({replacing.answering(10), test::ignoreNotifications})), "Connect");
+    replacing.replace = [&] { check(bool(progress.connectSource(constantSource(90))), "Reconnect inside read"); };
+    replacing.armed = true;
+    check(test::requireValue(progress.describe()).numericValue == 10, "The read in progress answers");
+    replacing.expectSurvived("The progress bar's running read outlives its replacement");
+    check(test::requireValue(progress.describe()).numericValue == 90, "The new source takes effect afterwards");
+}
+// Every path on which a list reads its source.
+void listReadReplacingItsSource() {
+    const std::optional<OptionValue> first{{"a"}}, second{{"b"}};
+    const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
+    const std::pair<const char*, std::function<void(const ListHandle&)>> paths[] = {
+        {"describe", [](const ListHandle& list) { (void)list.describe(); }},
+        {"select", [](const ListHandle& list) { check(bool(list.select({"b"})), "Select"); }},
+        {"setItems", [&](const ListHandle& list) { check(bool(list.setItems(items)), "Replace the items"); }},
+        {"focus", [](const ListHandle& list) { check(bool(list.focus()), "Focus"); }},
+    };
+    for (const auto& [name, path] : paths) {
+        Replacing replacing;
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, items));
+        check(bool(list.connectSource({replacing.answering(first), test::ignoreNotifications})), "Connect");
+        check(bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "Connect a write");
+        replacing.replace = [&] { check(bool(list.connectSource(constantSource(second))), "Reconnect inside read"); };
+        replacing.armed = true;
+        path(list);
+        replacing.expectSurvived(name);
+        const auto shown = test::requireValue(list.describe()).items;
+        check(shown.size() == 2 && !shown[0].selected && shown[1].selected, "The new source takes effect afterwards");
+    }
+}
+// A field keeps what its source last answered, so the answer of a read that replaced the source must not overwrite what
+// the new source has given meanwhile. The read runs for the connection and for each notification.
+template <class Handle, class Value>
+void fieldReadReplacingItsSource(Handle field, Value first, Value second, std::u16string firstShown, std::optional<std::u16string> secondShown,
+                                 bool whileConnecting) {
+    Replacing replacing;
+    std::function<void()> changed;
+    replacing.replace = [&] { check(bool(field.connectSource(constantSource(second))), "Reconnect inside read"); };
+    replacing.armed = whileConnecting;
+    // Named, because cl.exe 19.44 stops with an internal error when this is written inside the connectSource() call.
+    const auto subscribe = [&](std::function<void()> notify) {
+        changed = std::move(notify);
+        return std::function<void()>([] {});
+    };
+    check(bool(field.connectSource({replacing.answering(first), subscribe})), "Connect");
+    if (!whileConnecting) {
+        check(test::requireValue(field.describe()).value == firstShown, "The first source shows");
+        replacing.armed = true;
+        changed();
+    }
+    replacing.expectSurvived("The field's running read outlives its replacement");
+    if (secondShown) check(test::requireValue(field.describe()).value == *secondShown, "The new source takes effect afterwards");
+}
+void fieldReadsReplacingTheirSource() {
+    const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
+    const std::optional<OptionValue> first{{"a"}}, second{{"b"}};
+    for (const bool whileConnecting : {true, false}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        fieldReadReplacingItsSource(test::requireValue(ui.addCheckbox({.id = "box", .label = u"Box"})), true, false,
+                                    u"true", u"false", whileConnecting);
+        fieldReadReplacingItsSource(test::requireValue(ui.addRadioGroup({.id = "radio", .label = u"Radio"}, items)), first,
+                                    second, u"Alpha", u"Beta", whileConnecting);
+        fieldReadReplacingItsSource(test::requireValue(ui.addDropdown({.id = "drop", .label = u"Drop"}, items)), first,
+                                    second, u"Alpha", u"Beta", whileConnecting);
+        // While connecting, a slider reads its source before installing it (to refuse a value outside its range), so the
+        // outer connection finishes after the one made inside that read: only the reader's lifetime is checked there.
+        fieldReadReplacingItsSource(test::requireValue(ui.addSlider({.id = "slider", .label = u"Slider"}, {0, 100, 5})), 10, 90,
+                                    u"10", whileConnecting ? std::nullopt : std::optional<std::u16string>(u"90"), whileConnecting);
+        fieldReadReplacingItsSource(test::requireValue(ui.addTextField({.id = "text", .label = u"Text"})),
+                                    std::u16string(u"old"), std::u16string(u"new"), u"old", u"new", whileConnecting);
+    }
+}
+// What a mutable read keeps between calls stays with it: the function is never copied for a read.
+void mutableReadKeepsItsState() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const auto label = test::requireValue(ui.addLabel({.id = "label", .label = u"Label"}));
+    const auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
+    const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, {{{"1"}, u"One"}, {{"2"}, u"Two"}}));
+    const auto box = test::requireValue(ui.addCheckbox({.id = "box", .label = u"Box"}));
+    std::function<void()> changed;
+    // Named, because cl.exe 19.44 stops with an internal error when these are written inside the connectSource() call.
+    const auto toggle = [on = false]() mutable { return on = !on; };
+    const auto subscribe = [&](std::function<void()> notify) {
+        changed = std::move(notify);
+        return std::function<void()>([] {});
+    };
+    check(bool(label.connectSource([count = 0]() mutable { return std::u16string(1, static_cast<char16_t>(u'0' + ++count)); })), "Label");
+    check(bool(progress.connectSource({[count = 0]() mutable { return ++count; }, test::ignoreNotifications})), "Progress");
+    check(bool(list.connectSource({[count = 0]() mutable { return std::optional<OptionValue>{{std::to_string(++count)}}; },
+                                   test::ignoreNotifications})), "List");
+    check(bool(box.connectSource({toggle, subscribe})), "Checkbox");
+    const auto labelFirst = test::requireValue(label.describe()).value;
+    const auto progressFirst = test::requireValue(progress.describe()).numericValue;
+    check(test::requireValue(label.describe()).value != labelFirst, "A label's read continues from its last call");
+    check(test::requireValue(progress.describe()).numericValue != progressFirst, "A progress bar's read continues");
+    const auto listFirst = test::requireValue(list.describe()).value;
+    check(listFirst != test::requireValue(list.describe()).value, "A list's read continues");
+    const auto boxFirst = test::requireValue(box.describe()).value;
+    changed();
+    check(test::requireValue(box.describe()).value != boxFirst, "A field's read continues");
+}
+
+// A write that connects another write of the same timing: the running one finishes with its captures, and the next
+// change goes to the new one.
+template <class Handle, class Change_, class Source_, class Edit>
+void writeReplacingItself(const char* name, Handle field, Source_ source, bool immediate, Edit edit) {
+    Replacing replacing;
+    int later = 0;
+    const auto connect = [&](std::function<Result(const Change_&)> write) {
+        if constexpr (std::is_same_v<Change_, Change<TextFieldHandle, RichText>>)
+            return immediate ? field.connectRichImmediate(std::move(write)) : field.connectRichConfirmed(std::move(write));
+        else if constexpr (requires { field.connectConfirmed(write); })
+            return immediate ? field.connectImmediate(std::move(write)) : field.connectConfirmed(std::move(write));
+        else return field.connectImmediate(std::move(write));
+    };
+    if constexpr (std::is_same_v<Change_, Change<TextFieldHandle, RichText>>)
+        check(bool(field.connectRichSource(std::move(source))), "Connect");
+    else check(bool(field.connectSource(std::move(source))), "Connect");
+    check(bool(connect(replacing.answering(Result{}))), "Connect a write");
+    replacing.replace = [&] {
+        check(bool(connect([&](const Change_&) { ++later; return Result{}; })), "Reconnect inside write");
+    };
+    replacing.armed = true;
+    edit(true);
+    replacing.expectSurvived(name);
+    check(later == 0, "The write in progress is the old one");
+    edit(false);
+    check(later == 1, "The new write takes the next change");
+}
+void writesReplacingThemselves() {
+    const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
+    const std::optional<OptionValue> first{{"a"}};
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    int next = 0;
+    const auto add = [&](auto make) { return test::requireValue(make("field" + std::to_string(++next))); };
+    for (const bool immediate : {true, false}) {
+        const auto done = [immediate](const auto& field) {
+            if (!immediate) check(bool(field.confirm()), "Confirm");
+        };
+        const auto box = add([&](std::string id) { return ui.addCheckbox({.id = id, .label = u"Box"}); });
+        writeReplacingItself<CheckboxHandle, Change<CheckboxHandle>>("checkbox write", box, constantSource(false), immediate,
+            [&](bool) { check(bool(box.toggle()), "Toggle"); done(box); });
+        const auto radio = add([&](std::string id) { return ui.addRadioGroup({.id = id, .label = u"Radio"}, items); });
+        writeReplacingItself<RadioGroupHandle, Change<RadioGroupHandle>>("radio write", radio, constantSource(first), immediate,
+            [&](bool one) { check(bool(radio.select({one ? "b" : "a"})), "Select"); done(radio); });
+        const auto drop = add([&](std::string id) { return ui.addDropdown({.id = id, .label = u"Drop"}, items); });
+        writeReplacingItself<DropdownHandle, Change<DropdownHandle>>("dropdown write", drop, constantSource(first), immediate,
+            [&](bool one) { check(bool(drop.select({one ? "b" : "a"})), "Select"); done(drop); });
+        const auto slider = add([&](std::string id) { return ui.addSlider({.id = id, .label = u"Slider"}, {0, 100, 5}); });
+        writeReplacingItself<SliderHandle, Change<SliderHandle>>("slider write", slider, constantSource(10), immediate,
+            [&](bool one) { check(bool(slider.setValue(one ? 20 : 30)), "Set"); done(slider); });
+        const auto text = add([&](std::string id) { return ui.addTextField({.id = id, .label = u"Text"}); });
+        writeReplacingItself<TextFieldHandle, Change<TextFieldHandle>>("text write", text, constantSource(std::u16string(u"old")),
+            immediate, [&](bool one) { check(bool(text.setValue(one ? u"one" : u"two")), "Set"); done(text); });
+        const auto rich = add([&](std::string id) {
+            return ui.addTextField({.id = id, .label = u"Rich", .multiline = true, .rich = true});
+        });
+        writeReplacingItself<TextFieldHandle, Change<TextFieldHandle, RichText>>("rich write", rich,
+            constantSource(RichText{u"old", {}}), immediate,
+            [&](bool one) { check(bool(rich.setValue(one ? u"one" : u"two")), "Set"); done(rich); });
+    }
+    // A list only writes immediately.
+    const auto list = add([&](std::string id) { return ui.addList({.id = id, .label = u"List"}, items); });
+    writeReplacingItself<ListHandle, Change<ListHandle>>("list write", list, constantSource(first), true,
+        [&](bool) { check(bool(list.select({"b"})), "Select"); });
+}
+
 }
 
 int main() {
@@ -1057,6 +1277,12 @@ int main() {
         {"slider: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>},
         {"dropdown: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>},
         {"list: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>},
+        {"#340 a label read that replaces its source", labelReadReplacingItsSource},
+        {"#340 a progress read that replaces its source", progressReadReplacingItsSource},
+        {"#340 a list read that replaces its source", listReadReplacingItsSource},
+        {"#340 a field read that replaces its source", fieldReadsReplacingTheirSource},
+        {"#340 a mutable read keeps its state", mutableReadKeepsItsState},
+        {"#340 a write that replaces itself", writesReplacingThemselves},
     };
     return test::run("field_connection", cases);
 }
