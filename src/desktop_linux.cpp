@@ -493,6 +493,8 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                                   .severity = DiagnosticSeverity::error, .code = "clipboard.transfer_failed",
                                   .nativeMessage = utf8FromUtf16(result.message)});
             }
+            // A paste or a cut changes the field here, after the frame of the input that asked for it.
+            invalidateFrame();
             return;
         }
         default: break;

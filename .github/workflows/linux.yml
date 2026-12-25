@@ -34,5 +34,7 @@ jobs:
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_clipboard_events$'
       - name: Run the Wayland clipboard event tests
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_clipboard_events$'
+      - name: Run the clipboard repaint tests
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '_clipboard_repaint$'
       - name: Run the native renderer fault sweep
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererFaultSweep.cmake

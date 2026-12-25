@@ -9,5 +9,5 @@ endif()
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env --unset=WAYLAND_DISPLAY --unset=WAYLAND_SOCKET XDG_SESSION_TYPE=x11
     XMODIFIERS=@im=none LIBGL_ALWAYS_SOFTWARE=1 ISODUO_ISOLATED_X11=1
-    "${XVFB_RUN}" -a -s "-screen 0 1280x1024x24 -noreset" "${PROGRAM}"
+    "${XVFB_RUN}" -a -s "-screen 0 1280x1024x24 -noreset" "${PROGRAM}" ${ARGUMENT}
   COMMAND_ERROR_IS_FATAL ANY)
