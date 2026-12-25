@@ -766,7 +766,10 @@ private:
     bool hoverSimulated_ = false, hoverCapture_ = false;
     std::optional<std::pair<int, int>> hoverPosition_;  // last real pointer position
     bool hoverLocked() const;
-    bool hoverAdmitted(const HoverTarget& target);
+    bool hoverReachable(const HoverTarget& target) const;  // what can be told without reading a source
+    // Takes its own copy: describing an item's component reads sources, which may change or clear hover_.
+    bool hoverAdmitted(HoverTarget target);
+    bool hoverFollowsPointer() const;  // the real pointer decides the hover, not a simulation or a drag
     void hoverSet(std::optional<HoverTarget> target);
     void hoverFromFrame(const Frame& frame, int x, int y);
     void hoverClear();
