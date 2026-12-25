@@ -30,7 +30,7 @@ template <> struct TypeModule<LabelHandle> {
     // ones are shared with text fields (detail::textFlowOperation, components/module.hpp).
     // With `subscribe`, the owner's notifications ask for a repaint until the Ui ends or the label is bound again;
     // binding again cancels the previous subscription once the new one exists (replaceSource: a throwing subscribe keeps
-    // the old binding).
+    // the old binding). A binding that took effect asks for a repaint, which shows the new text.
     static Result bind(ComponentWrite& c, std::function<std::u16string()> read,
                        decltype(Source<std::u16string>::subscribe) subscribe) {
         auto* state = c.state<State>();
@@ -38,11 +38,14 @@ template <> struct TypeModule<LabelHandle> {
         InstalledRead<std::u16string> installed(std::move(read));
         if (subscribe) {
             auto changed = c.sourceNotification();
-            return c.replaceSource(state->read, state->disconnect.get(), std::move(installed),
-                                   [&](const auto&) { return subscribe(changed); });
+            if (auto r = c.replaceSource(state->read, state->disconnect.get(), std::move(installed),
+                                         [&](const auto&) { return subscribe(changed); }); !r) return r;
+        } else {
+            state->read = std::move(installed);
+            if (auto r = c.unsubscribe(std::exchange(state->disconnect.get(), {}), "bindText: unsubscribe"); !r) return r;
         }
-        state->read = std::move(installed);
-        return c.unsubscribe(std::exchange(state->disconnect.get(), {}), "bindText: unsubscribe");
+        c.invalidate();
+        return {};
     }
     static auto connectReader(std::function<std::u16string()>& read) {
         return Operation{"LabelHandle::connectSource",
