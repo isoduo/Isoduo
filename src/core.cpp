@@ -810,14 +810,15 @@ Result detail::UiState::simulateHover(std::string_view id, const std::optional<O
     if (auto result = available(id); !result) return result;
     if (menuOpen()) return {Status::blockedByModal, u"A context menu is open"};
     if (hoverLocked()) return {Status::busy, u"A pointer drag holds the hover"};
-    const auto* component = find(id);
     if (item) {
+        // Describing reads sources, which may add components (that moves every record) or remove this one.
         auto semantics = describe(id);
-        if (!semantics) return {Status::notFound, u"Component no longer exists"};
+        if (!semantics || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
         auto option = std::find_if(semantics->items.begin(), semantics->items.end(), [&](const auto& o) { return o.value == *item; });
         if (option == semantics->items.end()) return {Status::notFound, u"Item no longer exists"};
         if (!option->enabled) return {Status::disabled, u"Action is disabled"};
     }
+    const auto* component = find(id);
     hoverSimulated_ = true;
     hoverSet(HoverTarget{component->id, item});
     // An item of an open dropdown lives in its popup, which never starts a tooltip.
