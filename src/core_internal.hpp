@@ -448,7 +448,7 @@ public:
     Result availableOption(std::string_view id, const OptionValue& value);
 
     void bind(Id id, Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
-    void onChange(std::function<void()> callback) { changed_ = std::move(callback); }
+    void onChange(std::function<void()> callback) { changed_ = shareForReplacement(std::move(callback)); }
     // Host requests a new frame when a source notification changes the view.
     Result setPresentation(const PresentationSettings& settings);
     const PresentationSettings& presentation() const { return presentation_; }
@@ -839,7 +839,7 @@ private:
     std::uint64_t nextRequest_ = 0;
     FrameClock::time_point frameTime_{};
     bool dispatchingFrames_ = false;
-    struct BoundAction { Action callback; StopReasonKind failureKind; };
+    struct BoundAction { std::shared_ptr<Action> callback; StopReasonKind failureKind; };  // shared: a running action may bind another
     std::map<Id, BoundAction, std::less<>> actions_;
     // One record per component, from its creation to its removal safe point: the token its handles watch and
     // the state its type keeps for it.
@@ -949,7 +949,8 @@ private:
     Result moveLines(const Id& id, int direction, unsigned count, bool shift);
     Result moveLineEdge(const Id& id, bool end, bool shift);
     Result notify();
-    std::function<void()> changed_, invalidate_, relayout_;
+    std::shared_ptr<std::function<void()>> changed_;  // shared: a running callback may replace or clear itself
+    std::function<void()> invalidate_, relayout_;
     struct TextScroll { ScrollState* state; int maximum, lineHeight; bool horizontal = false; };
     std::map<std::string, TextScroll, std::less<>> textScrolls_;
     std::function<void(const Id&, const Id&)> focusMoved_;

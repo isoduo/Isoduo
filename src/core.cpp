@@ -1254,7 +1254,7 @@ Result detail::UiState::notify() {
     if (stopped()) return {Status::failed, {}};
     OperationScope operation(this);
     if (stopped()) return {Status::failed, {}};
-    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [&] { if (changed_) changed_(); }))
+    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [changed = changed_] { if (changed) (*changed)(); }))
         return {Status::failed, u"Data update failed and the UI stopped"};
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
@@ -1372,14 +1372,14 @@ Result detail::UiState::invoke(std::string_view id) {
         ~Reset() { executing.clear(); }
     } reset{executing_};
     auto result = callApplication(Stop{"invoke: action", kind}, std::array{&invoking_},
-                                  [&] { return it->second.callback(); });
+                                  [action = it->second.callback] { return (*action)(); });
     if (!result) return {Status::failed, u"Action failed and the UI stopped"};
     return std::move(*result);
 }
 void detail::UiState::bind(Id id, Action action, StopReasonKind failureKind) {
     OperationScope operation(this);
     if (!find(id) || !action) throw std::invalid_argument("Action requires a known ID and a callback");
-    actions_.insert_or_assign(std::move(id), BoundAction{std::move(action), failureKind});
+    actions_.insert_or_assign(std::move(id), BoundAction{shareForReplacement(std::move(action)), failureKind});
 }
 Result detail::UiState::focusable(const Component& component) const {
     if (auto result = available(component.id); !result) return result;
