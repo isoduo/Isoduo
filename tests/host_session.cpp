@@ -1,10 +1,12 @@
 #include "check.hpp"
 #include "core_internal.hpp"
+#include "desktop_paint.hpp"
 #include "fake_measure.hpp"
 #include "fake_renderer_failure.hpp"
 #include "fake_window.hpp"
 #include "geometry.hpp"
 #include "isoduo/appearance.hpp"
+#include <algorithm>
 
 using namespace isoduo;
 using test::check;
@@ -1320,6 +1322,116 @@ void rendererFailureStopsTimersAndDropsTheFrame() {
     check(world.window.discardedFrames == 1, "The window drops the failed frame");
 }
 
+// What a removed field may leave behind in a frame arranged while it was still there.
+enum class Shown { field, scrollbar, menu, tooltip };
+// Whose read removes the field: the field's name label, which arranging and painting read, or a component that is on no
+// page, which only the semantic captures of a subscriber read.
+enum class Remover { nameSource, captureReader };
+
+// A source removes the field at each read in turn of one host frame (arrange, then paint). Returns the number of reads.
+int removeAtEachReadOfAHostFrame(Shown shown, Remover remover) {
+    for (int point = 0;; ++point) {
+        World world;
+        auto& state = world.claim.state();
+        state.onInvalidate([&] { world.session.invalidate(); });
+        std::uint64_t now = 100;
+        state.tooltipClock([&] { return now; });
+        state.windowActive(true);
+        ComponentConfig config{.id = "field", .label = u"Field", .value = u"one"};
+        if (shown == Shown::scrollbar) { config.multiline = true; config.visibleLines = 2; config.value = u"a\nb\nc\nd"; }
+        const auto field = test::requireValue(world.ui.addTextField(std::move(config)));
+        bool armed = false, acted = false;
+        int skip = point;
+        const auto act = [&] {
+            if (!armed || skip-- > 0) return;
+            armed = false;
+            acted = true;
+            check(bool(field.remove()), "The source removes the field");
+        };
+        if (remover == Remover::nameSource) {
+            const auto name = test::requireValue(
+                world.ui.addLabel({.id = "name", .target = "field", .labelKind = LabelKind::name}));
+            check(bool(name.connectSource(Source<std::u16string>{[&] { act(); return std::u16string(u"Name"); },
+                                                                 test::ignoreNotifications})), "Connect the name source");
+        } else {
+            const auto reader = test::requireValue(world.ui.addList({.id = "reader", .label = u"Reader"}, {{{"a"}, u"A"}}));
+            check(bool(reader.connectSource({[&] { act(); return std::optional<OptionValue>{{"a"}}; },
+                                             test::ignoreNotifications})), "Connect the reader's source");
+        }
+        world.more.push_back([&] { return state.find("field") ? layout::component(field) : layout::column({}); });
+        world.more.push_back([button = test::requireValue(world.ui.addButton({.id = "keep", .label = u"Keep"}))] {
+            return layout::component(button);
+        });
+        if (shown == Shown::menu) {
+            check(bool(world.ui.addContextMenu(field, {{.id = "app.item", .label = u"Item"}})) &&
+                  bool(world.ui.openContextMenu(field, MenuPosition{5, 5})), "Open the field's menu");
+        }
+        if (shown == Shown::tooltip) {
+            check(bool(world.ui.addTooltip("tip", field, u"Help", 1)), "Add a tooltip");
+            check(bool(world.ui.simulateHover(field)), "Hover the field");
+            now += 100;
+            state.tooltipTime(now);
+        }
+        detail::Text text;
+        detail::ShapedMeasure shaped(text);
+        const auto paint = [&] {
+            detail::RecordingCanvas canvas(600, 400, {0, 0, 0});
+            detail::paintDesktop(canvas, world.session.frame(), 1.f, true, world.ui, webAppearance(), text, shaped);
+            return canvas;
+        };
+        const auto drawsKeep = [](const detail::RecordingCanvas& canvas) {
+            return std::any_of(canvas.list.commands.begin(), canvas.list.commands.end(), [](const auto& command) {
+                return command.type == detail::DrawCommand::Type::beginGroup && command.owner == "keep";
+            });
+        };
+        const auto drawsOthersOnly = [](const detail::RecordingCanvas& canvas) {
+            return std::all_of(canvas.list.commands.begin(), canvas.list.commands.end(), [](const auto& command) {
+                return command.type != detail::DrawCommand::Type::beginGroup || command.owner == "keep";
+            });
+        };
+        world.session.arrange();
+        const auto& frame = world.session.frame();
+        const auto scrollbar = shown == Shown::scrollbar && !frame.regions.empty() ? frame.regions.front().thumb : Rect{};
+        check(shown != Shown::scrollbar || scrollbar.h > 0, "The field has a scrollbar");
+        check(shown != Shown::menu || frame.menuPanel(), "The menu is in the frame");
+        check(shown != Shown::tooltip || std::any_of(frame.overlays.begin(), frame.overlays.end(),
+                  [](const Placement& p) { return p.tooltip; }), "The tooltip is in the frame");
+        Subscription subscription;
+        if (remover == Remover::captureReader)
+            subscription = test::requireValue(world.ui.semantics().subscribe([](const SemanticEvent&) {}));
+        armed = true;
+        world.session.arrange();
+        const bool goneBeforePaint = acted;
+        const auto first = paint();
+        armed = false;
+        if (!acted) return point;
+        check(!world.ui.stopReason(), "The host keeps going");
+        check(!goneBeforePaint || drawsOthersOnly(first), "Nothing of a removed field is drawn");
+        check(!goneBeforePaint || std::none_of(first.list.commands.begin(), first.list.commands.end(),
+                  [&](const auto& command) { return scrollbar.h && command.rect == scrollbar; }), "Nor its scrollbar");
+        check(drawsKeep(first), "The other component is still drawn");
+        check(!state.find("field"), "The field is removed");
+        check(world.session.layoutNeeded(), "The removal asks for another frame");
+        world.session.arrange();
+        const auto next = paint();
+        check(!world.ui.stopReason() && drawsOthersOnly(next) && drawsKeep(next), "The next frame goes on without it");
+    }
+}
+
+constexpr Shown everyShown[] = {Shown::field, Shown::scrollbar, Shown::menu, Shown::tooltip};
+
+// isoduo/Isoduo-issues#337: a frame may list a component that a source read has removed since.
+void sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing() {
+    for (const auto shown : everyShown)
+        check(removeAtEachReadOfAHostFrame(shown, Remover::nameSource) > 0, "Arranging and painting read the source");
+}
+
+// Before and after each of the two passes, a subscriber has every source read.
+void sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing() {
+    for (const auto shown : everyShown)
+        check(removeAtEachReadOfAHostFrame(shown, Remover::captureReader) >= 4, "Each capture reads the source");
+}
+
 int main() {
     const test::Case cases[] = {
         {"arrange_updates_the_frame", arrangeUpdatesTheFrame},
@@ -1389,6 +1501,8 @@ int main() {
         {"renderer_failure_abandons_the_drag", rendererFailureAbandonsTheDrag},
         {"renderer_failure_lands_animations", rendererFailureLandsAnimations},
         {"renderer_failure_stops_timers_and_drops_the_frame", rendererFailureStopsTimersAndDropsTheFrame},
+        {"#337 a source removes a component while arranging or painting", sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing},
+        {"#337 a source removes a component during a semantic capture", sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing},
     };
     return test::run("host_session", cases);
 }
