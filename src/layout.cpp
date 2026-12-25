@@ -972,6 +972,7 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
         int y = visible.y + visible.h + h <= height ? visible.y + visible.h : visible.y - h;
         y = std::clamp(y, 0, std::max(0, height - h));
         Placement popup; popup.id = source.id; popup.kind = source.kind; popup.popup = popup.tooltip = true;
+        popup.component = source.component;
         popup.textSize = source.textSize; popup.bounds = {x, y, w, h}; popup.clip = window;
         for (std::size_t i = 0; i < lines.size(); ++i)
             popup.lines.push_back({{x + pad, y + pad + static_cast<int>(i) * lineHeight,
