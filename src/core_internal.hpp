@@ -844,7 +844,7 @@ private:
     // the state its type keeps for it.
     struct ComponentInstance {
         std::shared_ptr<void> lifetime = std::make_shared<int>(0);
-        std::unique_ptr<InstanceState> state;
+        std::shared_ptr<InstanceState> state;  // shared only with a source read under way (ComponentRead::readSource)
     };
     std::map<Id, ComponentInstance, std::less<>> instances_;
     std::vector<std::pair<Id, std::string_view>> creating_;  // the ids CreationScope reserves with the type creating them, innermost last

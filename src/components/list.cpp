@@ -251,6 +251,8 @@ public:
             auto read = c.readSource(field->source.read, "List::describe: read");
             if (!read) return;
             value = std::move(*read);
+            field = Module::connection(c);  // the read may have removed the list
+            if (!field) return;
         }
         s.candidate = Module::stateOf(c).cursor;
         for (const auto& item : field->policy.items) {

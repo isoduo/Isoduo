@@ -204,6 +204,8 @@ public:
     // ---- The application's data source. A read that throws stops the UI environment (ADR 0022): nullopt then.
     template <class T> std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
         std::optional<T> value;
+        // `read` lives in the component's state and may remove the component: the state lasts until the read returns.
+        const auto held = sharedState();
         if (!readApplication(where, [&] { value.emplace(read()); })) return std::nullopt;
         return value;
     }
@@ -218,6 +220,7 @@ private:
     friend class UiState;
     friend class ComponentWrite;
     InstanceState* instance() const;
+    std::shared_ptr<const InstanceState> sharedState() const;
     Component& record() const;  // by id_; a stand-in once the component is gone
     UiState& ui_;
     const Component* unadded_ = nullptr;
