@@ -26,8 +26,8 @@ template <> struct TypeModule<ProgressHandle> {
                 auto* state = c.state<State>();
                 if (!state) throw std::logic_error("Component has no progress state");
                 auto changed = c.sourceNotification();
-                if (auto r = c.replaceSource(state->source, state->disconnect.get(), std::move(source),
-                        [&](const auto& next) { return next.subscribe(changed); }); !r) return r;
+                if (auto r = c.replaceSource(state->source, state->disconnect.get(), InstalledSource<int>(std::move(source)),
+                        [&](auto& next) { return next.subscribe(changed); }); !r) return r;
                 c.invalidate();
                 return {};
             }};

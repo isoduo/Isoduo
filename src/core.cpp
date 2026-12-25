@@ -14,6 +14,7 @@
 #include "isoduo/diagnostics.hpp"
 #include <source_location>
 #include <stdexcept>
+#include <tuple>
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -809,14 +810,15 @@ Result detail::UiState::simulateHover(std::string_view id, const std::optional<O
     if (auto result = available(id); !result) return result;
     if (menuOpen()) return {Status::blockedByModal, u"A context menu is open"};
     if (hoverLocked()) return {Status::busy, u"A pointer drag holds the hover"};
-    const auto* component = find(id);
     if (item) {
+        // Describing reads sources, which may add components (that moves every record) or remove this one.
         auto semantics = describe(id);
-        if (!semantics) return {Status::notFound, u"Component no longer exists"};
+        if (!semantics || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
         auto option = std::find_if(semantics->items.begin(), semantics->items.end(), [&](const auto& o) { return o.value == *item; });
         if (option == semantics->items.end()) return {Status::notFound, u"Item no longer exists"};
         if (!option->enabled) return {Status::disabled, u"Action is disabled"};
     }
+    const auto* component = find(id);
     hoverSimulated_ = true;
     hoverSet(HoverTarget{component->id, item});
     // An item of an open dropdown lives in its popup, which never starts a tooltip.
@@ -1076,15 +1078,22 @@ void detail::UiState::storeTextFlow(std::string_view id, int dip) { storeTextFlo
 // What every component handle's describe() answers once its lifetime has been checked.
 Query<ComponentSnapshot> detail::UiState::handleDescribe(std::string_view id) {
     if (auto r = configurationAccess(id, true); !r) return {r.status, r.message, std::nullopt};
-    return {Status::ok, {}, describe(id)};
+    const Id described(id);
+    auto description = describe(described);
+    // A source read for the description may have removed the component.
+    if (!description || removalPending(described)) return {Status::notFound, std::u16string(componentGone), std::nullopt};
+    return {Status::ok, {}, std::move(description)};
 }
 std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requested) {
     // Reading a label's text calls application code, which may add components. That moves every component record, so
     // nothing taken from components_ (a record, an iterator, a view of a record's id, which `requested` may be) lives
-    // across a read: the id is copied, and the record is found again by id after each read.
+    // across a read: the id is copied, and the record is found again by id after each read. A read may also remove the
+    // component, at once when no operation is in progress, and add another under its id: the lifetime tells them apart.
     const Id id(requested);
     const auto* component = find(id);
     if (!component) return std::nullopt;
+    const std::weak_ptr<void> lifetime = componentLifetime(id);
+    const auto current = [&]() -> const Component* { return lifetime.expired() ? nullptr : find(id); };
     ComponentSnapshot s;
     s.id = component->id; s.kind = component->kind; s.target = component->target; s.labelKind = component->labelKind;
     s.enabled = component->enabled; s.readOnly = component->readOnly;
@@ -1097,29 +1106,35 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requ
     s.focused = focus_ == component->id && !menu_;
     s.executing = executing_ == component->id;
     s.name = component->label; s.value = text(id);
-    component = find(id);
+    component = current();
     if (!component) return std::nullopt;
     s.textAlign = component->textAlign; s.justifyMethod = component->justifyMethod; s.lineSpacing = component->lineSpacing; s.paragraphSpacing = component->paragraphSpacing;
     if (auto it = errors_.find(id); it != errors_.end()) s.error = it->second;
     s.invalid = !s.error.empty();
     // The labels are collected first, in component order, and read afterwards by id.
-    std::vector<std::pair<Id, LabelKind>> related;
+    std::vector<std::tuple<Id, LabelKind, std::weak_ptr<void>>> related;
     for (const auto& other : components_)
-        if (other.target == id && !removalPending(other.id)) related.emplace_back(other.id, other.labelKind);
-    for (const auto& [labelId, labelKind] : related) {
+        if (other.target == id && !removalPending(other.id))
+            related.emplace_back(other.id, other.labelKind, componentLifetime(other.id));
+    for (const auto& [labelId, labelKind, labelLifetime] : related) {
+        const auto removed = [&] { return labelLifetime.expired() || removalPending(labelId); };
+        if (removed()) continue;
+        std::u16string shown;
+        if (labelKind == LabelKind::name || labelKind == LabelKind::description) shown = text(labelId);
+        if (removed()) continue;  // a removed label names and describes nothing
         s.labels.push_back(labelId);
-        if (labelKind == LabelKind::name) s.name = text(labelId);
-        else if (labelKind == LabelKind::description) s.description = text(labelId);
+        if (labelKind == LabelKind::name) s.name = std::move(shown);
+        else if (labelKind == LabelKind::description) s.description = std::move(shown);
     }
     if (auto tip = tooltips_.find(id); tip != tooltips_.end()) {
         if (!s.description.empty()) s.description += u"\n";
         s.description += tip->second.text;
     }
-    component = find(id);
+    component = current();
     if (!component) return std::nullopt;
     // The type's own fields may read a source too (a list, a progress bar): the record is found again after it.
     componentType(component->kind).describe(ComponentRead(*this, *component), s);
-    component = find(id);
+    component = current();
     if (!component) return std::nullopt;
     s.verbs = snapshotVerbs(*component, s);
     return s;
@@ -2076,11 +2091,15 @@ Query<NodeSnapshot> detail::UiState::semanticGet(const NodeRef& ref) {
         return {Status::ok, {}, n};
     }
     if (u.removalPending(ref.id)) return {Status::notFound, {}, {}};
-    return u.semanticNode(ref, *u.describe(ref.id));
+    const auto description = u.describe(ref.id);  // empty when a source read removed the component
+    if (!description) return {Status::notFound, {}, {}};
+    return u.semanticNode(ref, *description);
 }
 Query<NodeSnapshot> detail::UiState::semanticNode(const NodeRef& ref, const ComponentSnapshot& s) {
     auto& u = *this;
     const auto* c = find(ref.id);
+    // `s` may be older than the removal: an option's is its owner's description, taken before further reads.
+    if (!c || removalPending(ref.id)) return {Status::notFound, {}, {}};
     NodeSnapshot n;
     n.ref = ref; n.role = detail::componentType(c->kind).role();
     auto [instance, inserted] = u.semanticInstances_.try_emplace(ref.id, 0);
@@ -2138,7 +2157,11 @@ Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& par
             for (const auto& c : u.components_)
                 if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
         } else if (!parent.item) {
-            auto s = u.describe(parent.id); if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
+            const bool wasComponent = u.find(parent.id) != nullptr;
+            auto s = u.describe(parent.id);
+            // Describing the options reads the source, which may remove the component.
+            if (wasComponent && (!s || u.removalPending(parent.id))) return {Status::notFound, {}, {}};
+            if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
             if (u.menu_ && u.menu_->target == parent.id) result.push_back({detail::makeMenuNodeId(parent.id)});
         }
     }
@@ -2181,6 +2204,12 @@ std::vector<NodeSnapshot> detail::UiState::semanticSnapshot() {
 void detail::UiState::semanticDiff() {
     const bool wasEmpty = semanticPending_.empty();
     auto after = semanticSnapshot();
+    // A read during this capture may have removed a node already taken: what is gone is not in the snapshot.
+    std::erase_if(after, [&](const NodeSnapshot& node) {
+        if (node.role == Role::tooltip) return !overlayIds.contains(node.ref.id);
+        const auto instance = semanticInstances_.find(node.ref.id);
+        return instance == semanticInstances_.end() || instance->second != node.instance;
+    });
     std::vector<SemanticEvent> changes;
     auto emit = [&](SemanticEventKind kind, NodeRef ref, std::string property = {}, std::optional<bool> hidden = {},
                     std::optional<std::uint64_t> instance = {}) {

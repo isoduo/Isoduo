@@ -266,6 +266,32 @@ void simulatedHoverHasTheEffectOfThePointer() {
     check(bool(page.ui.clearSimulatedHover()) && targetOf(page) == on("box"), "clearing leaves a real hover alone");
 }
 
+// A source read while the options are described may add components, which moves every record, or remove the component
+// (isoduo/Isoduo-issues#341).
+void aSourceReadWhileSimulatingMayAddOrRemoveComponents() {
+    for (const bool remove : {false, true}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        const std::string id = "a-dropdown-with-an-id-longer-than-the-inline-buffer";
+        const auto drop = test::requireValue(ui.addDropdown({.id = id, .label = u"D"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}));
+        const auto name = test::requireValue(ui.addLabel({.id = "name", .target = id, .labelKind = LabelKind::name}));
+        bool armed = false;
+        check(bool(name.connectSource([&] {
+            if (std::exchange(armed, false)) {
+                if (remove) check(bool(drop.remove()), "Removal is accepted inside read");
+                else for (int i = 0; i < 64; ++i)
+                    (void)test::requireValue(ui.addButton({.id = "added" + std::to_string(i), .label = u"Added"}));
+            }
+            return std::u16string(u"name");
+        })), "Connect the name label");
+        armed = true;
+        const auto result = ui.simulateHover(drop, OptionValue{"a"});
+        check(!armed, "The read ran");
+        const auto target = test::requireValue(ui.hover());
+        if (remove) check(result.status == Status::notFound && !target, "A removed component is not hovered");
+        else check(bool(result) && target == on(id, "a"), "The simulation still reaches the original item");
+    }
+}
+
 void simulationIsAdmittedLikeTheTypedOperations() {
     Page page; page.arrange();
     check(page.ui.simulateHover(page.off).status == Status::disabled, "a disabled component answers disabled");
@@ -785,6 +811,7 @@ int main() {
         {"captured_hover_holds_until_released", capturedHoverHoldsUntilReleased},
         {"simulated_hover_has_the_effect_of_the_pointer", simulatedHoverHasTheEffectOfThePointer},
         {"simulation_is_admitted_like_the_typed_operations", simulationIsAdmittedLikeTheTypedOperations},
+        {"a_source_read_while_simulating_may_add_or_remove_components", aSourceReadWhileSimulatingMayAddOrRemoveComponents},
         {"a_simulated_hover_waits_while_a_drag_holds_the_hover", aSimulatedHoverWaitsWhileADragHoldsTheHover},
         {"hover_commands_follow_the_target_everywhere", hoverCommandsFollowTheTargetEverywhere},
         {"context_menu_rows_hover_as_their_highlight", contextMenuRowsHoverAsTheirHighlight},

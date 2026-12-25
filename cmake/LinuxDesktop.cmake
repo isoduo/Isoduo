@@ -244,4 +244,21 @@ if(ISODUO_BUILD_TESTS)
   add_test(NAME linux_x11_clipboard_events COMMAND "${CMAKE_COMMAND}"
     "-DPROGRAM=$<TARGET_FILE:isoduo_linux_x11_clipboard_event_tests>" -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
   set_tests_properties(linux_x11_clipboard_events PROPERTIES TIMEOUT 60)
+  # The desktop host presents each clipboard result by itself. One program, one test per backend: X11 in an Xvfb server
+  # of its own, Wayland against the fixture compositor. Both present through software rendering. Never skipped.
+  add_executable(isoduo_linux_clipboard_repaint_tests tests/linux_clipboard_repaint.cpp)
+  isoduo_target(isoduo_linux_clipboard_repaint_tests)
+  foreach(protocol IN ITEMS xdg-shell text-input-v3 fractional-scale-v1 viewporter)
+    target_sources(isoduo_linux_clipboard_repaint_tests PRIVATE "${PROJECT_BINARY_DIR}/generated/${protocol}-server-protocol.h")
+  endforeach()
+  target_include_directories(isoduo_linux_clipboard_repaint_tests PRIVATE src "${PROJECT_BINARY_DIR}/generated")
+  target_link_libraries(isoduo_linux_clipboard_repaint_tests PRIVATE isoduo_desktop isoduo_appearance_web
+    PkgConfig::ISODUO_LINUX_DESKTOP PkgConfig::ISODUO_WAYLAND_SERVER)
+  add_dependencies(isoduo_linux_clipboard_repaint_tests isoduo_wayland_window_tests)
+  add_test(NAME linux_x11_clipboard_repaint COMMAND "${CMAKE_COMMAND}"
+    "-DPROGRAM=$<TARGET_FILE:isoduo_linux_clipboard_repaint_tests>" -DARGUMENT=x11
+    -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
+  add_test(NAME wayland_clipboard_repaint COMMAND isoduo_linux_clipboard_repaint_tests wayland)
+  set_tests_properties(wayland_clipboard_repaint PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1")
+  set_tests_properties(linux_x11_clipboard_repaint wayland_clipboard_repaint PROPERTIES TIMEOUT 60)
 endif()

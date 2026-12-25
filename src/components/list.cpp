@@ -133,8 +133,7 @@ template <> struct TypeModule<ListHandle> {
                 std::optional<OptionValue> selected;
                 if (field.immediate && field.source.read) {
                     // A write still reports the live selection immediately before it runs.
-                    const auto read = field.source.read;
-                    auto latest = c.readSource(read, "ListHandle::setItems: read");
+                    auto latest = c.readSource(field.source.read, "ListHandle::setItems: read");
                     if (!latest) return {Status::failed, {}};
                     if (alive.expired()) return {Status::notFound, std::u16string(componentGone)};
                     if (auto access = c.configurationAccess(); !access) return access;
@@ -251,6 +250,8 @@ public:
             auto read = c.readSource(field->source.read, "List::describe: read");
             if (!read) return;
             value = std::move(*read);
+            field = Module::connection(c);  // the read may have removed the list
+            if (!field) return;
         }
         s.candidate = Module::stateOf(c).cursor;
         for (const auto& item : field->policy.items) {

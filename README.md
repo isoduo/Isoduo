@@ -106,6 +106,14 @@ clipboard manager or compositor; `isoduo_linux_clipboard_native` remains the man
 ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R 'clipboard_events$'
 ```
 
+CTest `linux_x11_clipboard_repaint` and `wayland_clipboard_repaint` run the desktop host and check that a pasted or cut
+value reaches the screen without further input. They need the same two private sessions and software EGL. Neither
+covers a real desktop's compositor or a hardware renderer.
+
+```sh
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '_clipboard_repaint$'
+```
+
 `DesktopConfig::backend` is a `std::optional<DesktopBackendKind>` and is empty by
 default, which selects the backend automatically. On Linux this
 uses `XDG_SESSION_TYPE` when it names Wayland or X11, then checks for a configured

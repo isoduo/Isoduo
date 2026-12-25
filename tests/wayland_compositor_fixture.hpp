@@ -8,6 +8,9 @@
 //
 // The fixture answers on its own only what creating a window needs: the registry, wl_display.sync (libwayland) and
 // the configure that follows the first surface commit. Put the property under test in the test, not in the fixture.
+//
+// A test of the whole desktop host also needs a renderer that can present. It sets `presents`, serves shared memory and
+// connects the host with connect() instead of open().
 #include "check.hpp"
 #include "linux_window.hpp"
 #include "fractional-scale-v1-client-protocol.h"
@@ -67,14 +70,35 @@ public:
     FakeCompositor(const FakeCompositor&) = delete;
     FakeCompositor& operator=(const FakeCompositor&) = delete;
 
-    // Connects the production window. Its constructor blocks until the compositor answers, so it runs on a second
-    // thread while this one serves; afterwards both sides run on this thread.
-    isoduo::detail::LinuxWindow& open(int width = 400, int height = 300) {
+    // Names a new connection in WAYLAND_SOCKET for the next Wayland window of this process.
+    void connect() {
         int fds[2];
         check(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0, "Create the connection's socket pair");
         client_ = wl_client_create(server_, fds[0]);
         check(client_ != nullptr, "Accept the connection");
+        // The server destroys the client itself when the window disconnects while it is still serving.
+        clientGone_.notify = [](wl_listener* listener, void*) {
+            reinterpret_cast<ClientListener*>(listener)->self->client_ = nullptr;
+        };
+        clientGone_.self = this;
+        wl_client_add_destroy_listener(client_, &clientGone_);
         check(setenv("WAYLAND_SOCKET", std::to_string(fds[1]).c_str(), 1) == 0, "Name the window's socket");
+    }
+    // Serves what has arrived. open() and pump() call it; a test that connects its own host calls it itself.
+    void serve(int timeoutMs) {
+        wl_display_flush_clients(server_);
+        check(wl_event_loop_dispatch(wl_display_get_event_loop(server_), timeoutMs) >= 0, "Read the window's requests");
+        wl_display_flush_clients(server_);
+    }
+    // wl_shm, which a software EGL driver presents through.
+    void announceShm() { check(wl_display_init_shm(server_) == 0, "Serve shared memory"); }
+    // Each commit releases the attached buffer and completes the frame callbacks, as a visible surface's would.
+    bool presents = false;
+
+    // Connects the production window. Its constructor blocks until the compositor answers, so it runs on a second
+    // thread while this one serves; afterwards both sides run on this thread.
+    isoduo::detail::LinuxWindow& open(int width = 400, int height = 300) {
+        connect();
         isoduo::DesktopConfig config;
         config.width = width;
         config.height = height;
@@ -147,6 +171,14 @@ public:
     wl_resource* shell() const { return resource("xdg_wm_base"); }
     wl_resource* seat() const { return resource("wl_seat"); }
     wl_resource* keyboard() const { return resource("wl_keyboard"); }
+    // `text` is a complete XKB keymap, so a test needs no system keyboard data.
+    void sendKeymap(const std::string& text, std::uint32_t format = WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+        const auto size = text.size() + 1;  // with the terminator, which the protocol counts
+        const int fd = memfd_create("keymap", MFD_CLOEXEC);
+        check(fd >= 0 && write(fd, text.c_str(), size) == static_cast<ssize_t>(size), "Write the keymap");
+        wl_keyboard_send_keymap(keyboard(), format, fd, static_cast<std::uint32_t>(size));
+        close(fd);
+    }
     wl_resource* pointer() const { return resource("wl_pointer"); }
     wl_resource* frame() const { return resource("frame"); }
     std::uint32_t serial() { return wl_display_next_serial(server_); }
@@ -242,6 +274,8 @@ private:
     }
     static void destroyed(wl_resource* resource) {
         std::unique_ptr<Object> object(static_cast<Object*>(wl_resource_get_user_data(resource)));
+        std::erase(object->owner->frames_, resource);
+        if (object->owner->attached_ == resource) object->owner->attached_ = nullptr;
         auto& resources = object->owner->resources_;
         auto found = resources.find(object->key);
         if (found != resources.end() && found->second == resource) resources.erase(found);
@@ -285,11 +319,24 @@ private:
             struct wl_surface_interface surface{};
             surface.destroy = destroyRequest;
             surface.frame = [](wl_client*, wl_resource* resource, std::uint32_t id) {
-                owner(resource).create(&wl_callback_interface, 1, id, "frame", nullptr);
+                auto& self = owner(resource);
+                self.frames_.push_back(self.create(&wl_callback_interface, 1, id, "frame", nullptr));
             };
+            // The buffers belong to wl_shm, which keeps its own user data, so their release needs no owner.
+            surface.attach = [](wl_client*, wl_resource* resource, wl_resource* buffer, std::int32_t, std::int32_t) {
+                owner(resource).attached_ = buffer;
+            };
+            surface.damage = [](wl_client*, wl_resource*, std::int32_t, std::int32_t, std::int32_t, std::int32_t) {};
+            surface.damage_buffer = surface.damage;
             surface.commit = [](wl_client*, wl_resource* resource) {
                 auto& self = owner(resource);
                 if (++self.commits == 1) self.configure(0, 0);
+                if (!self.presents) return;
+                if (auto* buffer = std::exchange(self.attached_, nullptr)) wl_buffer_send_release(buffer);
+                for (auto* callback : std::exchange(self.frames_, {})) {
+                    wl_callback_send_done(callback, 0);
+                    wl_resource_destroy(callback);
+                }
             };
             surface.set_buffer_scale = [](wl_client*, wl_resource* resource, std::int32_t scale) {
                 owner(resource).bufferScales.push_back(scale);
@@ -446,10 +493,17 @@ private:
         return implementation;
     }
 
+    struct ClientListener : wl_listener {
+        FakeCompositor* self = nullptr;
+    };
+
     wl_display* server_ = nullptr;
     wl_client* client_ = nullptr;
+    ClientListener clientGone_{};
     std::map<std::string, std::unique_ptr<Global>> globals_;
     std::map<std::string, wl_resource*> resources_;
+    std::vector<wl_resource*> frames_;  // callbacks not yet done
+    wl_resource* attached_ = nullptr;
     std::unique_ptr<isoduo::detail::LinuxWindow> window_;
 };
 }

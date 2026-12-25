@@ -23,10 +23,12 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
     std::string_view site = FieldPolicy<Handle>::readSite;
     if constexpr (std::is_same_v<Handle, TextFieldHandle>)
         if (static_cast<const TextFieldState&>(*this).isRich()) site = FieldPolicy<Handle>::richReadSite;
-    const auto read = source.read;  // shares the reader (connect): read may connect another source
-    auto latest = ui.readSource(read, site);
+    const auto read = source.read.hold();  // read may connect another source
+    auto latest = ui.readSource(*read, site);
     // Checked before this record is touched again: read is application code.
     if (!latest || lifetime.expired() || ui.removalPending(id)) return;
+    // A source connected during the read has already answered for itself; the replaced one's answer is dropped.
+    if (source.read.hold() != read) return;
     if constexpr (requires { policy.refusal(*latest); }) {
         if (const auto refusal = policy.refusal(*latest); !refusal.empty()) {
             if (!errorBeforeRefusal) {
@@ -93,7 +95,7 @@ Result FieldConnection<Value, Handle, Write>::writeDraft(ComponentWrite& compone
     UiState::OperationScope operation(&ui);
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         if (this->immediate && !this->submitting)
-            return ui.submitField(id, static_cast<TextFieldState&>(*this), this->immediate.get(), false);
+            return ui.submitField(id, static_cast<TextFieldState&>(*this), *this->immediate.hold(), false);
     }
     return ui.notify();
 }
@@ -139,12 +141,9 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
     // The source's subscription and reads run application code that may add components, which moves this one.
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
-    // Installed shared, so a copy taken for one read calls the same reader: its state lasts, and a read that connects
-    // another source does not destroy the reader that is running.
-    if (next.read) next.read = [read = std::make_shared<decltype(next.read)>(std::move(next.read))] { return (*read)(); };
     auto changed = ui.sourceNotification(ui.componentLifetime(id), id, &UiState::fieldSourceChanged<Handle>);
-    if (auto result = component.replaceSource(source, this->disconnect.get(), std::move(next),
-                                              [&](const auto& s) { return s.subscribe(changed); }); !result)
+    if (auto result = component.replaceSource(source, this->disconnect.get(), InstalledSource<Read>(std::move(next)),
+                                              [&](auto& s) { return s.subscribe(changed); }); !result)
         return result;
     this->connected = false;
     // A list is not read once its subscribe has asked for its removal.
@@ -161,7 +160,7 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
     } else {
     UiState& ui = UiState::foundationOf(component);
     const auto result = ui.callApplication(Stop{where}, std::array{&this->submitting},
-                                           [&] { return this->immediate.get()(change); });
+                                           [&, write = this->immediate.hold()] { return (*write)(change); });
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
     return *result;
@@ -184,7 +183,7 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
     if (ui.invalidate_) ui.invalidate_();
     if (!immediate || submitting) return ui.notify();
     const auto result = ui.callApplication(Stop{"writeImmediately"}, std::array{&submitting},
-                                           [&] { return immediate.get()(change); });
+                                           [&, write = immediate.hold()] { return (*write)(change); });
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
     if (*result) { this->origin = change.value; ui.setError(id, u""); }
@@ -209,11 +208,11 @@ Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& compo
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        return ui.submitField(id, static_cast<TextFieldState&>(*this), confirmed.get(), true);
+        return ui.submitField(id, static_cast<TextFieldState&>(*this), *confirmed.hold(), true);
     } else {
         Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
         const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&submitting, &ui.invoking_},
-                                               [&] { return confirmed.get()(change); });
+                                               [&, write = confirmed.hold()] { return (*write)(change); });
         if (!result) return {Status::failed, u"Modification failed"};
         if (ui.stopped()) return {Status::failed, {}};
         if (*result) { this->origin = change.value; ui.setError(id, u""); }

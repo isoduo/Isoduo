@@ -52,10 +52,7 @@ xkb_symbols "test" {
 constexpr std::uint32_t shiftMask = 1, ctrlMask = 4, altMask = 8;
 
 void sendKeymap(FakeCompositor& compositor, std::uint32_t format = WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
-    const int fd = memfd_create("keymap", MFD_CLOEXEC);
-    check(fd >= 0 && write(fd, keymap, sizeof keymap) == static_cast<ssize_t>(sizeof keymap), "Write the keymap");
-    wl_keyboard_send_keymap(compositor.keyboard(), format, fd, sizeof keymap);
-    close(fd);
+    compositor.sendKeymap(keymap, format);
 }
 void addSeat(FakeCompositor& compositor, std::uint32_t capabilities) {
     wl_seat_send_capabilities(compositor.seat(), capabilities);

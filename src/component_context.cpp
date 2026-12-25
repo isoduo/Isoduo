@@ -130,6 +130,11 @@ InstanceState* ComponentRead::instance() const {
     const auto entry = ui_.instances_.find(id_);
     return entry == ui_.instances_.end() ? nullptr : entry->second.state.get();
 }
+std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
+    const auto entry = ui_.instances_.find(id_);
+    if (entry == ui_.instances_.end()) return nullptr;
+    return entry->second.state;
+}
 
 Result ComponentWrite::setError(std::u16string message) { return ui_.setError(id(), std::move(message)); }
 void ComponentWrite::setReadOnly(bool readOnly) { ui_.setReadOnly(id(), readOnly); }

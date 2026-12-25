@@ -41,7 +41,7 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     bool connected = false;            // the source has delivered a valid value
     bool submitting = false;           // a write of this field is running
     bool confirmationMember = false;   // a confirmation group's button writes it
-    StoredCallback<Write> immediate, confirmed;
+    ReplaceableCallback<Write> immediate, confirmed;
     StoredCallback<std::function<void()>> disconnect;
     // How the value gets written: an immediate or a confirmed write, or a confirmation group.
     bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
