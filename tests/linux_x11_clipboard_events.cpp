@@ -659,17 +659,19 @@ void aFailedTextTransferFails() {
     s.expectReadable(5);
 }
 
-// A known difference, found while working on isoduo/Isoduo-issues#328 and not fixed there: the UTF-8 conversion
-// (utf.hpp) drops an incomplete last character without an error, so this cut text completes as a success. Change the
-// expectation with the fix.
-void textCutInItsLastCharacterIsAccepted() {
+void textIsDeliveredWholeOrTheReadFails() {
     Session s;
     s.own();
-    s.startRead(1, false);
-    s.answerTargets({x11Utf8Name});
-    s.reply(s.asked(x11Utf8Name), "cut \xe7\xb9");
-    s.pump();
-    expectDelivery(s.deliveries, 0, 1, ok, u"cut ", "", "The incomplete character is dropped");
+    std::uint64_t request = 0;
+    for (const auto& read : textReads) {
+        ++request;
+        s.startRead(request, false);
+        s.answerTargets({x11Utf8Name});
+        s.reply(s.asked(x11Utf8Name), read.bytes);
+        s.pump();
+        expectDelivery(s.deliveries, request - 1, request, read.result, read.text, "", read.expectation);
+    }
+    s.expectReadable(request + 1);
 }
 
 void incrementalDataIsReceived() {
@@ -820,7 +822,7 @@ int main() {
         {"an absent text format is not a failure", anAbsentTextFormatIsNotAFailure},
         {"a failed styled transfer keeps the plain text", aFailedStyledTransferKeepsThePlainText},
         {"a failed text transfer fails", aFailedTextTransferFails},
-        {"known difference: text cut in its last character is accepted", textCutInItsLastCharacterIsAccepted},
+        {"text is delivered whole or the read fails", textIsDeliveredWholeOrTheReadFails},
         {"incremental data is received", incrementalDataIsReceived},
         {"an incomplete text transfer fails", anIncompleteTextTransferFails},
         {"an owner change between text and styled data fails", anOwnerChangeBetweenTextAndStyledDataFails},

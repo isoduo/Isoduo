@@ -311,16 +311,18 @@ void aFailedTextTransferFails() {
     host.expectReadable(3);
 }
 
-// A known difference, found while working on isoduo/Isoduo-issues#328 and not fixed there: the UTF-8 conversion
-// (utf.hpp) drops an incomplete last character without an error, so a source that closes its pipe inside a character
-// completes the read as a success. Change the expectation with the fix.
-void textCutInItsLastCharacterIsAccepted() {
+void textIsDeliveredWholeOrTheReadFails() {
     Host host;
     host.offer({utf8MimeName});
-    host.startRead(1, false);
-    auto text = host.receiving(utf8MimeName);
-    host.finish(text, "cut \xe7\xb9");
-    expectDelivery(host.deliveries, 0, 1, ok, u"cut ", "", "The incomplete character is dropped");
+    std::uint64_t request = 0;
+    for (const auto& read : textReads) {
+        ++request;
+        host.startRead(request, false);
+        auto pipe = host.receiving(utf8MimeName);
+        host.finish(pipe, read.bytes);
+        expectDelivery(host.deliveries, request - 1, request, read.result, read.text, "", read.expectation);
+    }
+    host.expectReadable(request + 1);
 }
 
 void aChangedSourceFailsTheRead() {
@@ -568,7 +570,7 @@ int main() {
         {"an absent text format is not a failure", anAbsentTextFormatIsNotAFailure},
         {"a failed styled transfer keeps the plain text", aFailedStyledTransferKeepsThePlainText},
         {"a failed text transfer fails", aFailedTextTransferFails},
-        {"known difference: text cut in its last character is accepted", textCutInItsLastCharacterIsAccepted},
+        {"text is delivered whole or the read fails", textIsDeliveredWholeOrTheReadFails},
         {"a changed source fails the read", aChangedSourceFailsTheRead},
         {"stale and repeated notifications are ignored", staleAndRepeatedNotificationsAreIgnored},
         {"large data is received", largeDataIsReceived},

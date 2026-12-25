@@ -180,12 +180,11 @@ struct WaylandClipboard::State {
         if (incoming->text.failed || (incoming->text.active() && now >= incoming->deadline))
             return completeRead(clipboardFailure());
         if (incoming->text.active() || (incoming->rich.active() && now < incoming->deadline)) return;
-        std::u16string text;
-        try { text = utf16FromUtf8(incoming->text.bytes); }
-        catch (const std::range_error&) { return completeRead(clipboardFailure()); }
+        auto text = decodeClipboardText(incoming->text.bytes);
+        if (!text) return completeRead(clipboardFailure());
         std::string rich;
         if (!incoming->rich.active() && !incoming->rich.failed) rich = std::move(incoming->rich.bytes);
-        completeRead({}, {std::move(text), std::move(rich)});
+        completeRead({}, {std::move(*text), std::move(rich)});
     }
     void attach() {
         if (device || !manager || !seat) return;

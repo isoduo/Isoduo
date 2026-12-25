@@ -29,6 +29,29 @@ inline constexpr char legacyMimeName[] = "application/x-lcarsui-rich-text;versio
 inline constexpr char16_t text16[] = u"繁體中文 é 🙂\nIsoduo";
 inline constexpr char text8[] = "繁體中文 é 🙂\nIsoduo";
 inline const std::string richBytes = "{\"text\":\"繁體中文\",\"bold\":[0,4]}";
+
+// Plain text bytes as an owner sends them, and what reading them must report.
+struct TextRead {
+    std::string_view bytes;
+    isoduo::Result result;
+    std::u16string_view text;
+    const char* expectation;
+};
+inline const TextRead textReads[] = {
+    {"cut \xc3\xa9", ok, u"cut é", "Text ending in a two-byte character is complete"},
+    {"cut \xe7\xb9\x81", ok, u"cut 繁", "Text ending in a three-byte character is complete"},
+    {"cut \xf0\x9f\x99\x82", ok, u"cut 🙂", "Text ending in a four-byte character is complete"},
+    {"", ok, u"", "Empty text is complete"},
+    {"cut \xc3", failed, u"", "A two-byte character cut after one byte fails"},
+    {"cut \xe7", failed, u"", "A three-byte character cut after one byte fails"},
+    {"cut \xe7\xb9", failed, u"", "A three-byte character cut after two bytes fails"},
+    {"cut \xf0", failed, u"", "A four-byte character cut after one byte fails"},
+    {"cut \xf0\x9f", failed, u"", "A four-byte character cut after two bytes fails"},
+    {"cut \xf0\x9f\x99", failed, u"", "A four-byte character cut after three bytes fails"},
+    {"\xe7\xb9", failed, u"", "Nothing but a cut character fails"},
+    {"bad \xff byte", failed, u"", "An invalid byte in the middle fails"},
+    {"cut \xe7\xb9 short", failed, u"", "A cut character in the middle fails"},
+};
 }
 
 namespace test {

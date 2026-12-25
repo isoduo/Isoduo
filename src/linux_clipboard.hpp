@@ -1,8 +1,11 @@
 #pragma once
 #include "async_clipboard.hpp"
+#include "utf.hpp"
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <optional>
+#include <stdexcept>
 
 namespace isoduo::detail {
 using ClipboardSink = std::function<void(ClipboardDelivery)>;
@@ -25,4 +28,14 @@ inline void limitClipboardWait(int& timeout, ClipboardClock::time_point deadline
 }
 inline Result clipboardFailure() { return {Status::failed, u"Clipboard transfer failed"}; }
 inline Result noClipboardText() { return {Status::notSupported, u"Clipboard has no text"}; }
+
+// The text an owner sent, or nothing unless all of it is UTF-8. utf16FromUtf8 drops a last character that was cut
+// short without reporting it, so the result must also convert back to the same bytes.
+inline std::optional<std::u16string> decodeClipboardText(std::string_view bytes) {
+    try {
+        auto text = utf16FromUtf8(bytes);
+        if (utf8FromUtf16(text) != bytes) return std::nullopt;
+        return text;
+    } catch (const std::range_error&) { return std::nullopt; }
+}
 }

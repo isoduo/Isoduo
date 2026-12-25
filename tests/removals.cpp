@@ -16,6 +16,7 @@
 
 using namespace isoduo;
 using test::check;
+using test::CallingMeasure;
 namespace {
 const std::vector<OptionItem> choices{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
 struct RemovableKind {
@@ -1017,6 +1018,121 @@ void relayoutRemovingTheFieldStopsTheCaret() {
         host.onRelayout({});
     }
 }
+// ---- Semantic events dispatched while an operation runs (isoduo/Isoduo-issues#336).
+// The events are delivered, and an accepted removal still waits for the outermost operation to end.
+
+enum class ArrangeCallback { measure, source };
+// Removes the field being arranged and dispatches, at each call arranging makes of the callback in turn.
+void dispatchWhileArrangingKeepsThePendingRecord() {
+    for (const auto callback : {ArrangeCallback::measure, ArrangeCallback::source}) {
+        int calls = 0;
+        for (;; ++calls) {
+            auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+            auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Field", .value = u"Draft"}));
+            bool armed = false, acted = false, accepted = false, kept = false;
+            int skip = calls, delivered = 0;
+            Status reused = Status::ok;
+            const auto act = [&] {
+                if (!armed || skip-- > 0) return;
+                armed = false; acted = true;
+                accepted = bool(field.remove());
+                ui.semantics().dispatchEvents();
+                kept = host.find("field") != nullptr;
+                reused = ui.addButton({.id = "field", .label = u"Another kind"}).status;
+            };
+            CallingMeasure measure;
+            if (callback == ArrangeCallback::measure) measure.call = act;
+            else {
+                // A name label's source is one that arranging the field reads.
+                auto name = test::requireValue(ui.addLabel({.id = "name", .target = "field", .labelKind = LabelKind::name}));
+                check(bool(name.connectSource(Source<std::u16string>{
+                          [&] { act(); return std::u16string(u"Name from the source"); }, test::ignoreNotifications})),
+                      "Connect the name source");
+            }
+            auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent&) { ++delivered; }));
+            // Leaves an event for the dispatch to deliver.
+            test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
+            // A semantic capture reads sources before the operation has begun; without a subscriber every read is
+            // one of the pass itself, and the undelivered event is dispatched all the same.
+            if (callback == ArrangeCallback::source) subscription = Subscription{};
+            const auto node = layout::column({layout::component(field)});
+            ScrollState scroll;
+            armed = true;
+            const auto frame = arrange(node, ui, webAppearance(), measure, 300, 400, 1.f, scroll);
+            if (!acted) break;
+            check(accepted, "The removal is accepted during the pass");
+            check(kept, "Dispatching during the pass leaves the removal pending");
+            check(reused != Status::ok, "The id is in use until the removal is committed");
+            check(callback == ArrangeCallback::source || delivered > 0, "The events are still delivered");
+            check(bool(frame.result) && !ui.stopReason(), "The pass completes");
+            check(!host.find("field"), "The component is removed when the pass ends");
+            auto other = test::requireValue(ui.addButton({.id = "field", .label = u"Another kind"}));
+            check(test::requireValue(other.describe()).kind == ComponentKind::button, "The id names the new component");
+            check(bool(arrange(layout::column({layout::component(other)}), ui, webAppearance(), measure, 300, 400, 1.f, scroll).result),
+                  "The new component is arranged");
+        }
+        check(calls > 0, "Arranging ran the callback");
+    }
+}
+void dispatchInANestedOperationKeepsThePendingRecord() {
+    for (const bool subscribed : {true, false}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+        auto removed = test::requireValue(ui.addTextField({.id = "removed", .label = u"Removed"}));
+        auto first = test::requireValue(ui.addTextField({.id = "first", .label = u"First"}));
+        auto second = test::requireValue(ui.addTextField({.id = "second", .label = u"Second"}));
+        auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Run"}));
+        check(bool(first.focus()), "Focus");
+        auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+        test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
+        if (!subscribed) subscription = Subscription{};
+        bool keptInside = false, keptAfterInner = false;
+        // Three deep: the action, the focus change it makes and the blur callback that change runs.
+        check(bool(first.onBlur([&] {
+            check(bool(removed.remove()), "Removal is accepted inside a blur callback");
+            ui.semantics().dispatchEvents();
+            keptInside = host.find("removed") != nullptr;
+        })), "Set the blur callback");
+        check(bool(trigger.bind([&] {
+            const auto moved = second.focus();
+            ui.semantics().dispatchEvents();
+            keptAfterInner = host.find("removed") != nullptr;
+            return moved;
+        })), "Bind the action");
+        check(bool(trigger.invoke()) && !ui.stopReason(), "The action runs");
+        check(keptInside && keptAfterInner, "Dispatching inside operations leaves the removal pending");
+        check(!host.find("removed"), "The outermost operation removes the component");
+    }
+}
+// Ending one removal runs application code (an unsubscribe), which may dispatch while the others wait.
+void dispatchDuringACommitLeavesTheRestToIt() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
+    auto waiting = test::requireValue(ui.addTextField({.id = "waiting", .label = u"Waiting"}));
+    auto retiring = test::requireValue(ui.addTextField({.id = "retiring", .label = u"Retiring"}));
+    auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
+    bool waited = false;
+    Status written = Status::ok;
+    // Named, because cl.exe 19.44 stops with an internal error when this is written inside the connectSource() call.
+    const Source<std::u16string> source{
+        [] { return std::u16string(u"text"); },
+        [&](std::function<void()>) {
+            return std::function<void()>([&] {
+                ui.semantics().dispatchEvents();
+                waited = host.find("waiting") != nullptr;
+                written = retiring.enable(false).status;
+            });
+        }};
+    check(bool(retiring.connectSource(source)), "Connect the source");
+    auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
+    check(bool(trigger.bind([&] {
+        check(bool(waiting.remove()) && bool(retiring.remove()), "Both removals are accepted");
+        return Result{};
+    })), "Bind the action");
+    check(bool(trigger.invoke()) && !ui.stopReason(), "The action runs");
+    check(waited, "A dispatch during the commit does not commit inside it");
+    check(written == Status::notFound, "The component being removed still refuses writes");
+    check(!host.find("waiting") && !host.find("retiring"), "Both components are removed");
+}
 }
 int main() {
     const test::Case cases[] = {
@@ -1049,6 +1165,9 @@ int main() {
         {"#330 a composition write-back that removes the focus target", focusTargetRemovedByTheCompositionWriteBack},
         {"#330 a blur callback that removes the target", blurRemovingTheTargetStopsWhatFollows},
         {"#330 a relayout that removes the field", relayoutRemovingTheFieldStopsTheCaret},
+        {"#336 dispatch while arranging", dispatchWhileArrangingKeepsThePendingRecord},
+        {"#336 dispatch in a nested operation", dispatchInANestedOperationKeepsThePendingRecord},
+        {"#336 dispatch during a commit", dispatchDuringACommitLeavesTheRestToIt},
     };
     return test::run("removals", cases);
 }

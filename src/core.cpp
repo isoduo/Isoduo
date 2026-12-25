@@ -229,7 +229,9 @@ bool detail::UiState::removalPending(std::string_view id) const {
     return retiring_ == id || std::find(pendingRemovals_.begin(), pendingRemovals_.end(), id) != pendingRemovals_.end();
 }
 void detail::UiState::commitRemovals() {
-    if (pendingRemovals_.empty() || stopped()) return;
+    // Only between operations, since one in progress still reads the records; and never inside itself, since the
+    // commit under way also takes what is accepted meanwhile. Events are dispatched in both places.
+    if (pendingRemovals_.empty() || stopped() || operationDepth_ != 0 || committingRemovals_) return;
     committingRemovals_ = true;
     struct Reset {
         bool& committing;
@@ -284,7 +286,7 @@ void detail::UiState::commitRemovals() {
     }
     committingRemovals_ = false;
     if (!stopped() && invalidate_) invalidate_();
-    if (!stopped() && !pendingRemovals_.empty() && operationDepth_ == 0) commitRemovals();
+    commitRemovals();
 }
 Id detail::UiState::addInstance(Component component) {
     Id id = component.id;
