@@ -202,11 +202,13 @@ public:
     // The state the component's type keeps for it, null when it has none of this class.
     template <class State> const State* state() const { return Instance(instance()).state<State>(); }
     // ---- The application's data source. A read that throws stops the UI environment (ADR 0022): nullopt then.
-    template <class T> std::optional<T> readSource(const std::function<T()>& read, std::string_view where) const {
+    // `read` may connect another source: the running function is held here, so the replacement does not destroy it.
+    template <class T> std::optional<T> readSource(const InstalledRead<T>& read, std::string_view where) const {
         std::optional<T> value;
-        // `read` lives in the component's state and may remove the component: the state lasts until the read returns.
+        const auto running = read.hold();
+        // `read` may remove the component: the state lasts until the read returns, for what the caller holds in it.
         const auto held = sharedState();
-        if (!readApplication(where, [&] { value.emplace(read()); })) return std::nullopt;
+        if (!readApplication(where, [&] { value.emplace((*running)()); })) return std::nullopt;
         return value;
     }
     // The UI environment has stopped (ADR 0022).
@@ -329,7 +331,7 @@ public:
     // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
     template <class Installed, class Next, class Subscribe>
     Result replaceSource(Installed& installed, std::function<void()>& disconnect, Next source, Subscribe&& subscribe) {
-        return replaceSubscription(disconnect, [&] { return std::function<void()>(subscribe(std::as_const(source))); },
+        return replaceSubscription(disconnect, [&] { return std::function<void()>(subscribe(source)); },
                                    [&] { installed = std::move(source); });
     }
     // ---- Test fault injection (UiState::injectedFault_): the named step throws once when armed.

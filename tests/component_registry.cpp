@@ -382,8 +382,9 @@ static_assert(std::is_same_v<decltype(PageMember::members), std::vector<Id>>, "T
 // The same state holds the callbacks that write or notify. A check step sees a state as const and must neither run one nor
 // take it out to run later; it may ask whether there is one, and read the data source.
 static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead&>().state<detail::PagesState>()), const detail::PagesState*>);
-// Whether what was found in a state gives the callback itself: as it is, or through get().
-template <class Found, class Callback> concept Gives = std::is_constructible_v<Callback, Found> || requires(Found found) { found.get(); };
+// Whether what was found in a state gives the callback itself: as it is, or through get() or hold().
+template <class Found, class Callback> concept Gives =
+    std::is_constructible_v<Callback, Found> || requires(Found found) { found.get(); } || requires(Found found) { found.hold(); };
 #define ISODUO_FOUND(State, member) decltype((std::declval<State&>().member))
 #define ISODUO_KEPT(State, member, Callback)                                                                               \
     static_assert(!Gives<ISODUO_FOUND(const State, member), Callback>, #State "::" #member " is reachable from a check step"); \
@@ -408,14 +409,14 @@ ISODUO_KEPT(detail::TextFieldState, disconnect, Disconnect);
 // A copy of a connection would be one a check step may change, so there is none.
 static_assert(!std::is_copy_constructible_v<detail::CheckboxConnection> && !std::is_copy_constructible_v<detail::TextFieldState>);
 // Reading the source is a check step's to do; subscribing to it is not.
-template <class Connection> concept ReadsSource = requires(const Connection& c) { c.source.read(); };
-template <class Connection> concept SubscribesSource = requires(const Connection& c) { c.source.subscribe; };
+template <class Connection> concept ReadsSource = requires(const Connection& c) { (*c.source.read.hold())(); };
+template <class Connection> concept SubscribesSource = requires(const Connection& c, std::function<void()> changed) { c.source.subscribe(changed); };
 static_assert(ReadsSource<detail::CheckboxConnection> && ReadsSource<detail::TextFieldState>);
 static_assert(!SubscribesSource<detail::CheckboxConnection> && !SubscribesSource<detail::TextFieldState>);
 static_assert(!std::is_constructible_v<Source<bool>, decltype((std::declval<const detail::CheckboxConnection&>().source))>);
 struct LayeredState final : detail::InstanceState {
     int stored = 3;
-    std::function<int()> source;
+    detail::InstalledRead<int> source;
 };
 class Layered final : public detail::ComponentType {
 public:
@@ -563,7 +564,7 @@ void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
             if (!ui.addButton({.id = "button" + std::to_string(i)})) return false;
         return true;
     };
-    check(read->readSource(addButtons, "add buttons") == true, "the source added all buttons");
+    check(read->readSource(detail::InstalledRead<bool>(addButtons), "add buttons") == true, "the source added all buttons");
     check(read->focused(), "the original field is still focused after the source ran");
     check(read->text() == u"hello", "the context still reads the original field's text");
     check(!read->hasMenu(), "the original field's menu stays disabled");
@@ -601,7 +602,7 @@ void theLayerFindsItsRecordAgainAfterASourceAddsComponents() {
     detail::ComponentWrite write(host, *host.find("written"));
     ButtonAdder adder{ui};
     adder.armed = true;
-    check(read && read->readSource(std::function<int()>([&] { adder(); return 1; }), "add buttons") == 1,
+    check(read && read->readSource(detail::InstalledRead<int>([&] { adder(); return 1; }), "add buttons") == 1,
           "the source ran");
     check(adder.added == 64, "the source added every button");
     check(&read->component() == host.find("original"), "the read layer names the record where it is now");
@@ -612,7 +613,7 @@ void theLayerFindsItsRecordAgainAfterASourceAddsComponents() {
 // A type whose describe() reads a source and then asks the same layer about its record.
 class AsksAfterItsRead final : public detail::ComponentType {
 public:
-    std::function<int()> source;
+    detail::InstalledRead<int> source;
     std::string_view name() const override { return "asks_after_its_read"; }
     Role role() const override { return Role::slider; }
     ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
@@ -636,7 +637,7 @@ void aTypeAsksAboutItsRecordAfterReadingItsSource() {
     auto& host = detail::access(ui);
     detail::TestProbe::seedTestComponents(host, {{asksAfterItsReadKind, {.id = "asks", .label = u"A label long enough to live on the heap"}}});
     ButtonAdder adder{ui};
-    type.source = [&] { adder(); return 5; };
+    type.source = detail::InstalledRead<int>([&] { adder(); return 5; });
     adder.armed = true;
     const auto snapshot = host.describe("asks");
     check(adder.added == 64, "the source added every button while the component was described");
@@ -772,7 +773,7 @@ void aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck() {
     auto& host = detail::access(ui);
     detail::TestProbe::seedTestComponents(host, {{asksAfterItsReadKind, {.id = "asks", .label = u"A label long enough to live on the heap"}}});
     ButtonAdder adder{ui};
-    type.source = [&] { adder(); return 5; };
+    type.source = detail::InstalledRead<int>([&] { adder(); return 5; });
     adder.armed = true;
     test::FakeMeasure measure;
     ScrollState scroll;
@@ -794,7 +795,7 @@ void theLayerAnswersForARecordItsSourceRemoved() {
     auto field = test::requireValue(ui.addTextField({.id = "original", .label = u"A label long enough to live on the heap"}));
     test::requireValue(ui.addButton({.id = "stays", .label = u"Stays"}));
     const auto read = detail::readOf(detail::access(ui), "original");
-    check(read && read->readSource(std::function<bool()>([&] { return bool(field.remove()); }), "remove") == true,
+    check(read && read->readSource(detail::InstalledRead<bool>([&] { return bool(field.remove()); }), "remove") == true,
           "the source removed the component");
     check(!detail::access(ui).find("original"), "the record is gone");
     const auto& record = read->component();
@@ -1244,9 +1245,9 @@ void theReadLayerReadsTheSourceAsApplicationCode() {
     detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
     auto* state = host.instanceState<LayeredState>("layered");
     check(state != nullptr, "the framework keeps the state the type created");
-    state->source = [] { return 8; };
+    state->source = detail::InstalledRead<int>([] { return 8; });
     check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 8, "the source is read through the read layer");
-    state->source = []() -> int { throw std::runtime_error("source failed"); };
+    state->source = detail::InstalledRead<int>([]() -> int { throw std::runtime_error("source failed"); });
     check(!ui.semantics().get({"layered"}) && host.stopped(), "a source that throws stops the UI environment (ADR 0022), though the layer is read-only");
 }
 

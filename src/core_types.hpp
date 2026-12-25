@@ -6,6 +6,8 @@
 #include "isoduo/semantics.hpp"
 #include <cstddef>
 #include <exception>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -50,12 +52,44 @@ public:
 private:
     Callback callback_{};
 };
-// The data source a state has installed. Reading it is open to a read layer; subscribing is not, and the private base
-// gives out no Source to subscribe with.
-template <class T> class InstalledSource : private Source<T> {
+// A callable that application code may replace while it is running: a source's read, or a field's write. Whoever runs it
+// holds it first, so a replacement takes its place without destroying the running one. It is shared, never copied, so what
+// it keeps between calls stays with it. An empty callable is held as null.
+template <class Callback> std::shared_ptr<Callback> replaceable(Callback callback) {
+    return callback ? std::make_shared<Callback>(std::move(callback)) : nullptr;
+}
+// A write callback a component's state keeps. As with StoredCallback, a read layer can only ask whether there is one.
+template <class Callback> class ReplaceableCallback {
 public:
-    using Source<T>::read;
-    InstalledSource& operator=(Source<T> source) { Source<T>::operator=(std::move(source)); return *this; }
+    ReplaceableCallback() = default;
+    ReplaceableCallback(const ReplaceableCallback&) = delete;
+    ReplaceableCallback& operator=(const ReplaceableCallback&) = delete;
+    ReplaceableCallback& operator=(Callback callback) { callback_ = replaceable(std::move(callback)); return *this; }
+    explicit operator bool() const { return static_cast<bool>(callback_); }
+    std::shared_ptr<Callback> hold() noexcept { return callback_; }
+private:
+    std::shared_ptr<Callback> callback_;
+};
+// The read function a state has installed. A read layer may run it.
+template <class T> class InstalledRead {
+public:
+    InstalledRead() = default;
+    explicit InstalledRead(std::function<T()> read) : read_(replaceable(std::move(read))) {}
+    explicit operator bool() const { return static_cast<bool>(read_); }
+    std::shared_ptr<std::function<T()>> hold() const noexcept { return read_; }
+private:
+    std::shared_ptr<std::function<T()>> read_;
+};
+// The data source a state has installed. Reading it is open to a read layer; subscribing is not: a read layer sees the
+// state as const. Made from the application's Source before anything is installed, so installing it cannot fail.
+template <class T> class InstalledSource {
+public:
+    InstalledSource() = default;
+    explicit InstalledSource(Source<T> source) : read(std::move(source.read)), subscribe_(std::move(source.subscribe)) {}
+    std::function<void()> subscribe(std::function<void()> changed) { return subscribe_(std::move(changed)); }
+    InstalledRead<T> read;
+private:
+    decltype(Source<T>::subscribe) subscribe_;
 };
 // What the generic popup code (closing, layout, painting, semantic bounds) uses of a component whose type opens a popup
 // (ComponentType::popup). It refers into the component's instance state.

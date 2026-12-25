@@ -12,7 +12,7 @@ namespace detail {
 // owner data on demand, so it never holds a copy of the text. And the sideways reading position of vertical writing, which
 // layout regions point to.
 struct LabelState final : InstanceState {
-    std::function<std::u16string()> read;
+    InstalledRead<std::u16string> read;
     StoredCallback<std::function<void()>> disconnect;
     ScrollState scroll;
     void unsubscribe() override { if (disconnect) disconnect.get()(); }
@@ -35,12 +35,13 @@ template <> struct TypeModule<LabelHandle> {
                        decltype(Source<std::u16string>::subscribe) subscribe) {
         auto* state = c.state<State>();
         if (!state) throw std::logic_error("Component has no label state");
+        InstalledRead<std::u16string> installed(std::move(read));
         if (subscribe) {
             auto changed = c.sourceNotification();
-            return c.replaceSource(state->read, state->disconnect.get(), std::move(read),
+            return c.replaceSource(state->read, state->disconnect.get(), std::move(installed),
                                    [&](const auto&) { return subscribe(changed); });
         }
-        state->read = std::move(read);
+        state->read = std::move(installed);
         return c.unsubscribe(std::exchange(state->disconnect.get(), {}), "bindText: unsubscribe");
     }
     static auto connectReader(std::function<std::u16string()>& read) {
