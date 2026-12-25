@@ -78,15 +78,19 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             canvas.clip = previous;
         }
     };
+    // The frame lists what was placed. A source read may have removed some of it since: at the end of arranging, or in the
+    // semantic capture or a read of this paint. Such an entry is not drawn; the removal asks for the next frame.
     for (const auto& item : frame.items) {
         canvas.clip = intersect(item.clip, whole);
-        auto semantics = detail::access(ui).describe(item.id);
+        auto semantics = state.describe(item.id);  // reads sources, which may remove this component
+        if (state.retiredComponent(item.component)) continue;
         PaintAdapter adapter{detail::access(ui), item, *semantics, appearance, s, windowFocused, canvas, text, observations};
         if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.beginGroup(item.id,item.popup,item.tooltip);
         detail::componentType(item.kind).paint(adapter);
         if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.endGroup();
     }
     auto drawScrollbar = [&](const ScrollRegion& region) {
+        if (state.retiredComponent(region.component)) return;
         canvas.clip = intersect(region.clip, whole);
         if (region.thumb.h) {
             canvas.rounded(region.track, region.track.w / 2, p.panel);
@@ -110,6 +114,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             if (onDialogPanel(region)) drawScrollbar(region);
     }
     for (const auto& item : frame.overlays) {
+        if (state.retiredComponent(item.component)) continue;
         canvas.clip = intersect(item.clip, whole);
         if (item.menu) {
             // The open context menu: a bordered panel, one row per item, a scrollbar when it overflows.
@@ -199,8 +204,8 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.endGroup();
             continue;
         }
-        auto semantics = detail::access(ui).describe(item.id);
-        if (!semantics || (!frame.modal && !semantics->expanded)) continue;
+        auto semantics = state.describe(item.id);
+        if (state.retiredComponent(item.component) || !semantics || (!frame.modal && !semantics->expanded)) continue;
         PaintAdapter adapter{detail::access(ui), item, *semantics, appearance, s, windowFocused, canvas, text, observations};
         if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.beginGroup(item.id,item.popup,item.tooltip);
         detail::componentType(item.kind).paint(adapter);
