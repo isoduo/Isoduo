@@ -2156,10 +2156,10 @@ Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& par
             for (const auto& c : u.components_)
                 if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
         } else if (!parent.item) {
-            const bool component = u.find(parent.id) != nullptr;
+            const bool wasComponent = u.find(parent.id) != nullptr;
             auto s = u.describe(parent.id);
             // Describing the options reads the source, which may remove the component.
-            if (component && (!s || u.removalPending(parent.id))) return {Status::notFound, {}, {}};
+            if (wasComponent && (!s || u.removalPending(parent.id))) return {Status::notFound, {}, {}};
             if (s) for (const auto& o : s->items) result.push_back({parent.id, o.value});
             if (u.menu_ && u.menu_->target == parent.id) result.push_back({detail::makeMenuNodeId(parent.id)});
         }
