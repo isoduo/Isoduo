@@ -735,6 +735,153 @@ void pageMemberRemovedDuringTheCaptureFailsTheCreation() {
         check(bool(ui.addLabel({.id = "pages", .label = u"Free"})), "The refused creation leaves its id free");
     }
 }
+// ---- A source read made for a semantic snapshot runs in no operation, so a removal it makes commits under the reader
+// (isoduo/Isoduo-issues#338).
+struct DisturbedRead {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    ComponentHandle victim;
+    std::string victimId;
+    int skip = 0, reads = 0;
+    bool armed = false, acted = false;
+    void read() {
+        if (!armed) return;
+        ++reads;
+        if (skip-- != 0) return;
+        armed = false;
+        acted = true;
+        check(bool(remove(victim)), "The source removes the component");
+    }
+    void arm(int after) { skip = after; reads = 0; armed = true; acted = false; }
+    // The closure owns what it answers, so destroying it while it runs is visible to the sanitizer.
+    template <class Value> Source<Value> source(Value value) {
+        return {[this, value] { read(); return value; }, test::ignoreNotifications};
+    }
+};
+// `queried` is the node whose read reaches the source.
+struct ReadSubject {
+    const char* name;
+    const char* queried;
+    void (*build)(DisturbedRead&);
+};
+const std::u16string sourceText(40, u'v');
+void nameLabel(DisturbedRead& world, bool removeTheLabel) {
+    const auto field = test::requireValue(world.ui.addTextField({.id = "field", .label = u"Fallback"}));
+    const auto label = test::requireValue(world.ui.addLabel({.id = "name", .target = "field", .labelKind = LabelKind::name}));
+    check(bool(label.connectSource(world.source(sourceText))), "Connect the name label");
+    world.victim = removeTheLabel ? ComponentHandle(label) : ComponentHandle(field);
+    world.victimId = removeTheLabel ? "name" : "field";
+}
+const ReadSubject readSubjects[] = {
+    {"label", "subject", [](DisturbedRead& world) {
+         const auto label = test::requireValue(world.ui.addLabel({.id = "subject"}));
+         check(bool(label.connectSource(world.source(sourceText))), "Connect the label");
+         world.victim = label; world.victimId = "subject";
+     }},
+    {"field removed by its name label", "field", [](DisturbedRead& world) { nameLabel(world, false); }},
+    {"name label removing itself", "field", [](DisturbedRead& world) { nameLabel(world, true); }},
+    {"list", "subject", [](DisturbedRead& world) {
+         const auto list = test::requireValue(world.ui.addList({.id = "subject", .label = u"List"}, choices));
+         check(bool(list.connectSource(world.source(std::optional<OptionValue>{{"a"}}))), "Connect the list");
+         world.victim = list; world.victimId = "subject";
+     }},
+    {"progress", "subject", [](DisturbedRead& world) {
+         const auto progress = test::requireValue(world.ui.addProgress({.id = "subject", .label = u"Progress"}));
+         check(bool(progress.connectSource(world.source(50))), "Connect the progress bar");
+         world.victim = progress; world.victimId = "subject";
+     }},
+};
+// An operation that reads nothing itself, between the two captures: every read it causes is a snapshot's.
+void sourceRemovingDuringAnEventCapture() {
+    for (const auto& subject : readSubjects) {
+        int reads = 0;
+        for (;; ++reads) {
+            std::cout << subject.name << ", read " << reads + 1 << std::endl;
+            DisturbedRead world;
+            subject.build(world);
+            const auto other = test::requireValue(world.ui.addButton({.id = "other", .label = u"Other"}));
+            const auto subscription = test::requireValue(world.ui.semantics().subscribe([](const SemanticEvent&) {}));
+            world.arm(reads);
+            check(bool(other.enable(false)) && !world.ui.stopReason(), "The operation survives the removal");
+            if (!world.acted) break;
+            world.ui.semantics().dispatchEvents();
+            check(world.ui.semantics().get({world.victimId}).status == Status::notFound &&
+                  describe(world.victim).status == Status::notFound, "The removed component is gone");
+        }
+        check(reads >= 2, "The source is read by the capture before the operation and by the one after it");
+    }
+}
+// The public read functions make the same reads, with no subscriber.
+void sourceRemovingDuringAPublicRead() {
+    struct Reader {
+        const char* name;
+        Status (*call)(Ui&, const char*);
+    };
+    const Reader readers[] = {
+        {"get", [](Ui& ui, const char* id) {
+             const auto node = ui.semantics().get({id});
+             check(bool(node) == bool(node.get()), "An answered node has a value");
+             return node.status;
+         }},
+        {"children", [](Ui& ui, const char* id) { return ui.semantics().children({id}).status; }},
+        {"describe", [](Ui& ui, const char* id) {
+             const auto handle = detail::access(ui).layoutHandle(id);
+             const auto snapshot = describe(handle);
+             check(bool(snapshot) == bool(snapshot.get()), "An answered description has a value");
+             return snapshot.status;
+         }},
+    };
+    for (const auto& subject : readSubjects)
+        for (const auto& reader : readers)
+            for (const bool inOperation : {false, true})
+                for (int reads = 0;; ++reads) {
+                    std::cout << subject.name << ", " << reader.name << (inOperation ? " in an operation" : "")
+                              << ", read " << reads + 1 << std::endl;
+                    DisturbedRead world;
+                    subject.build(world);
+                    Status status = Status::failed;
+                    const auto call = [&] {
+                        world.arm(reads);
+                        status = reader.call(world.ui, subject.queried);
+                        world.armed = false;
+                        return Result{};
+                    };
+                    if (inOperation) {
+                        const auto button = test::requireValue(world.ui.addButton({.id = "run", .label = u"Run"}));
+                        check(bool(button.bind(call)) && bool(button.invoke()), "The action reads the tree");
+                    } else {
+                        (void)call();
+                    }
+                    check(!world.ui.stopReason(), "The read does not stop the UI");
+                    if (!world.acted) break;
+                    check(status == (world.victimId == subject.queried ? Status::notFound : Status::ok),
+                          "A removed component answers notFound, and the others still answer");
+                }
+}
+// A component removed after the capture read its node is still announced, and is not in the snapshot.
+void removalAfterANodeWasCapturedIsAnnounced() {
+    int readsPerOperation = 0;
+    // Negative: only count the reads. Then the first read of each of the two captures.
+    for (const int phase : {-1, 0, 1}) {
+        DisturbedRead world;
+        const auto earlier = test::requireValue(world.ui.addButton({.id = "earlier", .label = u"Earlier"}));
+        const auto reader = test::requireValue(world.ui.addLabel({.id = "reader"}));
+        check(bool(reader.connectSource(world.source(sourceText))), "Connect the reader");
+        world.victim = earlier;
+        const auto other = test::requireValue(world.ui.addButton({.id = "other", .label = u"Other"}));
+        std::vector<SemanticEvent> events;
+        const auto subscription = test::requireValue(world.ui.semantics().subscribe([&](const auto& e) { events.push_back(e); }));
+        world.arm(phase < 0 ? -1 : phase * readsPerOperation / 2);
+        check(bool(other.enable(false)), "The operation runs");
+        if (phase < 0) { readsPerOperation = world.reads; continue; }
+        check(world.acted, "The reader removed the earlier component");
+        world.ui.semantics().dispatchEvents();
+        check(std::any_of(events.begin(), events.end(), [](const auto& e) { return e.kind == SemanticEventKind::structureChanged; }),
+              phase == 0 ? "A removal during the capture before is announced" : "A removal during the capture after is announced");
+        check(std::none_of(events.begin(), events.end(), [](const auto& e) { return e.ref.id == "earlier"; }),
+              "No event names the removed component");
+    }
+}
 // The application side of a test type's subscriptions: who is listening, and how many states are alive.
 struct Feed {
     std::map<std::string, std::function<void()>> listeners;
@@ -1168,6 +1315,9 @@ int main() {
         {"#336 dispatch while arranging", dispatchWhileArrangingKeepsThePendingRecord},
         {"#336 dispatch in a nested operation", dispatchInANestedOperationKeepsThePendingRecord},
         {"#336 dispatch during a commit", dispatchDuringACommitLeavesTheRestToIt},
+        {"#338 a source removing during an event capture", sourceRemovingDuringAnEventCapture},
+        {"#338 a source removing during a public read", sourceRemovingDuringAPublicRead},
+        {"#338 a removal after a node was captured", removalAfterANodeWasCapturedIsAnnounced},
     };
     return test::run("removals", cases);
 }
