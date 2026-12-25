@@ -164,6 +164,24 @@ struct List {
     static Value shown(const CommonState& state) { return RadioGroup::shown(state); }
 };
 
+// A label and a progress bar only show their source: no draft, no write, and connecting does not read them.
+struct ShownLabel {
+    using Handle = LabelHandle;
+    using Value = std::u16string;
+    static inline const Value first = u"alpha", second = u"beta";
+    static Handle add(Ui& ui) { return test::requireValue(ui.addLabel({.id = "field"})); }
+    static std::optional<Value> shown(const CommonState& state) { return state.value; }
+    static constexpr int readsWhileConnecting = 0;
+};
+struct ShownProgress {
+    using Handle = ProgressHandle;
+    using Value = int;
+    static constexpr Value first = 3, second = 7;
+    static Handle add(Ui& ui) { return test::requireValue(ui.addProgress({.id = "field", .label = u"Field"})); }
+    static std::optional<Value> shown(const CommonState& state) { return state.numericValue; }
+    static constexpr int readsWhileConnecting = 0;
+};
+
 template <class Kind> constexpr bool keepsDraft = requires(const typename Kind::Handle& field) { field.draft(); };
 
 // The application's side of a read source.
@@ -1143,6 +1161,55 @@ void writesReplacingThemselves() {
         [&](bool) { check(bool(list.select({"b"})), "Select"); });
 }
 
+// ---- isoduo/Isoduo-issues#344: a connection that took effect asks for a repaint, since nothing else shows its value.
+template <class Kind> void connectingAsksForARepaint() {
+    using Value = typename Kind::Value;
+    const auto ui = test::createUi();
+    const auto field = Kind::add(*ui);
+    int repaints = 0;
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    const auto asksOnce = [&](const Result& result, const char* what) {
+        check(bool(result), what);
+        check(std::exchange(repaints, 0) == 1, what);
+    };
+    const auto asksNothing = [&](const Result& result, Status status, const char* what) {
+        check(result.status == status, what);
+        check(std::exchange(repaints, 0) == 0, what);
+    };
+    const auto read = [](Value value) { return std::function<Value()>([value] { return value; }); };
+    // A label also takes a read function alone; the forms replace each other.
+    constexpr bool readAlone = requires { field.connectSource(read(Kind::first)); };
+    asksOnce(field.connectSource(constantSource<Value>(Kind::first)), "Connecting a source asks for one repaint");
+    asksOnce(field.connectSource(constantSource<Value>(Kind::second)), "Replacing a source asks for one repaint");
+    if constexpr (readAlone) {
+        asksOnce(field.connectSource(read(Kind::first)), "A read function that replaces a source asks for one repaint");
+        asksOnce(field.connectSource(read(Kind::second)), "A read function that replaces another asks for one repaint");
+        asksNothing(field.connectSource(std::function<Value()>{}), Status::invalidValue, "A refused read function asks for none");
+    }
+    asksNothing(field.connectSource(Source<Value>{}), Status::invalidValue, "A refused source asks for none");
+    const Source<Value> failing{read(Kind::first), [](std::function<void()>) -> std::function<void()> {
+        throw std::runtime_error("subscribe");
+    }};
+    asksNothing(field.connectSource(failing), Status::failed, "A failed subscription asks for none");
+    check(Kind::shown(test::requireValue(field.describe())) == Kind::second, "The earlier connection still shows");
+    // A cancel that throws stops the UI, which paints no more.
+    for (const bool alone : {false, true}) {
+        if (alone && !readAlone) continue;
+        const auto stopping = test::createUi();
+        const auto last = Kind::add(*stopping);
+        const Source<Value> uncancellable{read(Kind::first), [](std::function<void()>) {
+            return std::function<void()>([] { throw std::runtime_error("cancel"); });
+        }};
+        check(bool(last.connectSource(uncancellable)), "Connect a source whose cancel throws");
+        detail::access(*stopping).onInvalidate([&] { ++repaints; });
+        Result result;
+        if constexpr (readAlone) if (alone) result = last.connectSource(read(Kind::second));
+        if (!alone) result = last.connectSource(constantSource<Value>(Kind::second));
+        asksNothing(result, Status::failed, "A replacement that stopped the UI asks for none");
+        check(bool(stopping->stopReason()), "The throwing cancel stops the UI");
+    }
+}
+
 }
 
 int main() {
@@ -1283,6 +1350,8 @@ int main() {
         {"#340 a field read that replaces its source", fieldReadsReplacingTheirSource},
         {"#340 a mutable read keeps its state", mutableReadKeepsItsState},
         {"#340 a write that replaces itself", writesReplacingThemselves},
+        {"#344 connecting a label asks for a repaint", connectingAsksForARepaint<ShownLabel>},
+        {"#344 connecting a progress bar asks for a repaint", connectingAsksForARepaint<ShownProgress>},
     };
     return test::run("field_connection", cases);
 }
