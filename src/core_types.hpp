@@ -58,7 +58,8 @@ private:
 template <class Callback> std::shared_ptr<Callback> shareForReplacement(Callback callback) {
     return callback ? std::make_shared<Callback>(std::move(callback)) : nullptr;
 }
-// A write callback a component's state keeps. As with StoredCallback, a read layer can only ask whether there is one.
+// Such a callable as a member: a write callback a component's state keeps, or the Ui::onChange callback. As with
+// StoredCallback, a read layer can only ask whether there is one.
 template <class Callback> class ReplaceableCallback {
 public:
     ReplaceableCallback() = default;

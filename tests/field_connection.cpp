@@ -169,7 +169,7 @@ struct ShownLabel {
     using Handle = LabelHandle;
     using Value = std::u16string;
     static inline const Value first = u"alpha", second = u"beta";
-    static Handle add(Ui& ui) { return test::requireValue(ui.addLabel({.id = "field"})); }
+    static Handle add(Ui& ui) { return test::requireValue(ui.addLabel({.id = "component"})); }
     static std::optional<Value> shown(const CommonState& state) { return state.value; }
     static constexpr int readsWhileConnecting = 0;
 };
@@ -177,7 +177,7 @@ struct ShownProgress {
     using Handle = ProgressHandle;
     using Value = int;
     static constexpr Value first = 3, second = 7;
-    static Handle add(Ui& ui) { return test::requireValue(ui.addProgress({.id = "field", .label = u"Field"})); }
+    static Handle add(Ui& ui) { return test::requireValue(ui.addProgress({.id = "component", .label = u"Progress"})); }
     static std::optional<Value> shown(const CommonState& state) { return state.numericValue; }
     static constexpr int readsWhileConnecting = 0;
 };
@@ -1163,7 +1163,7 @@ void writesReplacingThemselves() {
 template <class Kind> void connectingAsksForARepaint() {
     using Value = typename Kind::Value;
     const auto ui = test::createUi();
-    const auto field = Kind::add(*ui);
+    const auto component = Kind::add(*ui);
     int repaints = 0;
     detail::access(*ui).onInvalidate([&] { ++repaints; });
     const auto asksOnce = [&](const Result& result, const char* what) {
@@ -1176,20 +1176,20 @@ template <class Kind> void connectingAsksForARepaint() {
     };
     const auto read = [](Value value) { return std::function<Value()>([value] { return value; }); };
     // A label also takes a read function alone; the forms replace each other.
-    constexpr bool readAlone = requires { field.connectSource(read(Kind::first)); };
-    asksOnce(field.connectSource(constantSource<Value>(Kind::first)), "Connecting a source asks for one repaint");
-    asksOnce(field.connectSource(constantSource<Value>(Kind::second)), "Replacing a source asks for one repaint");
+    constexpr bool readAlone = requires { component.connectSource(read(Kind::first)); };
+    asksOnce(component.connectSource(constantSource<Value>(Kind::first)), "Connecting a source asks for one repaint");
+    asksOnce(component.connectSource(constantSource<Value>(Kind::second)), "Replacing a source asks for one repaint");
     if constexpr (readAlone) {
-        asksOnce(field.connectSource(read(Kind::first)), "A read function that replaces a source asks for one repaint");
-        asksOnce(field.connectSource(read(Kind::second)), "A read function that replaces another asks for one repaint");
-        asksNothing(field.connectSource(std::function<Value()>{}), Status::invalidValue, "A refused read function asks for none");
+        asksOnce(component.connectSource(read(Kind::first)), "A read function that replaces a source asks for one repaint");
+        asksOnce(component.connectSource(read(Kind::second)), "A read function that replaces another asks for one repaint");
+        asksNothing(component.connectSource(std::function<Value()>{}), Status::invalidValue, "A refused read function asks for none");
     }
-    asksNothing(field.connectSource(Source<Value>{}), Status::invalidValue, "A refused source asks for none");
+    asksNothing(component.connectSource(Source<Value>{}), Status::invalidValue, "A refused source asks for none");
     const Source<Value> failing{read(Kind::first), [](std::function<void()>) -> std::function<void()> {
         throw std::runtime_error("subscribe");
     }};
-    asksNothing(field.connectSource(failing), Status::failed, "A failed subscription asks for none");
-    check(Kind::shown(test::requireValue(field.describe())) == Kind::second, "The earlier connection still shows");
+    asksNothing(component.connectSource(failing), Status::failed, "A failed subscription asks for none");
+    check(Kind::shown(test::requireValue(component.describe())) == Kind::second, "The earlier connection still shows");
     // A cancel that throws stops the UI, which paints no more.
     for (const bool alone : {false, true}) {
         if (alone && !readAlone) continue;
@@ -1252,15 +1252,15 @@ template <class Kind> void sourceConnectedWhileAnotherConnects(NestedIn where, i
         bool capturing = false;
         std::function<void()> nest;
         const auto ui = test::createUi();
-        const auto field = Kind::add(*ui);
+        const auto component = Kind::add(*ui);
         // A semantic subscriber makes each operation describe every component first, which reads this label.
         const auto label = test::requireValue(ui->addLabel({.id = "read by the capture"}));
-        const auto shows = [&](const Value& value) { return Kind::shown(test::requireValue(field.describe())) == value; };
-        check(bool(field.connectSource(earlier.source())), "The earlier source connects");
+        const auto shows = [&](const Value& value) { return Kind::shown(test::requireValue(component.describe())) == value; };
+        check(bool(component.connectSource(earlier.source())), "The earlier source connects");
         int nested = 0;
         Result innerResult{Status::failed, {}};
         nest = [&] {
-            if (nested++ == 0) innerResult = field.connectSource(inner.source());
+            if (nested++ == 0) innerResult = component.connectSource(inner.source());
         };
         std::optional<Subscription> events;
         if (where == NestedIn::capture) {
@@ -1274,7 +1274,7 @@ template <class Kind> void sourceConnectedWhileAnotherConnects(NestedIn where, i
         if (where == NestedIn::subscribe) outer.onSubscribe = nest;
         if (where == NestedIn::cancel) earlier.onCancel = nest;
         if (where == NestedIn::read) outer.onRead = [&](int index) { if (index == read) nest(); };
-        const auto outerResult = field.connectSource(outer.source());
+        const auto outerResult = component.connectSource(outer.source());
         expect(nested == 1, "the inner connection was made");
         expect(bool(innerResult), "the inner call succeeds");
         expect(bool(outerResult), "the outer call succeeds");

@@ -799,14 +799,14 @@ void detail::UiState::hoverRefresh(const Frame& frame) {
 }
 std::optional<HoverTarget> detail::UiState::hoverTarget() {
     // Admitting an item reads sources, which may change the hover: the answer is about the hover they left.
-    constexpr int maxReads = 4;
-    for (int read = 0; read < maxReads; ++read) {
+    constexpr int maxAttempts = 4;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
         const auto asked = hover_;
         const bool admitted = asked && hoverAdmitted(*asked);
         if (hover_ == asked) return admitted ? asked : std::nullopt;
     }
     // A source changes it on every read. The newest item was admitted when it was hovered, so only what needs no read is
-    // checked again.
+    // checked again; an item disabled since then is seen by the next query.
     return hover_ && hoverReachable(*hover_) ? hover_ : std::nullopt;
 }
 bool detail::UiState::hoverDrawn(std::string_view id, const OptionValue* item) {
@@ -1270,7 +1270,7 @@ Result detail::UiState::notify() {
     if (stopped()) return {Status::failed, {}};
     OperationScope operation(this);
     if (stopped()) return {Status::failed, {}};
-    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [changed = changed_] { if (changed) (*changed)(); }))
+    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [changed = changed_.hold()] { if (changed) (*changed)(); }))
         return {Status::failed, u"Data update failed and the UI stopped"};
     return stopped() ? Result{Status::failed, {}} : Result{};
 }

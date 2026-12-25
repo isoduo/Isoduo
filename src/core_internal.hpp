@@ -448,7 +448,7 @@ public:
     Result availableOption(std::string_view id, const OptionValue& value);
 
     void bind(Id id, Action action, StopReasonKind failureKind = StopReasonKind::applicationException);
-    void onChange(std::function<void()> callback) { changed_ = shareForReplacement(std::move(callback)); }
+    void onChange(std::function<void()> callback) { changed_ = std::move(callback); }
     // Host requests a new frame when a source notification changes the view.
     Result setPresentation(const PresentationSettings& settings);
     const PresentationSettings& presentation() const { return presentation_; }
@@ -952,7 +952,7 @@ private:
     Result moveLines(const Id& id, int direction, unsigned count, bool shift);
     Result moveLineEdge(const Id& id, bool end, bool shift);
     Result notify();
-    std::shared_ptr<std::function<void()>> changed_;  // shared: a running callback may replace or clear itself
+    ReplaceableCallback<std::function<void()>> changed_;  // a running callback may replace or clear itself
     std::function<void()> invalidate_, relayout_;
     struct TextScroll { ScrollState* state; int maximum, lineHeight; bool horizontal = false; };
     std::map<std::string, TextScroll, std::less<>> textScrolls_;
