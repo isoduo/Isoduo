@@ -171,6 +171,14 @@ public:
     wl_resource* shell() const { return resource("xdg_wm_base"); }
     wl_resource* seat() const { return resource("wl_seat"); }
     wl_resource* keyboard() const { return resource("wl_keyboard"); }
+    // `text` is a complete XKB keymap, so a test needs no system keyboard data.
+    void sendKeymap(const std::string& text, std::uint32_t format = WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+        const auto size = text.size() + 1;  // with the terminator, which the protocol counts
+        const int fd = memfd_create("keymap", MFD_CLOEXEC);
+        check(fd >= 0 && write(fd, text.c_str(), size) == static_cast<ssize_t>(size), "Write the keymap");
+        wl_keyboard_send_keymap(keyboard(), format, fd, static_cast<std::uint32_t>(size));
+        close(fd);
+    }
     wl_resource* pointer() const { return resource("wl_pointer"); }
     wl_resource* frame() const { return resource("frame"); }
     std::uint32_t serial() { return wl_display_next_serial(server_); }

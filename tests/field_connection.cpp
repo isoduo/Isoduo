@@ -1080,23 +1080,23 @@ void mutableReadKeepsItsState() {
 
 // A write that connects another write of the same timing: the running one finishes with its captures, and the next
 // change goes to the new one.
-template <class Handle, class Change_, class Source_, class Edit>
-void writeReplacingItself(const char* name, Handle field, Source_ source, bool immediate, Edit edit) {
+template <class Handle, class ChangeType, class SourceType, class Edit>
+void writeReplacingItself(const char* name, Handle field, SourceType source, bool immediate, Edit edit) {
     Replacing replacing;
     int later = 0;
-    const auto connect = [&](std::function<Result(const Change_&)> write) {
-        if constexpr (std::is_same_v<Change_, Change<TextFieldHandle, RichText>>)
+    const auto connect = [&](std::function<Result(const ChangeType&)> write) {
+        if constexpr (std::is_same_v<ChangeType, Change<TextFieldHandle, RichText>>)
             return immediate ? field.connectRichImmediate(std::move(write)) : field.connectRichConfirmed(std::move(write));
         else if constexpr (requires { field.connectConfirmed(write); })
             return immediate ? field.connectImmediate(std::move(write)) : field.connectConfirmed(std::move(write));
         else return field.connectImmediate(std::move(write));
     };
-    if constexpr (std::is_same_v<Change_, Change<TextFieldHandle, RichText>>)
+    if constexpr (std::is_same_v<ChangeType, Change<TextFieldHandle, RichText>>)
         check(bool(field.connectRichSource(std::move(source))), "Connect");
     else check(bool(field.connectSource(std::move(source))), "Connect");
     check(bool(connect(replacing.answering(Result{}))), "Connect a write");
     replacing.replace = [&] {
-        check(bool(connect([&](const Change_&) { ++later; return Result{}; })), "Reconnect inside write");
+        check(bool(connect([&](const ChangeType&) { ++later; return Result{}; })), "Reconnect inside write");
     };
     replacing.armed = true;
     edit(true);

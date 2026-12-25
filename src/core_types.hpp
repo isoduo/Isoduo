@@ -55,7 +55,7 @@ private:
 // A callable that application code may replace while it is running: a source's read, or a field's write. Whoever runs it
 // holds it first, so a replacement takes its place without destroying the running one. It is shared, never copied, so what
 // it keeps between calls stays with it. An empty callable is held as null.
-template <class Callback> std::shared_ptr<Callback> replaceable(Callback callback) {
+template <class Callback> std::shared_ptr<Callback> shareForReplacement(Callback callback) {
     return callback ? std::make_shared<Callback>(std::move(callback)) : nullptr;
 }
 // A write callback a component's state keeps. As with StoredCallback, a read layer can only ask whether there is one.
@@ -64,7 +64,7 @@ public:
     ReplaceableCallback() = default;
     ReplaceableCallback(const ReplaceableCallback&) = delete;
     ReplaceableCallback& operator=(const ReplaceableCallback&) = delete;
-    ReplaceableCallback& operator=(Callback callback) { callback_ = replaceable(std::move(callback)); return *this; }
+    ReplaceableCallback& operator=(Callback callback) { callback_ = shareForReplacement(std::move(callback)); return *this; }
     explicit operator bool() const { return static_cast<bool>(callback_); }
     std::shared_ptr<Callback> hold() noexcept { return callback_; }
 private:
@@ -74,7 +74,7 @@ private:
 template <class T> class InstalledRead {
 public:
     InstalledRead() = default;
-    explicit InstalledRead(std::function<T()> read) : read_(replaceable(std::move(read))) {}
+    explicit InstalledRead(std::function<T()> read) : read_(shareForReplacement(std::move(read))) {}
     explicit operator bool() const { return static_cast<bool>(read_); }
     std::shared_ptr<std::function<T()>> hold() const noexcept { return read_; }
 private:

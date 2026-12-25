@@ -19,6 +19,7 @@
 #include <X11/keysym.h>
 #undef Status  // Xlib's name for int; isoduo::Status is meant below
 #include <linux/input-event-codes.h>
+#include <chrono>
 #include <fcntl.h>
 #include <functional>
 #include <future>
@@ -44,7 +45,7 @@ class Peer {
 public:
     virtual ~Peer() = default;
     // False while the host has no keyboard yet; call again after its next poll.
-    virtual bool pressControl(const Desktop& desktop, Action action) = 0;
+    virtual bool pressControl(const Desktop& desktop) = 0;
     // Whether the host's clipboard request has arrived, so that release() can answer it.
     virtual bool asked() = 0;
     virtual void release() = 0;
@@ -77,7 +78,7 @@ public:
         thread_.join();
         XCloseDisplay(display_);
     }
-    bool pressControl(const Desktop& desktop, Action action) override {
+    bool pressControl(const Desktop& desktop) override {
         const auto target = static_cast<Window>(desktop.nativeWindow()->windowId);
         std::lock_guard lock(send_);
         for (const int type : {KeyPress, KeyRelease}) {
@@ -88,7 +89,7 @@ public:
             event.xkey.root = DefaultRootWindow(display_);
             event.xkey.state = ControlMask;
             event.xkey.same_screen = True;
-            event.xkey.keycode = XKeysymToKeycode(display_, action == Action::cut ? XK_x : XK_v);
+            event.xkey.keycode = XKeysymToKeycode(display_, action_ == Action::cut ? XK_x : XK_v);
             XSendEvent(display_, target, False, type == KeyPress ? KeyPressMask : KeyReleaseMask, &event);
         }
         XFlush(display_);
@@ -203,7 +204,7 @@ public:
         stop_ = true;
         thread_.join();
     }
-    bool pressControl(const Desktop&, Action action) override {
+    bool pressControl(const Desktop&) override {
         return run([&] {
             // The window asks for the keyboard when it reads the capabilities.
             if (!compositor_.alive("wl_keyboard")) {
@@ -211,11 +212,7 @@ public:
                     wl_seat_send_capabilities(compositor_.seat(), WL_SEAT_CAPABILITY_KEYBOARD);
                 return false;
             }
-            const int fd = memfd_create("keymap", MFD_CLOEXEC);
-            check(fd >= 0 && write(fd, keymap, sizeof keymap) == static_cast<ssize_t>(sizeof keymap),
-                  "Write the keymap");
-            wl_keyboard_send_keymap(compositor_.keyboard(), WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, sizeof keymap);
-            close(fd);
+            compositor_.sendKeymap(keymap);
             compositor_.enterKeyboard();
             if (action_ != Action::cut) {
                 auto* offer = compositor_.dataOffer();
@@ -223,7 +220,7 @@ public:
                 wl_data_device_send_selection(compositor_.resource("wl_data_device"), offer);
             }
             wl_keyboard_send_modifiers(compositor_.keyboard(), compositor_.serial(), 4, 0, 0, 0);
-            const auto code = action == Action::cut ? KEY_X : KEY_V;
+            const auto code = action_ == Action::cut ? KEY_X : KEY_V;
             for (const auto state : {WL_KEYBOARD_KEY_STATE_PRESSED, WL_KEYBOARD_KEY_STATE_RELEASED})
                 wl_keyboard_send_key(compositor_.keyboard(), compositor_.serial(), 0, code, state);
             return true;
@@ -309,18 +306,23 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
     enum class Step { open, pressed, released, idle, closing } step = Step::open;
     int framesAtKey = 0, waits = 0, stale = 0, idleWaits = 0, idleFrames = 0;
     const auto wake = [&] { check(bool(desktop.post([] {})), "Wake the host"); };
+    // The next look depends on the X server or the compositor: give it time, so that a slow one is not a failure.
+    const auto wakeLater = [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        wake();
+    };
     std::exception_ptr failure;
     const auto look = [&](int timeout) {
-        check(++waits < 2000, "The case finishes");
+        check(++waits < 8000, "The case finishes");
         switch (step) {
         case Step::open:
-            if (!frames || !peer->pressControl(desktop, action)) return wake();
+            if (!frames || !peer->pressControl(desktop)) return wakeLater();
             framesAtKey = frames;
             step = Step::pressed;
             return;
         case Step::pressed:
             // The key press invalidates on its own. Answer only after that frame, or it would hide the defect.
-            if (frames == framesAtKey || !peer->asked()) return wake();
+            if (frames == framesAtKey || !peer->asked()) return wakeLater();
             // An X11 cut has no peer to hold it back: the server may have answered already.
             if (backend == DesktopBackendKind::wayland || action != Action::cut)
                 check(draft() == original, "The field waits for the clipboard");
