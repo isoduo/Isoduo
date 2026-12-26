@@ -93,6 +93,8 @@ function(analysis_scope)
   set(plan "${preview}/plan.json")
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=GITHUB_STEP_SUMMARY --unset=GITHUB_OUTPUT
     "${CMAKE_COMMAND}" "-DROOT=${SOURCE_DIR}" "-DEVENT=$ENV{GITHUB_EVENT_NAME}"
+    "-DREPOSITORY=$ENV{GITHUB_REPOSITORY}" "-DPR=$ENV{PREVIEW_PR}"
+    "-DREQUEST_ID=$ENV{GITHUB_RUN_ID}-$ENV{GITHUB_RUN_ATTEMPT}"
     "-DREVISION=$ENV{GITHUB_SHA}" "-DBASE=$ENV{PREVIEW_BASE}" "-DHEAD=$ENV{PREVIEW_HEAD}"
     "-DFORCE_FULL=$ENV{PREVIEW_FULL}" "-DPLAN=${plan}"
     -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../cmake/ci/PreviewVerification.cmake"
@@ -220,8 +222,15 @@ function(write_comparison)
     string(TOLOWER "windows-clang-cl-${configuration}" configuration)
   endif()
   set(revision "$ENV{GITHUB_SHA}")
+  # Core writes the authoritative plan on Linux. Read the same locally
+  # generated plan as text to normalize Windows line endings before hashing.
+  set(plan_digest "")
+  if(EXISTS "${preview}/plan.json")
+    file(READ "${preview}/plan.json" plan)
+    string(SHA256 plan_digest "${plan}")
+  endif()
   set(json "{}")
-  foreach(field IN ITEMS revision configuration category scope reason full_status preview_status comparison)
+  foreach(field IN ITEMS plan_digest revision configuration category scope reason full_status preview_status comparison)
     string(JSON json SET "${json}" "${field}" "\"${${field}}\"")
   endforeach()
   foreach(field IN ITEMS full_diagnostics preview_diagnostics missed_diagnostics)
