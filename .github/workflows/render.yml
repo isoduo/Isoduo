@@ -32,6 +32,19 @@ jobs:
         run: cmake --preset windows-clang-cl-release
       - name: Build Vulkan startup test and generate the demo revision header
         run: cmake --build --preset windows-clang-cl-release --target isoduo_vulkan_startup_tests isoduo_settings_demo_revision
+      - name: Identify Windows Release naming inputs
+        id: naming-inputs
+        continue-on-error: true
+        run: cmake "-DSOURCE_DIR=${{ github.workspace }}" "-DBUILD_DIR=${{ github.workspace }}/build/Release" "-DOUTPUT_FILE=build/Release/render-naming-identity.txt" -DHOSTED=ON -DPUBLISH=ON -P cmake/NamingCoverage.cmake
+      - name: Announce Render's Windows Release naming coverage
+        if: steps.naming-inputs.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.naming-inputs.outputs.artifact }}
+          path: build/Release/render-naming-identity.txt
+          if-no-files-found: error
+          retention-days: 1
       - name: Check identifier names
         run: ctest --preset windows-clang-cl-release -R '^identifier_naming'
       - name: Test VK02 without the System32 loader

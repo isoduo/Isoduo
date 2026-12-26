@@ -10,6 +10,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verification-preview:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preview verification for this revision
+        env:
+          PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+          PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          cmake "-DROOT=$GITHUB_WORKSPACE" "-DEVENT=$GITHUB_EVENT_NAME"
+          "-DREVISION=$GITHUB_SHA" "-DBASE=$PREVIEW_BASE" "-DHEAD=$PREVIEW_HEAD"
+          "-DPLAN=$RUNNER_TEMP/verification-plan.json" -P cmake/ci/PreviewVerification.cmake
+      - name: Upload verification plan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-plan
+          path: ${{ runner.temp }}/verification-plan.json
+          if-no-files-found: error
   core:
     runs-on: windows-latest
     steps:

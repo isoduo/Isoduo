@@ -14,31 +14,56 @@ jobs:
     name: Linux ${{ matrix.compiler }}
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         compiler: [clang, gcc]
     steps:
       - uses: actions/checkout@v4
       - name: Install desktop, naming check and render test packages
+        id: install_packages
         run: cmake -DDESKTOP=ON -DRENDER_TESTS=ON -P cmake/ci/InstallLinuxPackages.cmake
       - name: Build and test core
+        if: matrix.compiler == 'gcc'
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release-core
+      - name: Configure Clang core
+        if: matrix.compiler == 'clang'
+        run: cmake --preset linux-clang-release-core
+      - name: Build Clang core
+        if: matrix.compiler == 'clang'
+        id: clang_core_build
+        run: cmake --build --preset linux-clang-release-core
+      - name: Run primary core tests
+        if: matrix.compiler == 'clang'
+        run: ctest --preset linux-clang-release-core -L '^primary_core$'
+      - name: Run remaining Clang core checks
+        if: ${{ !cancelled() && steps.clang_core_build.outcome == 'success' }}
+        run: ctest --preset linux-clang-release-core -LE '^primary_core$'
       - uses: ./.github/actions/dependencies
-        if: vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true'
+        if: ${{ !cancelled() && steps.install_packages.outcome == 'success' && vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true' }}
         with:
           preset: linux-${{ matrix.compiler }}-release
       - name: Build desktop
+        if: ${{ !cancelled() && steps.install_packages.outcome == 'success' }}
+        id: desktop_build
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release
       - name: Run static analysis checks
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape)'
       - name: Run the X11 event translation tests
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_events$'
       - name: Run the Wayland window listener tests
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_window$'
       - name: Run the X11 clipboard event tests
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_clipboard_events$'
       - name: Run the Wayland clipboard event tests
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_clipboard_events$'
       - name: Run the clipboard repaint tests
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '_clipboard_repaint$'
       - name: Run the native renderer fault sweep
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererFaultSweep.cmake
