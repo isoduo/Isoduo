@@ -11,6 +11,7 @@ permissions:
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
   SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:

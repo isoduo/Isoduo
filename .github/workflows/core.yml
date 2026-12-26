@@ -1,22 +1,37 @@
 name: Core
+# The verdict looks up this PR request title in Core's run history.
+run-name: >-
+  ${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && 'Ignored label' ||
+      github.event_name == 'pull_request' && format('PR #{0} / {1} / {2}', github.event.pull_request.number,
+        github.sha, (github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && 'ci:full' || 'preview') ||
+      github.event_name == 'workflow_dispatch' && format('Manual full / {0}', github.sha) ||
+      format('Push / {0}', github.ref) }}
 on:
   push:
     branches: [main]
     tags: ['**']
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
 
+# Only new PR requests may cancel an existing request for that PR.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.ref_type == 'tag' && format('tag-run-{0}', github.run_id)) || github.ref }}
+  group: >-
+    Core-${{ (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
+      (github.event.action == 'labeled' && github.event.label.name != 'ci:full') ||
+      (github.event_name == 'pull_request' && github.run_attempt > 1)) && format('run-{0}', github.run_id) ||
+      github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
   PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
   PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
-  PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+  PREVIEW_FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
 
 jobs:
   verification-preview:
+    if: &requested github.event.action != 'labeled' || github.event.label.name == 'ci:full'
     outputs:
       archive_revision: ${{ steps.plan.outputs.archive_revision }}
       plan_digest: ${{ steps.plan.outputs.plan_digest }}
@@ -45,25 +60,27 @@ jobs:
           name: verification-plan-${{ github.run_attempt }}
           path: ${{ runner.temp }}/verification-plan.json
           if-no-files-found: error
-  # PR checks share one run and attempt. Pushes also need the named
+  # PR and manual checks share one run and attempt. Pushes need the named
   # Linux and Render workflow conclusions for release eligibility.
   linux:
     name: Linux
-    if: github.event_name == 'pull_request'
+    if: &grouped github.event_name != 'push' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
     uses: ./.github/workflows/linux.yml
   render:
     name: Render
-    if: github.event_name == 'pull_request'
+    if: *grouped
     uses: ./.github/workflows/render.yml
   archives:
     name: Release archives
     needs: verification-preview
     if: >-
       !cancelled() && github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ci:full') &&
       (needs.verification-preview.result != 'success' || needs.verification-preview.outputs.archive_revision != '')
     uses: ./.github/workflows/archives.yml
 
   core:
+    if: *requested
     name: Core / Windows clang-cl ${{ matrix.config }}
     runs-on: windows-latest
     strategy:
@@ -136,7 +153,7 @@ jobs:
     name: Package consumers / Windows clang-cl Debug and Release
     needs: core
     # Try both downloads even if a test failed after the build.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -169,6 +186,7 @@ jobs:
             windows-clang-cl-debug-core ${{ steps.consumers.outcome }} consumer_example package_cross_compiler
 
   windows-cl:
+    if: *requested
     name: Core and package consumers / Windows MSVC Release
     runs-on: windows-latest
     steps:
@@ -204,6 +222,7 @@ jobs:
             windows-cl-release-core ${{ steps.endings.outcome }} line-endings
 
   analysis:
+    if: *requested
     name: Static analysis / ${{ matrix.preset }}
     strategy:
       fail-fast: false
@@ -238,11 +257,17 @@ jobs:
             ${{ matrix.preset }} ${{ steps.static.outcome }} static_analysis
 
   verdict:
-    name: Verification verdict
+    # Even a skipped check must not claim the required PR check name.
+    name: >-
+      ${{ github.event_name == 'workflow_dispatch' && 'Manual full verification' ||
+          github.event_name == 'push' && 'Push verification' ||
+          (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'Ignored label' ||
+          'Verification verdict' }}
     needs: [verification-preview, core, combined, windows-cl, analysis, linux, render, archives]
-    if: always() && github.event_name == 'pull_request'
+    if: always() && github.event_name != 'push' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
     steps:
       - uses: actions/checkout@v4
@@ -250,6 +275,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/verification-verdict
+        env:
+          GH_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
         with:
           plan: verification-plan-${{ github.run_attempt }}
           digest: ${{ needs.verification-preview.outputs.plan_digest }}
