@@ -1,0 +1,41 @@
+name: Desktop dependency caches
+description: Restore native text objects and pinned graphics downloads before configuration
+inputs:
+  preset:
+    description: Desktop configure preset
+    required: true
+  vulkan:
+    description: Cache the pinned SDK and glslang installers
+    default: 'false'
+  mesa:
+    description: Cache the pinned Mesa distribution
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: paths
+      shell: bash
+      run: cmake -P cmake/ci/DependencyEnvironment.cmake
+    - name: Cache text dependency objects
+      if: steps.paths.outputs.image != ''
+      uses: actions/cache@v4
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/isoduo-text
+        key: text-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ inputs.preset }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/LinuxPresets.json', 'cmake/ThirdPartyManifest.cmake', 'cmake/TextDependencies.cmake', 'cmake/ci/Text*.cmake') }}
+    - name: Cache Vulkan tools
+      if: inputs.vulkan == 'true'
+      uses: actions/cache@v4
+      continue-on-error: true
+      with:
+        path: |
+          ${{ runner.temp }}/isoduo-tools/sdk.exe
+          ${{ runner.temp }}/isoduo-tools/glslang.zip
+        key: vulkan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/InstallVulkanTools.cmake') }}
+    - name: Cache Mesa
+      if: inputs.mesa == 'true'
+      uses: actions/cache@v4
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/isoduo-tools/mesa.7z
+        key: mesa-${{ runner.os }}-${{ runner.arch }}-${{ env.MESA_SHA256 }}

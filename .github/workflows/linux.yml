@@ -22,6 +22,10 @@ jobs:
         run: cmake -DDESKTOP=ON -DRENDER_TESTS=ON -P cmake/ci/InstallLinuxPackages.cmake
       - name: Build and test core
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release-core
+      - uses: ./.github/actions/dependencies
+        if: vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true'
+        with:
+          preset: linux-${{ matrix.compiler }}-release
       - name: Build desktop
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release
       - name: Run static analysis checks

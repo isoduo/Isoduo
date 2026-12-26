@@ -139,6 +139,7 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME text_cache COMMAND "${CMAKE_COMMAND}" "-DCC=${CMAKE_C_COMPILER}" "-DCXX=${CMAKE_CXX_COMPILER}"
       -P "${PROJECT_SOURCE_DIR}/tests/text_cache.cmake")
   endif()
+  add_test(NAME dependency_environment COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/dependency_environment.cmake")
   add_test(NAME graphics_cache COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/graphics_cache.cmake")
   add_test(NAME ci_feedback COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/ci_feedback.cmake")
   add_executable(isoduo_render_tests tests/render.cpp)
