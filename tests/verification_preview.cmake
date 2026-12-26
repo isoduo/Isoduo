@@ -19,6 +19,7 @@ endfunction()
 
 # Keep fixture summaries out of the calling Actions step.
 set(ENV{GITHUB_STEP_SUMMARY} "${root}/summary.md")
+set(ENV{GITHUB_OUTPUT} "${root}/outputs")
 set(workflow Core)
 set(ref refs/pull/7/merge)
 function(expect event base tested expected_classification expected_reason diagnostic)
@@ -26,9 +27,10 @@ function(expect event base tested expected_classification expected_reason diagno
   if(ARGC GREATER 6)
     set(head "${ARGV6}")
   endif()
-  file(REMOVE "${root}/summary.md")
+  file(REMOVE "${root}/summary.md" "${root}/outputs")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}"
     "-DEVENT=${event}" "-DBASE=${base}" "-DHEAD=${head}" "-DREVISION=${tested}"
+    -DREPOSITORY=owner/project -DPR=7 -DREQUEST_ID=900-2
     "-DWORKFLOW=${workflow}" "-DREF=${ref}" "-DFORCE_FULL=${force_full}"
     "-DCANDIDATE_CHECKS=stress_fixture:rendering:windows-clang-cl-release:required"
     "-DPLAN=${root}/plan.json" -P "${planner}"
@@ -150,6 +152,16 @@ revision(advanced)
 git(merge --quiet --no-ff --no-edit "${prose}")
 revision(merge)
 expect(pull_request "${advanced}" "${merge}" prose recognized-prose "" "${prose}")
+expect_field(owner/project repository)
+expect_field(7 pr)
+expect_field(900-2 request_id)
+expect_field("${advanced}" base)
+expect_field("${prose}" head)
+file(SHA256 "${root}/plan.json" digest)
+file(STRINGS "${root}/outputs" outputs)
+if(NOT "plan_digest=${digest}" IN_LIST outputs)
+  message(FATAL_ERROR "Actions digest does not identify the uploaded plan")
+endif()
 expect(pull_request "${base}" "${merge}" full comparison-unavailable "" "${prose}")
 git(switch --quiet --detach "${prose}")
 

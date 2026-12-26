@@ -82,12 +82,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Show the verification plan for this release workflow
+        id: plan
         env:
+          PREVIEW_PR: ${{ github.event.pull_request.number }}
+          PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
           PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
         run: >-
           cmake "-DROOT=$GITHUB_WORKSPACE" "-DEVENT=$GITHUB_EVENT_NAME"
+          "-DREPOSITORY=$GITHUB_REPOSITORY" "-DPR=$PREVIEW_PR" "-DREQUEST_ID=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           "-DWORKFLOW=$GITHUB_WORKFLOW" "-DREF=$GITHUB_REF"
-          "-DREVISION=$GITHUB_SHA" "-DHEAD=$PREVIEW_HEAD"
+          "-DREVISION=$GITHUB_SHA" "-DBASE=$PREVIEW_BASE" "-DHEAD=$PREVIEW_HEAD"
           "-DPLAN=$RUNNER_TEMP/release-plan.json" -P cmake/ci/PreviewVerification.cmake
       - uses: actions/upload-artifact@v4
         with:

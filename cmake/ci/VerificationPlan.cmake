@@ -1,3 +1,12 @@
+function(is_commit_id out value)
+  string(LENGTH "${value}" length)
+  if(length EQUAL 40 AND value MATCHES "^[0-9a-f]+$")
+    set("${out}" TRUE PARENT_SCOPE)
+  else()
+    set("${out}" FALSE PARENT_SCOPE)
+  endif()
+endfunction()
+
 # A check is a reportable unit of work in one preset. Keep its identity
 # independent of the job which happens to produce the result.
 function(plan_check id group preset impact)
@@ -135,6 +144,19 @@ function(ordinary_checks)
 endfunction()
 
 function(write_plan)
+  # Local callers can omit Actions identity. Never interpolate malformed
+  # comparison inputs into the JSON for a conservative fallback.
+  foreach(field IN ITEMS REPOSITORY PR REQUEST_ID)
+    if(NOT "${${field}}" MATCHES "^[A-Za-z0-9_./-]*$")
+      message(FATAL_ERROR "Invalid ${field} in verification request")
+    endif()
+  endforeach()
+  foreach(field IN ITEMS BASE HEAD)
+    is_commit_id(valid "${${field}}")
+    if(NOT valid)
+      set(${field} "")
+    endif()
+  endforeach()
   list(REMOVE_DUPLICATES proposed)
   set(omitted ${groups})
   list(REMOVE_ITEM omitted ${proposed})
@@ -163,9 +185,15 @@ function(write_plan)
   list(JOIN checks ",\n    " rows)
   file(WRITE "${PLAN}"
     "{\n  \"revision\": \"${REVISION}\",\n  \"classification\": \"${classification}\",\n"
+    "  \"repository\": \"${REPOSITORY}\", \"pr\": \"${PR}\", \"request_id\": \"${REQUEST_ID}\",\n"
+    "  \"base\": \"${BASE}\", \"head\": \"${HEAD}\",\n"
     "  \"reason\": \"${reason}\",\n  \"proposed\": [${proposed}],\n"
     "  \"omitted\": [${omitted}],\n  \"actual\": \"${actual}\",\n"
     "  \"mode\": \"${mode}\",\n"
     "  \"archive_revision\": \"${archive_revision}\",\n"
     "  \"analysis\": \"${analysis}\",\n  \"checks\": {\n    ${rows}\n  }\n}\n")
+  if(NOT "$ENV{GITHUB_OUTPUT}" STREQUAL "")
+    file(SHA256 "${PLAN}" digest)
+    file(APPEND "$ENV{GITHUB_OUTPUT}" "plan_digest=${digest}\n")
+  endif()
 endfunction()

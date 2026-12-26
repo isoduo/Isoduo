@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/../CheckSourceText.cmake")
 
+include("${CMAKE_CURRENT_LIST_DIR}/VerificationPlan.cmake")
+
 function(git_read out result)
   execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -c core.quotePath=true ${ARGN}
     WORKING_DIRECTORY "${ROOT}" OUTPUT_VARIABLE stdout RESULT_VARIABLE status
@@ -8,15 +10,6 @@ function(git_read out result)
   string(REGEX REPLACE "\n$" "" stdout "${stdout}")
   set("${out}" "${stdout}" PARENT_SCOPE)
   set("${result}" "${status}" PARENT_SCOPE)
-endfunction()
-
-function(is_commit_id out value)
-  string(LENGTH "${value}" length)
-  if(length EQUAL 40 AND value MATCHES "^[0-9a-f]+$")
-    set("${out}" TRUE PARENT_SCOPE)
-  else()
-    set("${out}" FALSE PARENT_SCOPE)
-  endif()
 endfunction()
 
 function(select_preview)
@@ -158,7 +151,6 @@ if(GIT_FOUND)
     set(git_available TRUE)
   endif()
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/VerificationPlan.cmake")
 set(archive_revision "")
 if(WORKFLOW STREQUAL "Release")
   if(NOT git_available)
