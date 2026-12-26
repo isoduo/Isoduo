@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.25)
+set(input "${CMAKE_CURRENT_BINARY_DIR}/ci-feedback-fixture")
+file(MAKE_DIRECTORY "${input}")
+set(sha 0123456789012345678901234567890123456789)
+file(WRITE "${input}/runs.json" "{
+  \"workflow_runs\": [{
+    \"id\": 1, \"run_attempt\": 1, \"name\": \"Linux\", \"event\": \"push\",
+    \"head_sha\": \"${sha}\", \"status\": \"completed\", \"conclusion\": \"success\"
+  }]
+}")
+file(WRITE "${input}/1-1.json" "{
+  \"total_count\": 2,
+  \"jobs\": [{
+    \"id\": 11, \"run_id\": 1, \"run_attempt\": 1, \"head_sha\": \"${sha}\",
+    \"name\": \"Linux clang\", \"status\": \"completed\", \"conclusion\": \"success\",
+    \"created_at\": \"2027-01-01T00:00:00Z\",
+    \"started_at\": \"2027-01-01T00:00:10Z\", \"completed_at\": \"2027-01-01T00:04:10Z\",
+    \"steps\": [{
+      \"name\": \"Run primary core tests\", \"status\": \"completed\", \"conclusion\": \"success\",
+      \"completed_at\": \"2027-01-01T00:03:00Z\"
+    }]
+  }, {
+    \"id\": 12, \"run_id\": 1, \"run_attempt\": 1, \"head_sha\": \"${sha}\",
+    \"name\": \"Linux gcc\", \"status\": \"completed\", \"conclusion\": \"success\",
+    \"created_at\": \"2027-01-01T00:00:00Z\",
+    \"started_at\": \"2027-01-01T00:00:20Z\", \"completed_at\": \"2027-01-01T00:05:20Z\"
+  }]
+}")
+
+function(assert_report)
+  execute_process(COMMAND "${CMAKE_COMMAND}"
+    "-DRUNS_FILE=${input}/runs.json" "-DJOBS_DIR=${input}" "-DREVISION=${sha}"
+    -DEVENT=push -DTRIGGERED_AT=2026-12-31T23:59:50Z -DREQUIRED_WORKFLOWS=Linux
+    ${extra_args} -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/ReportFeedback.cmake"
+    RESULT_VARIABLE result OUTPUT_VARIABLE report ERROR_VARIABLE errors)
+  foreach(expected IN LISTS ARGN)
+    string(FIND "${report}" "${expected}" position)
+    if(NOT result EQUAL 0 OR position LESS 0)
+      message(FATAL_ERROR "Expected report to contain '${expected}'. Exit ${result}\n${report}\n${errors}")
+    endif()
+  endforeach()
+endfunction()
+
+assert_report(
+  "First complete core result: 190 s (success, within 300 s)"
+  "Final required result: 330 s (success)"
+  "Linux clang: success, duration 240 s, queue 10 s"
+  "Linux gcc: success, duration 300 s, queue 20 s"
+  "Total runner usage: 540 s (9.00 min)"
+  "Cache hit rate: unavailable"
+  "Confirmed selection misses: unavailable")
+
+file(READ "${input}/runs.json" runs)
+file(READ "${input}/1-1.json" jobs)
+string(REPLACE "\"run_attempt\": 1" "\"run_attempt\": 2" retried_runs "${runs}")
+string(REPLACE "\"run_attempt\": 1" "\"run_attempt\": 2" retried_jobs "${jobs}")
+string(REPLACE "\"total_count\": 2" "\"total_count\": 3" partial_jobs "${retried_jobs}")
+file(WRITE "${input}/runs.json" "${retried_runs}")
+file(WRITE "${input}/1-2.json" "${partial_jobs}")
+assert_report(
+  "Linux run 1 attempt 2: success (retried)"
+  "Job inventory: incomplete"
+  "Final required result: unavailable (incomplete)"
+  "Total runner usage: unavailable (known usage 540 s)")
+
+string(JSON cancelled SET "${runs}" workflow_runs 0 conclusion "\"cancelled\"")
+string(JSON cancelled_run GET "${cancelled}" workflow_runs 0)
+string(JSON cancelled_run SET "${cancelled_run}" id "2")
+string(JSON cancelled_run SET "${cancelled_run}" head_sha "\"abcdef0123456789abcdef0123456789abcdef01\"")
+string(JSON combined SET "${retried_runs}" workflow_runs 1 "${cancelled_run}")
+file(WRITE "${input}/runs.json" "${combined}")
+set(extra_args -DSUPERSEDED_RUN_IDS=2 -DCACHE_HIT_RATE=0% -DCONFIRMED_SELECTION_MISSES=0 -DFINAL_TARGET_SECONDS=300)
+file(WRITE "${input}/1-2.json" "${retried_jobs}")
+assert_report(
+  "Linux run 2 attempt 1: superseded (cancelled)"
+  "Final required result: 330 s (success, exceeds 300 s)"
+  "Cache hit rate: 0%"
+  "Confirmed selection misses: 0")
+
+file(WRITE "${input}/runs.json" "${cancelled}")
+set(extra_args "")
+string(JSON jobs SET "${jobs}" jobs 0 steps 0 conclusion "\"cancelled\"")
+file(WRITE "${input}/1-1.json" "${jobs}")
+assert_report(
+  "Linux run 1 attempt 1: cancelled"
+  "First complete core result: unavailable"
+  "Final required result: unavailable (incomplete)")
