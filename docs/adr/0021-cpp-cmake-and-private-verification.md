@@ -1,6 +1,6 @@
 # Maintain Isoduo in C++ and CMake and keep real-machine verification tools in a private repository
 
-The project author confirmed this decision on 2026-11-25 in interview Q1–Q20, recorded in isoduo/Isoduo-issues#156.
+The project author confirmed this decision on 2026-11-25 in interview Q1–Q20, recorded in former ticket 156.
 
 **Use C++ for runtime behavior and CMake for build, test and release automation.** Parallel PowerShell, shell and Python implementations made the same behavior costly to maintain across platforms. CI keeps its YAML workflows. Each run step invokes one CMake or CTest command, with multi-step logic in CMake scripts. A CTest check rejects tracked shell, PowerShell, Python and batch scripts. Retire the one-time settings migration and worktree repair tools.
 
@@ -11,3 +11,5 @@ The project author confirmed this decision on 2026-11-25 in interview Q1–Q20, 
 **Keep author-machine verification tools and their self-tests in the private repository `isoduo/Isoduo-verification`.** These tools need an idle desktop, input devices or the author's judgment. They may use PowerShell and Python and take the Isoduo build directory as an argument. The project author must complete real-machine verification before publishing each release. The public release notes record that completion. Detailed procedures belong with the tools.
 
 **Keep verification steps reproducible.** Keep run results and details of the local development environment outside all GitHub repositories.
+
+Track current work in [Isoduo Issues](https://github.com/isoduo/Isoduo/issues).

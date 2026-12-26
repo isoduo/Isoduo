@@ -1,4 +1,4 @@
-// Window timers while the window never runs out of painting (isoduo/Isoduo-issues#332). A drawing area that asks for the
+// Window timers while the window never runs out of painting. A drawing area that asks for the
 // next frame and a redraw from every frame callback keeps a WM_PAINT pending, and Windows hands out WM_TIMER only
 // after it. Every wait here goes through the real message queue: no case sends a timer message or asks the host to
 // deliver one. Each case ends itself by wall-clock time, checked from the frame callback and from a watchdog thread,

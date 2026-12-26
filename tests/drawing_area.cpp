@@ -323,7 +323,7 @@ void invisibleDrawings() {
     test::check(calls == 4 && !test::requireValue(area.content()).pending, "restored window consumes pending redraw once");
 }
 
-// A host paints only after the core asks it to (isoduo/Isoduo-issues#203): a frame's redraw request that the window
+// A host paints only after the core asks it to: a frame's redraw request that the window
 // hid before painting must be asked for again when the window is visible.
 void restoredWindowRequestsHiddenRedraw() {
     using namespace std::chrono_literals;

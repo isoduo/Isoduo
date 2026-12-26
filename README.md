@@ -3,7 +3,7 @@
 A C++20 desktop UI framework. The public API is still evolving.
 
 Code: [isoduo/Isoduo](https://github.com/isoduo/Isoduo).
-Historical numbered issue links retain their original destinations.
+Report bugs and request features in [Isoduo Issues](https://github.com/isoduo/Isoduo/issues).
 
 Consumers use `<isoduo/...>`,
 `isoduo::`, `find_package(Isoduo)` and `Isoduo::` CMake targets; build options use

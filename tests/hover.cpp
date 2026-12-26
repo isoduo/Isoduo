@@ -266,8 +266,7 @@ void simulatedHoverHasTheEffectOfThePointer() {
     check(bool(page.ui.clearSimulatedHover()) && targetOf(page) == on("box"), "clearing leaves a real hover alone");
 }
 
-// A source read while the options are described may add components, which moves every record, or remove the component
-// (isoduo/Isoduo-issues#341).
+// A source read while the options are described may add components, which moves every record, or remove the component.
 void aSourceReadWhileSimulatingMayAddOrRemoveComponents() {
     for (const bool remove : {false, true}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -292,7 +291,7 @@ void aSourceReadWhileSimulatingMayAddOrRemoveComponents() {
     }
 }
 
-// ---- a source read while the hover is asked about (isoduo/Isoduo-issues#343) -------------------
+// ---- a source read while the hover is asked about -------------------
 
 // A list whose name comes from a source, and a list without one. Asking about a hovered item describes its component,
 // which reads that source, and `duringRead` runs once inside the read. The ids are longer than a string keeps inside
@@ -457,7 +456,7 @@ HoverProbe paint(Page& page, const Placement& item, const Appearance& look) {
     detail::componentType(item.kind).paint(probe);
     return probe;
 }
-// The overlay follows a hover that a source changes while the items are painted (isoduo/Isoduo-issues#343): only what is
+// The overlay follows a hover that a source changes while the items are painted: only what is
 // hovered now is drawn, and the item asked about is not taken for the one hovered since.
 void paintingDrawsTheHoverASourceLeftWhileItWasRead() {
     for (const auto& change : hoverChanges()) {

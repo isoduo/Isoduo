@@ -1517,7 +1517,7 @@ void pageChangeCallbackClearingItself() {
     }
 }
 
-// ---- isoduo/Isoduo-issues#342: a stored callback that replaces or clears itself while it runs.
+// ---- A stored callback that replaces or clears itself while it runs.
 // old() is the callback to install first. It runs `replace` and then looks at what it captured: the weak pointer is the
 // running call's own, so a build without AddressSanitizer reports a destroyed callback too. The captures are too large to be
 // kept inside a std::function, so AddressSanitizer sees the read of a destroyed one.
