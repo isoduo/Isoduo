@@ -259,7 +259,7 @@ jobs:
   comparison:
     name: Selection comparison
     needs: [verification-preview, verdict]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.verdict.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
