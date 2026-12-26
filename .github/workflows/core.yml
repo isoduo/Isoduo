@@ -11,6 +11,7 @@ concurrency:
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_PR: ${{ github.event.pull_request.number }}
   PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
   PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
   PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
@@ -254,3 +255,48 @@ jobs:
           plan: verification-plan-${{ github.run_attempt }}
           digest: ${{ needs.verification-preview.outputs.plan_digest }}
           jobs: ${{ toJSON(needs) }}
+
+  comparison:
+    name: Selection comparison
+    needs: [verification-preview, verdict]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verification-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/comparison
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          pattern: verification-results-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/comparison
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          pattern: '*-analysis-${{ github.run_attempt }}'
+          path: ${{ runner.temp }}/comparison
+      - name: Compare the proposal to full verification
+        if: ${{ !cancelled() }}
+        env:
+          VERIFY_PR: ${{ github.event.pull_request.number }}
+          VERIFY_BASE: ${{ github.event.pull_request.base.sha }}
+          VERIFY_HEAD: ${{ github.event.pull_request.head.sha }}
+          VERIFY_DIGEST: ${{ needs.verification-preview.outputs.plan_digest }}
+          VERDICT_JOB: ${{ needs.verdict.result }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: cmake "-DROOT=$GITHUB_WORKSPACE" "-DINPUT=$RUNNER_TEMP/comparison" -P cmake/ci/ReportComparison.cmake
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selection-comparison-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/comparison/
+          if-no-files-found: warn

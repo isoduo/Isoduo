@@ -11,6 +11,7 @@ concurrency:
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_PR: ${{ github.event.pull_request.number }}
   PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
   PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
   PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
@@ -69,6 +70,8 @@ jobs:
         run: cmake "-DCOMPILER_STATS=${{ runner.temp }}/compiler.stats" -P cmake/ci/CompilerCacheStats.cmake
       - uses: ./.github/actions/report-checks
         if: always() && github.event_name != 'push'
+        env:
+          VERIFY_CACHE: ${{ steps.compiler_cache.outputs.CACHE_HIT_RATE }}
         with:
           producer: linux-${{ matrix.compiler }}-release-core
           checks: |
@@ -183,6 +186,8 @@ jobs:
         run: cmake "-DCOMPILER_STATS=${{ runner.temp }}/compiler.stats" -P cmake/ci/CompilerCacheStats.cmake
       - uses: ./.github/actions/report-checks
         if: always() && github.event_name != 'push'
+        env:
+          VERIFY_CACHE: ${{ steps.compiler_cache.outputs.CACHE_HIT_RATE }}
         with:
           producer: linux-${{ matrix.compiler }}-release
           checks: |

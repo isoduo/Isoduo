@@ -11,6 +11,7 @@ concurrency:
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_PR: ${{ github.event.pull_request.number }}
   PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
   PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
   PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
@@ -65,7 +66,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-naming-diagnostics
+          name: windows-clang-cl-release-naming-analysis-${{ github.run_attempt }}
           path: build/Release/analysis/
           if-no-files-found: error
       - uses: ./.github/actions/report-checks
@@ -148,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: render-evidence
+          name: windows-clang-cl-release-analysis-${{ github.run_attempt }}
           path: |
             build/Release/evidence/
             build/Release/analysis/
@@ -226,7 +227,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: validation-evidence
+          name: windows-clang-cl-debug-analysis-${{ github.run_attempt }}
           path: |
             build/Debug/evidence/
             build/Debug/analysis/
