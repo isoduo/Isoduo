@@ -15,7 +15,9 @@ execute_process(
   COMMAND "${CLANG_TIDY}" "--config-file=${SOURCE_DIR}/.clang-tidy" "--checks=-*,${CHECK}"
     "-p=${BUILD_DIR}" "--header-filter=${projectHeaders}" ${sources}
   WORKING_DIRECTORY "${SOURCE_DIR}"
+  OUTPUT_VARIABLE output ERROR_VARIABLE errors ECHO_OUTPUT_VARIABLE ECHO_ERROR_VARIABLE
   RESULT_VARIABLE tidy)
+set(diagnostics "${output}\n${errors}\n")
 if(NOT tidy STREQUAL "0")
   message(SEND_ERROR "${CHECK} failed: ${tidy}")
 endif()
@@ -29,11 +31,13 @@ if(CHECK STREQUAL "readability-identifier-naming")
     list(SUBLIST sources ${offset} 8 batch)
     find_private_static_naming_violations(violations "${projectHeaders}" "-p=${BUILD_DIR}" ${batch})
     if(violations)
+      string(APPEND diagnostics "${violations}\n")
       message(SEND_ERROR "${violations}")
       set(rejected TRUE)
     endif()
   endforeach()
 endif()
+file(WRITE "${SHARD}.log" "${diagnostics}")
 if(tidy STREQUAL "0" AND NOT rejected)
   file(WRITE "${SHARD}.result" "passed")
 endif()

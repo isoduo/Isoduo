@@ -35,6 +35,7 @@ set(ENV{PREVIEW_HEAD} "${sha}")
 set(ENV{GITHUB_SHA} "${sha}")
 set(ENV{GITHUB_EVENT_NAME} pull_request)
 set(ENV{PREVIEW_FULL} false)
+set(actions_summary "$ENV{GITHUB_STEP_SUMMARY}")
 set(ENV{GITHUB_STEP_SUMMARY} "${fixture}/summary.md")
 
 function(scan name feature)
@@ -57,7 +58,11 @@ function(scan name feature)
     -P "${CMAKE_CURRENT_LIST_DIR}/identifier_naming.cmake"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
   set(work "${build}/analysis/identifier_naming")
-  if(NOT result STREQUAL "0")
+  if(name STREQUAL "diagnostic")
+    if(result STREQUAL "0" OR NOT errors MATCHES "Required identifier_naming shard")
+      message(FATAL_ERROR "The full failure did not reach CTest: ${output}${errors}")
+    endif()
+  elseif(NOT result STREQUAL "0")
     message(FATAL_ERROR "Unexpected full scan failure: ${output}${errors}")
   endif()
   file(GLOB manifests "${work}/preview/*.txt")
@@ -74,7 +79,44 @@ function(scan name feature)
   if(NOT count EQUAL 2 OR NOT actual STREQUAL ARGN)
     message(FATAL_ERROR "${name} expected two proposed shards with ${ARGN}, got ${count} with ${actual}")
   endif()
+  set(report "${work}/preview/comparison.json" PARENT_SCOPE)
 endfunction()
 
 scan(enabled ON "${changed}" src/conditional.cpp src/direct.cpp)
 scan(disabled OFF "${changed}" src/direct.cpp)
+
+# The unselected file has a pre-existing violation. Introduce a second one
+# through the header and require a real failure from both nested scans.
+file(APPEND "${root}/src/unrelated.cpp" "int missed_name();\n")
+git(commit -am baseline --quiet)
+git(rev-parse HEAD)
+set(ENV{PREVIEW_BASE} "${sha}")
+file(APPEND "${root}/${header}" "int header_name();\n")
+git(commit -am header --quiet)
+git(rev-parse HEAD)
+set(ENV{PREVIEW_HEAD} "${sha}")
+set(ENV{GITHUB_SHA} "${sha}")
+scan(diagnostic ON src/conditional.cpp src/direct.cpp)
+if(NOT EXISTS "${report}")
+  message(FATAL_ERROR "Missing diagnostic comparison after the full scan failed")
+endif()
+file(READ "${report}" json)
+foreach(key IN ITEMS revision configuration category scope full_status preview_status comparison
+                     full_diagnostics preview_diagnostics missed_diagnostics)
+  string(JSON "${key}" GET "${json}" "${key}")
+endforeach()
+if(NOT revision STREQUAL sha OR NOT configuration STREQUAL "diagnostic" OR
+   NOT category STREQUAL "identifier_naming" OR NOT scope STREQUAL "incremental" OR
+   NOT full_status STREQUAL "failed" OR NOT preview_status STREQUAL "failed" OR
+   NOT comparison STREQUAL "complete" OR
+   NOT full_diagnostics MATCHES "header_name" OR NOT full_diagnostics MATCHES "missed_name" OR
+   NOT preview_diagnostics MATCHES "checkbox_state.hpp.*header_name" OR
+   preview_diagnostics MATCHES "missed_name" OR missed_diagnostics MATCHES "header_name" OR
+   NOT missed_diagnostics MATCHES "unrelated.cpp.*missed_name")
+  message(FATAL_ERROR "Incorrect header diagnostic comparison: ${json}")
+endif()
+set(proof "Changed-header fixture (expected failures) — both scans caught header_name in checkbox_state.hpp. Only the full scan caught missed_name in unrelated.cpp.")
+message(STATUS "${proof}")
+if(actions_summary)
+  file(APPEND "${actions_summary}" "\n${proof}\n\n")
+endif()
