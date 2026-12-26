@@ -1,0 +1,204 @@
+# Acceptance coverage
+
+Use this map for [#163](https://github.com/isoduo/Isoduo/issues/163) to decide
+which parts of a case still need a run. It describes the inventory at
+[`37e0f73`](https://github.com/isoduo/Isoduo/tree/37e0f7363ae9534145d0ee6b9d062387b2a45aed).
+It changes no checks, release gates or private instructions. Recheck selection
+at the tested revision as [#146](https://github.com/isoduo/Isoduo/issues/146)
+changes the workflows.
+
+## How to credit an assertion
+
+1. Start with the required rows below. Expand each appearance, backend, build,
+   state and iteration separately. Compare the expected set with the configured
+   inventory (`ctest --show-only=json-v1`), then with what the job actually ran.
+   A registration, successful build or green job alone cannot establish execution.
+2. Require the full tested commit SHA, workflow run and attempt, job link,
+   platform, compiler, build type and applicable row dimensions. Match each
+   named test or driver to a successful exit and its case output in the log or
+   artifact. Check observed values against the stated expectation. For a
+   grouped test, require all applicable subcases, including any silent checks
+   enforced by its exit status. Inspect internal skips too.
+3. Keep the affected step **open** for missing, skipped, cancelled, incomplete,
+   wrong-configuration or stale evidence. Record unavailable prerequisites
+   separately from a failed assertion. Preserve first failures across retries.
+   Record the missing row and reason even if other rows passed.
+4. The retirement column names only the duplicate work that matching evidence
+   could replace. Keep current safeguards until equivalent checks are proven
+   reliable and adopted. Trial environment-sensitive checks in isolation against
+   a stated reliability criterion before promotion. Keep required local records
+   and sign-offs. Where only a fixture exists, retiring its repeat saves no
+   physical step.
+
+The current workflows do not reconcile this entire inventory. An automated
+evidence check still needs to compare expected and observed keys, reject
+duplicates and report gaps by SHA and configuration. Test it with a missing
+case, a skipped prerequisite, a partial scan set and a stale iteration.
+Until then, retain the private completeness checks and investigate omissions.
+
+### What ordinary CI selects
+
+Read the [CTest registrations](../CMakeLists.txt) and
+[Linux registrations](../cmake/LinuxDesktop.cmake) alongside the workflows.
+
+| Workflow | Selection at the inventory revision |
+| --- | --- |
+| [Core](../.github/workflows/core.yml) | Windows clang-cl Debug and Release core, MSVC Release core. Shared behavior also runs in Linux Release core with Clang and GCC. Core has no native desktop. |
+| [Linux](../.github/workflows/linux.yml) | Both compilers build the Release desktop. The [desktop presets](../cmake/LinuxPresets.json) stop after build. Explicit steps select static checks, `linux_x11_events`, `wayland_window`, `linux_x11_clipboard_events`, `wayland_clipboard_events`, `linux_x11_clipboard_repaint` and `wayland_clipboard_repaint`. A [separate driver](../cmake/ci/TestLinuxRendererFaultSweep.cmake) runs the X11 fault sweep under Xvfb for OpenGL and Vulkan. |
+| [Render](../.github/workflows/render.yml) | Windows clang-cl Release runs the full desktop suite with Mesa llvmpipe and lavapipe, including `uia_*`. It handles naming and no-driver tests separately. Debug selects diagnostics, renderer failure, the OpenGL sweep and Vulkan validation tests. A Release result cannot fill a Debug row. |
+| [UIA trial](../.github/workflows/uia.yml) | Optional Windows clang-cl Release `^uia_` selection overlaps Render. Track its first attempts separately. Neither this filter nor Render invokes Axe.Windows. |
+
+## Worked examples
+
+These are hypothetical decisions for one requested SHA. Assume matching
+Release builds and complete first-attempt results unless the row says otherwise.
+
+| Decision | Evidence supplied | What it settles |
+| --- | --- | --- |
+| Covered | Render reports UA03 passing in both `uia_demo_web` and `uia_demo_material` with successful client and host exits. | Credit the disabled Save state and `Ctrl+S` metadata for both appearances. No second client invocation is needed to prove that assertion. |
+| Partly covered | Both `uia_ime_simulation_*` tests pass UIA21. | Credit the simulated rejection and unchanged value. Leave the real Bopomofo preedit run open. |
+| Unsupported | `vertical_text` returns 77 for a missing JhengHei weight while `vertical` passes. | Credit the core geometry only. Keep the font-dependent pixels open until a run with all weights passes. |
+| Missing | Clang passes `linux_fonts`. GCC only lists it. | The GCC fixture result stays open. |
+| Incomplete | 25 of 26 Axe states have artifacts. The last log shows no errors but has no state confirmation. | The last scan and the combined requirement stay open. |
+| Wrong configuration | All 40 GC01 comparisons pass on llvmpipe. | Credit that software renderer. The hardware run stays open. |
+| Stale | Both stress suites passed on the previous SHA. | The new candidate's stress rows stay open even if the release version is unchanged. |
+
+## Linux without a display
+
+All nine checks are **registered but outside the Linux desktop selection**.
+For each, require a named CTest pass in **both** Clang and GCC Release desktop
+builds, with test fixtures enabled. Check for nine distinct results per compiler.
+A core run cannot fill these slots.
+
+| Check | Expected fixture result | Repeat eligible for retirement | Remaining work |
+| --- | --- | --- | --- |
+| `linux_fonts` | Known family resolves, mixed scripts use fallback, real faces beat synthesis and a missing character is reported once. | Replaying the font fixture | Run installed and per-user font discovery, face selection and missing-glyph diagnostics in both native sessions. |
+| `linux_preferences` | Off wins over reduced motion. A failed read retains the setting and removal restores the default. | Replaying preference values and errors | Change and restore the live session preference and observe the running app. |
+| `linux_desktop_startup` | Unreachable displays produce a window failure with the expected backend and no desktop. | Repeating unavailable-display startup | Confirm the native window and backend on successful launch below. |
+| `linux_keys` | Known symbols, letters and modifiers map correctly and Alt chords are filtered. | Rechecking the key table | Exercise real shortcuts and composition in each session. |
+| `x11_ime` | XIM edits and caret offsets follow the owning field. A new field gets a fresh context. | Replaying XIM callbacks and spot requests | Run the X11 IME trial below. |
+| `wayland_ime` | Batched edits apply to their owner and late commits cannot edit the new field. | Replaying text-input events | Run the Wayland IME trial below. |
+| `linux_render_verify_args` | Recovery defaults to OpenGL and accepts Vulkan without treating the flag as a folder. | Rechecking argument parsing | Run actual recovery for each renderer. |
+| `linux_demo_perf_report` | Synthetic samples split warmup from steady state. A 20 ms delay fails the normal budget and passes the self-check. Unknown timing stays unknown. | Recalculating sample reports | Measure real startup, load and idle below. |
+| `settings_startup_linux` | XDG, home fallback and override select the right directory. Bad settings survive quarantine. Invalid options fail with the expected diagnostic. | Repeating headless startup failures | Check the real session's save and reopen path under D23. |
+
+## Linux desktop integration
+
+Use isolated native X11 and Wayland sessions with Release desktop builds.
+Record the actual protocol, service and renderer for each applicable Clang
+and GCC build. For rendering rows expand both OpenGL and Vulkan where
+supported. Verify Xfce/Xorg and GNOME Wayland separately. XWayland cannot
+stand in for native Wayland. The X11 event tests use a private Xvfb server.
+The Wayland event tests use a fixture compositor. Neither covers real
+desktop services. The rows below need additional execution unless a specific
+CI step is identified.
+
+| Existing check and gap | Expected result and evidence | Repeat eligible for retirement | Remaining real-platform run or trial |
+| --- | --- | --- | --- |
+| Event fixtures above and [native driver](../tests/linux_desktop_native.cpp) `close`, `program`, `wrapper` | Log window identity and callback order. Web vetoes the first close, accepts a button activation, then exits on the second request or an explicit close inside that callback. Material's wrapper accepts input and exits on close. | Repeating each proven close sequence | Drive those window-manager requests on each real desktop until covered, including window release and exit status. |
+| Clipboard event and repaint tests selected above | Require each protocol to deliver the transfer result without more input. A failed paste emits one diagnostic and an idle window stops painting. | Repeating the fixture delivery and repaint tests | Check transfer between independent processes and verify the actual desktop service below. |
+| `richtext` covers delayed completion and stale edits. [Native clipboard peers](../tests/linux_clipboard_native.cpp) need separate processes. | Rich paste preserves text and the bold teal span on the first four characters. Plain paste drops formatting. For 24,000 characters the log gives length and a prefix. Full content still needs a comparison. | Repeating each proven peer transfer and fixture | Check both directions with an external editor and the real clipboard service, including ownership on exit. |
+| Registered `desktop_atspi_*` failure and lifetime tests depend on D-Bus. The external client needs AT-SPI. | Record discovery, roles, bounds, actions, ordered text and menu events and invalidated references. A replacement receives only the insertion at offset 3, yielding `New!`. | Repeating the verified client event sequences | Run the real accessibility bus client including queued events and replacement in each session. Keep external assistive-tool and coordinate checks open where unsupported. |
+| Registered `drawing_frames_*` | Frame trace shows ordered times, no extra submissions for callback-only work, pause when clipped, resume after reveal or rebuild and idle after the final request. | Repeating the scripted frame sequence | Count actual submissions and observe hide, restore and pacing under each compositor. |
+| Registered `desktop_focus_reveal_*`, `desktop_layout_retained_*`, `desktop_layout_initially_invalid_*` | Frame bounds reveal the focused item. Invalid layout reports a diagnostic and retains surviving content or shows a blank initial page. | Repeating those focus and layout transitions | Resize and change output scale. Compare measured bounds, caret hits, scrolling and dropdown selection with real input. |
+| Registered `desktop_ui_stop_*`, `desktop_event_dispatch_error_*`, `desktop_application_exception_*`, `desktop_renderer_internal_*` and teardown tests | For page, post, close and renderer exceptions require the original stop cause even after a second fault. Check diagnostic before closure and the prescribed teardown exit in the [failure tests](../README.md#presentation-verification). | Reinjecting the same faults on a matched backend | Run the native exception suites on uncovered sessions and drivers. Verify the real failure prompt and retry or cancel through the desktop helper. |
+| `renderer_fault_sweep_*` and native `faults` | CI directly invokes only the X11 software sweep. Require per-fault startup, paint, read-only failure and explicit rebuild outcomes. Return 77 supplies no coverage. | Repeating the same injected sweep on the same stack | Run both session sweeps, the OpenGL faults probe and the recovery prompt. Retain hardware recovery and Debug Vulkan validation where required. |
+| IME fixtures above and native text geometry probe | Log value, selection and focus for single-line, multiline and styled fields. Commit once to the owner, preserve committed text on cancellation and save and reopen the result. | Replaying an equivalent scripted edit sequence | Run N17 and D23 with all five input methods on each specified desktop. Check actual candidate placement at the caret, Escape and focus changes. |
+
+## Windows and accessibility
+
+Use Windows clang-cl Release for desktop cases, **Web and Material** for
+appearance-dependent cases. Isolate profiles, foreground input and clipboard
+use. The [demo client](../tests/uia_demo_client.cpp) runs in
+`uia_demo_web` and `uia_demo_material`. Require each named case line and
+successful client and host completion. The following repeats are the UIA
+portions of the demo run only. Preserve the required local record and separate
+Axe and author trials.
+
+| Case | Independent expectation and evidence | Repeat eligible for retirement | Limit |
+| --- | --- | --- | --- |
+| UA01 | Navigation is a required single-selection list. Selecting Items produces selection and structure events. | Replaying page selection and listening for both events | Narrator navigation remains a trial. |
+| UA02 | The hidden name disappears from search. Its cached value remains readable and rejects writes. | Rechecking the hidden element through UIA | No visual or speech claim. |
+| UA03 | Clean Save exposes `Ctrl+S` and is disabled. | Reading shortcut and enabled metadata | Real shortcut delivery belongs to KW02. |
+| UA04 | Both item and close dialogs expose modal Window patterns. Close cancels each. Require both lines. | Repeating both dialog pattern checks | Physical close routes belong to CR05. |
+| UA05 | Closing a dirty window raises WindowOpened. Discard exits zero without calling save. | Repeating the fixture discard sequence | The save guard cannot prove default-path persistence. |
+| UA06 | Editing prefixes the original window name with one asterisk. | Rereading the title before and after editing | No visual title-bar claim. |
+| UA07 | Expanding the fixture's font list exposes 151 children. The last is offscreen. | Recounting UIA options and checking visibility | The 150-family fixture cannot verify installed fonts. |
+
+The [full client](../tests/uia_client.cpp) runs as `uia_web` and
+`uia_material`. UIA18 runs inside each invocation. A separate
+`--uia18` run would duplicate that assertion. Keep ordinary checks separate
+from release stress. Render selects the CTests in this section. The private
+real-input runs and scans still need isolated desktop automation.
+
+| Existing check and gap | Expected result and evidence | Repeat eligible for retirement | Remaining run or trial |
+| --- | --- | --- | --- |
+| UIA18 in the full client | Require both lifecycle flags. Handled failure keeps reads, denies Apply without mutation and allows it after rebuild. Unhandled failure exits 12 and invalidates cached elements. | Repeating both injected UIA failure paths | Keep actual driver recovery below. |
+| UIA21 in `uia_ime_simulation_*`. `host_session_ime_recovery` checks targeting separately. | With simulated preedit, Value exposes only committed text, SetValue fails and composition survives. | Repeating simulated composition | Run the cross-process UIA probe with real Microsoft Bopomofo preedit. |
+| `demo_keyboard`, `settings_close_host` and `host_native` | Check that undo and redo restore the expected volume, save clears the dirty marker and reopening restores the edited item. A close callback must see composition settled. | Repeating the simulated keyboard and close sequences | KW02 needs all 12 real input steps. CR09-real needs the committed draft before the close callback. E01 needs real commit, cancel, selection, focus and undo checks. |
+| `demo_settings_smoke` uses a settings directory override | Save and reopen the edited name. APPDATA also needs a clean isolated profile, no override, a file in the expected default folder and the exact saved value after restart. | Repeating the override smoke test. Retire the default-path run only after those extra checks. | Run the sandboxed default-path test until equivalent profile evidence exists. |
+| `settings_close_host` and UA04–UA05 | A dirty window prompts and Cancel keeps it open. Record the result for each entry point. | Repeating injected close handling | CR05 needs the title-bar X, Alt+F4 and taskbar Close in a real shell until each is covered. |
+| `context_menu`, `host_native` and demo UA12 | Field and Items menus expose the expected labels, focus and commands. Disabled actions refuse invocation and dismissal removes the menu. | Repeating menu state, invocation and event checks | Try both menus with mouse, keyboard and Narrator for actual speech and usability. |
+| `pointer_routing`, `host_session_pointer` and `host_session_scrolling` | The fixture places the caret at offset 6 on line three. Dragging moves the page offset to 300. A dialog blocks the page thumb but allows its own scrollbar. | Repeating synthetic clicks, drags and overlap | Run RI01 to place a marker on line two, RI03 for steady travel to the end and RI04 for a blocked page drag at 660 px. The demo margin prevents true overlap. Only the routing fixture forces it. |
+| `multiline` and host composition tests | Enter stays with the IME during composition. Wrapping alone must add no newline. | Repeating the separate synthetic Enter and wrap checks | RI02 needs a real wrapped Bopomofo commit and a value comparison. |
+| AXE01, private showcase scans | Verify `v01`, `region`, `v02`, `v03`, `dialog` for each appearance. | Repeating those 10 scans once proven | Run the isolated showcase scans until covered. |
+| AX01, private demo scans | Verify `general`, `items`, `appearance`, `about`, `items-dialog`, `delete-dialog`, `close-dialog`, `font-open` for each appearance. | Repeating those 16 scans once proven | Run the isolated demo scans until covered. |
+
+For Axe.Windows require **26 distinct scans** with the expected state before
+and after each scan, the scanner version, exit status, findings, exclusion
+record and matching scan artifact and log. Expect zero errors and no excluded
+rules. A duplicate cannot fill a missing state. A successful UIA client does
+not establish any scan result.
+
+## Presentation and diagnostics
+
+Use both appearances for visual matrices. Windows desktop rows use Render
+Release unless otherwise stated. Expand renderer pairs to OpenGL and Vulkan.
+The [MX01 matrix](../tests/presentation_matrix.hpp) crosses light and dark,
+standard and compact, text sizes 12, 16 and 28, 960×720 and 640×480 DIP,
+and scales 100% and 150%. For the [image comparison](../src/render.cpp),
+a channel difference above 8 marks the pixel different. Require at most
+0.5% different pixels overall and passing role and region checks. Preserve
+the matrix keys, comparison results and difference images on failure.
+
+| Existing check and gap | Independent expectation and evidence | Repeat eligible for retirement | Remaining run or author trial |
+| --- | --- | --- | --- |
+| MX01 in `edit_form` and `presentation_matrix_native` with its `_vulkan` variant | Fake measurement and shaped text must each place and reveal focusable components at the specified DIP sizes and scales. Shaped frames must also match the CPU reference. | Rechecking the same geometry and software pixels | Run real scale changes and assess legibility. |
+| GC01 `render_compare` and VC01 `demo_render_compare`, each also with `_vulkan` | Check all 40 showcase and 64 demo rows per applicable backend against CPU pixels and region expectations. Check actual renderer identity. | Repeating the software matrices | Run the hardware matrices and retain the real-device comparison results separately. |
+| `vertical`, `vertical_text`, `host_native` VT05 and demo UA13 | Require column geometry, glyph pixels for three JhengHei weights, CPU/OpenGL agreement and the reading-order UIA name and box. Missing weights cause a skip (77). | Rechecking each proven geometry, pixel or UIA assertion | Supply missing fonts and rerun. Review About in light and dark for punctuation, clockwise Latin, paired digits, right-to-left columns, reflow and scrolling at different scales. |
+| PR01 in the private host presentation run and ordinary simulated composition | Check position requests against the new caret during size, family, theme and density changes. Require one commit and one undo entry. | Replaying synthetic position calculations | Run real Bopomofo with JhengHei and MingLiU and visually confirm the candidate window. A request cannot prove its on-screen location. |
+| D01, GA05, PR02 and UIA17 | Forced scale and UIA resize cover geometry only. Require actual DPI events, selection, caret and hit alignment, popup placement, one atlas clear on the 100% to 150% move and UIA field and glyph bounds with layout events. | Repeating forced geometry and resize comparisons | Run 100% to 150% and back, PR02 at size 28 from 150% to 100% and back, and the UIA 144 to 120 DPI round trip with layout notifications. Check actual DPI values because the client accepts any two distinct scales. Inspect candidate placement and text clarity. |
+| PR03 in the [host verifier](../tests/host_verify.cpp), outside ordinary selection | Match independently registered per-user families to catalog entries and primary resolution. Missing user fonts block this check. | Repeating discovery once a supported profile with a known user font passes | Run per-user registration and resolution on uncovered profiles and confirm the selected font renders correctly in the demo. |
+| PR04, host verifier `--trial-screenshots`, outside ordinary selection | Match 16 nonempty V01 images to the manifest across both appearances, light and dark, standard and compact, sizes 16 and 28. Report font-switch time separately with unavailable fonts identified. | Regenerating an equivalent image set | Retain the author's image review, demo font-switch trial and explicit sign-off. Timing has no pass threshold. |
+| `animation`, `drawing_area`, `host_native`, `drawing_frames_*`, `drawing_area_pixels_*` | Controlled times produce expected intermediate and final values. Reduced or disabled motion ends framework transitions immediately. Compare drawing pixels and pause and resume counts. | Replaying controlled timelines and software comparisons | Run DM01–DM02 on Windows and DM03–DM04 on both Linux desktops with live preferences and both renderers. Check indicator stop, pause, resume, 300 ms transitions and direct jumps with motion off. Restore settings. Review light and dark appearance. |
+| Visibility probes and DM05 | A hidden callback is different from a covered window. Require effective cover and uncover, then a visible change within the recovery budget (267 ms by default) for each valid run. | Repeating the scripted visibility probe | Measure real occlusion recovery, indicator rate and CPU at the target display scales. A blocked cover attempt leaves a gap. |
+| `renderer_failure`, `renderer_failure_vulkan`, `renderer_fault_sweep_*`, `drawing_area_recovery_*` and PS10 `presentation_recovery` | Require read-only failure, no drawing while failed and explicit recovery. PS10 compares the first rebuilt frame with independently configured presentation settings. | Reinjecting the same software faults and repeating PS10 | Run hardware sweeps. Keep RF06 showcase and TD01 demo driver-reset trials with retry, diagnostics and before and after images. |
+| DG03 `diagnostic_queue` tests the sink. `diagnostics` runs alongside it. | With no receiver the test sink gets one Debug line and zero Release lines. Require a separate captured message for the real Windows output channel. | Repeating the sink test in matching builds | Capture actual Debug `OutputDebugStringW` output. Keep debugger inspection until equivalent capture is proven. |
+| RD01 and DG05 | Diagnostic checks cannot verify a graphics debugger's view. Require Debug showcase and demo captures with component groups including `app.nav` and `general.name`. | None from ordinary diagnostics | Inspect graphics captures in RenderDoc. Record tool unavailability as a gap. |
+| PM01-PM05 and PF01-PF05, `perf_instrumentation` and report fixtures | Check startup, list and typing samples, warmup separation, ten-second idle with no paints or presents, CPU budget and detection of the injected 20 ms delay. | Rechecking deterministic calculations and delay detection where proven | Measure showcase and demo on idle hardware at the specified 1080p and 4K workloads. Label offscreen measurements separately. Smoke runs omit acceptance timing. |
+| UT01 | Require a completed trial record for each appearance. | None | The author judges appearance, interaction and usability. |
+
+## Release candidates only
+
+[Release](../.github/workflows/release.yml) currently checks eligibility and
+the Windows and Linux source archives before drafting. It has no candidate
+stress gate. The following are **private runs today**. Under #163 only a
+manual Release dispatch on `main` would select them, pinned to its full
+candidate SHA. Ordinary or forced PRs, archive checks alone, pushes, tags,
+scheduled runs, fallback and manual full verification cannot supply them.
+
+| Ordinary coverage | Candidate expectation and evidence | Repeat eligible for retirement | Remaining work |
+| --- | --- | --- | --- |
+| `serialized_contract` checks wire data, `clipboard_contract` checks native formats and `host_native` exercises selection, paste and contention. | Windows Release, isolated native clipboard. Require 100 numbered iterations **per appearance** of copy, paste and forced contention. After the hold, copy yields `Alpha`, paste yields `X Y` and saved clipboard text is restored. | Repeating that exact 200-iteration run after candidate promotion | Keep private clipboard stress until then. Preserve real service interoperability checks. |
+| The ordinary full UIA client includes UIA18. | Windows Release, isolated focus and desktop. Require 20 complete client runs **per appearance** with case outcomes and process results for all 40 invocations. | Repeating that exact candidate UIA stress suite after promotion | Keep private UIA stress until then. Real IME, mixed DPI and author trials remain separate. |
+
+Keep original attempts and per-iteration evidence. Once promoted, any required
+failure, cancellation, unexpected skip, missing iteration or mismatched SHA
+must prevent drafting. Require both stress suites and both archive jobs, then
+recheck eligibility for the same candidate even if `main` advances. Keep Core,
+Render and Linux eligibility and the independent optional UIA trial.
+
+[ADR 0021](adr/0021-cpp-cmake-and-private-verification.md) still requires
+author-machine verification before each release. Keep [manual publication](../README.md#releasing).
+Keep procedures with the private tools. Store machine details, local logs,
+screenshots and results outside GitHub. Record completion in the release notes.
