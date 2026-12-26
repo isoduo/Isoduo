@@ -103,10 +103,8 @@ set(ENV{SOURCE_SHA} "$ENV{GITHUB_SHA}")
 set(ENV{VERIFY_CHECKS} [=[windows-clang-cl-release-core success source_zip
 windows-clang-cl-release success source_zip]=])
 set(producer "${ci}/ReportChecks.cmake")
-if(EXISTS "${producer}")
-  execute_process(COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${root}/results/windows.json" -P "${producer}"
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${root}/results/windows.json" -P "${producer}"
     COMMAND_ERROR_IS_FATAL ANY)
-endif()
 if(NOT EXISTS "${root}/results/windows.json")
   message(FATAL_ERROR "Missing outcome evidence for both ZIP configurations")
 endif()
@@ -117,4 +115,52 @@ foreach(key IN ITEMS source_zip@windows-clang-cl-release-core source_zip@windows
     message(FATAL_ERROR "Wrong result for ${key}")
   endif()
 endforeach()
+set(ENV{VERIFY_CHECKS} "linux-clang-release-core success source_tar_gz")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${root}/results/linux.json" -P "${producer}"
+  COMMAND_ERROR_IS_FATAL ANY)
+set(PLAN "${root}/plan.json")
+string(CONCAT archive_plan "{${identity}," [=[
+  "mode":"release-candidate","classification":"candidate","reason":"release-dispatch",
+  "archive_revision":"cccccccccccccccccccccccccccccccccccccccc",
+  "checks":{
+    "source_zip@windows-clang-cl-release-core":{"id":"source_zip","configuration":"windows-clang-cl-release-core",
+      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""},
+    "source_zip@windows-clang-cl-release":{"id":"source_zip","configuration":"windows-clang-cl-release",
+      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""},
+    "source_tar_gz@linux-clang-release-core":{"id":"source_tar_gz","configuration":"linux-clang-release-core",
+      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""}
+  }}]=])
+file(WRITE "${PLAN}" "${archive_plan}")
+file(SHA256 "${PLAN}" digest)
+set(ENV{VERIFY_DIGEST} "${digest}")
+set(ENV{VERIFY_NEEDS} [[{"archives":{"result":"success"},"decide":{"result":"success"}}]])
+
+function(expect_summary expected pattern)
+  file(WRITE "${root}/summary" "")
+  file(WRITE "${root}/outputs" "")
+  file(REMOVE "${root}/verdict.json")
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DPLAN=${PLAN}" "-DRESULTS=${root}/results"
+    "-DOUTPUT=${root}/verdict.json" -P "${ci}/ReportVerdict.cmake"
+    RESULT_VARIABLE result ERROR_VARIABLE error)
+  file(READ "${root}/summary" displayed)
+  file(READ "${root}/outputs" outputs)
+  if((expected STREQUAL "success" AND NOT result STREQUAL "0") OR
+     (expected STREQUAL "failure" AND result STREQUAL "0") OR
+     NOT displayed MATCHES "${pattern}" OR NOT outputs MATCHES "verdict=${expected}")
+    message(FATAL_ERROR "Expected ${expected} /${pattern}/, got '${displayed}' '${outputs}' ${error}")
+  endif()
+  file(READ "${root}/verdict.json" evidence)
+  string(JSON observed GET "${evidence}" verdict)
+  if(NOT observed STREQUAL expected)
+    message(FATAL_ERROR "Wrong machine-readable verdict")
+  endif()
+endfunction()
+
+expect_summary(success "release-candidate")
+set(ENV{VERIFY_NEEDS} [[{"archives":{"result":"skipped"},"decide":{"result":"success"}}]])
+expect_summary(failure "archives.*skipped")
+set(ENV{VERIFY_DIGEST} stale)
+expect_summary(failure "digest")
+file(REMOVE "${PLAN}")
+expect_summary(failure "Missing plan")
 file(REMOVE_RECURSE "${root}")
