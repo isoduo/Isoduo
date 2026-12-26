@@ -1,0 +1,97 @@
+# A check is a reportable unit of work in one preset. Keep its identity
+# independent of the job which happens to produce the result.
+function(plan_check id group preset impact)
+  string(REGEX MATCH "^[^-]+" platform "${preset}")
+  set(status required)
+  if(id STREQUAL "uia_trial")
+    set(status trial)
+  endif()
+  set(selected false)
+  set(why "unaffected-${impact}")
+  if(classification STREQUAL "full" OR impact IN_LIST affected)
+    set(selected true)
+    set(why "")
+    list(APPEND proposed "${group}")
+  elseif(classification STREQUAL "prose")
+    set(why recognized-prose)
+  endif()
+  string(CONCAT row
+    "\"${id}@${preset}\": {\"id\": \"${id}\", \"group\": \"${group}\", "
+    "\"platform\": \"${platform}\", \"configuration\": \"${preset}\", "
+    "\"scope\": \"ordinary\", \"status\": \"${status}\", "
+    "\"proposed\": ${selected}, \"actual\": true, \"reason\": \"${why}\"}")
+  list(APPEND checks "${row}")
+  return(PROPAGATE proposed checks)
+endfunction()
+
+function(verification_plan)
+  set(groups core static-analysis windows linux rendering package-consumer)
+  set(proposed "")
+  set(checks "")
+  set(affected text)
+  set(analysis full)
+  if(classification STREQUAL "code")
+    set(analysis incremental-eligible)
+    list(APPEND affected primary windows linux)
+  elseif(classification STREQUAL "prose")
+    set(analysis none)
+  endif()
+
+  plan_check(text-integrity static-analysis linux-clang-release-core text)
+  plan_check(line-endings static-analysis windows-cl-release-core text)
+  plan_check(primary_core core linux-clang-release-core primary)
+  foreach(preset IN ITEMS linux-gcc-release-core windows-clang-cl-release-core
+                          windows-clang-cl-debug-core windows-cl-release-core)
+    plan_check(core core "${preset}" matrix)
+  endforeach()
+  foreach(preset IN ITEMS linux-clang-release-core linux-gcc-release-core
+                          windows-clang-cl-release-core windows-clang-cl-debug-core
+                          windows-cl-release-core windows-clang-cl-release)
+    foreach(id IN ITEMS package_install about_package_no_json consumer_example package_cross_compiler package_contract)
+      plan_check("${id}" package-consumer "${preset}" package)
+    endforeach()
+  endforeach()
+
+  foreach(preset IN ITEMS linux-clang-release linux-gcc-release)
+    plan_check(static_analysis static-analysis "${preset}" linux)
+    foreach(id IN ITEMS desktop_build linux_x11_events wayland_window linux_x11_clipboard_events
+                        wayland_clipboard_events linux_x11_clipboard_repaint wayland_clipboard_repaint)
+      plan_check("${id}" linux "${preset}" linux)
+    endforeach()
+    foreach(backend IN ITEMS opengl vulkan)
+      plan_check("renderer_fault_sweep_${backend}" rendering "${preset}" linux)
+    endforeach()
+  endforeach()
+  foreach(preset IN ITEMS windows-clang-cl-release windows-clang-cl-debug)
+    plan_check(identifier_naming static-analysis "${preset}" windows)
+    plan_check(renderer_failure rendering "${preset}" windows)
+    plan_check(vulkan rendering "${preset}" windows)
+  endforeach()
+  foreach(id IN ITEMS desktop host_native demo_settings_smoke uia uia_trial)
+    plan_check("${id}" windows windows-clang-cl-release windows)
+  endforeach()
+  foreach(id IN ITEMS render_compare render_compare_vulkan demo_render_compare)
+    plan_check("${id}" rendering windows-clang-cl-release windows)
+  endforeach()
+
+  list(REMOVE_DUPLICATES proposed)
+  set(omitted ${groups})
+  list(REMOVE_ITEM omitted ${proposed})
+  if(classification STREQUAL "prose")
+    set(proposed text-integrity line-endings)
+    set(omitted ${groups})
+  endif()
+  foreach(field IN ITEMS proposed omitted)
+    if(${field})
+      list(JOIN ${field} "\", \"" joined)
+      set(${field} "\"${joined}\"")
+    endif()
+  endforeach()
+  list(JOIN checks ",\n    " rows)
+  file(WRITE "${PLAN}"
+    "{\n  \"revision\": \"${REVISION}\",\n  \"classification\": \"${classification}\",\n"
+    "  \"reason\": \"${reason}\",\n  \"proposed\": [${proposed}],\n"
+    "  \"omitted\": [${omitted}],\n  \"actual\": \"full\",\n"
+    "  \"analysis\": \"${analysis}\",\n  \"checks\": {\n    ${rows}\n  }\n}\n")
+  set(explanation "Proposed ${proposed} (${reason}). Analysis ${analysis}." PARENT_SCOPE)
+endfunction()
