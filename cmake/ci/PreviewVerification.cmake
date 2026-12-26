@@ -81,6 +81,14 @@ function(select_preview)
     dropdown.cpp dropdown_state.hpp label.cpp list.cpp list_state.hpp navigation_list.cpp
     progress.cpp radio_group.cpp radio_group_state.hpp slider.cpp slider_state.hpp tabs.cpp
     text_field.cpp text_field.hpp text_field_state.cpp text_field_state.hpp)
+  set(windows_paths desktop_host.cpp desktop_host.hpp windows_clipboard.cpp fonts.cpp
+    uia_provider.cpp uia_provider.hpp)
+  set(linux_paths desktop_linux.cpp desktop_linux_test.hpp linux_accessibility.cpp
+    linux_accessibility.hpp linux_accessibility_protocol.hpp linux_clipboard.hpp linux_fonts.cpp
+    linux_preferences.cpp linux_preferences.hpp linux_wayland.cpp linux_wayland_clipboard.cpp
+    linux_wayland_clipboard.hpp linux_wayland_ime.cpp linux_wayland_ime.hpp linux_window.hpp
+    linux_x11.cpp linux_x11_clipboard.cpp linux_x11_clipboard.hpp linux_x11_ime.cpp
+    linux_x11_ime.hpp renderer_opengl_egl.cpp renderer_opengl_egl.hpp)
   set(impacts "")
   foreach(record IN LISTS records)
     if(NOT record MATCHES "^:(000000|100644) (000000|100644) [0-9a-f]+ [0-9a-f]+ ([AMD])\t([A-Za-z0-9_./-]+)$")
@@ -94,19 +102,25 @@ function(select_preview)
       endif()
     elseif(path MATCHES "^src/components/([^/]+)$" AND CMAKE_MATCH_1 IN_LIST component_paths)
       list(APPEND impacts component)
+    elseif(path MATCHES "^src/([^/]+)$" AND CMAKE_MATCH_1 IN_LIST windows_paths)
+      list(APPEND impacts windows)
+    elseif(path MATCHES "^src/([^/]+)$" AND CMAKE_MATCH_1 IN_LIST linux_paths)
+      list(APPEND impacts linux)
     else()
       return(PROPAGATE classification reason documents)
     endif()
   endforeach()
   if(impacts)
     set(classification code)
-    set(reason component)
+    list(REMOVE_DUPLICATES impacts)
+    list(SORT impacts)
+    list(JOIN impacts "+" reason)
   else()
     set(classification prose)
     set(reason recognized-prose)
   endif()
   set(documents "${changed_documents}")
-  return(PROPAGATE classification reason documents)
+  return(PROPAGATE classification reason documents impacts)
 endfunction()
 
 foreach(input IN ITEMS ROOT EVENT REVISION PLAN)
