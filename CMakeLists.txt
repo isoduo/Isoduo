@@ -29,6 +29,7 @@ add_custom_target(update_third_party_notices
   COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}" "-DOUT=${CMAKE_BINARY_DIR}" -DMODE=update -P "${PROJECT_SOURCE_DIR}/cmake/ThirdPartyNotices.cmake"
   VERBATIM)
 function(isoduo_target target)
+  isoduo_use_compiler_cache(${target})
   # C++20 is the framework floor: required, never silently decayed, no vendor extensions.
   set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
   target_compile_features(${target} PUBLIC cxx_std_20)

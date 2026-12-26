@@ -1,17 +1,20 @@
 cmake_minimum_required(VERSION 3.25)
 
 # Make each invocation cold, even when CTest reruns the fixture.
-set(root "${CMAKE_CURRENT_BINARY_DIR}/compiler-cache-test")
-file(REMOVE_RECURSE "${root}")
+string(RANDOM LENGTH 12 suffix)
+set(root "${CMAKE_CURRENT_BINARY_DIR}/compiler-cache-${suffix}")
 file(MAKE_DIRECTORY "${root}")
 file(WRITE "${root}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)
 project(CacheProbe LANGUAGES CXX)
 include("${CACHE_MODULE}")
+add_library(dependency OBJECT dependency.cpp)
 add_executable(probe main.cpp)
+isoduo_use_compiler_cache(probe)
 enable_testing()
 add_test(NAME value COMMAND probe "${EXPECTED}")
 ]=])
+file(WRITE "${root}/dependency.cpp" "int dependency = 1;\n")
 file(WRITE "${root}/main.cpp" [=[
 #include "value.hpp"
 int main(int count, char** args) {
