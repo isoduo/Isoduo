@@ -18,12 +18,19 @@ file(WRITE "${input}/1-1.json" "{
     \"steps\": [{
       \"name\": \"Run primary core tests\", \"status\": \"completed\", \"conclusion\": \"success\",
       \"completed_at\": \"2027-01-01T00:03:00Z\"
+    }, {
+      \"name\": \"Build Clang core\", \"status\": \"completed\", \"conclusion\": \"success\",
+      \"started_at\": \"2027-01-01T00:00:20Z\", \"completed_at\": \"2027-01-01T00:02:30Z\"
     }]
   }, {
     \"id\": 12, \"run_id\": 1, \"run_attempt\": 1, \"head_sha\": \"${sha}\",
     \"name\": \"Linux gcc\", \"status\": \"completed\", \"conclusion\": \"success\",
     \"created_at\": \"2027-01-01T00:00:00Z\",
-    \"started_at\": \"2027-01-01T00:00:20Z\", \"completed_at\": \"2027-01-01T00:05:20Z\"
+    \"started_at\": \"2027-01-01T00:00:20Z\", \"completed_at\": \"2027-01-01T00:05:20Z\",
+    \"steps\": [{
+      \"name\": \"Build desktop\", \"status\": \"completed\", \"conclusion\": \"success\",
+      \"started_at\": \"2027-01-01T00:03:20Z\", \"completed_at\": \"2027-01-01T00:05:15Z\"
+    }]
   }]
 }")
 
@@ -46,6 +53,8 @@ assert_report(
   "Final required result: 330 s (success)"
   "Linux clang: success, duration 240 s, queue 10 s"
   "Linux gcc: success, duration 300 s, queue 20 s"
+  "Build Clang core: 130 s"
+  "Build desktop: 115 s"
   "Total runner usage: 540 s (9.00 min)"
   "Cache hit rate: unavailable"
   "Confirmed selection misses: unavailable")
