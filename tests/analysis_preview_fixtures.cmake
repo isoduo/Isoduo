@@ -10,7 +10,7 @@ set(changed src/components/button.cpp)
 file(WRITE "${root}/${header}" "int validName();\n")
 file(WRITE "${root}/${changed}" "int button();\n")
 file(WRITE "${root}/src/direct.cpp" "#include \"components/checkbox_state.hpp\"\n")
-file(WRITE "${root}/src/bridge.hpp" "#include \"components/checkbox_state.hpp\"\n")
+file(WRITE "${root}/src/bridge.hpp" "#include \"components/../components/checkbox_state.hpp\"\n")
 file(WRITE "${root}/src/conditional.cpp" "#ifdef FEATURE\n#include \"bridge.hpp\"\n#endif\n")
 file(WRITE "${root}/src/unrelated.cpp" "int unrelated();\n")
 
