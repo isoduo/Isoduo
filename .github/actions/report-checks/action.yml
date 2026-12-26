@@ -16,7 +16,7 @@ runs:
         VERIFY_BASE: ${{ github.event.pull_request.base.sha }}
         VERIFY_HEAD: ${{ github.event.pull_request.head.sha }}
         VERIFY_CHECKS: ${{ inputs.checks }}
-      run: cmake "-DOUTPUT=$RUNNER_TEMP/checks.json" -P cmake/ci/ReportChecks.cmake
+      run: cmake "-DROOT=$GITHUB_WORKSPACE" "-DOUTPUT=$RUNNER_TEMP/checks.json" -P cmake/ci/ReportChecks.cmake
     - uses: actions/upload-artifact@v4
       with:
         name: verification-results-${{ github.run_attempt }}-${{ inputs.producer }}

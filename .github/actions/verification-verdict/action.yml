@@ -33,7 +33,7 @@ runs:
         VERIFY_NEEDS: ${{ inputs.jobs }}
         PLAN_FILE: ${{ github.workflow == 'Release' && 'release-plan.json' || 'verification-plan.json' }}
       run: >-
-        cmake "-DPLAN=$RUNNER_TEMP/plan/$PLAN_FILE" "-DRESULTS=$RUNNER_TEMP/results"
+        cmake "-DROOT=$GITHUB_WORKSPACE" "-DPLAN=$RUNNER_TEMP/plan/$PLAN_FILE" "-DRESULTS=$RUNNER_TEMP/results"
         "-DOUTPUT=$RUNNER_TEMP/verdict.json" -P cmake/ci/ReportVerdict.cmake
     - uses: actions/upload-artifact@v4
       if: always()

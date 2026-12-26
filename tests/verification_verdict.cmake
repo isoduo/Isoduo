@@ -108,6 +108,14 @@ set(ENV{SOURCE_SHA} "$ENV{GITHUB_SHA}")
 set(ENV{VERIFY_CHECKS} [=[windows-clang-cl-release-core success source_zip
 windows-clang-cl-release success source_zip]=])
 set(producer "${ci}/ReportChecks.cmake")
+# A checkout from another request must not be stamped with the event SHA.
+if(EXISTS "${ci}/../../.git")
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${ci}/../.." "-DOUTPUT=${root}/stale.json" -P "${producer}"
+    RESULT_VARIABLE result ERROR_VARIABLE error)
+  if(result STREQUAL "0" OR EXISTS "${root}/stale.json" OR NOT error MATCHES "checkout")
+    message(FATAL_ERROR "Expected rejection of the mismatched checkout, got ${result} ${error}")
+  endif()
+endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${root}/results/windows.json" -P "${producer}"
   COMMAND_ERROR_IS_FATAL ANY)
 if(NOT EXISTS "${root}/results/windows.json")
