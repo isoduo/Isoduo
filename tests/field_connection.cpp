@@ -23,7 +23,7 @@ struct Checkbox {
     using Handle = CheckboxHandle;
     using Value = bool;
     static constexpr Value first = true, second = false;  // neither connect nor a draft may rest on the unconnected false
-    static Handle add(Ui& ui) { return test::requireValue(ui.addCheckbox({.id = "field", .label = u"Field"})); }
+    static Handle add(Ui& ui, std::string id = "field") { return test::requireValue(ui.addCheckbox({.id = id, .label = u"Field"})); }
     static Result tryEdit(const Handle& field) { return field.toggle(); }
     static void edit(const Handle& field) { check(bool(tryEdit(field)), "The user changes the value"); }
     static std::optional<Value> shown(const CommonState& state) { return state.checked; }
@@ -35,7 +35,7 @@ struct PlainText {
     using Handle = TextFieldHandle;
     using Value = std::u16string;
     static inline const Value first = u"alpha", second = u"beta";
-    static Handle add(Ui& ui) { return test::requireValue(ui.addTextField({.id = "field", .label = u"Field"})); }
+    static Handle add(Ui& ui, std::string id = "field") { return test::requireValue(ui.addTextField({.id = id, .label = u"Field"})); }
     static Result tryEdit(const Handle& field) {
         return field.setValue(test::requireValue(field.draft()) == first ? second : first);
     }
@@ -74,8 +74,8 @@ struct RichTextKind {
     static inline const Value first{u"alpha", {{.start = 0, .length = 5, .bold = true, .color = {}}}};
     static inline const Value second{u"beta", {{.start = 0, .length = 2, .italic = true, .color = {}}}};
     static inline const Value third{u"alpha", {{.start = 0, .length = 5, .underline = true, .color = {}}}};  // styles only
-    static Handle add(Ui& ui) {
-        return {test::requireValue(ui.addTextField({.id = "field", .label = u"Field", .multiline = true, .rich = true}))};
+    static Handle add(Ui& ui, std::string id = "field") {
+        return {test::requireValue(ui.addTextField({.id = id, .label = u"Field", .multiline = true, .rich = true}))};
     }
     static Result tryEdit(const Handle& handle) {
         return handle.field.setRichValue(test::requireValue(handle.draft()) == first ? second : first);
@@ -95,7 +95,7 @@ struct Slider {
     using Handle = SliderHandle;
     using Value = int;
     static constexpr Value first = 3, second = 7;  // neither is the unconnected minimum
-    static Handle add(Ui& ui) { return test::requireValue(ui.addSlider({.id = "field", .label = u"Field"}, {0, 10, 1})); }
+    static Handle add(Ui& ui, std::string id = "field") { return test::requireValue(ui.addSlider({.id = id, .label = u"Field"}, {0, 10, 1})); }
     static Result tryEdit(const Handle& field) {
         return field.setValue(test::requireValue(field.draft()) == first ? second : first);
     }
@@ -109,8 +109,8 @@ struct RadioGroup {
     using Handle = RadioGroupHandle;
     using Value = std::optional<OptionValue>;
     static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"}, third = OptionValue{"c"};
-    static Handle add(Ui& ui) {
-        return test::requireValue(ui.addRadioGroup({.id = "field", .label = u"Field"},
+    static Handle add(Ui& ui, std::string id = "field") {
+        return test::requireValue(ui.addRadioGroup({.id = id, .label = u"Field"},
                                                    {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}}));
     }
     static Result tryEdit(const Handle& field) {
@@ -132,8 +132,8 @@ struct Dropdown {
     using Handle = DropdownHandle;
     using Value = std::optional<OptionValue>;
     static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"}, third = OptionValue{"c"};
-    static Handle add(Ui& ui) {
-        return test::requireValue(ui.addDropdown({.id = "field", .label = u"Field"},
+    static Handle add(Ui& ui, std::string id = "field") {
+        return test::requireValue(ui.addDropdown({.id = id, .label = u"Field"},
                                                  {{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}, {{"off"}, u"Off", false}}));
     }
     static Result tryEdit(const Handle& field) {
@@ -153,8 +153,8 @@ struct List {
     static inline const Value first = OptionValue{"a"}, second = OptionValue{"b"};
     static constexpr std::string_view immediateWriteSite = "ListHandle::select: write";
     static constexpr int readsBeforeSubscribe = 0;
-    static Handle add(Ui& ui) {
-        return test::requireValue(ui.addList({.id = "field", .label = u"Field"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}));
+    static Handle add(Ui& ui, std::string id = "field") {
+        return test::requireValue(ui.addList({.id = id, .label = u"Field"}, {{{"a"}, u"A"}, {{"b"}, u"B"}}));
     }
     static Result tryEdit(const Handle& field) {
         return field.select(shown(test::requireValue(field.describe())) == first ? *second : *first);
@@ -169,7 +169,7 @@ struct ShownLabel {
     using Handle = LabelHandle;
     using Value = std::u16string;
     static inline const Value first = u"alpha", second = u"beta";
-    static Handle add(Ui& ui) { return test::requireValue(ui.addLabel({.id = "component"})); }
+    static Handle add(Ui& ui, std::string id = "component") { return test::requireValue(ui.addLabel({.id = id})); }
     static std::optional<Value> shown(const CommonState& state) { return state.value; }
     static constexpr int readsWhileConnecting = 0;
 };
@@ -177,7 +177,7 @@ struct ShownProgress {
     using Handle = ProgressHandle;
     using Value = int;
     static constexpr Value first = 3, second = 7;
-    static Handle add(Ui& ui) { return test::requireValue(ui.addProgress({.id = "component", .label = u"Progress"})); }
+    static Handle add(Ui& ui, std::string id = "component") { return test::requireValue(ui.addProgress({.id = id, .label = u"Progress"})); }
     static std::optional<Value> shown(const CommonState& state) { return state.numericValue; }
     static constexpr int readsWhileConnecting = 0;
 };
@@ -1326,6 +1326,72 @@ void sliderInitialReadConnectingAnotherSource() {
     }
 }
 
+// ---- isoduo/Isoduo-issues#346: the application overwrites or clears the stored notification while it runs.
+// A field's notification runs snapshot readers before it looks the field up; a label's or a progress bar's asks for a
+// repaint. Both are places where the application's code runs inside the notification.
+template <class Kind, bool overwrite> void notificationDroppedWhileItRuns() {
+    using Value = typename Kind::Value;
+    constexpr bool shownOnly = requires { Kind::readsWhileConnecting; };
+    // Longer than a string's inline buffer, so that a read of a freed id is one of freed heap memory.
+    const std::string id = "a-component-with-an-id-longer-than-a-string-keeps-inline";
+    // The sources outlive the Ui. The second one puts its notification where the first one's is.
+    Model<Value> model{Kind::first, {}, 0};
+    Value later = Kind::second;
+    const Source<Value> second{[&] { return later; }, [&](std::function<void()> notify) {
+        model.changed = std::move(notify);
+        return std::function<void()>([] {});
+    }};
+    bool armed = false;
+    int repaints = 0;
+    Result replaced{Status::failed, {}};
+    auto ui = test::createUi();
+    const auto component = Kind::add(*ui, id);
+    const auto shows = [&](const Value& value) { return Kind::shown(test::requireValue(component.describe())) == value; };
+    const auto drop = [&] {
+        if (!std::exchange(armed, false)) return;
+        if constexpr (overwrite) replaced = component.connectSource(second);
+        else model.changed = nullptr;
+    };
+    if constexpr (!shownOnly) {
+        const auto reader = test::requireValue(ui->addList({.id = "reader", .label = u"Reader"}, {{{"a"}, u"A"}}));
+        check(bool(reader.connectSource({[&] {
+            drop();
+            return std::optional<OptionValue>{{"a"}};
+        }, test::ignoreNotifications})), "Connect a snapshot reader");
+    }
+    check(bool(component.connectSource(model.source())), "The source connects");
+    detail::access(*ui).onInvalidate([&] {
+        ++repaints;
+        if constexpr (shownOnly) drop();
+    });
+    const auto subscription = test::requireValue(ui->semantics().subscribe([](const SemanticEvent&) {}));
+
+    if constexpr (!overwrite) model.value = Kind::second;
+    armed = true;
+    model.changed();  // the stored function itself, not a copy that would keep what it captured
+    check(!armed, "The application ran inside the notification");
+    if constexpr (overwrite) check(bool(replaced), "The second source connects");
+    else check(!model.changed, "The notification is cleared");
+    check(!ui->stopReason() && shows(Kind::second), "The source in place is shown");
+
+    if constexpr (overwrite) later = Kind::first;
+    else {
+        check(bool(component.connectSource(model.source())), "The source connects again");
+        model.value = Kind::first;
+    }
+    repaints = 0;
+    model.changed();
+    check(repaints > 0 && shows(Kind::first), "A later notification is followed");
+
+    const auto kept = model.changed;
+    check(bool(component.remove()), "The component is removed");
+    repaints = 0;
+    kept();
+    check(repaints == 0 && !ui->stopReason(), "Nothing happens for a removed component");
+    ui.reset();
+    kept();
+}
+
 }
 
 int main() {
@@ -1478,6 +1544,24 @@ int main() {
         {"#345 list: a source connected while another connects", sourcesConnectedInsideAConnection<List>},
         {"#345 slider: a source connected while another connects", sourcesConnectedInsideAConnection<Slider>},
         {"#345 slider: an initial read that connects another source", sliderInitialReadConnectingAnotherSource},
+        {"#346 checkbox: notification overwritten while it runs", notificationDroppedWhileItRuns<Checkbox, true>},
+        {"#346 checkbox: notification cleared while it runs", notificationDroppedWhileItRuns<Checkbox, false>},
+        {"#346 text: notification overwritten while it runs", notificationDroppedWhileItRuns<PlainText, true>},
+        {"#346 text: notification cleared while it runs", notificationDroppedWhileItRuns<PlainText, false>},
+        {"#346 rich text: notification overwritten while it runs", notificationDroppedWhileItRuns<RichTextKind, true>},
+        {"#346 rich text: notification cleared while it runs", notificationDroppedWhileItRuns<RichTextKind, false>},
+        {"#346 radio group: notification overwritten while it runs", notificationDroppedWhileItRuns<RadioGroup, true>},
+        {"#346 radio group: notification cleared while it runs", notificationDroppedWhileItRuns<RadioGroup, false>},
+        {"#346 slider: notification overwritten while it runs", notificationDroppedWhileItRuns<Slider, true>},
+        {"#346 slider: notification cleared while it runs", notificationDroppedWhileItRuns<Slider, false>},
+        {"#346 dropdown: notification overwritten while it runs", notificationDroppedWhileItRuns<Dropdown, true>},
+        {"#346 dropdown: notification cleared while it runs", notificationDroppedWhileItRuns<Dropdown, false>},
+        {"#346 list: notification overwritten while it runs", notificationDroppedWhileItRuns<List, true>},
+        {"#346 list: notification cleared while it runs", notificationDroppedWhileItRuns<List, false>},
+        {"#346 label: notification overwritten while it runs", notificationDroppedWhileItRuns<ShownLabel, true>},
+        {"#346 label: notification cleared while it runs", notificationDroppedWhileItRuns<ShownLabel, false>},
+        {"#346 progress: notification overwritten while it runs", notificationDroppedWhileItRuns<ShownProgress, true>},
+        {"#346 progress: notification cleared while it runs", notificationDroppedWhileItRuns<ShownProgress, false>},
     };
     return test::run("field_connection", cases);
 }
