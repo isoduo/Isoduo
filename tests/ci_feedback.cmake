@@ -18,12 +18,19 @@ file(WRITE "${input}/1-1.json" "{
     \"steps\": [{
       \"name\": \"Run primary core tests\", \"status\": \"completed\", \"conclusion\": \"success\",
       \"completed_at\": \"2027-01-01T00:03:00Z\"
+    }, {
+      \"name\": \"Build Clang core\", \"status\": \"completed\", \"conclusion\": \"success\",
+      \"started_at\": \"2027-01-01T00:00:20Z\", \"completed_at\": \"2027-01-01T00:02:30Z\"
     }]
   }, {
     \"id\": 12, \"run_id\": 1, \"run_attempt\": 1, \"head_sha\": \"${sha}\",
     \"name\": \"Linux gcc\", \"status\": \"completed\", \"conclusion\": \"success\",
     \"created_at\": \"2027-01-01T00:00:00Z\",
-    \"started_at\": \"2027-01-01T00:00:20Z\", \"completed_at\": \"2027-01-01T00:05:20Z\"
+    \"started_at\": \"2027-01-01T00:00:20Z\", \"completed_at\": \"2027-01-01T00:05:20Z\",
+    \"steps\": [{
+      \"name\": \"Build desktop\", \"status\": \"completed\", \"conclusion\": \"success\",
+      \"started_at\": \"2027-01-01T00:03:20Z\", \"completed_at\": \"2027-01-01T00:05:15Z\"
+    }]
   }]
 }")
 
@@ -46,12 +53,34 @@ assert_report(
   "Final required result: 330 s (success)"
   "Linux clang: success, duration 240 s, queue 10 s"
   "Linux gcc: success, duration 300 s, queue 20 s"
+  "Build Clang core: 130 s"
+  "Build desktop: 115 s"
   "Total runner usage: 540 s (9.00 min)"
   "Cache hit rate: unavailable"
   "Confirmed selection misses: unavailable")
 
 file(READ "${input}/runs.json" runs)
 file(READ "${input}/1-1.json" jobs)
+file(WRITE "${input}/compiler.stats"
+  "# a.cpp\nlocal_storage_hit\npreprocessed_cache_hit\n# b.cpp\ncache_miss\n# c.cpp\ncache_miss\n")
+set(extra_args "-DCOMPILER_STATS=${input}/compiler.stats")
+assert_report("Cache hit rate: 33% (1/3 cacheable C++ compilations)")
+set(ENV{GITHUB_OUTPUT} "${input}/outputs")
+set(ENV{GITHUB_STEP_SUMMARY} "${input}/summary")
+file(WRITE "${input}/outputs" "")
+file(WRITE "${input}/summary" "")
+execute_process(COMMAND "${CMAKE_COMMAND}" ${extra_args}
+  -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/CompilerCacheStats.cmake" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${input}/outputs" outputs)
+file(READ "${input}/summary" summary)
+if(NOT outputs MATCHES "CACHE_HIT_RATE=33%" OR NOT summary MATCHES "Compiler cache hit rate: 33%")
+  message(FATAL_ERROR "Missing compiler hit rate in Actions outputs '${outputs}' or summary '${summary}'")
+endif()
+file(WRITE "${input}/compiler.stats" "cache_miss\n")
+assert_report("Cache hit rate: 0% (0/1 cacheable C++ compilations)")
+file(WRITE "${input}/compiler.stats" "unsupported_compiler_option\n")
+assert_report("Cache hit rate: unavailable")
+set(extra_args "")
 string(REPLACE "\"run_attempt\": 1" "\"run_attempt\": 2" retried_runs "${runs}")
 string(REPLACE "\"run_attempt\": 1" "\"run_attempt\": 2" retried_jobs "${jobs}")
 string(REPLACE "\"total_count\": 2" "\"total_count\": 3" partial_jobs "${retried_jobs}")

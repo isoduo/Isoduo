@@ -13,12 +13,23 @@ jobs:
   build:
     name: Linux ${{ matrix.compiler }}
     runs-on: ubuntu-24.04
+    env:
+      ISODUO_USE_CCACHE: ${{ vars.ISODUO_DISABLE_COMPILER_CACHE != 'true' }}
     strategy:
       fail-fast: false
       matrix:
         compiler: [clang, gcc]
     steps:
       - uses: actions/checkout@v4
+      - name: Restore compiler outputs
+        if: env.ISODUO_USE_CCACHE == 'true'
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/isoduo-ccache
+          key: cxx-v1-ubuntu-24.04-${{ runner.arch }}-${{ matrix.compiler }}-release-${{ github.sha }}
+          restore-keys: |
+            cxx-v1-ubuntu-24.04-${{ runner.arch }}-${{ matrix.compiler }}-release-
       - name: Install desktop, naming check and render test packages
         id: install_packages
         run: cmake -DDESKTOP=ON -DRENDER_TESTS=ON -P cmake/ci/InstallLinuxPackages.cmake
@@ -63,3 +74,7 @@ jobs:
       - name: Run the native renderer fault sweep
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererFaultSweep.cmake
+      - name: Report compiler cache hit rate
+        id: compiler_cache
+        if: ${{ !cancelled() }}
+        run: cmake "-DCOMPILER_STATS=${{ runner.temp }}/compiler.stats" -P cmake/ci/CompilerCacheStats.cmake
