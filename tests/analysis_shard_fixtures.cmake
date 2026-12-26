@@ -57,12 +57,12 @@ check_inventory(exception_escape 1 src/b.cpp)
 # Clang must see both commands for the same path. Only the second enables the
 # first diagnostic. An independent file must still report its own diagnostic.
 file(WRITE "${root}/src/a.cpp" "#ifdef CATALOG\nint bad_catalog();\n#endif\n")
-file(WRITE "${root}/src/b.cpp" "int bad_other();\n")
+file(WRITE "${root}/src/b.cpp" "int bad_other();\nclass Cache { static constexpr int capacity = 4; };\n")
 file(WRITE "${work}/compile_commands.json" "[
-  {\"directory\":\"${root}\",\"file\":\"src/a.cpp\",\"command\":\"clang++ -c src/a.cpp\"},
-  {\"directory\":\"${root}\",\"file\":\"src/a.cpp\",\"command\":\"clang++ -DCATALOG -c src/a.cpp\"},
-  {\"directory\":\"${root}\",\"file\":\"src/b.cpp\",\"command\":\"clang++ -c src/b.cpp\"},
-  {\"directory\":\"${root}\",\"file\":\"src/c.cpp\",\"command\":\"clang++ -c src/c.cpp\"}]")
+  {\"directory\":\"${root}\",\"file\":\"src/a.cpp\",\"command\":\"clang++ -c \\\"${root}/src/a.cpp\\\"\"},
+  {\"directory\":\"${root}\",\"file\":\"src/a.cpp\",\"command\":\"clang++ -DCATALOG -c \\\"${root}/src/a.cpp\\\"\"},
+  {\"directory\":\"${root}\",\"file\":\"src/b.cpp\",\"command\":\"clang++ -c \\\"${root}/src/b.cpp\\\"\"},
+  {\"directory\":\"${root}\",\"file\":\"src/c.cpp\",\"command\":\"clang++ -c \\\"${root}/src/c.cpp\\\"\"}]")
 file(WRITE "${work}/summary.md" "")
 execute_process(COMMAND "${CMAKE_COMMAND}"
   "-DCLANG_TIDY=${CLANG_TIDY}" "-DCLANG_QUERY=${CLANG_QUERY}"
@@ -72,8 +72,9 @@ execute_process(COMMAND "${CMAKE_COMMAND}"
 check_inventory(identifier_naming 3 src/a.cpp src/b.cpp src/c.cpp)
 file(READ "${work}/analysis/identifier_naming/Testing/Temporary/LastTest.log" log)
 if(result STREQUAL "0" OR NOT log MATCHES "invalid case style for [^\n]* 'bad_catalog'"
-    OR NOT log MATCHES "invalid case style for [^\n]* 'bad_other'")
-  message(FATAL_ERROR "Expected both shard diagnostics and a failed result: ${output}${errors}")
+    OR NOT log MATCHES "invalid case style for [^\n]* 'bad_other'"
+    OR NOT log MATCHES "private static member requires a trailing underscore")
+  message(FATAL_ERROR "Expected tidy and query diagnostics and a failed result: ${output}${errors}")
 endif()
 file(READ "${work}/summary.md" summary)
 string(REGEX MATCHALL "failed" failures "${summary}")
@@ -81,3 +82,23 @@ list(LENGTH failures count)
 if(NOT count EQUAL 2 OR NOT summary MATCHES "passed")
   message(FATAL_ERROR "Expected two failed shards and one pass in the Actions summary: ${summary}")
 endif()
+
+# A scheduler can return zero without executing every required test. Exercise
+# the result decision with the first pass present and no usable second pass.
+set(results "${work}/results")
+file(MAKE_DIRECTORY "${results}")
+file(WRITE "${results}/1.result" "passed")
+foreach(outcome IN ITEMS missing cancelled skipped failed)
+  if(outcome STREQUAL "missing")
+    file(REMOVE "${results}/2.result")
+  else()
+    file(WRITE "${results}/2.result" "${outcome}")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-Dwork=${results}" -Dshards=2
+    -Dcategory=identifier_naming "-DBUILD_DIR=${work}"
+    -P "${CMAKE_CURRENT_LIST_DIR}/analysis_results.cmake"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+  if(result STREQUAL "0" OR NOT errors MATCHES "Required identifier_naming shard 2: ${outcome}")
+    message(FATAL_ERROR "Expected rejection of ${outcome} shard: ${output}${errors}")
+  endif()
+endforeach()

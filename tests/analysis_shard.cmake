@@ -15,7 +15,10 @@ execute_process(
   COMMAND "${CLANG_TIDY}" "--config-file=${SOURCE_DIR}/.clang-tidy" "--checks=-*,${CHECK}"
     "-p=${BUILD_DIR}" "--header-filter=${projectHeaders}" ${sources}
   WORKING_DIRECTORY "${SOURCE_DIR}"
-  COMMAND_ERROR_IS_FATAL ANY)
+  RESULT_VARIABLE tidy)
+if(NOT tidy STREQUAL "0")
+  message(SEND_ERROR "${CHECK} failed: ${tidy}")
+endif()
 
 if(CHECK STREQUAL "readability-identifier-naming")
   include("${CMAKE_CURRENT_LIST_DIR}/private_static_naming.cmake")
@@ -31,6 +34,6 @@ if(CHECK STREQUAL "readability-identifier-naming")
     endif()
   endforeach()
 endif()
-if(NOT rejected)
+if(tidy STREQUAL "0" AND NOT rejected)
   file(WRITE "${SHARD}.result" "passed")
 endif()
