@@ -12,8 +12,8 @@ workflows within that run. The optional UIA trial retains its own run.
 On main and tags use the default three required workflow names. When gathering
 timings, supply only the exact skipped job names confirmed by the event and
 plan in `PLANNED_SKIPS`. For example, a PR with no archive revision can omit
-`Release archives`. On push, the Core caller omits `Linux;Render;Release archives`
-because Linux and Render have separate push runs. Unlisted skips still prevent
+`Release archives`. On push, the Core caller omits `Linux;Render;Release archives;Verification verdict`
+because Linux and Render have separate push runs and the verdict is PR-only. Unlisted skips still prevent
 a successful measurement. This report measures the jobs supplied to it and
 does not authorize a merge or release.
 
@@ -34,6 +34,35 @@ CTest cases. Match the attempt-specific job and step outcomes and the
 numbered shard results under each configuration's `analysis/` directory.
 An uploaded plan or package alone proves no test outcome. Rerun all jobs
 to reproduce the complete request, including both package producers.
+
+### Verification verdict
+
+Core's **Verification verdict** job runs after every PR dependency, including
+failed and skipped jobs. It requires the planning job to succeed, checks the
+uploaded plan against its SHA256 and the full inventory, and compares each
+mandatory check with this attempt's evidence. Only the archive job may skip,
+and only when a successful plan requests no archive source. The independent
+UIA trial reports in its own workflow. Render's UIA coverage remains required.
+The summary shows proposed omissions alongside actual command outcomes.
+Existing CTest skip rules apply inside a command. No skipped command passes
+as a required result.
+
+Each producer uploads `verification-results-<attempt>-<producer>/checks.json`.
+The report action takes one line per command with the preset, step outcome
+and space-separated check IDs. A failing command leaves the full set of
+checks it covers unsuccessful. Use its logs to identify the failed cases
+before attributing a selection miss. Producers run alongside planning and
+share the caller's request ID. The verdict binds the results to the plan
+digest after download.
+
+Join `verification-verdict-<attempt>/verdict.json` to the corresponding
+plan by repository, PR, base, head, revision, request ID and `plan_digest`.
+Check `mode`, `actual` and `archive_revision` before comparing `outcomes`
+by `id@configuration`. The `jobs` object records direct dependency results.
+Missing fields or evidence cannot establish a complete comparison.
+Release dispatch uses the same reporting code with its own plan and
+request. That report is advisory and cannot authorize a draft or a merge.
+Exercise these decisions with `ctest --test-dir <build> -R '^verification_verdict$' --output-on-failure`.
 
 Only the checked install prefix and its manifest cross runners. The consumer
 compares the clean source revision, request, toolchain, platform, build type,
