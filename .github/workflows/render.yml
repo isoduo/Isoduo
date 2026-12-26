@@ -24,6 +24,10 @@ jobs:
         with:
           arch: x64
           toolset: '14.44'
+      - uses: ./.github/actions/dependencies
+        if: vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true'
+        with:
+          preset: windows-clang-cl-release
       - name: Configure Release
         run: cmake --preset windows-clang-cl-release
       - name: Build Vulkan startup test and generate the demo revision header
@@ -54,6 +58,12 @@ jobs:
         with:
           arch: x64
           toolset: '14.44'
+      - uses: ./.github/actions/dependencies
+        if: vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true'
+        with:
+          preset: windows-clang-cl-release
+          mesa: 'true'
+          vulkan: 'true'
       - name: Install pinned Vulkan test tools
         run: cmake -P cmake/InstallVulkanTools.cmake
       - name: Configure Release
@@ -94,6 +104,12 @@ jobs:
         with:
           arch: x64
           toolset: '14.44'
+      - uses: ./.github/actions/dependencies
+        if: vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true'
+        with:
+          preset: windows-clang-cl-debug
+          mesa: 'true'
+          vulkan: 'true'
       - name: Install pinned Vulkan test tools
         run: cmake -P cmake/InstallVulkanTools.cmake
       - name: Register Khronos validation layer

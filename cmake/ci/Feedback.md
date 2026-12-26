@@ -114,3 +114,40 @@ durations and whole-job runner usage separately. The combined GCC core
 step includes configuration and tests, and the desktop step includes
 configuration. Compare like steps across runs. Keep third-party and tool
 cache measurements separate.
+
+## Desktop dependencies
+
+The Linux desktop, Render and UIA jobs use the dependency action. Set
+the Actions variable `ISODUO_DISABLE_DEPENDENCY_CACHE` to `true` for a clean
+run of those jobs. Release archive builds always use the clean path.
+Local presets default to uncached builds. To compare fresh Ninja trees,
+set `ISODUO_TEXT_CACHE` in the environment to an absolute directory outside
+the checkout, then configure and build the same desktop preset in two
+different directories. Use a fresh directory and unset the variable for
+the uncached comparison.
+
+The transport key separates runner images, architectures, presets and
+build recipes. CMake checks the source pins before accepting a complete
+FreeType and HarfBuzz object set. It also checks the actual compilers,
+target and configuration, flags, dependency options, generated headers
+and object digests. Native targets recreate the libraries, link interfaces
+and install exports. An unavailable or damaged entry falls back to a
+source build. Only use trusted cache storage. The manifest detects damage
+but cannot authenticate a replacement of both the manifest and objects.
+
+`ISODUO_TOOL_CACHE` holds only the Mesa, Vulkan SDK and glslang downloads.
+Each installer verifies the working copy against its SHA-256 pin, downloads
+a replacement on mismatch and fails if verification still fails. Installation
+and selected tests run afresh. Actions cache entries are immutable. Evict
+a damaged entry to let the next successful run repopulate it.
+
+Use the job summaries to count verified hits over attempts for the text
+pair and each graphics download separately. Count invalid entries as
+misses and exclude disabled lookups. Supply those labeled fractions to
+`CACHE_HIT_RATE` separately from compiler statistics. The text interval
+starts at the configure-time lookup and ends when both archives are
+ready and any local cache write finishes. It can overlap other build
+work. The tool intervals cover local restore or download and verification.
+Each interval reports seconds and runner minutes, excluding Actions cache
+transfer. Use the corresponding Actions step and whole-job durations for
+transport and overall cost. Do not add overlapping intervals to job usage.

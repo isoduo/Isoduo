@@ -49,6 +49,10 @@ jobs:
       - name: Run remaining Clang core checks
         if: ${{ !cancelled() && steps.clang_core_build.outcome == 'success' }}
         run: ctest --preset linux-clang-release-core -LE '^primary_core$'
+      - uses: ./.github/actions/dependencies
+        if: ${{ !cancelled() && steps.install_packages.outcome == 'success' && vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true' }}
+        with:
+          preset: linux-${{ matrix.compiler }}-release
       - name: Build desktop
         if: ${{ !cancelled() && steps.install_packages.outcome == 'success' }}
         id: desktop_build
