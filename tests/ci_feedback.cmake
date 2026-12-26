@@ -85,3 +85,14 @@ assert_report(
   "Linux run 1 attempt 1: cancelled"
   "First complete core result: unavailable"
   "Final required result: unavailable (incomplete)")
+
+string(JSON legacy_jobs SET "${jobs}" jobs 0 steps 0 [=[
+  {"name": "Build and test core", "status": "completed", "conclusion": "success",
+   "completed_at": "2027-01-01T00:06:00Z"}
+]=])
+string(JSON legacy_jobs SET "${legacy_jobs}" jobs 0 completed_at "\"2027-01-01T00:07:00Z\"")
+file(WRITE "${input}/runs.json" "${runs}")
+file(WRITE "${input}/1-1.json" "${legacy_jobs}")
+assert_report(
+  "First complete core result: by 370 s (success, upper bound from combined step)"
+  "Core milestone step: Build and test core")

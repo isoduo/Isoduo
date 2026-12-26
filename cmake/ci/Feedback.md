@@ -35,9 +35,11 @@ event time is unavailable, use the earliest Actions run creation time for the
 event and record that proxy with the result. It omits any delay before Actions
 created the run. Keep the same origin when reporting retries.
 
-- The core milestone uses Linux Clang Release's `Run primary core tests`
-  step. Historical runs use a successful `Build and test core` step. A failed
-  combined step can stop before CTest, leaving its core result unavailable.
+- The exact core milestone uses Linux Clang Release's `Run primary core tests`
+  step. A successful historical `Build and test core` step supplies an upper
+  bound because it also includes build and other checks. Compare the
+  300-second goal only with the exact milestone. A failed combined step can
+  stop before CTest, leaving its core result unavailable.
 - Final required time uses the last required job completion once the required
   workflows have terminal outcomes. GitHub can publish the check conclusion
   later. For a different check layout, supply the actual mandatory workflow
