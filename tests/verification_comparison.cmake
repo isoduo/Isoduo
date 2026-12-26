@@ -254,3 +254,45 @@ expect(complete attempts update state)
 expect(incomplete attempts first state)
 expect(incomplete attempts cancelled state)
 expect(incomplete attempts missing state)
+
+# Exercise the same reporting boundary as the advisory PR job. The API
+# records refer to the PR head, while verification runs on the merge SHA.
+set(ENV{GITHUB_SHA} "${REVISION}")
+set(ENV{GITHUB_REPOSITORY} org/project)
+set(ENV{GITHUB_RUN_ID} 900)
+set(ENV{GITHUB_RUN_ATTEMPT} 2)
+set(ENV{GITHUB_WORKFLOW} Core)
+set(ENV{GITHUB_EVENT_NAME} pull_request)
+set(ENV{VERIFY_PR} 7)
+set(ENV{VERIFY_BASE} "${BASE}")
+set(ENV{VERIFY_HEAD} "${HEAD}")
+set(ENV{VERIFY_DIGEST} "${digest}")
+set(ENV{VERDICT_JOB} success)
+set(ENV{GITHUB_STEP_SUMMARY} "${root}/summary")
+unset(ENV{ACTIONS_READ_TOKEN})
+file(WRITE "${dir}/timing.json"
+  "{\"id\":900,\"run_attempt\":2,\"head_sha\":\"${HEAD}\",\"event\":\"pull_request\","
+  "\"name\":\"Core\",\"repository\":{\"full_name\":\"org/project\"},\"run_started_at\":\"2026-12-01T00:00:00Z\"}")
+set(job "\"run_id\":900,\"run_attempt\":2,\"head_sha\":\"${HEAD}\",\"status\":\"completed\",\"conclusion\":\"success\"")
+file(WRITE "${dir}/900-2.json" "{\"total_count\":3,\"jobs\":["
+  "{${job},\"name\":\"Linux / Linux clang\",\"id\":1,\"started_at\":\"2026-12-01T00:00:05Z\","
+  "\"completed_at\":\"2026-12-01T00:01:00Z\",\"steps\":[{\"name\":\"Run primary core tests\","
+  "\"status\":\"completed\",\"conclusion\":\"success\",\"completed_at\":\"2026-12-01T00:00:20Z\"}]},"
+  "{${job},\"name\":\"Verification verdict\",\"id\":2,\"started_at\":\"2026-12-01T00:01:00Z\","
+  "\"completed_at\":\"2026-12-01T00:01:10Z\"},{\"name\":\"Selection comparison\",\"status\":\"in_progress\"}]}")
+string(JSON cached SET "${report}" cache [["75% (3/4 cacheable C++ compilations)"]])
+string(JSON cached SET "${cached}" cache_configuration [["linux-clang-release-core"]])
+file(WRITE "${report_file}" "${cached}")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DINPUT=${dir}" -P "${ci}/ReportComparison.cmake"
+  RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" OR NOT EXISTS "${root}/summary")
+  message(FATAL_ERROR "Missing advisory summary")
+endif()
+file(READ "${root}/summary" summary)
+foreach(expected IN ITEMS "PR #7" "900-2" "complete" "unaffected-windows" "First complete core result: 20 s"
+    "Final required result: 70 s" "Total runner usage: 65 s" "linux-clang-release-core" "75%" "Estimated")
+  if(NOT summary MATCHES "${expected}")
+    message(FATAL_ERROR "Expected ${expected} in the comparison report: ${summary}")
+  endif()
+endforeach()
+file(REMOVE_RECURSE "${root}")
