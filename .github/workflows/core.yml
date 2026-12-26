@@ -14,6 +14,9 @@ env:
 
 jobs:
   verification-preview:
+    outputs:
+      archive_revision: ${{ steps.plan.outputs.archive_revision }}
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,55 +42,150 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: verification-plan
+          name: verification-plan-${{ github.run_attempt }}
           path: ${{ runner.temp }}/verification-plan.json
           if-no-files-found: error
+  # PR checks share one run and attempt. Pushes also need the named
+  # Linux and Render workflow conclusions for release eligibility.
+  linux:
+    name: Linux
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/linux.yml
+  render:
+    name: Render
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/render.yml
+  archives:
+    name: Release archives
+    needs: verification-preview
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      (needs.verification-preview.result != 'success' || needs.verification-preview.outputs.archive_revision != '')
+    uses: ./.github/workflows/archives.yml
+
   core:
+    name: Core / Windows clang-cl ${{ matrix.config }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: Debug
+            preset: windows-clang-cl-debug-core
+          - config: Release
+            preset: windows-clang-cl-release-core
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
           toolset: '14.44'
-      - name: Build and test Release core
-        run: cmake --workflow --preset windows-clang-cl-release-core
-      - name: Build and test Debug core with a combined Debug and Release package
-        env:
-          ISODUO_PACKAGE_RELEASE_BUILD: ${{ github.workspace }}/build/Release-core
-        run: cmake --workflow --preset windows-clang-cl-debug-core
-      - name: Upload analysis diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
+      - run: cmake --preset ${{ matrix.preset }}
+      - id: build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Run core tests and project checks
+        run: ctest --preset ${{ matrix.preset }} -LE '^(static-analysis|package-consumer)$'
+      - name: Install the package
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --preset ${{ matrix.preset }} -R '^package_install$'
+      - name: Prepare installed files for combined package consumers
+        id: export
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: >-
+          cmake "-DBUILD_DIR=${{ github.workspace }}/build/${{ matrix.config }}-core"
+          "-DCONFIG=${{ matrix.config }}" "-DEXPORT_DIR=${{ runner.temp }}/package"
+          -P cmake/ci/PackageArtifact.cmake
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
         with:
-          name: clang-cl-core-analysis
-          path: build/*-core/analysis/
+          name: clang-cl-core-${{ matrix.config }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package/
           if-no-files-found: error
+          retention-days: 1
+      - name: Check installed files and package contract
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ctest --preset ${{ matrix.preset }} -FS '^package$' -R '^(about_package_no_json|package_contract)$'
+      - name: Check standalone Release consumers
+        if: ${{ !cancelled() && matrix.config == 'Release' && steps.install.outcome == 'success' }}
+        run: ctest --preset ${{ matrix.preset }} -FS '^package$' -R '^(consumer_example|package_cross_compiler)$'
       - name: Upload CTest logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: core-ctest-logs
-          path: |
-            build/Release-core/Testing/Temporary/
-            build/Debug-core/Testing/Temporary/
+          name: core-${{ matrix.config }}-ctest-logs-${{ github.run_attempt }}
+          path: build/${{ matrix.config }}-core/Testing/Temporary/
           if-no-files-found: warn
-  windows-cl:
+
+  combined:
+    name: Package consumers / Windows clang-cl Debug and Release
+    needs: core
+    # Try both downloads even if a test failed after the build.
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check tracked line endings
-        run: cmake -P cmake/ci/CheckLineEndings.cmake
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
           toolset: '14.44'
-      - name: Build and test the core with cl.exe
-        run: cmake --workflow --preset windows-cl-release-core
+      - run: cmake --preset windows-clang-cl-debug-core
+      - uses: actions/download-artifact@v4
+        with:
+          name: clang-cl-core-Debug-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packages/Debug
+      - uses: actions/download-artifact@v4
+        with:
+          name: clang-cl-core-Release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packages/Release
+      - name: Check relocated combined package with clang-cl and MSVC
+        env:
+          ISODUO_PACKAGE_ARTIFACTS: ${{ runner.temp }}/packages
+        run: ctest --preset windows-clang-cl-debug-core -FS '^package$' -R '^(consumer_example|package_cross_compiler)$'
+
+  windows-cl:
+    name: Core and package consumers / Windows MSVC Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - run: cmake --preset windows-cl-release-core
+      - id: build
+        run: cmake --build --preset windows-cl-release-core
+      - name: Run MSVC core tests and project checks
+        run: ctest --preset windows-cl-release-core -LE '^(static-analysis|package-consumer)$'
+      - name: Test MSVC package and consumers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --preset windows-cl-release-core -L '^package-consumer$'
+      - name: Check tracked line endings
+        if: ${{ !cancelled() }}
+        run: cmake -P cmake/ci/CheckLineEndings.cmake
+
+  analysis:
+    name: Static analysis / ${{ matrix.preset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [windows-clang-cl-debug-core, windows-clang-cl-release-core, windows-cl-release-core]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build --preset ${{ matrix.preset }} --target isoduo_settings_demo_revision
+      - run: ctest --preset ${{ matrix.preset }} -L '^static-analysis$'
       - name: Upload analysis diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: msvc-core-analysis
-          path: build/windows-cl-release-core/analysis/
+          name: ${{ matrix.preset }}-analysis-${{ github.run_attempt }}
+          path: build/*-core/analysis/
           if-no-files-found: error

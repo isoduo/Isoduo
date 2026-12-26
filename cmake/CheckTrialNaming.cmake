@@ -22,7 +22,9 @@ if(identified EQUAL 0 AND gh AND DEFINED ENV{GH_TOKEN})
         "repos/$ENV{GITHUB_REPOSITORY}/actions/runs/${run}"
         --jq "select(.status == \"in_progress\" or .conclusion == \"success\") | .path"
         TIMEOUT 15 RESULT_VARIABLE inspected OUTPUT_VARIABLE workflow OUTPUT_STRIP_TRAILING_WHITESPACE)
-      if(inspected EQUAL 0 AND workflow STREQUAL ".github/workflows/render.yml")
+      # Render is a reusable job of Core on pull requests.
+      if(inspected EQUAL 0 AND (workflow STREQUAL ".github/workflows/render.yml" OR
+         ("$ENV{GITHUB_EVENT_NAME}" STREQUAL "pull_request" AND workflow STREQUAL ".github/workflows/core.yml")))
         message(STATUS "Render run ${run} owns naming analysis for both VK02 without the loader and UIA trial (Windows clang-cl Release desktop).")
         if(DEFINED ENV{GITHUB_STEP_SUMMARY})
           file(APPEND "$ENV{GITHUB_STEP_SUMMARY}"
