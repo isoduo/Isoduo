@@ -42,3 +42,41 @@ set(reports "")
 expect(failure "core.*missing")
 set(reports "${good},${good}")
 expect(failure "core.*duplicate")
+
+# A proposed omission still needs a passing result during full execution.
+set(reports "")
+expect(failure "core.*unaffected-matrix.*missing")
+string(REPLACE "full" "selected" identity "${identity}")
+string(REPLACE "\"full\"" "\"selected\"" plan "${plan}")
+string(REPLACE "\"mode\":\"selected\"" "\"mode\":\"change-based\"" plan "${plan}")
+string(JSON plan SET "${plan}" checks core@linux-gcc-release-core actual false)
+set(reports "{${identity},\"archive_revision\":\"\",\"checks\":{\"core@linux-gcc-release-core\":\"skipped\"}}")
+expect(success "core.*unaffected-matrix.*omitted")
+string(JSON plan SET "${plan}" checks core@linux-gcc-release-core reason "\"\"")
+expect(failure "invalid omission")
+
+# PR archives use the head, independently of the tested merge.
+set(archive bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
+string(REPLACE "selected" "archives" identity "${identity}")
+string(CONCAT plan "{${identity},\"archive_revision\":\"${archive}\"," [=[
+  "mode":"change-based","reason":"release-pr","checks":{
+    "source_zip@windows-clang-cl-release":{"id":"source_zip","configuration":"windows-clang-cl-release",
+      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""}}}]=])
+set(reports "{${identity},\"archive_revision\":\"${archive}\",\"checks\":{\"source_zip@windows-clang-cl-release\":\"success\"}}")
+expect(success "source_zip.*archive.*success")
+string(JSON reports SET "${reports}" archive_revision [["cccccccccccccccccccccccccccccccccccccccc"]])
+expect(failure "stale archive")
+
+# Candidate checks are fixtures only. Keep the same SHA and request ID.
+set(identity [["repository":"org/project","pr":"","base":"","head":"",
+  "revision":"cccccccccccccccccccccccccccccccccccccccc","request_id":"900-2","actual":"candidate"]])
+string(CONCAT plan "{${identity}," [=[
+  "mode":"release-candidate","reason":"release-dispatch","archive_revision":"cccccccccccccccccccccccccccccccccccccccc",
+  "checks":{"stress@windows-clang-cl-release":{"id":"stress","configuration":"windows-clang-cl-release",
+    "status":"required","scope":"candidate-only","proposed":true,"actual":true,"reason":""}}}]=])
+set(reports "{${identity},\"archive_revision\":\"\",\"checks\":{\"stress@windows-clang-cl-release\":\"success\"}}")
+expect(success "stress.*candidate-only.*success")
+string(JSON reports SET "${reports}" actual [["full"]])
+expect(failure "stale actual")
+set(reports "")
+expect(failure "stress.*missing")
