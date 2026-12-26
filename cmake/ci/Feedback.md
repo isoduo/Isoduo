@@ -66,3 +66,51 @@ final target of 60 seconds for documentation, 900 for ordinary PRs, 1800 for
 major shared-core PRs or 2700 for main. Apply the same measurement rules after
 each optimization. Target overruns are observations. The actual Actions
 checks determine merge eligibility.
+
+## Compiler output reuse
+
+Linux Clang and GCC Release jobs use ccache for Isoduo C++ targets in the
+core and desktop presets. The Linux Debug presets support the same local
+opt-in. Windows clang-cl and MSVC, source archive verification and standalone
+dependency builds retain their normal build paths.
+
+| Presets | ccache | sccache | Decision |
+| --- | --- | --- | --- |
+| Linux Clang and GCC | Local storage, no server, per-build stats log | Local storage through a server | Use the distribution's ccache package and a bounded Actions cache. |
+| Windows clang-cl and MSVC | Cacheability varies with the driver and flags | Supports embedded debug information with the project's CMP0141 setting | Keep both uncached until tool provisioning and server recovery are covered on Windows. |
+
+To compare either launcher, configure a fresh Release core preset with
+`-DCMAKE_CXX_COMPILER_LAUNCHER=ccache` or `=sccache`. Use an isolated cache,
+zero its statistics, build `isoduo_perf_tests` twice with `--clean-first`
+and run `ctest --test-dir <build> -R '^perf_instrumentation$' --no-tests=error`
+after each build. Check the launcher's `--show-stats` for cacheable requests
+and hits. The [ccache manual](https://ccache.dev/manual/4.9.1.html) and
+[sccache CMake instructions](https://github.com/mozilla/sccache#usage)
+describe the storage and launcher options.
+
+For the actual Linux CI path, install ccache and set `ISODUO_COMPILER_CACHE`
+to an absolute scratch directory before configuring. Set `CCACHE_STATSLOG`
+to a new file outside the cache for each measured build. Run the existing
+presets unchanged. Use a fresh build directory and unset
+`ISODUO_COMPILER_CACHE` for an uncached comparison. On Actions set the
+repository variable `ISODUO_DISABLE_COMPILER_CACHE=true` before a new run
+to bypass both transport and compilation caching.
+
+Actions restores only compiler entries by runner platform, architecture,
+compiler family and Release configuration. A revision suffix lets newer
+builds save updated entries. Separate directories isolate target platform,
+compiler version, build type and desktop configuration. ccache checks compiler
+content, options and preprocessed input, including changed or newly shadowing
+headers. Failed cache launches retry through the original compiler. Compilation
+errors still fail the build. Every selected test runs again. The Linux core
+`compiler_cache` CTest exercises this path with a private cache and stats log.
+
+Record each job's compiler hit rate from its step summary or
+`steps.compiler_cache.outputs.CACHE_HIT_RATE`. Supply the value as
+`CACHE_HIT_RATE` to the baseline report, or supply the raw stats log as
+`COMPILER_STATS`. Combine jobs by summing hits and cacheable requests before
+dividing. An empty log is unavailable. The report shows Linux build step
+durations and whole-job runner usage separately. The combined GCC core
+step includes configuration and tests, and the desktop step includes
+configuration. Compare like steps across runs. Keep third-party and tool
+cache measurements separate.
