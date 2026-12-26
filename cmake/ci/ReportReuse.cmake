@@ -1,0 +1,17 @@
+# One observation per independently verified cache unit. Keep these separate
+# from compiler statistics and from whole-job runner usage.
+function(report_reuse item state start)
+  string(TIMESTAMP finish "%s" UTC)
+  math(EXPR seconds "${finish} - ${start}")
+  math(EXPR minutes "(${seconds} * 100 + 30) / 60")
+  math(EXPR whole "${minutes} / 100")
+  math(EXPR fraction "${minutes} % 100")
+  if(fraction LESS 10)
+    set(fraction "0${fraction}")
+  endif()
+  set(line "${item} cache: ${state}, elapsed ${seconds} s, ${whole}.${fraction} runner min")
+  message(STATUS "${line}")
+  if(NOT "$ENV{GITHUB_STEP_SUMMARY}" STREQUAL "")
+    file(APPEND "$ENV{GITHUB_STEP_SUMMARY}" "- ${line}\n")
+  endif()
+endfunction()
