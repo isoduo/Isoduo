@@ -766,7 +766,10 @@ private:
     bool hoverSimulated_ = false, hoverCapture_ = false;
     std::optional<std::pair<int, int>> hoverPosition_;  // last real pointer position
     bool hoverLocked() const;
-    bool hoverAdmitted(const HoverTarget& target);
+    bool hoverReachable(const HoverTarget& target) const;  // what can be told without reading a source
+    // Takes its own copy: describing an item's component reads sources, which may change or clear hover_.
+    bool hoverAdmitted(HoverTarget target);
+    bool hoverFollowsPointer() const;  // the real pointer decides the hover, not a simulation or a drag
     void hoverSet(std::optional<HoverTarget> target);
     void hoverFromFrame(const Frame& frame, int x, int y);
     void hoverClear();
@@ -839,7 +842,7 @@ private:
     std::uint64_t nextRequest_ = 0;
     FrameClock::time_point frameTime_{};
     bool dispatchingFrames_ = false;
-    struct BoundAction { Action callback; StopReasonKind failureKind; };
+    struct BoundAction { std::shared_ptr<Action> callback; StopReasonKind failureKind; };  // shared: a running action may bind another
     std::map<Id, BoundAction, std::less<>> actions_;
     // One record per component, from its creation to its removal safe point: the token its handles watch and
     // the state its type keeps for it.
@@ -949,7 +952,8 @@ private:
     Result moveLines(const Id& id, int direction, unsigned count, bool shift);
     Result moveLineEdge(const Id& id, bool end, bool shift);
     Result notify();
-    std::function<void()> changed_, invalidate_, relayout_;
+    ReplaceableCallback<std::function<void()>> changed_;  // a running callback may replace or clear itself
+    std::function<void()> invalidate_, relayout_;
     struct TextScroll { ScrollState* state; int maximum, lineHeight; bool horizontal = false; };
     std::map<std::string, TextScroll, std::less<>> textScrolls_;
     std::function<void(const Id&, const Id&)> focusMoved_;

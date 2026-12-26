@@ -52,13 +52,14 @@ public:
 private:
     Callback callback_{};
 };
-// A callable that application code may replace while it is running: a source's read, or a field's write. Whoever runs it
-// holds it first, so a replacement takes its place without destroying the running one. It is shared, never copied, so what
-// it keeps between calls stays with it. An empty callable is held as null.
+// A callable that application code may replace while it is running: a source's read, a field's write, a button's action or
+// the Ui::onChange callback. Whoever runs it holds it first, so a replacement takes its place without destroying the
+// running one. It is shared, never copied, so what it keeps between calls stays with it. An empty callable is held as null.
 template <class Callback> std::shared_ptr<Callback> shareForReplacement(Callback callback) {
     return callback ? std::make_shared<Callback>(std::move(callback)) : nullptr;
 }
-// A write callback a component's state keeps. As with StoredCallback, a read layer can only ask whether there is one.
+// Such a callable as a member: a write callback a component's state keeps, or the Ui::onChange callback. As with
+// StoredCallback, a read layer can only ask whether there is one.
 template <class Callback> class ReplaceableCallback {
 public:
     ReplaceableCallback() = default;

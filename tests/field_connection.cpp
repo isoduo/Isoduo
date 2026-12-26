@@ -164,6 +164,24 @@ struct List {
     static Value shown(const CommonState& state) { return RadioGroup::shown(state); }
 };
 
+// A label and a progress bar only show their source: no draft, no write, and connecting does not read them.
+struct ShownLabel {
+    using Handle = LabelHandle;
+    using Value = std::u16string;
+    static inline const Value first = u"alpha", second = u"beta";
+    static Handle add(Ui& ui) { return test::requireValue(ui.addLabel({.id = "component"})); }
+    static std::optional<Value> shown(const CommonState& state) { return state.value; }
+    static constexpr int readsWhileConnecting = 0;
+};
+struct ShownProgress {
+    using Handle = ProgressHandle;
+    using Value = int;
+    static constexpr Value first = 3, second = 7;
+    static Handle add(Ui& ui) { return test::requireValue(ui.addProgress({.id = "component", .label = u"Progress"})); }
+    static std::optional<Value> shown(const CommonState& state) { return state.numericValue; }
+    static constexpr int readsWhileConnecting = 0;
+};
+
 template <class Kind> constexpr bool keepsDraft = requires(const typename Kind::Handle& field) { field.draft(); };
 
 // The application's side of a read source.
@@ -1009,7 +1027,7 @@ void listReadReplacingItsSource() {
 // A field keeps what its source last answered, so the answer of a read that replaced the source must not overwrite what
 // the new source has given meanwhile. The read runs for the connection and for each notification.
 template <class Handle, class Value>
-void fieldReadReplacingItsSource(Handle field, Value first, Value second, std::u16string firstShown, std::optional<std::u16string> secondShown,
+void fieldReadReplacingItsSource(Handle field, Value first, Value second, std::u16string firstShown, std::u16string secondShown,
                                  bool whileConnecting) {
     Replacing replacing;
     std::function<void()> changed;
@@ -1027,7 +1045,7 @@ void fieldReadReplacingItsSource(Handle field, Value first, Value second, std::u
         changed();
     }
     replacing.expectSurvived("The field's running read outlives its replacement");
-    if (secondShown) check(test::requireValue(field.describe()).value == *secondShown, "The new source takes effect afterwards");
+    check(test::requireValue(field.describe()).value == secondShown, "The new source takes effect afterwards");
 }
 void fieldReadsReplacingTheirSource() {
     const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
@@ -1040,10 +1058,8 @@ void fieldReadsReplacingTheirSource() {
                                     second, u"Alpha", u"Beta", whileConnecting);
         fieldReadReplacingItsSource(test::requireValue(ui.addDropdown({.id = "drop", .label = u"Drop"}, items)), first,
                                     second, u"Alpha", u"Beta", whileConnecting);
-        // While connecting, a slider reads its source before installing it (to refuse a value outside its range), so the
-        // outer connection finishes after the one made inside that read: only the reader's lifetime is checked there.
         fieldReadReplacingItsSource(test::requireValue(ui.addSlider({.id = "slider", .label = u"Slider"}, {0, 100, 5})), 10, 90,
-                                    u"10", whileConnecting ? std::nullopt : std::optional<std::u16string>(u"90"), whileConnecting);
+                                    u"10", u"90", whileConnecting);
         fieldReadReplacingItsSource(test::requireValue(ui.addTextField({.id = "text", .label = u"Text"})),
                                     std::u16string(u"old"), std::u16string(u"new"), u"old", u"new", whileConnecting);
     }
@@ -1141,6 +1157,173 @@ void writesReplacingThemselves() {
     const auto list = add([&](std::string id) { return ui.addList({.id = id, .label = u"List"}, items); });
     writeReplacingItself<ListHandle, Change<ListHandle>>("list write", list, constantSource(first), true,
         [&](bool) { check(bool(list.select({"b"})), "Select"); });
+}
+
+// ---- isoduo/Isoduo-issues#344: a connection that took effect asks for a repaint, since nothing else shows its value.
+template <class Kind> void connectingAsksForARepaint() {
+    using Value = typename Kind::Value;
+    const auto ui = test::createUi();
+    const auto component = Kind::add(*ui);
+    int repaints = 0;
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    const auto asksOnce = [&](const Result& result, const char* what) {
+        check(bool(result), what);
+        check(std::exchange(repaints, 0) == 1, what);
+    };
+    const auto asksNothing = [&](const Result& result, Status status, const char* what) {
+        check(result.status == status, what);
+        check(std::exchange(repaints, 0) == 0, what);
+    };
+    const auto read = [](Value value) { return std::function<Value()>([value] { return value; }); };
+    // A label also takes a read function alone; the forms replace each other.
+    constexpr bool readAlone = requires { component.connectSource(read(Kind::first)); };
+    asksOnce(component.connectSource(constantSource<Value>(Kind::first)), "Connecting a source asks for one repaint");
+    asksOnce(component.connectSource(constantSource<Value>(Kind::second)), "Replacing a source asks for one repaint");
+    if constexpr (readAlone) {
+        asksOnce(component.connectSource(read(Kind::first)), "A read function that replaces a source asks for one repaint");
+        asksOnce(component.connectSource(read(Kind::second)), "A read function that replaces another asks for one repaint");
+        asksNothing(component.connectSource(std::function<Value()>{}), Status::invalidValue, "A refused read function asks for none");
+    }
+    asksNothing(component.connectSource(Source<Value>{}), Status::invalidValue, "A refused source asks for none");
+    const Source<Value> failing{read(Kind::first), [](std::function<void()>) -> std::function<void()> {
+        throw std::runtime_error("subscribe");
+    }};
+    asksNothing(component.connectSource(failing), Status::failed, "A failed subscription asks for none");
+    check(Kind::shown(test::requireValue(component.describe())) == Kind::second, "The earlier connection still shows");
+    // A cancel that throws stops the UI, which paints no more.
+    for (const bool alone : {false, true}) {
+        if (alone && !readAlone) continue;
+        const auto stopping = test::createUi();
+        const auto last = Kind::add(*stopping);
+        const Source<Value> uncancellable{read(Kind::first), [](std::function<void()>) {
+            return std::function<void()>([] { throw std::runtime_error("cancel"); });
+        }};
+        check(bool(last.connectSource(uncancellable)), "Connect a source whose cancel throws");
+        detail::access(*stopping).onInvalidate([&] { ++repaints; });
+        Result result;
+        if constexpr (readAlone) if (alone) result = last.connectSource(read(Kind::second));
+        if (!alone) result = last.connectSource(constantSource<Value>(Kind::second));
+        asksNothing(result, Status::failed, "A replacement that stopped the UI asks for none");
+        check(bool(stopping->stopReason()), "The throwing cancel stops the UI");
+    }
+}
+
+// ---- isoduo/Isoduo-issues#345: a source connected while another one is being connected to the same component.
+// A source that counts its subscriptions and runs application code from any of its functions.
+template <class Value> struct NestingSource {
+    Value value;
+    int reads = 0, subscribed = 0, cancelled = 0;
+    std::function<void()> changed{}, onSubscribe{}, onCancel{};
+    std::function<void(int)> onRead{};  // told which read this is, from 1
+    Source<Value> source() {
+        return {[this] {
+                    ++reads;
+                    if (onRead) onRead(reads);
+                    return value;
+                },
+                [this](std::function<void()> notify) {
+                    if (onSubscribe) onSubscribe();
+                    changed = std::move(notify);
+                    ++subscribed;
+                    return std::function<void()>([this] {
+                        ++cancelled;
+                        if (onCancel) onCancel();
+                    });
+                }};
+    }
+    int live() const { return subscribed - cancelled; }
+};
+template <class Kind> constexpr int readsWhileConnecting() {
+    if constexpr (requires { Kind::readsWhileConnecting; }) return Kind::readsWhileConnecting;
+    else return Kind::readsBeforeSubscribe + 1;
+}
+enum class NestedIn { capture, subscribe, cancel, read };
+// One rule for every component: what is installed last stays. The connection in progress installs its source once its
+// subscribe has returned, so it replaces one connected before that; one connected while it cancels the earlier source or
+// reads its own replaces it. Both calls succeed, and only the source that stays keeps a subscription.
+template <class Kind> void sourceConnectedWhileAnotherConnects(NestedIn where, int read = 0) {
+    using Value = typename Kind::Value;
+    NestingSource<Value> earlier{Kind::first}, outer{Kind::first}, inner{Kind::second};  // they outlive the Ui
+    const std::string context = std::string("nested in ") +
+        (where == NestedIn::capture ? "capture" : where == NestedIn::subscribe ? "subscribe" : where == NestedIn::cancel ? "cancel" : "read ") +
+        (read ? std::to_string(read) : "");
+    const auto expect = [&](bool condition, const char* what) { check(condition, (context + ": " + what).c_str()); };
+    {
+        bool capturing = false;
+        std::function<void()> nest;
+        const auto ui = test::createUi();
+        const auto component = Kind::add(*ui);
+        // A semantic subscriber makes each operation describe every component first, which reads this label.
+        const auto label = test::requireValue(ui->addLabel({.id = "read by the capture"}));
+        const auto shows = [&](const Value& value) { return Kind::shown(test::requireValue(component.describe())) == value; };
+        check(bool(component.connectSource(earlier.source())), "The earlier source connects");
+        int nested = 0;
+        Result innerResult{Status::failed, {}};
+        nest = [&] {
+            if (nested++ == 0) innerResult = component.connectSource(inner.source());
+        };
+        std::optional<Subscription> events;
+        if (where == NestedIn::capture) {
+            check(bool(label.connectSource([&] {
+                if (std::exchange(capturing, false)) nest();
+                return std::u16string();
+            })), "Connect the label");
+            events = test::requireValue(ui->semantics().subscribe([](const SemanticEvent&) {}));
+            capturing = true;
+        }
+        if (where == NestedIn::subscribe) outer.onSubscribe = nest;
+        if (where == NestedIn::cancel) earlier.onCancel = nest;
+        if (where == NestedIn::read) outer.onRead = [&](int index) { if (index == read) nest(); };
+        const auto outerResult = component.connectSource(outer.source());
+        expect(nested == 1, "the inner connection was made");
+        expect(bool(innerResult), "the inner call succeeds");
+        expect(bool(outerResult), "the outer call succeeds");
+        const bool innerStays = where == NestedIn::cancel || where == NestedIn::read;
+        auto& stays = innerStays ? inner : outer;
+        auto& leaves = innerStays ? outer : inner;
+        expect(shows(stays.value), innerStays ? "the inner source stays" : "the outer source stays");
+        expect(stays.live() == 1 && leaves.live() == 0 && earlier.live() == 0, "only the source that stays is subscribed");
+        std::swap(stays.value, leaves.value);
+        if (leaves.changed) leaves.changed();
+        stays.changed();
+        expect(shows(stays.value), "the component follows the source that stays");
+    }
+    expect(earlier.live() == 0 && outer.live() == 0 && inner.live() == 0, "no subscription outlives the Ui");
+    expect(earlier.cancelled <= 1 && outer.cancelled <= 1 && inner.cancelled <= 1, "no subscription is cancelled twice");
+}
+template <class Kind> void sourcesConnectedInsideAConnection() {
+    std::string failures;  // every place is tried, so a failure shows which places differ
+    const auto attempt = [&](NestedIn where, int read = 0) {
+        try { sourceConnectedWhileAnotherConnects<Kind>(where, read); }
+        catch (const std::exception& e) { failures += std::string(e.what()) + "; "; }
+    };
+    attempt(NestedIn::capture);
+    attempt(NestedIn::subscribe);
+    attempt(NestedIn::cancel);
+    for (int read = 1; read <= readsWhileConnecting<Kind>(); ++read) attempt(NestedIn::read, read);
+    check(failures.empty(), failures.c_str());
+}
+// A slider also refuses an initial value it cannot hold. The refusal is the outer call's own, and the source connected
+// meanwhile stays; one that did not connect takes nothing from the outer call.
+void sliderInitialReadConnectingAnotherSource() {
+    for (const bool innerFails : {false, true}) {
+        NestingSource<int> outer{innerFails ? Slider::first : 11}, inner{Slider::second};
+        Fixture<Slider> f;
+        inner.onSubscribe = [&] { if (innerFails) throw std::runtime_error("subscribe"); };
+        Result innerResult;
+        outer.onRead = [&](int index) { if (index == 1) innerResult = f.field.connectSource(inner.source()); };
+        const auto diagnostics = f.ui->diagnostics().size();
+        const auto outerResult = f.field.connectSource(outer.source());
+        if (innerFails) {
+            check(innerResult.status == Status::failed && bool(outerResult), "Only the inner connection fails");
+            check(f.shows(Slider::first) && outer.live() == 1 && inner.live() == 0, "The outer source connects");
+        } else {
+            check(bool(innerResult) && outerResult.status == Status::invalidValue && outerResult.message == invalidSliderValue,
+                  "The outer call still reports its unusable value");
+            check(f.ui->diagnostics().size() == diagnostics + 1, "The usage error is reported once");
+            check(f.shows(Slider::second) && outer.subscribed == 0 && inner.live() == 1, "The inner source stays");
+        }
+    }
 }
 
 }
@@ -1283,6 +1466,18 @@ int main() {
         {"#340 a field read that replaces its source", fieldReadsReplacingTheirSource},
         {"#340 a mutable read keeps its state", mutableReadKeepsItsState},
         {"#340 a write that replaces itself", writesReplacingThemselves},
+        {"#344 connecting a label asks for a repaint", connectingAsksForARepaint<ShownLabel>},
+        {"#344 connecting a progress bar asks for a repaint", connectingAsksForARepaint<ShownProgress>},
+        {"#345 label: a source connected while another connects", sourcesConnectedInsideAConnection<ShownLabel>},
+        {"#345 progress: a source connected while another connects", sourcesConnectedInsideAConnection<ShownProgress>},
+        {"#345 checkbox: a source connected while another connects", sourcesConnectedInsideAConnection<Checkbox>},
+        {"#345 text: a source connected while another connects", sourcesConnectedInsideAConnection<PlainText>},
+        {"#345 rich text: a source connected while another connects", sourcesConnectedInsideAConnection<RichTextKind>},
+        {"#345 radio group: a source connected while another connects", sourcesConnectedInsideAConnection<RadioGroup>},
+        {"#345 dropdown: a source connected while another connects", sourcesConnectedInsideAConnection<Dropdown>},
+        {"#345 list: a source connected while another connects", sourcesConnectedInsideAConnection<List>},
+        {"#345 slider: a source connected while another connects", sourcesConnectedInsideAConnection<Slider>},
+        {"#345 slider: an initial read that connects another source", sliderInitialReadConnectingAnotherSource},
     };
     return test::run("field_connection", cases);
 }

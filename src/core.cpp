@@ -732,11 +732,14 @@ void detail::UiState::windowActive(bool active) {
 bool detail::UiState::hoverLocked() const {
     return hoverCapture_ || (sliderDrag_ && pointerArmed_ == sliderDrag_->id);
 }
-bool detail::UiState::hoverAdmitted(const HoverTarget& target) {
-    if (menuOpen() || !available(target.id)) return false;  // an open context menu takes the pointer: its own row highlight is the hover
+bool detail::UiState::hoverReachable(const HoverTarget& target) const {
+    return !menuOpen() && available(target.id);  // an open context menu takes the pointer: its own row highlight is the hover
+}
+bool detail::UiState::hoverAdmitted(HoverTarget target) {
+    if (!hoverReachable(target)) return false;
     if (!target.item) return true;
     auto semantics = describe(target.id);
-    if (!semantics) return false;
+    if (!semantics || !hoverReachable(target)) return false;  // a source it read may have opened a menu or disabled the component
     auto option = std::find_if(semantics->items.begin(), semantics->items.end(), [&](const auto& o) { return o.value == *target.item; });
     return option != semantics->items.end() && option->enabled;
 }
@@ -750,10 +753,13 @@ void detail::UiState::hoverClear() {
     hoverPosition_.reset();
     hoverSet(std::nullopt);
 }
+bool detail::UiState::hoverFollowsPointer() const {
+    return windowActive_ && hoverPosition_ && !hoverSimulated_ && !hoverLocked();
+}
 void detail::UiState::hoverFromFrame(const Frame& frame, int x, int y) {
     const auto* hit = hitPlacement(frame, x, y);
     tooltipHover(hit && !hit->popup ? std::string_view(hit->id) : std::string_view{});
-    if (!windowActive_ || hoverLocked()) return;
+    if (!hoverFollowsPointer()) return;
     std::optional<HoverTarget> target;
     // Labels and progress bars ignore the pointer, so they are never hovered (the tooltip above still sees them).
     if (hit && !menuOpen() && componentType(hit->kind).acceptsPointer()) {
@@ -766,7 +772,8 @@ void detail::UiState::hoverFromFrame(const Frame& frame, int x, int y) {
         }
         if (!hoverAdmitted(*target)) target.reset();
     }
-    hoverSet(std::move(target));
+    // A source read above may have simulated a hover or ended the pointer's: that came later, so it stays.
+    if (hoverFollowsPointer()) hoverSet(std::move(target));
 }
 void detail::UiState::pointerOver(const Frame& frame, int x, int y, bool touch) {
     if (touch) return;
@@ -786,18 +793,27 @@ void detail::UiState::hoverCapture(std::string_view id) {
 }
 void detail::UiState::hoverRelease() { hoverCapture_ = false; }
 void detail::UiState::hoverRefresh(const Frame& frame) {
-    if (hoverSimulated_ || hoverLocked() || !hoverPosition_ || !windowActive_) return;
+    if (!hoverFollowsPointer()) return;
     OperationScope operation(this);
     hoverFromFrame(frame, hoverPosition_->first, hoverPosition_->second);
 }
 std::optional<HoverTarget> detail::UiState::hoverTarget() {
-    if (hover_ && hoverAdmitted(*hover_)) return hover_;
-    return std::nullopt;
+    // Admitting an item reads sources, which may change the hover: the answer is about the hover they left.
+    constexpr int maxAttempts = 4;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        const auto asked = hover_;
+        const bool admitted = asked && hoverAdmitted(*asked);
+        if (hover_ == asked) return admitted ? asked : std::nullopt;
+    }
+    // A source changes it on every read. The newest item was admitted when it was hovered, so only what needs no read is
+    // checked again; an item disabled since then is seen by the next query.
+    return hover_ && hoverReachable(*hover_) ? hover_ : std::nullopt;
 }
 bool detail::UiState::hoverDrawn(std::string_view id, const OptionValue* item) {
-    if (presentation_.hover != Hover::on || !hover_ || hover_->id != id) return false;
-    if (item ? !hover_->item || !(*hover_->item == *item) : hover_->item.has_value()) return false;
-    return hoverAdmitted(*hover_);
+    const auto drawnFor = [&](const std::optional<HoverTarget>& target) {
+        return presentation_.hover == Hover::on && target && target->id == id && (item ? target->item == *item : !target->item);
+    };
+    return drawnFor(hover_) && drawnFor(hoverTarget());  // only the hovered component or item reads sources to ask
 }
 Query<std::optional<HoverTarget>> detail::UiState::hoverQuery() {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
@@ -1254,7 +1270,7 @@ Result detail::UiState::notify() {
     if (stopped()) return {Status::failed, {}};
     OperationScope operation(this);
     if (stopped()) return {Status::failed, {}};
-    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [&] { if (changed_) changed_(); }))
+    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [changed = changed_.hold()] { if (changed) (*changed)(); }))
         return {Status::failed, u"Data update failed and the UI stopped"};
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
@@ -1372,14 +1388,14 @@ Result detail::UiState::invoke(std::string_view id) {
         ~Reset() { executing.clear(); }
     } reset{executing_};
     auto result = callApplication(Stop{"invoke: action", kind}, std::array{&invoking_},
-                                  [&] { return it->second.callback(); });
+                                  [action = it->second.callback] { return (*action)(); });
     if (!result) return {Status::failed, u"Action failed and the UI stopped"};
     return std::move(*result);
 }
 void detail::UiState::bind(Id id, Action action, StopReasonKind failureKind) {
     OperationScope operation(this);
     if (!find(id) || !action) throw std::invalid_argument("Action requires a known ID and a callback");
-    actions_.insert_or_assign(std::move(id), BoundAction{std::move(action), failureKind});
+    actions_.insert_or_assign(std::move(id), BoundAction{shareForReplacement(std::move(action)), failureKind});
 }
 Result detail::UiState::focusable(const Component& component) const {
     if (auto result = available(component.id); !result) return result;

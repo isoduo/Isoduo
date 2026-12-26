@@ -3,6 +3,7 @@
 // C01-C03 behavior through the public core interface only; no window, GPU or font backend.
 #include "check.hpp"
 #include "isoduo/core.hpp"
+#include <array>
 #include <thread>
 using namespace isoduo;
 using test::check;
@@ -1516,6 +1517,81 @@ void pageChangeCallbackClearingItself() {
     }
 }
 
+// ---- isoduo/Isoduo-issues#342: a stored callback that replaces or clears itself while it runs.
+// old() is the callback to install first. It runs `replace` and then looks at what it captured: the weak pointer is the
+// running call's own, so a build without AddressSanitizer reports a destroyed callback too. The captures are too large to be
+// kept inside a std::function, so AddressSanitizer sees the read of a destroyed one.
+struct SelfReplacement {
+    std::function<void()> replace;
+    bool survived = false;
+    int oldCalls = 0, newCalls = 0;
+    auto old() {
+        return [this, token = std::make_shared<int>(0), held = std::array<char, 256>{'k'}] {
+            SelfReplacement& self = *this;
+            const std::weak_ptr<int> capture = token;
+            ++self.oldCalls;
+            self.replace();
+            self.survived = !capture.expired();
+            if (held.front() != 'k') self.survived = false;
+        };
+    }
+};
+void buttonActionReplacingItself() {
+    SelfReplacement seen;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const auto button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    seen.replace = [&] {
+        check(bool(button.bind([&seen] { ++seen.newCalls; return Result{Status::ok, u"new"}; })), "Bind again inside the action");
+    };
+    check(bool(button.bind([run = seen.old()] { run(); return Result{Status::ok, u"old"}; })), "Bind the action that replaces itself");
+    check(button.invoke().message == u"old", "The action in progress gives the answer");
+    check(seen.survived, "The running action outlives its replacement");
+    check(seen.oldCalls == 1 && seen.newCalls == 0, "The replacement does not run in the invocation that installed it");
+    check(button.invoke().message == u"new" && seen.oldCalls == 1 && seen.newCalls == 1, "The next invocation runs the replacement only");
+}
+
+// setItems notifies the application each time.
+void changeCallbackReplacingItself() {
+    SelfReplacement seen;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, {{{"a"}, u"A"}}));
+    const auto change = [&] { check(bool(dropdown.setItems({{{"b"}, u"B"}})), "Change the items"); };
+    seen.replace = [&] { check(bool(ui.onChange([&seen] { ++seen.newCalls; })), "Register again inside the callback"); };
+    check(bool(ui.onChange(seen.old())), "Register the callback that replaces itself");
+    change();
+    check(seen.survived, "The running change callback outlives its replacement");
+    check(seen.oldCalls == 1 && seen.newCalls == 0, "The replacement does not hear the change that installed it");
+    change();
+    check(seen.oldCalls == 1 && seen.newCalls == 1, "The next change reaches the replacement only");
+}
+void changeCallbackClearingItself() {
+    SelfReplacement seen;
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, {{{"a"}, u"A"}}));
+    const auto change = [&] { check(bool(dropdown.setItems({{{"b"}, u"B"}})), "Change the items"); };
+    seen.replace = [&] { check(bool(ui.onChange({})), "Clear inside the callback"); };
+    check(bool(ui.onChange(seen.old())), "Register the callback that clears itself");
+    change();
+    check(seen.survived, "The running change callback outlives being cleared");
+    change();
+    check(seen.oldCalls == 1, "No callback hears the next change");
+}
+// The action and the change callback run as installed, not as copies.
+void actionAndChangeCallbackKeepTheirState() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const auto button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, {{{"a"}, u"A"}}));
+    std::vector<int> actions, changes;
+    check(bool(button.bind([&actions, count = 0]() mutable { actions.push_back(++count); return Result{}; })), "Bind a counting action");
+    check(bool(ui.onChange([&changes, count = 0]() mutable { changes.push_back(++count); })), "Register a counting callback");
+    for (int i = 0; i < 2; ++i) {
+        check(bool(button.invoke()), "Invoke");
+        check(bool(dropdown.setItems({{{"b"}, u"B"}})), "Change the items");
+    }
+    check(actions == std::vector<int>{1, 2}, "Each action finds the count the one before it left");
+    check(changes == std::vector<int>{1, 2}, "Each change callback finds the count the one before it left");
+}
+
 void tabsRespectModalAndDisabledPointerTargets() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto page = ui.addButton({.id = "page"}).value.value();
@@ -2029,6 +2105,10 @@ int main() {
         {"G07 page changes do not recurse", tabChangeNotificationsDoNotRecurse},
         {"page change callback replacing itself", pageChangeCallbackReplacingItself},
         {"page change callback clearing itself", pageChangeCallbackClearingItself},
+        {"#342 button action replacing itself", buttonActionReplacingItself},
+        {"#342 change callback replacing itself", changeCallbackReplacingItself},
+        {"#342 change callback clearing itself", changeCallbackClearingItself},
+        {"#342 action and change callback keep their state", actionAndChangeCallbackKeepTheirState},
         {"C09 disabled and modal admission", tabsRespectModalAndDisabledPointerTargets},
         {"G11 cross-page rejection", crossPageConfirmationRevealsFirstErrorAndMarksOtherPages},
         {"C09 manual tabs and hidden admission", tabsRequireExplicitActivationAndGuardHiddenPages},

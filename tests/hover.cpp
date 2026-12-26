@@ -292,6 +292,122 @@ void aSourceReadWhileSimulatingMayAddOrRemoveComponents() {
     }
 }
 
+// ---- a source read while the hover is asked about (isoduo/Isoduo-issues#343) -------------------
+
+// A list whose name comes from a source, and a list without one. Asking about a hovered item describes its component,
+// which reads that source, and `duringRead` runs once inside the read. The ids are longer than a string keeps inside
+// itself, so reading them after the hover was cleared is a use of freed memory.
+struct ReadingPage {
+    std::function<void()> duringRead;  // declared first: it outlives the Ui that calls it
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    ScrollState scroll;
+    test::FakeMeasure measure;
+    const std::string first = "the-first-item-with-an-id-longer-than-the-inline-buffer";
+    const std::string second = "the-second-item-with-an-id-longer-than-the-inline-buffer";
+    ListHandle named = test::requireValue(ui.addList({.id = "named", .label = u"Named"}, {{{first}, u"One"}, {{second}, u"Two"}}));
+    ListHandle other = test::requireValue(ui.addList({.id = "other", .label = u"Other"}, {{{first}, u"One"}, {{second}, u"Two"}}));
+    ButtonHandle button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    LabelHandle name = test::requireValue(ui.addLabel({.id = "name", .target = "named", .labelKind = LabelKind::name}));
+    ReadingPage() {
+        check(bool(name.connectSource([this] {
+            if (auto run = std::exchange(duringRead, {})) run();
+            return std::u16string(u"Named");
+        })), "Connect the name label");
+        detail::access(ui).windowActive(true);
+    }
+    Frame arrange() {
+        return isoduo::arrange(layout::column({layout::component(named), layout::component(other), layout::component(button)}),
+                               ui, webAppearance(), measure, 480, 800, 1.f, scroll);
+    }
+    std::optional<HoverTarget> target() { return test::requireValue(ui.hover()); }
+    void hoverFirst() { check(bool(ui.simulateHover(named, OptionValue{first})), "The first item is hovered"); }
+};
+// What a source does to the hover of the first item of `named`, and the hover this leaves.
+struct HoverChange {
+    const char* name;
+    std::function<void(ReadingPage&)> run;
+    std::function<std::optional<HoverTarget>(const ReadingPage&)> left;
+};
+std::vector<HoverChange> hoverChanges() {
+    const auto nothing = [](const ReadingPage&) { return std::optional<HoverTarget>(); };
+    return {
+        {"cleared", [](ReadingPage& p) { check(bool(p.ui.clearSimulatedHover()), "Clear inside read"); }, nothing},
+        {"another item", [](ReadingPage& p) { check(bool(p.ui.simulateHover(p.named, OptionValue{p.second})), "Move inside read"); },
+         [](const ReadingPage& p) { return std::optional(on("named", p.second)); }},
+        {"an item of another component", [](ReadingPage& p) { check(bool(p.ui.simulateHover(p.other, OptionValue{p.second})), "Move inside read"); },
+         [](const ReadingPage& p) { return std::optional(on("other", p.second)); }},
+        {"another component", [](ReadingPage& p) { check(bool(p.ui.simulateHover(p.button)), "Move inside read"); },
+         [](const ReadingPage&) { return std::optional(on("button")); }},
+        {"a component disabled after it was hovered", [](ReadingPage& p) {
+             check(bool(p.ui.simulateHover(p.button)) && bool(p.button.enable(false)), "Move and disable inside read");
+         }, nothing},
+        {"the hovered component disabled", [](ReadingPage& p) { check(bool(p.named.enable(false)), "Disable inside read"); }, nothing},
+        {"the hovered component removed", [](ReadingPage& p) { check(bool(p.named.remove()), "Remove inside read"); }, nothing},
+        {"a context menu opened", [](ReadingPage& p) {
+             (void)test::requireValue(p.ui.addContextMenu(p.button, {{.id = "item", .label = u"Item", .action = [](const MenuContext&) { return Result{}; }}}));
+             check(bool(p.ui.openContextMenu(p.button)), "Open a menu inside read");
+         }, nothing},
+    };
+}
+
+void hoverAnswersWhatASourceLeftWhileItWasRead() {
+    for (const auto& change : hoverChanges()) {
+        ReadingPage page;
+        page.hoverFirst();
+        page.duringRead = [&] { change.run(page); };
+        const auto answer = page.target();
+        check(!page.duringRead, change.name);
+        check(answer == change.left(page), change.name);
+        check(page.target() == answer, "Asking again answers the same");
+    }
+}
+
+// A source that moves the hover each time it is read never leaves an answer to settle on; the query still ends.
+void hoverEndsWhenASourceMovesItOnEveryRead() {
+    ReadingPage page;
+    page.hoverFirst();
+    int reads = 0;
+    std::string latest;
+    std::function<void()> moveOn = [&] {
+        check(++reads < 1000, "The query ends");
+        latest = latest == page.second ? page.first : page.second;
+        check(bool(page.ui.simulateHover(page.named, OptionValue{latest})), "Move inside read");  // reads the name, not moving on
+        page.duringRead = moveOn;
+    };
+    page.duringRead = moveOn;
+    const auto answer = page.target();
+    check(reads > 0 && answer == on("named", latest), "The query answers where the last read left the hover");
+}
+
+// The pointer's own target is found by reads too: a hover simulated inside them is the later one.
+void aPointerMoveKeepsAHoverSimulatedByItsReads() {
+    for (const bool refresh : {false, true}) {
+        ReadingPage page;
+        const auto frame = page.arrange();
+        const auto* list = detail::findPlacement(frame, "named");
+        check(list && list->options.size() == 2, "The list is placed");
+        const auto at = middle(list->options[0]);
+        auto& state = detail::access(page.ui);
+        const auto follow = [&] {
+            if (refresh) state.hoverRefresh(frame);
+            else state.pointerOver(frame, at.first, at.second);
+        };
+        state.pointerOver(frame, at.first, at.second);
+        check(page.target() == on("named", page.first), "The pointer hovers the first item");
+        page.duringRead = [&] { check(bool(page.ui.simulateHover(page.button)), "Simulate inside read"); };
+        follow();
+        check(!page.duringRead && page.target() == on("button"), "The simulation came after the pointer");
+        state.pointerOver(frame, at.first, at.second);
+        check(page.target() == on("named", page.first), "The next move takes over");
+        page.duringRead = [&] {
+            check(bool(page.ui.simulateHover(page.button)) && bool(page.ui.clearSimulatedHover()), "Simulate and clear inside read");
+        };
+        follow();
+        check(!page.duringRead && page.target() == on("named", page.first), "Without a simulation the pointer still hovers");
+    }
+}
+
 void simulationIsAdmittedLikeTheTypedOperations() {
     Page page; page.arrange();
     check(page.ui.simulateHover(page.off).status == Status::disabled, "a disabled component answers disabled");
@@ -341,6 +457,30 @@ HoverProbe paint(Page& page, const Placement& item, const Appearance& look) {
     detail::componentType(item.kind).paint(probe);
     return probe;
 }
+// The overlay follows a hover that a source changes while the items are painted (isoduo/Isoduo-issues#343): only what is
+// hovered now is drawn, and the item asked about is not taken for the one hovered since.
+void paintingDrawsTheHoverASourceLeftWhileItWasRead() {
+    for (const auto& change : hoverChanges()) {
+        ReadingPage page;
+        const auto frame = page.arrange();
+        const auto* list = detail::findPlacement(frame, "named");
+        check(list && list->options.size() == 2, "The list is placed");
+        page.hoverFirst();
+        const auto semantics = detail::access(page.ui).describe("named");
+        check(semantics.has_value(), "The list describes");
+        HoverProbe probe(detail::access(page.ui), *list, *semantics, webAppearance(), 1.f, true);
+        page.duringRead = [&] { change.run(page); };
+        detail::componentType(list->kind).paint(probe);
+        check(!page.duringRead, change.name);
+        const auto drawn = probe.commandsWith(PaintRole::hover);
+        const auto left = change.left(page);
+        if (left != on("named", page.second)) { check(drawn.empty(), change.name); continue; }
+        check(drawn.size() == 1, "One overlay is drawn");
+        const auto row = middle(list->options[1]);
+        check(drawn[0].rect.y <= row.second && row.second < drawn[0].rect.y + drawn[0].rect.h, "It covers the row hovered now");
+    }
+}
+
 std::vector<const Placement*> paintedPlacements(const Frame& frame) {
     std::vector<const Placement*> all;
     for (const auto& item : frame.items) all.push_back(&item);
@@ -812,6 +952,10 @@ int main() {
         {"simulated_hover_has_the_effect_of_the_pointer", simulatedHoverHasTheEffectOfThePointer},
         {"simulation_is_admitted_like_the_typed_operations", simulationIsAdmittedLikeTheTypedOperations},
         {"a_source_read_while_simulating_may_add_or_remove_components", aSourceReadWhileSimulatingMayAddOrRemoveComponents},
+        {"hover_answers_what_a_source_left_while_it_was_read", hoverAnswersWhatASourceLeftWhileItWasRead},
+        {"hover_ends_when_a_source_moves_it_on_every_read", hoverEndsWhenASourceMovesItOnEveryRead},
+        {"a_pointer_move_keeps_a_hover_simulated_by_its_reads", aPointerMoveKeepsAHoverSimulatedByItsReads},
+        {"painting_draws_the_hover_a_source_left_while_it_was_read", paintingDrawsTheHoverASourceLeftWhileItWasRead},
         {"a_simulated_hover_waits_while_a_drag_holds_the_hover", aSimulatedHoverWaitsWhileADragHoldsTheHover},
         {"hover_commands_follow_the_target_everywhere", hoverCommandsFollowTheTargetEverywhere},
         {"context_menu_rows_hover_as_their_highlight", contextMenuRowsHoverAsTheirHighlight},
