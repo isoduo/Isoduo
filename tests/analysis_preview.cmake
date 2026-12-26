@@ -70,6 +70,10 @@ function(header_dependents)
 endfunction()
 
 function(analysis_scope)
+  if("$ENV{GITHUB_EVENT_NAME}" STREQUAL "pull_request" AND NOT "$ENV{PREVIEW_FULL}" MATCHES "^(true|false)$")
+    set(reason override-unavailable)
+    return(PROPAGATE reason)
+  endif()
   set(plan "${preview}/plan.json")
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=GITHUB_STEP_SUMMARY --unset=GITHUB_OUTPUT
     "${CMAKE_COMMAND}" "-DROOT=${SOURCE_DIR}" "-DEVENT=$ENV{GITHUB_EVENT_NAME}"

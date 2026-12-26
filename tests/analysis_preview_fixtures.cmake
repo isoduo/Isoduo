@@ -52,6 +52,10 @@ function(scan name feature)
       "{\"directory\":\"${root}\",\"file\":\"${root}/src/conditional.cpp\",\"command\":\"clang++ -DFEATURE -c \\\"${root}/src/conditional.cpp\\\"\"}")
   endif()
   list(JOIN entries ",\n" database)
+  if(name STREQUAL "partial")
+    # One row names the wrong input. There is no reliable closure for it.
+    string(REPLACE "-c \\\"${root}/src/conditional.cpp" "-c \\\"${root}/src/unrelated.cpp" database "${database}")
+  endif()
   file(WRITE "${build}/compile_commands.json" "[${database}]")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DCLANG_TIDY=${CLANG_TIDY}" "-DCLANG_QUERY=${CLANG_QUERY}"
     "-DSOURCE_DIR=${root}" "-DBUILD_DIR=${build}" -DISODUO_ANALYSIS_SHARDS=2 -DANALYSIS_PREVIEW=ON
@@ -84,6 +88,41 @@ endfunction()
 
 scan(enabled ON "${changed}" src/conditional.cpp src/direct.cpp)
 scan(disabled OFF "${changed}" src/direct.cpp)
+
+function(expect_full name fallback)
+  scan("${name}" OFF "${changed}" src/conditional.cpp src/direct.cpp src/unrelated.cpp)
+  file(READ "${report}" json)
+  foreach(field IN ITEMS scope reason full_status preview_status comparison)
+    string(JSON "${field}" GET "${json}" "${field}")
+  endforeach()
+  if(NOT scope STREQUAL "full" OR NOT reason STREQUAL fallback OR
+     NOT full_status STREQUAL "passed" OR NOT preview_status STREQUAL "passed" OR
+     NOT comparison STREQUAL "complete")
+    message(FATAL_ERROR "Expected full coverage for ${name}: ${json}")
+  endif()
+endfunction()
+
+set(ENV{PREVIEW_FULL} true)
+expect_full(forced forced-full)
+unset(ENV{PREVIEW_FULL})
+expect_full(unknown-override override-unavailable)
+set(ENV{PREVIEW_FULL} false)
+expect_full(partial incomplete-dependencies)
+
+# Removing a header can change include resolution, even if the edited
+# translation units all compile successfully.
+file(WRITE "${root}/src/components/list_state.hpp" "int listSize();\n")
+git(add .)
+git(commit --quiet -m added)
+git(rev-parse HEAD)
+set(ENV{PREVIEW_BASE} "${sha}")
+git(rm --quiet src/components/list_state.hpp)
+file(APPEND "${root}/${changed}" "int moreButtons();\n")
+git(commit -am removed --quiet)
+git(rev-parse HEAD)
+set(ENV{PREVIEW_HEAD} "${sha}")
+set(ENV{GITHUB_SHA} "${sha}")
+expect_full(removed removed-or-unmapped-input)
 
 # The unselected file has a pre-existing violation. Introduce a second one
 # through the header and require a real failure from both nested scans.
