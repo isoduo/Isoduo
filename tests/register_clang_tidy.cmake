@@ -15,6 +15,7 @@ if(ISODUO_CLANG_TIDY AND ISODUO_CLANG_QUERY)
       "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
       "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
       -P "${CMAKE_CURRENT_LIST_DIR}/${test}.cmake")
+    set_property(TEST ${test} APPEND PROPERTY LABELS static-analysis)
   endforeach()
 elseif(ISODUO_REQUIRE_CLANG_TIDY OR "$ENV{CI}")
   message(FATAL_ERROR "clang-tidy and clang-query are required for the static analysis CTests")
@@ -24,5 +25,6 @@ else()
   add_test(NAME identifier_naming COMMAND isoduo_skip_identifier_naming)
   add_test(NAME empty_catch COMMAND isoduo_skip_identifier_naming)
   add_test(NAME exception_escape COMMAND isoduo_skip_identifier_naming)
-  set_tests_properties(identifier_naming empty_catch exception_escape PROPERTIES SKIP_RETURN_CODE 77)
+  set_tests_properties(identifier_naming empty_catch exception_escape PROPERTIES
+    SKIP_RETURN_CODE 77 LABELS static-analysis)
 endif()

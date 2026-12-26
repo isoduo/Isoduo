@@ -54,6 +54,29 @@ if(NOT combined_names STREQUAL original_names)
   message(FATAL_ERROR "Primary and remaining tests must cover the original inventory exactly once")
 endif()
 
+# The separate CI invocations must retain the complete preset, including
+# implicit fixture setup and any new checks without a group label.
+read_inventory("${BUILD_DIR}" analysis -L "^static-analysis$")
+read_inventory("${BUILD_DIR}" packages -L "^package-consumer$")
+read_inventory("${BUILD_DIR}" other -LE "^(primary_core|static-analysis|package-consumer)$")
+read_names("${analysis}" analysis_names)
+read_names("${packages}" package_names)
+read_names("${other}" other_names)
+foreach(check IN LISTS analysis_checks)
+  if(NOT check IN_LIST analysis_names)
+    message(FATAL_ERROR "Static analysis must include ${check}")
+  endif()
+endforeach()
+if("package_install" IN_LIST original_names AND NOT package_names STREQUAL
+    "about_package_no_json;consumer_example;package_contract;package_cross_compiler;package_install")
+  message(FATAL_ERROR "Incomplete package and consumer checks: ${package_names}")
+endif()
+set(partition ${primary_names} ${analysis_names} ${package_names} ${other_names})
+list(SORT partition)
+if(NOT partition STREQUAL original_names)
+  message(FATAL_ERROR "Grouped CI runs must cover the preset exactly once")
+endif()
+
 set(fixture_dir "${BUILD_DIR}/primary-core-inventory")
 file(WRITE "${fixture_dir}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)

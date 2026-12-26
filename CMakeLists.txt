@@ -213,6 +213,8 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME package_contract COMMAND "${CMAKE_COMMAND}" ${package_test_options}
       -P "${PROJECT_SOURCE_DIR}/tests/package/contract.cmake")
     set_tests_properties(package_contract PROPERTIES FIXTURES_REQUIRED package)
+    set_property(TEST package_install about_package_no_json consumer_example package_cross_compiler package_contract
+      APPEND PROPERTY LABELS package-consumer)
   endif()
 endif()
 if(ISODUO_BUILD_DESKTOP)
