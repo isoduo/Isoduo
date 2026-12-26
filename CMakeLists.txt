@@ -199,6 +199,7 @@ if(ISODUO_BUILD_TESTS)
       "configuration=$<CONFIG>\ndesktop=${ISODUO_BUILD_DESKTOP}\n")
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/package-identity-$<CONFIG>.txt" CONTENT "${package_identity}")
     add_test(NAME package_artifact COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+      "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
       "-DCONFIG=$<CONFIG>" "-DCOMPILER_ID=${CMAKE_CXX_COMPILER_ID}" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}"
       -P "${PROJECT_SOURCE_DIR}/tests/package/artifact.cmake")
     add_test(NAME package_install COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
