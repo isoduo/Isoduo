@@ -719,6 +719,18 @@ The Core, Render, UIA trial, and Linux workflows run when a pull request is open
 reopened, or updated with new commits, and on pushes to `main` or to tags.
 Pushes to other branches only get CI through a pull request.
 
+The `identifier_naming`, `empty_catch` and `exception_escape` CTests run up to
+four parallel shards each. Set the Actions repository variable or local environment
+variable `ISODUO_ANALYSIS_SHARDS` to 1 through 4 to change the limit. Use 1 for a
+serial comparison. An explicit CMake cache value takes precedence. Each shard
+uses the configuration's compile database. The catch-site inventory still checks
+the entire repository once per `empty_catch` run.
+
+The Actions summary lists each shard result. Download the job's analysis or
+evidence artifact for the numbered source lists, results and each category's
+`Testing/Temporary/LastTest.log`. Locally these are in `analysis/` under the
+build directory. A missing or unsuccessful shard fails the category.
+
 ## Releasing
 
 A release is source only: the zip and tar.gz GitHub attaches to it. Its tag is `v` followed by
