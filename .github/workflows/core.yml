@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.ref_type == 'tag' && format('tag-run-{0}', github.run_id)) || github.ref }}
   cancel-in-progress: true
 
+env:
+  ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+
 jobs:
   verification-preview:
     runs-on: ubuntu-latest
@@ -48,6 +51,13 @@ jobs:
         env:
           ISODUO_PACKAGE_RELEASE_BUILD: ${{ github.workspace }}/build/Release-core
         run: cmake --workflow --preset windows-clang-cl-debug-core
+      - name: Upload analysis diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clang-cl-core-analysis
+          path: build/*-core/analysis/
+          if-no-files-found: error
       - name: Upload CTest logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -69,3 +79,10 @@ jobs:
           toolset: '14.44'
       - name: Build and test the core with cl.exe
         run: cmake --workflow --preset windows-cl-release-core
+      - name: Upload analysis diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msvc-core-analysis
+          path: build/windows-cl-release-core/analysis/
+          if-no-files-found: error

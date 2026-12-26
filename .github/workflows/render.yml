@@ -10,6 +10,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
   MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
   MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
   GALLIUM_DRIVER: llvmpipe
@@ -45,6 +46,13 @@ jobs:
         run: ctest --preset windows-clang-cl-release -R '^identifier_naming'
       - name: Test VK02 without the System32 loader
         run: cmake "-DTEST_PROGRAM=build/Release/isoduo_vulkan_startup_tests.exe" -P cmake/TestVulkanNoLoader.cmake
+      - name: Upload naming diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-naming-diagnostics
+          path: build/Release/analysis/
+          if-no-files-found: error
   render:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -83,6 +91,7 @@ jobs:
           name: render-evidence
           path: |
             build/Release/evidence/
+            build/Release/analysis/
             build/Release/Testing/Temporary/
           if-no-files-found: warn
   validation:
@@ -127,5 +136,6 @@ jobs:
           name: validation-evidence
           path: |
             build/Debug/evidence/
+            build/Debug/analysis/
             build/Debug/Testing/Temporary/
           if-no-files-found: warn

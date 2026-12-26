@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.ref_type == 'tag' && format('tag-run-{0}', github.run_id)) || github.ref }}
   cancel-in-progress: true
 
+env:
+  ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+
 jobs:
   build:
     name: Linux ${{ matrix.compiler }}
@@ -45,6 +48,13 @@ jobs:
       - name: Run static analysis checks
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape)'
+      - name: Upload analysis diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.compiler }}-analysis
+          path: build/linux-${{ matrix.compiler }}-release*/analysis/
+          if-no-files-found: error
       - name: Run the X11 event translation tests
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_events$'

@@ -18,6 +18,7 @@ jobs:
       actions: read
       contents: read
     env:
+      ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
       MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
       MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
       GALLIUM_DRIVER: llvmpipe
@@ -44,5 +45,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: uia-trial-diagnostics
-          path: build/Release/Testing/Temporary/
+          path: |
+            build/Release/Testing/Temporary/
+            build/Release/analysis/
           if-no-files-found: warn

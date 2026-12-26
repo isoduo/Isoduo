@@ -54,6 +54,23 @@ check_inventory(identifier_naming 2 src/a.cpp src/b.cpp src/c.cpp)
 run_analysis(exception_escape 4 tests/e.cpp src/b.cpp)
 check_inventory(exception_escape 1 src/b.cpp)
 
+# Exercise the same environment override as hosted runs, including the serial baseline.
+foreach(limit IN ITEMS 1 0 5)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "ISODUO_ANALYSIS_SHARDS=${limit}"
+    "${CMAKE_COMMAND}" "-DCLANG_TIDY=${CLANG_TIDY}" "-DCLANG_QUERY=${CLANG_QUERY}"
+    "-DSOURCE_DIR=${root}" "-DBUILD_DIR=${work}"
+    -P "${CMAKE_CURRENT_LIST_DIR}/identifier_naming.cmake"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+  if(limit EQUAL 1)
+    if(NOT result STREQUAL "0")
+      message(FATAL_ERROR "Expected serial analysis: ${output}${errors}")
+    endif()
+    check_inventory(identifier_naming 1 src/b.cpp tests/e.cpp)
+  elseif(result STREQUAL "0" OR NOT errors MATCHES "ISODUO_ANALYSIS_SHARDS must be between 1 and 4")
+    message(FATAL_ERROR "Expected rejection of limit ${limit}: ${output}${errors}")
+  endif()
+endforeach()
+
 # Clang must see both commands for the same path. Only the second enables the
 # first diagnostic. An independent file must still report its own diagnostic.
 file(WRITE "${root}/src/a.cpp" "#ifdef CATALOG\nint bad_catalog();\n#endif\n")
