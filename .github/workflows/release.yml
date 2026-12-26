@@ -81,6 +81,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Show the verification plan for this release workflow
+        env:
+          PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          cmake "-DROOT=$GITHUB_WORKSPACE" "-DEVENT=$GITHUB_EVENT_NAME"
+          "-DWORKFLOW=$GITHUB_WORKFLOW" "-DREF=$GITHUB_REF"
+          "-DREVISION=$GITHUB_SHA" "-DHEAD=$PREVIEW_HEAD"
+          "-DPLAN=$RUNNER_TEMP/release-plan.json" -P cmake/ci/PreviewVerification.cmake
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan.json
+          if-no-files-found: error
       - name: Install naming check packages
         run: cmake -P cmake/ci/InstallLinuxPackages.cmake
       - name: Download and unpack the source archive

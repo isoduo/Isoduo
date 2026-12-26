@@ -17,6 +17,8 @@ function(revision out)
   set("${out}" "${sha}" PARENT_SCOPE)
 endfunction()
 
+# Keep fixture summaries out of the calling Actions step.
+set(ENV{GITHUB_STEP_SUMMARY} "${root}/summary.md")
 set(workflow Core)
 set(ref refs/pull/7/merge)
 function(expect event base tested expected_classification expected_reason diagnostic)
@@ -24,6 +26,7 @@ function(expect event base tested expected_classification expected_reason diagno
   if(ARGC GREATER 6)
     set(head "${ARGV6}")
   endif()
+  file(REMOVE "${root}/summary.md")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}"
     "-DEVENT=${event}" "-DBASE=${base}" "-DHEAD=${head}" "-DREVISION=${tested}"
     "-DWORKFLOW=${workflow}" "-DREF=${ref}" "-DFORCE_FULL=${force_full}"
@@ -98,7 +101,8 @@ function(expect event base tested expected_classification expected_reason diagno
     expect_field(required checks uia@windows-clang-cl-release status)
     expect_field(trial checks uia_trial@windows-clang-cl-release status)
   endif()
-  set(plan "${plan}" PARENT_SCOPE)
+  file(READ "${root}/summary.md" summary)
+  return(PROPAGATE plan summary)
 endfunction()
 
 function(expect_field value)
@@ -213,6 +217,14 @@ expect_field(ON checks linux_x11_events@linux-gcc-release proposed)
 expect_field(OFF checks consumer_example@windows-clang-cl-debug-core proposed)
 expect_field(ON checks consumer_example@windows-clang-cl-debug-core actual)
 expect_field(unaffected-package checks consumer_example@windows-clang-cl-debug-core reason)
+foreach(expected IN ITEMS "${component}" change-based incremental-eligible "Full verification"
+                          primary_core linux-clang-release-core host_native windows-clang-cl-release
+                          consumer_example unaffected-package)
+  string(FIND "${summary}" "${expected}" found)
+  if(found LESS 0)
+    message(FATAL_ERROR "Expected '${expected}' in the Actions summary: ${summary}")
+  endif()
+endforeach()
 
 file(WRITE "${root}/src/desktop_host.cpp" "Backend\n")
 git(add src)
@@ -314,6 +326,9 @@ set(ref refs/heads/main)
 git(update-ref refs/heads/main "${advanced}")
 expect(workflow_dispatch "" "${tested_merge}" candidate release-dispatch "")
 expect_field("${tested_merge}" archive_revision)
+if(NOT summary MATCHES "release-candidate" OR summary MATCHES "Full verification")
+  message(FATAL_ERROR "Wrong authority for Release: ${summary}")
+endif()
 set(workflow Core)
 expect(workflow_dispatch "" "${tested_merge}" full non-pr-event "")
 expect(push "" "${tested_merge}" full non-pr-event "")

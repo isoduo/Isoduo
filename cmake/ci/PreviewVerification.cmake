@@ -207,7 +207,6 @@ foreach(path IN LISTS documents)
   endif()
 endforeach()
 
-set(summary "### Verification preview\n\nRevision: ${REVISION}\n\n${explanation}\n\nFull verification remains authoritative.\n")
 message(STATUS "${summary}")
 if(DEFINED ENV{GITHUB_STEP_SUMMARY} AND NOT "$ENV{GITHUB_STEP_SUMMARY}" STREQUAL "")
   file(APPEND "$ENV{GITHUB_STEP_SUMMARY}" "${summary}")

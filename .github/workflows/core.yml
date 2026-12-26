@@ -23,8 +23,10 @@ jobs:
         env:
           PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
           PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+          PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: >-
           cmake "-DROOT=$GITHUB_WORKSPACE" "-DEVENT=$GITHUB_EVENT_NAME"
+          "-DWORKFLOW=$GITHUB_WORKFLOW" "-DREF=$GITHUB_REF" "-DFORCE_FULL=$PREVIEW_FULL"
           "-DREVISION=$GITHUB_SHA" "-DBASE=$PREVIEW_BASE" "-DHEAD=$PREVIEW_HEAD"
           "-DPLAN=$RUNNER_TEMP/verification-plan.json" -P cmake/ci/PreviewVerification.cmake
       - name: Upload verification plan
