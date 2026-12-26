@@ -1,6 +1,10 @@
 name: Release archives
 on:
   workflow_call:
+    outputs:
+      plan_digest:
+        description: Digest of the separate Release plan
+        value: ${{ jobs.ubuntu.outputs.plan_digest }}
 
 permissions:
   contents: read
@@ -26,6 +30,7 @@ jobs:
         id: source
         run: cmake -P cmake/ci/DownloadSourceArchive.cmake
       - name: Build and test Release core
+        id: core
         working-directory: ${{ runner.temp }}/Isoduo
         run: cmake --workflow --preset windows-clang-cl-release-core
       - name: Configure full Release
@@ -34,6 +39,7 @@ jobs:
         working-directory: ${{ runner.temp }}/Isoduo
         run: cmake --preset windows-clang-cl-release
       - name: Build full Release configuration
+        id: desktop
         if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         working-directory: ${{ runner.temp }}/Isoduo
         run: cmake --build --preset windows-clang-cl-release
@@ -51,8 +57,18 @@ jobs:
           name: release-archive-windows-ctest-logs
           path: ${{ runner.temp }}/Isoduo/build/Release-core/Testing/Temporary/
           if-no-files-found: warn
+      - uses: ./.github/actions/report-checks
+        if: always()
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        with:
+          producer: archive-windows
+          checks: |
+            windows-clang-cl-release-core ${{ steps.core.outcome }} source_zip
+            windows-clang-cl-release ${{ steps.desktop.outcome }} source_zip
 
   ubuntu:
+    outputs:
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -82,6 +98,7 @@ jobs:
       - name: Download and unpack the source archive
         run: cmake -P cmake/ci/DownloadSourceArchive.cmake
       - name: Build and test Linux core
+        id: core
         working-directory: ${{ runner.temp }}/Isoduo
         run: cmake --workflow --preset linux-clang-release-core
       - name: Upload archive analysis diagnostics
@@ -98,3 +115,10 @@ jobs:
           name: release-archive-linux-ctest
           path: ${{ runner.temp }}/Isoduo/build/linux-clang-release-core/Testing/Temporary/
           if-no-files-found: warn
+      - uses: ./.github/actions/report-checks
+        if: always()
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        with:
+          producer: archive-linux
+          checks: |
+            linux-clang-release-core ${{ steps.core.outcome }} source_tar_gz

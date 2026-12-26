@@ -55,8 +55,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Check identifier names
+        id: naming
         run: ctest --preset windows-clang-cl-release -R '^identifier_naming'
       - name: Test VK02 without the System32 loader
+        id: no_loader
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cmake "-DTEST_PROGRAM=build/Release/isoduo_vulkan_startup_tests.exe" -P cmake/TestVulkanNoLoader.cmake
       - name: Upload naming diagnostics
@@ -66,6 +68,14 @@ jobs:
           name: release-naming-diagnostics
           path: build/Release/analysis/
           if-no-files-found: error
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: vk02-no-loader
+          checks: |
+            windows-clang-cl-release ${{ steps.naming.outcome }} identifier_naming
+            windows-clang-cl-release ${{ steps.no_loader.outcome }} vulkan_no_loader
+
   render:
     name: Windows native and rendering / Release
     env:
@@ -97,6 +107,7 @@ jobs:
       - name: Check startup failure without Mesa
         run: cmake -E env -- build/Release/isoduo_renderer_failure_tests.exe --gdi-version
       - name: Test Vulkan startup before registering lavapipe
+        id: startup
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --no-tests=error -R '^vulkan_no_driver$'
       - name: Download, verify and install application-local Mesa DLLs
@@ -115,18 +126,22 @@ jobs:
         run: cmake -E env -- build/Release/isoduo_host_verify.exe --render-backend vulkan --backend-check
       # These share one desktop, so run serially even after a test failure.
       - name: Run Windows native and UI Automation tests
+        id: native
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --timeout 900 -R "$env:NATIVE_TESTS"
       - name: Run rendering and remaining desktop tests
+        id: rendering
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: >-
           ctest --preset windows-clang-cl-release --timeout 900
           -LE '^(package-consumer|static-analysis)$' -E "$env:NATIVE_TESTS|^vulkan_no_driver$"
       - name: Check desktop package and consumers
+        id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --timeout 900 -L '^package-consumer$'
       # VK02 owns Release naming on this preset.
       - name: Run remaining desktop static analysis
+        id: static
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --timeout 900 -L '^static-analysis$' -E '^identifier_naming'
       - name: Upload render evidence and CTest logs
@@ -139,6 +154,17 @@ jobs:
             build/Release/analysis/
             build/Release/Testing/Temporary/
           if-no-files-found: warn
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: render
+          checks: |
+            windows-clang-cl-release ${{ steps.startup.outcome }} vulkan_no_driver
+            windows-clang-cl-release ${{ steps.native.outcome }} desktop host_native demo_settings_smoke uia
+            windows-clang-cl-release ${{ steps.rendering.outcome }} renderer_failure vulkan render_compare demo_render_compare render_compare_vulkan vulkan_shaders_regenerate vulkan_shaders_validate
+            windows-clang-cl-release ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_cross_compiler package_contract
+            windows-clang-cl-release ${{ steps.static.outcome }} exception_checks
+
   validation:
     name: Rendering and Vulkan validation / Windows Debug
     runs-on: windows-latest
@@ -174,8 +200,10 @@ jobs:
           isoduo_desktop_stop_tests isoduo_desktop_timers_tests isoduo_diagnostic_queue_tests
           isoduo_diagnostics_tests isoduo_settings_demo_revision
       - name: Check identifier names
+        id: naming
         run: ctest --preset windows-clang-cl-debug -R '^identifier_naming'
       - name: Test Vulkan startup before registering lavapipe
+        id: startup
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-debug --no-tests=error -R '^vulkan_no_driver$'
       - name: Install Mesa drivers
@@ -187,9 +215,11 @@ jobs:
         if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
         run: cmake -DKIND=Drivers "-DMANIFEST=build/Debug/lvp_icd.x86_64.json" -P cmake/RegisterVulkanManifest.cmake
       - name: Test Debug diagnostics
+        id: diagnostics
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-debug --timeout 900 -R '^(renderer_failure|renderer_fault_sweep_opengl|diagnostic_queue|diagnostics)$'
       - name: Test Vulkan with Khronos validation
+        id: validation
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-debug --timeout 900 --no-tests=error -L vulkan -E '^vulkan_no_driver$'
       - name: Upload render evidence and CTest logs
@@ -202,3 +232,12 @@ jobs:
             build/Debug/analysis/
             build/Debug/Testing/Temporary/
           if-no-files-found: warn
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: validation
+          checks: |
+            windows-clang-cl-debug ${{ steps.naming.outcome }} identifier_naming
+            windows-clang-cl-debug ${{ steps.startup.outcome }} vulkan_no_driver
+            windows-clang-cl-debug ${{ steps.diagnostics.outcome }} renderer_failure
+            windows-clang-cl-debug ${{ steps.validation.outcome }} vulkan

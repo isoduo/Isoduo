@@ -57,3 +57,23 @@ jobs:
           TAG: ${{ steps.decide.outputs.tag }}
           TITLE: ${{ steps.decide.outputs.title }}
         run: cmake "-DNOTES_PATH=${{ runner.temp }}/release-notes.md" -P cmake/ci/DraftRelease.cmake
+
+  verdict:
+    name: Candidate verification report
+    needs: [decide, archives]
+    if: always() && github.ref == 'refs/heads/main'
+    # Advisory only. Drafting still depends on decide and archives.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/verification-verdict
+        with:
+          plan: release-plan
+          digest: ${{ needs.archives.outputs.plan_digest }}
+          jobs: ${{ toJSON(needs) }}

@@ -48,21 +48,34 @@ jobs:
         id: core_build
         run: cmake --build --preset linux-${{ matrix.compiler }}-release-core
       - name: Run primary core tests
+        id: primary
         if: matrix.compiler == 'clang'
         run: ctest --preset linux-clang-release-core -L '^primary_core$'
       - name: Run remaining Clang core checks
+        id: remaining
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
         run: ctest --preset linux-clang-release-core -LE '^(primary_core|static-analysis|package-consumer)$'
       - name: Run GCC core tests and project checks
+        id: gcc
         if: ${{ !cancelled() && matrix.compiler == 'gcc' && steps.core_build.outcome == 'success' }}
         run: ctest --preset linux-gcc-release-core -LE '^(static-analysis|package-consumer)$'
       - name: Test package and consumers
+        id: package
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
         run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^package-consumer$'
       - name: Report compiler cache hit rate
         id: compiler_cache
         if: ${{ !cancelled() }}
         run: cmake "-DCOMPILER_STATS=${{ runner.temp }}/compiler.stats" -P cmake/ci/CompilerCacheStats.cmake
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: linux-${{ matrix.compiler }}-release-core
+          checks: |
+            ${{ matrix.compiler == 'clang' && format('linux-clang-release-core {0} primary_core', steps.primary.outcome) || '' }}
+            ${{ matrix.compiler == 'clang' && format('linux-clang-release-core {0} remaining_core text-integrity', steps.remaining.outcome) || '' }}
+            ${{ matrix.compiler == 'gcc' && format('linux-gcc-release-core {0} core', steps.gcc.outcome) || '' }}
+            linux-${{ matrix.compiler }}-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_cross_compiler package_contract
 
   analysis:
     name: Static analysis / linux-${{ matrix.compiler }}-release-core
@@ -79,7 +92,8 @@ jobs:
       - run: cmake -P cmake/ci/InstallLinuxPackages.cmake
       - run: cmake --preset linux-${{ matrix.compiler }}-release-core
       - run: cmake --build --preset linux-${{ matrix.compiler }}-release-core --target isoduo_settings_demo_revision
-      - run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^static-analysis$'
+      - id: static
+        run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^static-analysis$'
       - name: Upload analysis diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,6 +101,12 @@ jobs:
           name: linux-${{ matrix.compiler }}-release-core-analysis-${{ github.run_attempt }}
           path: build/linux-${{ matrix.compiler }}-release-core/analysis/
           if-no-files-found: error
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: analysis-linux-${{ matrix.compiler }}-release-core
+          checks: |
+            linux-${{ matrix.compiler }}-release-core ${{ steps.static.outcome }} static_analysis
 
   desktop:
     name: Linux desktop ${{ matrix.compiler }}
@@ -123,24 +143,31 @@ jobs:
         id: desktop_build
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release
       - name: Run the X11 event translation tests
+        id: events
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_events$'
       - name: Run the Wayland window listener tests
+        id: window
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_window$'
       - name: Run the X11 clipboard event tests
+        id: x_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^linux_x11_clipboard_events$'
       - name: Run the Wayland clipboard event tests
+        id: wl_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_clipboard_events$'
       - name: Run the clipboard repaint tests
+        id: repaint
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '_clipboard_repaint$'
       - name: Run the native renderer fault sweep
+        id: sweep
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererFaultSweep.cmake
       - name: Run static analysis checks
+        id: static
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape)'
       - name: Upload analysis diagnostics
@@ -154,3 +181,16 @@ jobs:
         id: compiler_cache
         if: ${{ !cancelled() }}
         run: cmake "-DCOMPILER_STATS=${{ runner.temp }}/compiler.stats" -P cmake/ci/CompilerCacheStats.cmake
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: linux-${{ matrix.compiler }}-release
+          checks: |
+            linux-${{ matrix.compiler }}-release ${{ steps.desktop_build.outcome }} desktop_build
+            linux-${{ matrix.compiler }}-release ${{ steps.events.outcome }} linux_x11_events
+            linux-${{ matrix.compiler }}-release ${{ steps.window.outcome }} wayland_window
+            linux-${{ matrix.compiler }}-release ${{ steps.x_clipboard.outcome }} linux_x11_clipboard_events
+            linux-${{ matrix.compiler }}-release ${{ steps.wl_clipboard.outcome }} wayland_clipboard_events
+            linux-${{ matrix.compiler }}-release ${{ steps.repaint.outcome }} linux_x11_clipboard_repaint wayland_clipboard_repaint
+            linux-${{ matrix.compiler }}-release ${{ steps.sweep.outcome }} renderer_fault_sweep_opengl renderer_fault_sweep_vulkan
+            linux-${{ matrix.compiler }}-release ${{ steps.static.outcome }} static_analysis
