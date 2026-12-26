@@ -61,6 +61,22 @@ assert_report(
 
 file(READ "${input}/runs.json" runs)
 file(READ "${input}/1-1.json" jobs)
+string(JSON caller SET "${runs}" workflow_runs 0 name "\"Core\"")
+string(JSON caller SET "${caller}" workflow_runs 0 event "\"pull_request\"")
+string(JSON called SET "${jobs}" jobs 0 name "\"Linux / Linux clang\"")
+string(JSON called SET "${called}" jobs 1 name "\"Linux / Linux desktop gcc\"")
+string(JSON called SET "${called}" total_count 3)
+string(JSON called SET "${called}" jobs 2
+  "{\"id\":13,\"run_id\":1,\"run_attempt\":1,\"head_sha\":\"${sha}\",\"name\":\"Release archives\",\"status\":\"completed\",\"conclusion\":\"skipped\"}")
+file(WRITE "${input}/runs.json" "${caller}")
+file(WRITE "${input}/1-1.json" "${called}")
+set(extra_args -DEVENT=pull_request -DREQUIRED_WORKFLOWS=Core -DPLANNED_SKIPS=Release\ archives)
+assert_report("First complete core result: 190 s" "Build desktop: 115 s"
+  "Total runner usage: 540 s" "Final required result: 330 s (success)")
+set(extra_args -DEVENT=pull_request -DREQUIRED_WORKFLOWS=Core)
+assert_report("Final required result: unavailable (incomplete)")
+file(WRITE "${input}/runs.json" "${runs}")
+file(WRITE "${input}/1-1.json" "${jobs}")
 file(WRITE "${input}/compiler.stats"
   "# a.cpp\nlocal_storage_hit\npreprocessed_cache_hit\n# b.cpp\ncache_miss\n# c.cpp\ncache_miss\n")
 set(extra_args "-DCOMPILER_STATS=${input}/compiler.stats")
