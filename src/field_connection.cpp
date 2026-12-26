@@ -15,7 +15,7 @@ namespace isoduo::detail {
 // A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and
 // connect reads the new source once it is installed (replaceSource). All field kinds share this sourceChanged path.
 template <class Value, class Handle, class Write>
-void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& component) {
+void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& component, bool connecting) {
     if (!source.read) return;
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();  // the read below is application code, which may add components and move this one
@@ -44,7 +44,12 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
             errorBeforeRefusal.reset();
         }
     }
-    if (!admits(component, *latest)) return;
+    if (!admits(component, *latest)) {
+        // Clearing connected can remove a conflict mark or disable editing in the open menu.
+        // A later notification with unusable text leaves both alone.
+        if (connecting && ui.invalidate_) ui.invalidate_();
+        return;
+    }
     [[maybe_unused]] const bool changed = reconcile(component, std::move(*latest));
     // A value the user did not move to shows at once.
     if constexpr (std::is_same_v<Handle, SliderHandle>)
@@ -147,7 +152,7 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
         return result;
     this->connected = false;
     // A list is not read once its subscribe has asked for its removal.
-    if (keepsDraft<Handle> || !ui.removalPending(id)) sourceChanged(component);
+    if (keepsDraft<Handle> || !ui.removalPending(id)) sourceChanged(component, true);
     if (!ui.stopped()) return {};
     return {Status::failed, keepsDraft<Handle> ? u"Source read failed" : u""};
 }
