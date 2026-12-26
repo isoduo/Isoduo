@@ -11,6 +11,9 @@ concurrency:
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+  PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+  PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
   MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
   MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
   GALLIUM_DRIVER: llvmpipe
@@ -21,6 +24,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -62,6 +68,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -109,6 +118,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64

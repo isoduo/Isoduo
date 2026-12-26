@@ -64,6 +64,7 @@ function(run_project_clang_tidy check)
 
   get_filename_component(category "${CMAKE_SCRIPT_MODE_FILE}" NAME_WE)
   set(work "${BUILD_DIR}/analysis/${category}")
+  file(REMOVE "${work}/preview/comparison.json" "${work}/preview/plan.json")
   if("${ISODUO_ANALYSIS_SHARDS}" STREQUAL "")
     set(ISODUO_ANALYSIS_SHARDS "$ENV{ISODUO_ANALYSIS_SHARDS}")
   endif()

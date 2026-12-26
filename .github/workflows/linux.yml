@@ -11,6 +11,9 @@ concurrency:
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+  PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+  PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
 
 jobs:
   build:
@@ -24,6 +27,9 @@ jobs:
         compiler: [clang, gcc]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Restore compiler outputs
         if: env.ISODUO_USE_CCACHE == 'true'
         uses: actions/cache@v4

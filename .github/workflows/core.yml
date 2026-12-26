@@ -11,6 +11,9 @@ concurrency:
 
 env:
   ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+  PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+  PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
 
 jobs:
   verification-preview:
@@ -26,9 +29,6 @@ jobs:
         id: plan
         env:
           PREVIEW_PR: ${{ github.event.pull_request.number }}
-          PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
-          PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
-          PREVIEW_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: >-
           cmake "-DROOT=$GITHUB_WORKSPACE" "-DEVENT=$GITHUB_EVENT_NAME"
           "-DREPOSITORY=$GITHUB_REPOSITORY" "-DPR=$PREVIEW_PR" "-DREQUEST_ID=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -46,6 +46,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -76,6 +79,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check tracked line endings
         run: cmake -P cmake/ci/CheckLineEndings.cmake
       - uses: ilammy/msvc-dev-cmd@v1
