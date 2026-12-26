@@ -53,9 +53,9 @@ function(select_preview)
     return(PROPAGATE classification reason documents)
   endif()
 
-  # Mirror Release pull_request.paths on the entire comparison, including
+  # Select the Release archive path on the entire comparison, including
   # deletions. A full fallback on an earlier path must not hide archive work.
-  if(changes MATCHES "\t([.]github/workflows/release[.]yml|[.]gitattributes|CMakePresets[.]json|cmake/(SourceRevision[.]cmake|LinuxPresets[.]json|ci/[^/\n]+[.]cmake)|tests/release_decision[.]cmake)(\n|$)")
+  if(changes MATCHES "\t([.]github/workflows/(release|archives)[.]yml|[.]gitattributes|CMakePresets[.]json|cmake/(SourceRevision[.]cmake|LinuxPresets[.]json|ci/[^/\n]+[.]cmake)|tests/release_decision[.]cmake)(\n|$)")
     set(archive_revision "${HEAD}" PARENT_SCOPE)
   endif()
 
@@ -176,6 +176,12 @@ if(WORKFLOW STREQUAL "Release")
   endif()
 else()
   select_preview()
+  if(EVENT STREQUAL "pull_request" AND reason STREQUAL "comparison-unavailable")
+    is_commit_id(valid_head "${HEAD}")
+    if(valid_head)
+      set(archive_revision "${HEAD}")
+    endif()
+  endif()
   if(EVENT STREQUAL "pull_request" AND FORCE_FULL)
     set(classification full)
     set(reason forced-full)

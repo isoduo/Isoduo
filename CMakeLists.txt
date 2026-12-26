@@ -192,6 +192,16 @@ if(ISODUO_BUILD_TESTS)
   add_primary_core_test(list_page isoduo_list_page_tests)
   if(ISODUO_INSTALL AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     get_property(package_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    string(CONCAT package_identity
+      "platform=${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_SIZEOF_VOID_P}\n"
+      "compiler=${CMAKE_CXX_COMPILER_ID}\nversion=${CMAKE_CXX_COMPILER_VERSION}\n"
+      "frontend=${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}\ntoolset=${ISODUO_PACKAGE_MSVC_TOOLSET_VERSION}\n"
+      "configuration=$<CONFIG>\ndesktop=${ISODUO_BUILD_DESKTOP}\n")
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/package-identity-$<CONFIG>.txt" CONTENT "${package_identity}")
+    add_test(NAME package_artifact COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+      "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+      "-DCONFIG=$<CONFIG>" "-DCOMPILER_ID=${CMAKE_CXX_COMPILER_ID}" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}"
+      -P "${PROJECT_SOURCE_DIR}/tests/package/artifact.cmake")
     add_test(NAME package_install COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
       "-DCONFIG=$<CONFIG>" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}"
       "-DSTATIC_PREFIX=${CMAKE_STATIC_LIBRARY_PREFIX}" "-DSTATIC_SUFFIX=${CMAKE_STATIC_LIBRARY_SUFFIX}"
@@ -213,6 +223,8 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME package_contract COMMAND "${CMAKE_COMMAND}" ${package_test_options}
       -P "${PROJECT_SOURCE_DIR}/tests/package/contract.cmake")
     set_tests_properties(package_contract PROPERTIES FIXTURES_REQUIRED package)
+    set_property(TEST package_install about_package_no_json consumer_example package_cross_compiler package_contract
+      APPEND PROPERTY LABELS package-consumer)
   endif()
 endif()
 if(ISODUO_BUILD_DESKTOP)

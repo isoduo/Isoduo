@@ -715,9 +715,14 @@ appearance and font resolution. The CTests inject allocation failures and throwi
 
 ## Continuous integration
 
-The Core, Render, UIA trial, and Linux workflows run when a pull request is opened,
-reopened, or updated with new commits, and on pushes to `main` or to tags.
-Pushes to other branches only get CI through a pull request.
+Core starts Linux, Render, Windows builds and static analysis in parallel for
+opened, reopened and updated pull requests. The same request includes Release
+archive checks when the comparison touches archive inputs. The optional UIA
+trial runs separately. Pushes to `main` and tags keep the separate Core,
+Render, Linux and UIA trial workflows. Other branches get CI through a PR.
+
+The [verification plan and job inventory](cmake/ci/Feedback.md) describe
+the six groups, the installed package handoff and how to measure each run.
 
 The `identifier_naming`, `empty_catch` and `exception_escape` CTests run up to
 four parallel shards each. Set the Actions repository variable or local environment

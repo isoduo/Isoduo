@@ -48,12 +48,21 @@ endif()
 
 file(REMOVE_RECURSE "${work}")
 set(prefix "${work}/relocated")
-execute_process(COMMAND "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --config "${BUILD_TYPE}"
-  --prefix "${work}/original" COMMAND_ERROR_IS_FATAL ANY)
-if(BUILD_TYPE STREQUAL "Debug" AND DEFINED ENV{ISODUO_PACKAGE_RELEASE_BUILD})
-  execute_process(COMMAND "${CMAKE_COMMAND}" --install "$ENV{ISODUO_PACKAGE_RELEASE_BUILD}" --config Release
+if(DEFINED ENV{ISODUO_PACKAGE_ARTIFACTS})
+  include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/ci/PackageArtifact.cmake")
+  import_package("${BUILD_DIR}" "${BUILD_TYPE}" "${work}/original")
+  if(BUILD_TYPE STREQUAL "Debug")
+    import_package("${BUILD_DIR}" Release "${work}/original")
+    list(APPEND configs Release)
+  endif()
+else()
+  execute_process(COMMAND "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --config "${BUILD_TYPE}"
     --prefix "${work}/original" COMMAND_ERROR_IS_FATAL ANY)
-  list(APPEND configs Release)
+  if(BUILD_TYPE STREQUAL "Debug" AND DEFINED ENV{ISODUO_PACKAGE_RELEASE_BUILD})
+    execute_process(COMMAND "${CMAKE_COMMAND}" --install "$ENV{ISODUO_PACKAGE_RELEASE_BUILD}" --config Release
+      --prefix "${work}/original" COMMAND_ERROR_IS_FATAL ANY)
+    list(APPEND configs Release)
+  endif()
 endif()
 file(RENAME "${work}/original" "${prefix}")
 if(CROSS_COMPILER AND "Release" IN_LIST configs)

@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.25)
+
+function(package_manifest build local_config config prefix out)
+  file(READ "${build}/source-revision.txt" source)
+  string(LENGTH "$ENV{GITHUB_SHA}" length)
+  if(NOT length EQUAL 40 OR NOT "$ENV{GITHUB_SHA}" MATCHES "^[0-9a-f]+$" OR
+     NOT source STREQUAL "commit=$ENV{GITHUB_SHA}\ndirty=false\n" OR
+     NOT "$ENV{GITHUB_RUN_ID}" MATCHES "^[1-9][0-9]*$" OR
+     NOT "$ENV{GITHUB_RUN_ATTEMPT}" MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "Package transfer requires a clean build of the requested revision and run")
+  endif()
+  file(READ "${build}/package-identity-${local_config}.txt" identity)
+  # The Debug consumer intentionally checks both configurations of the
+  # same package. All other fields must match the local toolchain exactly.
+  string(REPLACE "configuration=${local_config}\n" "configuration=${config}\n" identity "${identity}")
+  set(manifest "revision=$ENV{GITHUB_SHA}\nrequest=$ENV{GITHUB_RUN_ID}-$ENV{GITHUB_RUN_ATTEMPT}\n${identity}")
+  file(GLOB_RECURSE files RELATIVE "${prefix}" "${prefix}/*")
+  if(NOT files)
+    message(FATAL_ERROR "Missing installed files for ${config}")
+  endif()
+  foreach(path IN LISTS files)
+    file(SHA256 "${prefix}/${path}" digest)
+    string(APPEND manifest "${digest}  ${path}\n")
+  endforeach()
+  set(${out} "${manifest}" PARENT_SCOPE)
+endfunction()
+
+function(import_package build config destination)
+  set(bundle "$ENV{ISODUO_PACKAGE_ARTIFACTS}/${config}")
+  if(NOT EXISTS "${bundle}/manifest.txt")
+    message(FATAL_ERROR "Missing package manifest for ${config}")
+  endif()
+  file(READ "${bundle}/manifest.txt" actual)
+  package_manifest("${build}" "${BUILD_TYPE}" "${config}" "${bundle}/prefix" expected)
+  if(NOT actual STREQUAL expected)
+    message(FATAL_ERROR "Incompatible ${config} package for $ENV{GITHUB_SHA} in request $ENV{GITHUB_RUN_ID}-$ENV{GITHUB_RUN_ATTEMPT}")
+  endif()
+  file(COPY "${bundle}/prefix/" DESTINATION "${destination}")
+endfunction()
+
+if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
+  if(NOT EXPORT_DIR OR EXISTS "${EXPORT_DIR}")
+    message(FATAL_ERROR "Provide a new EXPORT_DIR for the installed package")
+  endif()
+  package_manifest("${BUILD_DIR}" "${CONFIG}" "${CONFIG}" "${BUILD_DIR}/package-prefix" manifest)
+  file(COPY "${BUILD_DIR}/package-prefix/" DESTINATION "${EXPORT_DIR}/prefix")
+  file(WRITE "${EXPORT_DIR}/manifest.txt" "${manifest}")
+endif()

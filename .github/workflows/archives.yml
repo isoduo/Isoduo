@@ -1,0 +1,100 @@
+name: Release archives
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download and unpack the source archive
+        id: source
+        run: cmake -P cmake/ci/DownloadSourceArchive.cmake
+      - name: Build and test Release core
+        working-directory: ${{ runner.temp }}/Isoduo
+        run: cmake --workflow --preset windows-clang-cl-release-core
+      - name: Configure full Release
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        id: configure
+        working-directory: ${{ runner.temp }}/Isoduo
+        run: cmake --preset windows-clang-cl-release
+      - name: Build full Release configuration
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/Isoduo
+        run: cmake --build --preset windows-clang-cl-release
+      - name: Upload archive analysis diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archive-windows-analysis
+          path: ${{ runner.temp }}/Isoduo/build/Release-core/analysis/
+          if-no-files-found: error
+      - name: Upload CTest logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archive-windows-ctest-logs
+          path: ${{ runner.temp }}/Isoduo/build/Release-core/Testing/Temporary/
+          if-no-files-found: warn
+
+  ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Show the verification plan for this release workflow
+        id: plan
+        env:
+          PREVIEW_PR: ${{ github.event.pull_request.number }}
+          PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+          PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          cmake "-DROOT=$GITHUB_WORKSPACE" "-DEVENT=$GITHUB_EVENT_NAME"
+          "-DREPOSITORY=$GITHUB_REPOSITORY" "-DPR=$PREVIEW_PR" "-DREQUEST_ID=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          -DWORKFLOW=Release "-DREF=$GITHUB_REF"
+          "-DREVISION=$GITHUB_SHA" "-DBASE=$PREVIEW_BASE" "-DHEAD=$PREVIEW_HEAD"
+          "-DPLAN=$RUNNER_TEMP/release-plan.json" -P cmake/ci/PreviewVerification.cmake
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan.json
+          if-no-files-found: error
+      - name: Install naming check packages
+        run: cmake -P cmake/ci/InstallLinuxPackages.cmake
+      - name: Download and unpack the source archive
+        run: cmake -P cmake/ci/DownloadSourceArchive.cmake
+      - name: Build and test Linux core
+        working-directory: ${{ runner.temp }}/Isoduo
+        run: cmake --workflow --preset linux-clang-release-core
+      - name: Upload archive analysis diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archive-linux-analysis
+          path: ${{ runner.temp }}/Isoduo/build/linux-clang-release-core/analysis/
+          if-no-files-found: error
+      - name: Upload CTest results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archive-linux-ctest
+          path: ${{ runner.temp }}/Isoduo/build/linux-clang-release-core/Testing/Temporary/
+          if-no-files-found: warn

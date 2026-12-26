@@ -5,6 +5,47 @@ in the baseline layout. Include UIA trial to account for its runner time
 independently of the required result. The reporter consumes existing Actions
 data and can run after the workflows finish or while results are incomplete.
 
+## Grouped runs
+
+On a PR, use `-DREQUIRED_WORKFLOWS=Core`. Linux and Render are reusable
+workflows within that run. The optional UIA trial retains its own run.
+On main and tags use the default three required workflow names. When gathering
+timings, supply only the exact skipped job names confirmed by the event and
+plan in `PLANNED_SKIPS`. For example, a PR with no archive revision can omit
+`Release archives`. On push, the Core caller omits `Linux;Render;Release archives`
+because Linux and Render have separate push runs. Unlisted skips still prevent
+a successful measurement. This report measures the jobs supplied to it and
+does not authorize a merge or release.
+
+| Group | Work and prerequisites |
+| --- | --- |
+| Core | Linux Clang Release reports `primary_core` first. All five core presets run the complement of their separate analysis and package groups. |
+| Static analysis | Each core preset configures its own compile database. Desktop checks use the generated inputs on their respective runners. Windows Release naming runs with VK02. |
+| Windows | The Release desktop runner executes native, focus, clipboard and UIA tests serially. The independent UIA trial is optional. |
+| Linux | Clang and GCC build the desktop independently from core. Native event and clipboard checks share each desktop build. |
+| Rendering | Linux uses isolated Xvfb sessions. Windows keeps the loader, driver and validation checks in their respective environments. |
+| Package and consumer | Installed consumers use their own preset. The combined Windows consumer needs both clang-cl core installations. Applicable PR archives use the head commit. |
+
+Use the Core run ID and attempt together with the repository, PR number,
+base, head, tested merge SHA and digest of `verification-plan-<attempt>` to
+correlate PR evidence. The caller exposes `plan_digest` and `archive_revision`.
+The plan lists check families by `id@configuration`. A family can span many
+CTest cases. Match the attempt-specific job and step outcomes and the
+numbered shard results under each configuration's `analysis/` directory.
+An uploaded plan or package alone proves no test outcome. Rerun all jobs
+to reproduce the complete request, including both package producers.
+
+Only the checked install prefix and its manifest cross runners. The consumer
+compares the clean source revision, request, toolchain, platform, build type,
+desktop option and file hashes before relocation. The Debug consumer explicitly
+imports a matching Release prefix too. To exercise the handoff locally run
+the `package_artifact` CTest, which uses disposable installations.
+
+PR archives and manual Release use the same read-only archive workflow.
+Its separate plan contains only archive work on PRs. Only Release dispatch
+on main runs the candidate path. Both eligibility decisions and the draft
+use the dispatch SHA. Candidate-only entries remain fixtures.
+
 Use the full Actions head SHA and event type. Identify the branch, PR or tag
 and correlate the runs with the same triggering event. The same commit can
 run on multiple refs and in multiple events. Keep data and output in scratch

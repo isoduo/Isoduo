@@ -1,4 +1,4 @@
-﻿# Trial only: do not require this check until 20 consecutive first-attempt passes.
+# Trial only: do not require this check until 20 consecutive first-attempt passes.
 name: UIA trial
 on:
   push:
@@ -42,14 +42,18 @@ jobs:
       - name: Configure Release
         run: cmake --preset windows-clang-cl-release
       - name: Build Release
+        id: build
         run: cmake --build --preset windows-clang-cl-release
       - name: Check identifier names
         env:
           GH_TOKEN: ${{ github.token }}
         run: cmake -P cmake/CheckTrialNaming.cmake
       - name: Download, verify and install application-local Mesa DLLs
+        id: mesa
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
       - name: Run UI Automation tests
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --timeout 900 -R '^uia_'
       - name: Upload CTest diagnostics
         if: always()
