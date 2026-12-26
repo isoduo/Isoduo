@@ -12,8 +12,8 @@ if(isoduo_ccache)
     set(scope desktop)
   endif()
   set(cache_dir "$ENV{ISODUO_COMPILER_CACHE}/${platform}/${toolchain}/${CMAKE_BUILD_TYPE}-${scope}")
-  set(CMAKE_CXX_COMPILER_LAUNCHER "${isoduo_ccache}"
-    "cache_dir=${cache_dir}" compiler_check=content direct_mode=false)
+  set(CMAKE_CXX_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -P
+    "${CMAKE_CURRENT_LIST_DIR}/CompileWithCache.cmake" -- "${isoduo_ccache}" "${cache_dir}")
 else()
   message(STATUS "ccache unavailable, compiling normally")
 endif()
