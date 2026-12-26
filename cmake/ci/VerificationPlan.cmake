@@ -52,6 +52,9 @@ function(verification_plan)
   set(mode change-based)
   set(actual full)
   set(analysis none)
+  if(NOT classification STREQUAL "code")
+    set(analysis_changes "")
+  endif()
   if(classification STREQUAL "full")
     set(mode full)
     set(analysis full)
@@ -176,7 +179,7 @@ function(write_plan)
     "| Group | Preset | Check | Scope | Status | Proposal |\n|---|---|---|---|---|---|\n${table}\n</details>\n")
   set(summary "${summary}" PARENT_SCOPE)
 
-  foreach(field IN ITEMS proposed omitted)
+  foreach(field IN ITEMS proposed omitted analysis_changes)
     if(${field})
       list(JOIN ${field} "\", \"" joined)
       set(${field} "\"${joined}\"")
@@ -191,6 +194,7 @@ function(write_plan)
     "  \"omitted\": [${omitted}],\n  \"actual\": \"${actual}\",\n"
     "  \"mode\": \"${mode}\",\n"
     "  \"archive_revision\": \"${archive_revision}\",\n"
+    "  \"analysis_changes\": [${analysis_changes}],\n"
     "  \"analysis\": \"${analysis}\",\n  \"checks\": {\n    ${rows}\n  }\n}\n")
   if(NOT "$ENV{GITHUB_OUTPUT}" STREQUAL "")
     file(SHA256 "${PLAN}" digest)
