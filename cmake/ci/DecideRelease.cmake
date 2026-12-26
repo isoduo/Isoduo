@@ -14,7 +14,7 @@ endfunction()
 fetch_array(tags "tags?per_page=100" ".[].name")
 fetch_array(releases "releases?per_page=100" ".[] | {tag_name, draft}")
 fetch_array(runs "actions/runs?head_sha=${commit}&event=push&branch=main&per_page=100"
-  ".workflow_runs[] | {name, created_at, status, conclusion}")
+  ".workflow_runs[] | {path, name, created_at, status, conclusion}")
 
 file(READ "${CMAKE_CURRENT_LIST_DIR}/../../CMakeLists.txt" project_text)
 release_decision("$ENV{GITHUB_REF}" "${project_text}" "${commit}" "${tags}" "${releases}" "${runs}")

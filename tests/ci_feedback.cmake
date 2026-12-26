@@ -61,6 +61,38 @@ assert_report(
 
 file(READ "${input}/runs.json" runs)
 file(READ "${input}/1-1.json" jobs)
+
+# Push runs have separate Core, Render and Linux jobs. Only Core sets run-name.
+string(JSON push SET "${runs}" workflow_runs 0 path [[".github/workflows/linux.yml"]])
+foreach(id IN ITEMS 2 3)
+  string(JSON run GET "${runs}" workflow_runs 0)
+  string(JSON run SET "${run}" id "${id}")
+  if(id EQUAL 2)
+    string(JSON run SET "${run}" path [[".github/workflows/core.yml"]])
+    string(JSON run SET "${run}" name [["Push / refs/heads/main"]])
+    string(JSON run SET "${run}" display_title [["Push / refs/heads/main"]])
+    set(job "Core / Windows clang-cl Release")
+  else()
+    string(JSON run SET "${run}" path [[".github/workflows/render.yml"]])
+    string(JSON run SET "${run}" name [["Render"]])
+    set(job "Windows native and rendering / Release")
+  endif()
+  math(EXPR index "${id} - 1")
+  string(JSON push SET "${push}" workflow_runs ${index} "${run}")
+  file(WRITE "${input}/${id}-1.json" "{\"total_count\":1,\"jobs\":[{"
+    "\"id\":${id}1,\"run_id\":${id},\"run_attempt\":1,\"head_sha\":\"${sha}\","
+    "\"name\":\"${job}\",\"status\":\"completed\",\"conclusion\":\"success\","
+    "\"started_at\":\"2027-01-01T00:00:10Z\",\"completed_at\":\"2027-01-01T00:06:10Z\"}]}")
+endforeach()
+file(WRITE "${input}/runs.json" "${push}")
+set(extra_args -UREQUIRED_WORKFLOWS)
+assert_report("Core run 2 attempt 1: success" "First complete core result: 190 s"
+  "Final required result: 380 s (success)" "Total runner usage: 1260 s")
+string(JSON other SET "${push}" workflow_runs 1 path [[".github/workflows/uia.yml"]])
+string(JSON other SET "${other}" workflow_runs 1 name [["Core"]])
+file(WRITE "${input}/runs.json" "${other}")
+assert_report("Required workflow Core: unavailable" "Final required result: unavailable (incomplete)")
+
 string(JSON caller SET "${runs}" workflow_runs 0 name "\"Core\"")
 string(JSON caller SET "${caller}" workflow_runs 0 event "\"pull_request\"")
 string(JSON called SET "${jobs}" jobs 0 name "\"Linux / Linux clang\"")

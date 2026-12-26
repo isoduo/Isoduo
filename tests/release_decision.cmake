@@ -94,6 +94,19 @@ string(JSON new_failure SET "${failed_core}" created_at [["2026-11-22T11:00:00Z"
 set(runs "[${core},${new_failure},${render},${linux}]")
 expect_refusal("Core concluded failure")
 
+# Core's push title can replace the name returned by Actions.
+string(JSON push SET "${new_core}" path [[".github/workflows/core.yml"]])
+string(JSON push SET "${push}" name [["Push / refs/heads/main"]])
+string(JSON push SET "${push}" display_title [["Push / refs/heads/main"]])
+set(runs "[${push},${render},${linux}]")
+expect_release(0.4.0)
+string(JSON failed_push SET "${push}" conclusion [["failure"]])
+set(runs "[${core},${failed_push},${render},${linux}]")
+expect_refusal("Core concluded failure")
+string(JSON unrelated SET "${core}" path [[".github/workflows/uia.yml"]])
+set(runs "[${unrelated},${render},${linux}]")
+expect_refusal("Core has no run")
+
 set(runs "[${core},${render},${uia}]")
 expect_refusal("^Core, Render and Linux must succeed on ${commit} first: Linux has no run[.]$")
 string(JSON failed_linux SET "${linux}" conclusion [["failure"]])

@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/WorkflowIdentity.cmake")
 set(run_id "$ENV{GITHUB_RUN_ID}")
 set(attempt "$ENV{GITHUB_RUN_ATTEMPT}")
 set(record "${INPUT}/timing.json")
@@ -24,7 +25,8 @@ endif()
 # Actions indexes PR jobs by the source head, unlike the tested merge SHA.
 # This snapshot ends at the verdict. It cannot establish run completion.
 file(READ "${record}" run)
-foreach(key IN ITEMS id run_attempt head_sha event name)
+workflow_identity(name "${run}")
+foreach(key IN ITEMS id run_attempt head_sha event)
   string(JSON "${key}" GET "${run}" "${key}")
 endforeach()
 string(JSON owner GET "${run}" repository full_name)

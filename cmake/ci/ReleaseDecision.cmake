@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/WorkflowIdentity.cmake")
+
 # All inputs are supplied by the caller. Tags are a JSON array of names;
 # releases and runs are JSON arrays of GitHub API objects.
 function(release_decision ref project_text commit tags releases runs)
@@ -53,7 +55,8 @@ function(release_decision ref project_text commit tags releases runs)
     set(latest "")
     set(i 0)
     while(i LESS count)
-      string(JSON name GET "${runs}" ${i} name)
+      string(JSON run GET "${runs}" ${i})
+      workflow_identity(name "${run}")
       if(name STREQUAL required)
         string(JSON created GET "${runs}" ${i} created_at)
         if(created STRGREATER latest)
