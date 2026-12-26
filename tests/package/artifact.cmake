@@ -11,3 +11,23 @@ foreach(field IN ITEMS "compiler=${COMPILER_ID}" "configuration=${CONFIG}" "desk
     message(FATAL_ERROR "Missing ${field} in package identity: ${identity}")
   endif()
 endforeach()
+
+# An import must be checked before either consumer configures or installs.
+set(ENV{GITHUB_SHA} 1234567890123456789012345678901234567890)
+set(ENV{GITHUB_RUN_ID} 781)
+set(ENV{GITHUB_RUN_ATTEMPT} 2)
+set(ENV{ISODUO_PACKAGE_ARTIFACTS} "${work}/transfer")
+set(consumer "${work}/consumer-build")
+file(WRITE "${consumer}/CMakeCache.txt" "CMAKE_GENERATOR:INTERNAL=Ninja\n")
+file(WRITE "${consumer}/source-revision.txt" "commit=$ENV{GITHUB_SHA}\ndirty=false\n")
+file(WRITE "${consumer}/package-identity-Debug.txt"
+  "platform=Windows-AMD64-8\ncompiler=Clang\nversion=19.1.5\nfrontend=MSVC\ntoolset=14.44\nconfiguration=Debug\ndesktop=OFF\n")
+function(expect_rejected reason)
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${consumer}" -DBUILD_TYPE=Debug
+    -P "${CMAKE_CURRENT_LIST_DIR}/consumer.cmake"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+  if(result STREQUAL "0" OR NOT errors MATCHES "${reason}")
+    message(FATAL_ERROR "Expected consumer to reject ${reason}: ${output}${errors}")
+  endif()
+endfunction()
+expect_rejected("Missing package manifest")
