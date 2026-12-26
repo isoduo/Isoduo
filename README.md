@@ -721,6 +721,11 @@ archive checks when the comparison touches archive inputs. The optional UIA
 trial runs separately. Pushes to `main` and tags keep the separate Core,
 Render, Linux and UIA trial workflows. Other branches get CI through a PR.
 
+Apply `ci:full` to request fresh full checks of a PR and its subsequent
+commits. For a separate full run, select **Actions → Core → Run workflow**
+and choose the ref. The manual result identifies the tested SHA and leaves
+the PR verdict and release process unchanged.
+
 The [verification plan and job inventory](cmake/ci/Feedback.md) describe
 the six groups, the installed package handoff and how to measure each run.
 

@@ -12,8 +12,8 @@ workflows within that run. The optional UIA trial retains its own run.
 On main and tags use the default three required workflow names. When gathering
 timings, supply only the exact skipped job names confirmed by the event and
 plan in `PLANNED_SKIPS`. For example, a PR with no archive revision can omit
-`Release archives`. On push, the Core caller omits `Linux;Render;Release archives;Verification verdict`
-because Linux and Render have separate push runs and the verdict is PR-only. Unlisted skips still prevent
+`Release archives`. On push, the Core caller omits `Linux;Render;Release archives;Push verification`
+because Linux and Render have separate push runs and Core aggregates PR and manual runs only. Unlisted skips still prevent
 a successful measurement. This report measures the jobs supplied to it and
 does not authorize a merge or release.
 
@@ -34,6 +34,27 @@ CTest cases. Match the attempt-specific job and step outcomes and the
 numbered shard results under each configuration's `analysis/` directory.
 An uploaded plan or package alone proves no test outcome. Rerun all jobs
 to reproduce the complete request, including both package producers.
+
+### Request full verification
+
+Maintainers should create the repository label `ci:full` if it is missing.
+Apply it to an open PR to start a fresh Core run on the current merge SHA.
+Leave it on for subsequent commits. Other label additions skip all jobs
+without cancelling verification or reporting the required verdict.
+During preview every PR still runs the full inventory.
+
+Core checks its read-only Actions run history for the PR branch before
+accepting a verdict. The run title identifies the PR, tested SHA and
+request kind. A newer request supersedes older attempts even if it fails.
+Removing the label cannot downgrade a request on the same revision.
+If a reopened PR still requires full verification, reapply the label.
+If history is unavailable or the current request is missing, rerun all
+jobs on the latest request after resolving the problem.
+
+For an independent run, choose **Actions → Core → Run workflow** and
+select a ref. Inspect **Manual full verification** for the exact SHA and
+outcomes. This run has no PR identity. Only **Release** on main selects
+candidate checks and can create a draft.
 
 ### Verification verdict
 

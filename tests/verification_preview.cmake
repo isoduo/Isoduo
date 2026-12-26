@@ -24,14 +24,19 @@ set(workflow Core)
 set(ref refs/pull/7/merge)
 set(request_id 900-2)
 function(expect event base tested expected_classification expected_reason diagnostic)
-  set(head "${tested}")
-  if(ARGC GREATER 6)
-    set(head "${ARGV6}")
+  set(pr "")
+  set(head "")
+  if(event STREQUAL "pull_request")
+    set(pr 7)
+    set(head "${tested}")
+    if(ARGC GREATER 6)
+      set(head "${ARGV6}")
+    endif()
   endif()
   file(REMOVE "${root}/summary.md" "${root}/outputs")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}"
     "-DEVENT=${event}" "-DBASE=${base}" "-DHEAD=${head}" "-DREVISION=${tested}"
-    -DREPOSITORY=owner/project -DPR=7 "-DREQUEST_ID=${request_id}"
+    -DREPOSITORY=owner/project "-DPR=${pr}" "-DREQUEST_ID=${request_id}"
     "-DWORKFLOW=${workflow}" "-DREF=${ref}" "-DFORCE_FULL=${force_full}"
     "-DCANDIDATE_CHECKS=stress_fixture:rendering:windows-clang-cl-release:required"
     "-DPLAN=${root}/plan.json" -P "${planner}"
@@ -389,6 +394,8 @@ if(NOT summary MATCHES "release-candidate" OR summary MATCHES "Full verification
 endif()
 set(workflow Core)
 expect(workflow_dispatch "" "${tested_merge}" full manual-full "")
+expect_field("" pr)
+expect_field("" head)
 expect_field("" archive_revision)
 if(NOT summary MATCHES "manual-full" OR NOT summary MATCHES "${tested_merge}")
   message(FATAL_ERROR "Manual full verification must identify its request and revision")
