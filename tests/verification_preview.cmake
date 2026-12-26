@@ -236,4 +236,31 @@ expect(pull_request "${gl}" "${combined}" code component+vulkan "")
 expect_field(ON checks vulkan_shaders_regenerate@windows-clang-cl-release proposed)
 expect_field(ON checks render_compare@windows-clang-cl-release proposed)
 expect_field(ON checks text-integrity@linux-clang-release-core proposed)
+
+# Each input independently requires every ordinary configuration. Only
+# the paths exercised by the Release workflow require source archives.
+set(previous "${combined}")
+foreach(path IN ITEMS include/isoduo/core.hpp src/components/module.hpp src/core.cpp
+                      CMakeLists.txt third_party/SOURCES.md .github/workflows/core.yml
+                      cmake/ci/InstallLinuxPackages.cmake)
+  get_filename_component(dir "${root}/${path}" DIRECTORY)
+  file(MAKE_DIRECTORY "${dir}")
+  file(WRITE "${root}/${path}" "Full\n")
+  git(add "${path}")
+  git(commit --quiet -m "${path}")
+  revision(current)
+  expect(pull_request "${previous}" "${current}" full unclassified-change "")
+  expect_field(full analysis)
+  expect_field(ON checks core@windows-cl-release-core proposed)
+  expect_field(ON checks package_install@linux-gcc-release-core proposed)
+  expect_field(ON checks consumer_example@windows-clang-cl-debug-core proposed)
+  expect_field(ON checks package_contract@windows-clang-cl-release proposed)
+  set(previous "${current}")
+endforeach()
+expect_field(archive checks source_zip@windows-clang-cl-release-core scope)
+expect_field(ON checks source_tar_gz@linux-clang-release-core proposed)
+expect_field("${current}" archive_revision)
+# An earlier unknown path must not mask an applicable archive change.
+expect(pull_request "${combined}" "${current}" full unclassified-change "")
+expect_field(ON checks source_zip@windows-clang-cl-release actual)
 file(REMOVE_RECURSE "${root}")

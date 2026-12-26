@@ -2,6 +2,10 @@
 # independent of the job which happens to produce the result.
 function(plan_check id group preset impact)
   string(REGEX MATCH "^[^-]+" platform "${preset}")
+  set(scope ordinary)
+  if(ARGC GREATER 4)
+    set(scope "${ARGV4}")
+  endif()
   set(status required)
   if(id STREQUAL "uia_trial")
     set(status trial)
@@ -18,7 +22,7 @@ function(plan_check id group preset impact)
   string(CONCAT row
     "\"${id}@${preset}\": {\"id\": \"${id}\", \"group\": \"${group}\", "
     "\"platform\": \"${platform}\", \"configuration\": \"${preset}\", "
-    "\"scope\": \"ordinary\", \"status\": \"${status}\", "
+    "\"scope\": \"${scope}\", \"status\": \"${status}\", "
     "\"proposed\": ${selected}, \"actual\": true, \"reason\": \"${why}\"}")
   list(APPEND checks "${row}")
   return(PROPAGATE proposed checks)
@@ -87,6 +91,12 @@ function(verification_plan)
     plan_check("${id}" rendering windows-clang-cl-release vulkan)
   endforeach()
 
+  if(archive_revision)
+    plan_check(source_zip package-consumer windows-clang-cl-release-core archive archive)
+    plan_check(source_zip package-consumer windows-clang-cl-release archive archive)
+    plan_check(source_tar_gz package-consumer linux-clang-release-core archive archive)
+  endif()
+
   list(REMOVE_DUPLICATES proposed)
   set(omitted ${groups})
   list(REMOVE_ITEM omitted ${proposed})
@@ -105,6 +115,7 @@ function(verification_plan)
     "{\n  \"revision\": \"${REVISION}\",\n  \"classification\": \"${classification}\",\n"
     "  \"reason\": \"${reason}\",\n  \"proposed\": [${proposed}],\n"
     "  \"omitted\": [${omitted}],\n  \"actual\": \"full\",\n"
+    "  \"archive_revision\": \"${archive_revision}\",\n"
     "  \"analysis\": \"${analysis}\",\n  \"checks\": {\n    ${rows}\n  }\n}\n")
   set(explanation "Proposed ${proposed} (${reason}). Analysis ${analysis}." PARENT_SCOPE)
 endfunction()

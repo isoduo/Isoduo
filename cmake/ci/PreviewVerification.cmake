@@ -60,6 +60,12 @@ function(select_preview)
     return(PROPAGATE classification reason documents)
   endif()
 
+  # Mirror Release pull_request.paths on the entire comparison, including
+  # deletions. A full fallback on an earlier path must not hide archive work.
+  if(changes MATCHES "\t([.]github/workflows/release[.]yml|[.]gitattributes|CMakePresets[.]json|cmake/(SourceRevision[.]cmake|LinuxPresets[.]json|ci/[^/\n]+[.]cmake)|tests/release_decision[.]cmake)(\n|$)")
+    set(archive_revision "${HEAD}" PARENT_SCOPE)
+  endif()
+
   # Exact paths reviewed as prose. In particular, third_party/SOURCES.md
   # and the license directory are inputs to the notice and demo checks.
   set(prose_paths
@@ -152,6 +158,7 @@ if(GIT_FOUND)
     set(git_available TRUE)
   endif()
 endif()
+set(archive_revision "")
 select_preview()
 
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationPlan.cmake")
