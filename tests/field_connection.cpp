@@ -1326,6 +1326,39 @@ void sliderInitialReadConnectingAnotherSource() {
     }
 }
 
+// ---- isoduo/Isoduo-issues#347: a replacement can change the field even when it cannot supply the text.
+template <class Kind, bool conflict> void replacementWithoutUsableText() {
+    Model<typename Kind::Value> next{Kind::first, {}, 0};
+    if constexpr (std::is_same_v<Kind, PlainText>) next.value = u"two\nlines";
+    else next.value.text.clear();  // the style now extends past the text
+    Fixture<Kind> f;
+    check(bool(f.field.connectSource(f.model.source())), "Connect the original source");
+    check(bool(f.field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a write");
+    Kind::edit(f.field);
+    const auto cutEnabled = [&] {
+        const auto menu = test::requireValue(f.ui->contextMenu());
+        for (const auto& item : menu.items) if (item.id == "isoduo.cut") return item.enabled;
+        throw std::runtime_error("Cut is missing");
+    };
+    if constexpr (conflict) {
+        if constexpr (std::is_same_v<Kind, PlainText>) f.publish(u"gamma");
+        else f.publish(Kind::third);
+        check(f.conflicted(), "A source change marks the draft");
+    } else {
+        const auto field = std::get<TextFieldHandle>(ConfirmField(f.field));
+        check(bool(field.select(0, 1)) && bool(f.ui->openContextMenu(field)), "Open the menu on a selection");
+        check(!f.conflicted() && cutEnabled(), "Cut is available on the unmarked draft");
+    }
+    int repaints = 0;
+    detail::access(*f.ui).onInvalidate([&] { ++repaints; });
+    check(bool(f.field.connectSource(next.source())), "The replacement connects despite its unusable text");
+    check(f.shows(Kind::second) && !f.conflicted(), "The draft stays without a conflict mark");
+    if constexpr (!conflict) check(!cutEnabled(), "Cut is disabled in the open menu");
+    check(std::exchange(repaints, 0) == 1, "The replacement asks for one repaint");
+    next.changed();
+    check(repaints == 0, "A later notification with unusable text asks for none");
+}
+
 }
 
 int main() {
@@ -1478,6 +1511,12 @@ int main() {
         {"#345 list: a source connected while another connects", sourcesConnectedInsideAConnection<List>},
         {"#345 slider: a source connected while another connects", sourcesConnectedInsideAConnection<Slider>},
         {"#345 slider: an initial read that connects another source", sliderInitialReadConnectingAnotherSource},
+        {"#347 text: connection repaint counts", connectingAsksForARepaint<PlainText>},
+        {"#347 rich text: connection repaint counts", connectingAsksForARepaint<RichTextKind>},
+        {"#347 text: replacing a source clears the conflict mark", replacementWithoutUsableText<PlainText, true>},
+        {"#347 rich text: replacing a source clears the conflict mark", replacementWithoutUsableText<RichTextKind, true>},
+        {"#347 text: replacing a source disables Cut", replacementWithoutUsableText<PlainText, false>},
+        {"#347 rich text: replacing a source disables Cut", replacementWithoutUsableText<RichTextKind, false>},
     };
     return test::run("field_connection", cases);
 }
