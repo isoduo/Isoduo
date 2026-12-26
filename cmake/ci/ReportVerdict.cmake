@@ -12,7 +12,7 @@ function(check_current_request)
     execute_process(COMMAND gh api --paginate --method GET
       "repos/$ENV{GITHUB_REPOSITORY}/actions/workflows/core.yml/runs"
       -f event=pull_request -f "branch=$ENV{GITHUB_HEAD_REF}" -F per_page=100
-      --jq ".workflow_runs[] | {id, run_attempt, run_number, display_title} | @json"
+      --jq ".workflow_runs[] | select(.display_title | startswith(\"PR #$ENV{VERIFY_PR} / \")) | {id, run_attempt, run_number, display_title} | @json"
       OUTPUT_VARIABLE rows OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE result TIMEOUT 30)
     if(NOT result STREQUAL "0")
       string(APPEND problems "- Cannot verify current PR request.\n")
@@ -38,6 +38,9 @@ function(check_current_request)
     endforeach()
     if(display_title MATCHES "^PR #$ENV{VERIFY_PR} / " AND run_number GREATER "$ENV{GITHUB_RUN_NUMBER}")
       string(APPEND problems "- PR request superseded by Core run ${id}.\n")
+      return(PROPAGATE problems)
+    elseif(kind STREQUAL "preview" AND display_title STREQUAL "${prefix}ci:full")
+      string(APPEND problems "- This revision requires ci:full. Reapply the label to request a fresh run.\n")
       return(PROPAGATE problems)
     elseif(display_title STREQUAL "${prefix}${kind}" AND run_number STREQUAL "$ENV{GITHUB_RUN_NUMBER}"
            AND "${id}-${run_attempt}" STREQUAL "$ENV{GITHUB_RUN_ID}-$ENV{GITHUB_RUN_ATTEMPT}")
@@ -103,9 +106,6 @@ set(summary "")
 set(verdict failure)
 set(archive_revision "")
 set(skip_archives FALSE)
-if("$ENV{GITHUB_EVENT_NAME}" STREQUAL "pull_request")
-  check_current_request()
-endif()
 
 if(NOT EXISTS "${PLAN}")
   string(APPEND problems "- Missing plan.\n")
@@ -163,6 +163,9 @@ foreach(job IN LISTS jobs)
     string(APPEND problems "- Job ${job} was ${status}.\n")
   endif()
 endforeach()
+if("$ENV{GITHUB_EVENT_NAME}" STREQUAL "pull_request")
+  check_current_request()
+endif()
 if(problems)
   set(verdict failure)
 endif()
