@@ -1,0 +1,7 @@
+foreach(shard RANGE 1 @shards@)
+  add_test(@category@_${shard} [==[@CMAKE_COMMAND@]==]
+    [==[-DCLANG_TIDY=@CLANG_TIDY@]==] [==[-DCLANG_QUERY=@CLANG_QUERY@]==]
+    [==[-DSOURCE_DIR=@SOURCE_DIR@]==] [==[-DBUILD_DIR=@BUILD_DIR@]==]
+    "-DSHARD=${shard}" "-DCHECK=@check@" "-DPATHS=@paths@"
+    -P [==[@CMAKE_CURRENT_FUNCTION_LIST_DIR@/analysis_shard.cmake]==])
+endforeach()

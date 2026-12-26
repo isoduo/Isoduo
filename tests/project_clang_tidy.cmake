@@ -24,26 +24,39 @@ if(NOT sources)
   message(FATAL_ERROR "No Isoduo translation units in ${BUILD_DIR}/compile_commands.json")
 endif()
 
-# Clang uses backslashes in Windows diagnostic paths. Match either separator.
-string(REGEX REPLACE "([][+.*()?^$|])" "\\\\\\1" sourceFilter "${SOURCE_DIR}")
-string(REPLACE "/" "[/\\\\]" sourceFilter "${sourceFilter}")
-set(projectHeaders "^${sourceFilter}[/\\\\](include|src|tests|examples)[/\\\\]")
-
 function(run_project_clang_tidy check)
-  set(checkSources ${sources})
-  set(checkHeaders "${projectHeaders}")
+  set(paths "include|src|tests|examples")
   if(ARGC GREATER 1)
-    list(FILTER checkSources INCLUDE REGEX "^(${ARGV1})/")
-    set(checkHeaders "^${sourceFilter}[/\\\\](${ARGV1})[/\\\\]")
+    set(paths "${ARGV1}")
+    list(FILTER sources INCLUDE REGEX "^(${paths})/")
   endif()
-  if(NOT checkSources)
+  if(NOT sources)
     message(FATAL_ERROR "No Isoduo translation units for ${check} in ${BUILD_DIR}/compile_commands.json")
   endif()
-  list(LENGTH checkSources count)
-  message(STATUS "Running ${check} on ${count} Isoduo translation units and their headers")
-  execute_process(
-    COMMAND "${CLANG_TIDY}" "--config-file=${SOURCE_DIR}/.clang-tidy" "--checks=-*,${check}"
-      "-p=${BUILD_DIR}" "--header-filter=${checkHeaders}" ${checkSources}
-    WORKING_DIRECTORY "${SOURCE_DIR}"
-    COMMAND_ERROR_IS_FATAL ANY)
+
+  get_filename_component(category "${CMAKE_SCRIPT_MODE_FILE}" NAME_WE)
+  set(work "${BUILD_DIR}/analysis/${category}")
+  file(MAKE_DIRECTORY "${work}")
+  list(LENGTH sources count)
+  set(shards 4)
+  if(count LESS shards)
+    set(shards ${count})
+  endif()
+
+  # Keep all compile commands for a source together. Clang reads every matching
+  # command (including distinct defines) from this configuration's original database.
+  set(index 0)
+  foreach(source IN LISTS sources)
+    math(EXPR shard "${index} % ${shards} + 1")
+    string(APPEND inputs_${shard} "${source}\n")
+    math(EXPR index "${index} + 1")
+  endforeach()
+  foreach(shard RANGE 1 ${shards})
+    file(WRITE "${work}/${shard}.txt" "${inputs_${shard}}")
+  endforeach()
+  configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/analysis_tests.cmake.in"
+    "${work}/CTestTestfile.cmake" @ONLY)
+  message(STATUS "Running ${check} on ${count} Isoduo translation units in ${shards} shards")
+  execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${work}" --parallel ${shards}
+    --no-tests=error --output-on-failure COMMAND_ERROR_IS_FATAL ANY)
 endfunction()
