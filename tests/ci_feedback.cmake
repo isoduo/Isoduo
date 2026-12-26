@@ -52,6 +52,15 @@ assert_report(
 
 file(READ "${input}/runs.json" runs)
 file(READ "${input}/1-1.json" jobs)
+file(WRITE "${input}/compiler.stats"
+  "# a.cpp\nlocal_storage_hit\npreprocessed_cache_hit\n# b.cpp\ncache_miss\n# c.cpp\ncache_miss\n")
+set(extra_args "-DCOMPILER_STATS=${input}/compiler.stats")
+assert_report("Cache hit rate: 33% (1/3 cacheable C++ compilations)")
+file(WRITE "${input}/compiler.stats" "cache_miss\n")
+assert_report("Cache hit rate: 0% (0/1 cacheable C++ compilations)")
+file(WRITE "${input}/compiler.stats" "unsupported_compiler_option\n")
+assert_report("Cache hit rate: unavailable")
+set(extra_args "")
 string(REPLACE "\"run_attempt\": 1" "\"run_attempt\": 2" retried_runs "${runs}")
 string(REPLACE "\"run_attempt\": 1" "\"run_attempt\": 2" retried_jobs "${jobs}")
 string(REPLACE "\"total_count\": 2" "\"total_count\": 3" partial_jobs "${retried_jobs}")
