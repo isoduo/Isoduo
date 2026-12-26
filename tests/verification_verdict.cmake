@@ -153,6 +153,7 @@ function(expect_summary expected pattern)
   file(WRITE "${root}/outputs" "")
   file(REMOVE "${root}/verdict.json")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DPLAN=${PLAN}" "-DRESULTS=${root}/results"
+    "-DPR_RUNS=${root}/runs.json"
     "-DOUTPUT=${root}/verdict.json" -P "${ci}/ReportVerdict.cmake"
     RESULT_VARIABLE result ERROR_VARIABLE error)
   file(READ "${root}/summary" displayed)
@@ -183,6 +184,11 @@ set(ENV{GITHUB_EVENT_NAME} pull_request)
 set(ENV{VERIFY_PR} 7)
 set(ENV{VERIFY_BASE} "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 set(ENV{VERIFY_HEAD} "$ENV{GITHUB_SHA}")
+set(ENV{PREVIEW_FULL} false)
+set(ENV{GITHUB_RUN_NUMBER} 41)
+set(earlier [[{"id":900,"run_attempt":2,"run_number":41,
+  "display_title":"PR #7 / cccccccccccccccccccccccccccccccccccccccc / preview"}]])
+file(WRITE "${root}/runs.json" "[${earlier}]")
 set(ENV{VERIFY_NEEDS} [[{"verification-preview":{"result":"success"},"core":{"result":"success"},
   "combined":{"result":"success"},"windows-cl":{"result":"success"},"analysis":{"result":"success"},
   "linux":{"result":"success"},"render":{"result":"success"},"archives":{"result":"success"}}]])
@@ -204,6 +210,35 @@ endforeach()
 file(SHA256 "${PLAN}" digest)
 set(ENV{VERIFY_DIGEST} "${digest}")
 expect_summary(failure "inventory")
+
+# Even a completely successful earlier run cannot finish a newer full
+# request. Re-running the old workflow increments only its attempt.
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}" -DCMAKE_DISABLE_FIND_PACKAGE_Git=ON
+  -DEVENT=pull_request -DWORKFLOW=Core -DREPOSITORY=org/project -DPR=7 -DREQUEST_ID=900-2
+  "-DREVISION=$ENV{GITHUB_SHA}" "-DBASE=$ENV{VERIFY_BASE}" "-DHEAD=$ENV{VERIFY_HEAD}"
+  "-DPLAN=${PLAN}" -P "${ci}/PreviewVerification.cmake" COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
+file(SHA256 "${PLAN}" digest)
+set(ENV{VERIFY_DIGEST} "${digest}")
+file(READ "${PLAN}" full_plan)
+string(JSON checks GET "${full_plan}" checks)
+string(JSON count LENGTH "${checks}")
+set(green "{}")
+math(EXPR last "${count} - 1")
+foreach(i RANGE ${last})
+  string(JSON key MEMBER "${checks}" ${i})
+  string(JSON scope GET "${checks}" "${key}" scope)
+  if(scope STREQUAL "ordinary")
+    string(JSON green SET "${green}" "${key}" [["success"]])
+  endif()
+endforeach()
+string(JSON report SET "${data}" archive_revision [[""]])
+string(JSON report SET "${report}" checks "${green}")
+file(WRITE "${root}/results/ordinary.json" "${report}")
+expect_summary(success "comparison-unavailable")
+set(forced [[{"id":901,"run_attempt":1,"run_number":42,
+  "display_title":"PR #7 / cccccccccccccccccccccccccccccccccccccccc / ci:full"}]])
+file(WRITE "${root}/runs.json" "[${forced},${earlier}]")
+expect_summary(failure "superseded")
 
 # A PR without a valid plan cannot claim that archives were inapplicable.
 file(REMOVE "${PLAN}")

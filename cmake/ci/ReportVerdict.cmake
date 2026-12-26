@@ -2,6 +2,54 @@ cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationRequest.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationVerdict.cmake")
 
+# A rerun keeps the original event and run number, even if its attempt
+# finishes after another request. Inspect all matching Core runs, including
+# pending and failed ones. Ignored label events have no PR request title.
+function(check_current_request)
+  if(DEFINED PR_RUNS)
+    file(READ "${PR_RUNS}" runs)
+  else()
+    execute_process(COMMAND gh api --paginate --method GET
+      "repos/$ENV{GITHUB_REPOSITORY}/actions/workflows/core.yml/runs"
+      -f event=pull_request -f "branch=$ENV{GITHUB_HEAD_REF}" -F per_page=100
+      --jq ".workflow_runs[] | {id, run_attempt, run_number, display_title} | @json"
+      OUTPUT_VARIABLE rows OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE result TIMEOUT 30)
+    if(NOT result STREQUAL "0")
+      string(APPEND problems "- Cannot verify current PR request.\n")
+      return(PROPAGATE problems)
+    endif()
+    string(REPLACE "\n" "," rows "${rows}")
+    set(runs "[${rows}]")
+  endif()
+
+  set(prefix "PR #$ENV{VERIFY_PR} / $ENV{GITHUB_SHA} / ")
+  set(kind preview)
+  if("$ENV{PREVIEW_FULL}" STREQUAL "true")
+    set(kind ci:full)
+  endif()
+  set(current FALSE)
+  string(JSON count LENGTH "${runs}")
+  set(i 0)
+  while(i LESS count)
+    string(JSON run GET "${runs}" ${i})
+    math(EXPR i "${i} + 1")
+    foreach(field IN ITEMS id run_attempt run_number display_title)
+      string(JSON ${field} GET "${run}" "${field}")
+    endforeach()
+    if(display_title MATCHES "^PR #$ENV{VERIFY_PR} / " AND run_number GREATER "$ENV{GITHUB_RUN_NUMBER}")
+      string(APPEND problems "- PR request superseded by Core run ${id}.\n")
+      return(PROPAGATE problems)
+    elseif(display_title STREQUAL "${prefix}${kind}" AND run_number STREQUAL "$ENV{GITHUB_RUN_NUMBER}"
+           AND "${id}-${run_attempt}" STREQUAL "$ENV{GITHUB_RUN_ID}-$ENV{GITHUB_RUN_ATTEMPT}")
+      set(current TRUE)
+    endif()
+  endwhile()
+  if(NOT current)
+    string(APPEND problems "- Missing current PR request.\n")
+  endif()
+  return(PROPAGATE problems)
+endfunction()
+
 # Check the authoritative inventory independently of the received results.
 # Preview may propose fewer checks but cannot drop or downgrade any of them.
 function(validate_inventory)
@@ -55,6 +103,9 @@ set(summary "")
 set(verdict failure)
 set(archive_revision "")
 set(skip_archives FALSE)
+if("$ENV{GITHUB_EVENT_NAME}" STREQUAL "pull_request")
+  check_current_request()
+endif()
 
 if(NOT EXISTS "${PLAN}")
   string(APPEND problems "- Missing plan.\n")
