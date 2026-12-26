@@ -152,6 +152,7 @@ if(ISODUO_BUILD_TESTS)
   add_test(NAME ci_feedback COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/ci_feedback.cmake")
   add_test(NAME verification_preview COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/verification_preview.cmake")
   add_test(NAME verification_verdict COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/verification_verdict.cmake")
+  add_test(NAME verification_comparison COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/verification_comparison.cmake")
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ISODUO_BUILD_DESKTOP AND isoduo_ccache)
     add_test(NAME compiler_cache COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${CMAKE_CXX_COMPILER}"
       -P "${PROJECT_SOURCE_DIR}/tests/compiler_cache.cmake")
