@@ -54,3 +54,77 @@ Collect the existing analysis artifacts under
 - `analysis/fixtures/changed-header.json` and the step summary show a
   deliberate changed-header violation and an unrelated full-only finding.
   This synthetic revision is excluded from trial evidence.
+
+## Advisory PR comparison
+
+Core runs **Selection comparison** after **Verification verdict** on PRs.
+It has no dependents and cannot change the verdict. Full verification
+continues on every PR. The artifact `selection-comparison-<attempt>`
+contains the request, plan, verdict, command reports, raw analysis
+artifacts, `summary.md` and `comparison.json`. Keep it with the public
+run and job URLs before artifact expiry. Render's naming, Release and
+Debug artifacts now end in `-analysis-<attempt>`.
+
+Each analysis job supplies `PREVIEW_PR` along with the existing preview
+inputs. Its local plan includes the caller's repository, PR number and
+run ID with attempt. The scan records the SHA256 of that plan with Linux
+line endings to match Core's plan bytes. The comparison checks this digest,
+the tested revision, category and configuration, shard manifests, results
+and logs. A full scan can stand in for the preview only with identical
+inputs. An omitted analysis command loses **all** its inputs and findings.
+For retained commands compare full-only findings within that scan. The
+`omissions` object records reasons and actual command results. Each
+`analyses` entry contains `omitted_inputs` and the diagnostic arrays.
+
+The summary measures full execution through the required verdict using
+the attempt's Actions timestamps and per-preset compiler cache counters.
+Use run creation as the event proxy on the first attempt and attempt
+startup for retries. Actions indexes these jobs by PR head. The checks
+themselves use the tested merge SHA. The advisory job and independent
+UIA trial are outside that measurement. Missing API data leaves timing
+unavailable. Shared builds and parallel jobs prevent inferring selective
+elapsed time or savings from omitted command counts.
+
+### Reviewing and counting comparisons
+
+Keep one directory per downloaded attempt outside the repository.
+Extract the artifact directly into that directory. Add `run.json` from
+`GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}`
+**after completion**. The in-progress timing snapshot cannot establish
+completion. Retain unsuccessful runs for review too.
+
+For each unresolved finding inspect the failing cases, raw logs and
+reruns. A failed group can include passing checks. Link the evidence in
+a private `review.json` alongside `request.json`, keyed by the finding's
+`id` from `comparison.json`. The ID binds the review to the plan digest,
+configured check or scan and specific finding. For example
+
+```json
+{
+  "<finding id>": {
+    "classification": "flaky",
+    "evidence": "<case, run links and explanation>"
+  }
+}
+```
+
+Use `confirmed-miss`, `flaky`, `infrastructure` or `covered`. Use `covered`
+for an independently covered failure or a duplicate of a documented
+finding, citing the related case. Account for grouped command failures
+and individual lost diagnostics without confirming the same miss twice.
+A retry success alone cannot classify a failure.
+
+From the repository root run
+
+```sh
+cmake -DINPUT=<attempts-directory> -DOUTPUT=<private-report.json> -DREPOSITORY=isoduo/Isoduo -P cmake/ci/CountComparisons.cmake
+```
+
+The counter reruns comparison from the raw inputs. Only complete Core PR
+attempts with matching final run records contribute to `distinct_prs`.
+Multiple attempts or revisions add one PR number. Missing, mismatched,
+cancelled and unresolved attempts remain visible in `attempts`. Inspect
+every attempt, including unresolved findings on a PR with a later clean
+run. The count grants no rollout approval. For #160 retain the change
+mix, gaps, costs, confirmed misses, regression fixtures and corrected
+policy rechecks. Full verification stays active pending owner review.
