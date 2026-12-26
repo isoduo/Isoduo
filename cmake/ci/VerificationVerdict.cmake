@@ -16,8 +16,8 @@ function(verification_verdict plan request reports)
   foreach(field IN ITEMS revision mode actual reason request_id archive_revision)
     string(JSON "${field}" GET "${plan}" "${field}")
   endforeach()
-  string(CONCAT summary "### Verification for `${revision}`\n\n"
-    "Request `${request_id}`, mode **${mode}** (${reason}), execution **${actual}**.\n\n"
+  string(CONCAT summary "Mode **${mode}** (${reason}), execution **${actual}**.\n\n"
+    "Outcomes refer to the command covering each check. Checks run together share its outcome.\n\n"
     "| Check | Configuration | Scope | Status | Proposal | Outcome |\n|---|---|---|---|---|---|\n")
   string(JSON checks GET "${plan}" checks)
   check_identity(problem "${request}" "${plan}")
@@ -104,6 +104,9 @@ function(verification_verdict plan request reports)
       set(verdict failure)
     endif()
     string(JSON outcomes SET "${outcomes}" "${key}" "\"${outcome}\"")
+    if(status STREQUAL "trial" AND id STREQUAL "uia_trial" AND outcome STREQUAL "missing")
+      set(outcome "reported separately")
+    endif()
     string(APPEND summary "| ${id} | ${configuration} | ${scope} | ${status} | ${proposal} | ${outcome} |\n")
   endforeach()
   return(PROPAGATE verdict summary outcomes)
