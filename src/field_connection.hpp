@@ -61,6 +61,7 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     Result connect(ComponentWrite& component, Source<Read> next);
     // Reads the source and reconciles, inside the caller's operation. A read that removed the component, or asked
     // to, changes nothing; a refused value changes only the field's error, which the next accepted value restores.
+    // `connecting`: a new source was just installed, so a value the field cannot hold still asks for a repaint.
     void sourceChanged(ComponentWrite& component, bool connecting = false);
     // The immediate write of a kind without a draft, answering with the write's own result. The caller has admitted
     // it and says where a throwing write stops the UI.
