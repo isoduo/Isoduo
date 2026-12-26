@@ -7,7 +7,8 @@ find_program(ISODUO_CLANG_QUERY NAMES clang-query HINTS "${tidy_dir}" "${compile
 if(ISODUO_CLANG_TIDY AND ISODUO_CLANG_QUERY)
   set(ISODUO_ANALYSIS_SHARDS "" CACHE STRING "Clang shards per category (1 to 4, empty uses environment or 4)")
   foreach(test IN ITEMS identifier_naming identifier_naming_fixtures naming_coverage_fixtures
-      analysis_shard_fixtures empty_catch empty_catch_fixtures exception_escape exception_escape_fixtures)
+      analysis_shard_fixtures analysis_preview_fixtures empty_catch empty_catch_fixtures
+      exception_escape exception_escape_fixtures)
     add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
       "-DCLANG_TIDY=${ISODUO_CLANG_TIDY}"
       "-DCLANG_QUERY=${ISODUO_CLANG_QUERY}"
