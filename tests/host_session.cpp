@@ -1420,7 +1420,7 @@ int removeAtEachReadOfAHostFrame(Shown shown, Remover remover) {
 
 constexpr Shown everyShown[] = {Shown::field, Shown::scrollbar, Shown::menu, Shown::tooltip};
 
-// isoduo/Isoduo-issues#337: a frame may list a component that a source read has removed since.
+// A frame may list a component that a source read has removed since.
 void sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing() {
     for (const auto shown : everyShown)
         check(removeAtEachReadOfAHostFrame(shown, Remover::nameSource) > 0, "Arranging and painting read the source");

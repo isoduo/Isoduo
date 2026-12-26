@@ -209,7 +209,7 @@ bool attach(const ComponentHandle& handle, std::shared_ptr<int> token, int& read
     })), "A type without a callback connects a source");
     return true;
 }
-// The release rules every built-in type keeps (spec isoduo/Isoduo-issues#242): what the application hands a component is
+// The release rules every built-in type keeps: what the application hands a component is
 // released once, at its removal or with the Ui. Tabs and navigation lists have no remove(), so only the Ui ends them.
 void everyBuiltInTypeReleasesWhatItHoldsOnce() {
     const auto kinds = builtInKinds();
@@ -735,8 +735,7 @@ void pageMemberRemovedDuringTheCaptureFailsTheCreation() {
         check(bool(ui.addLabel({.id = "pages", .label = u"Free"})), "The refused creation leaves its id free");
     }
 }
-// ---- A source read made for a semantic snapshot runs in no operation, so a removal it makes commits under the reader
-// (isoduo/Isoduo-issues#338).
+// ---- A source read made for a semantic snapshot runs in no operation, so a removal it makes commits under the reader.
 struct DisturbedRead {
     std::unique_ptr<Ui> uiOwner = test::createUi();
     Ui& ui = *uiOwner;
@@ -974,7 +973,7 @@ void failedUnsubscribeAtRemovalStopsTheUi() {
           ui.stopReason()->message == "unsubscribe failed", "A failing unsubscribe stops the UI environment");
     check(feed.alive == 0, "The failed state is still released");
 }
-// ---- Writes that follow application code which removed their target (isoduo/Isoduo-issues#330).
+// ---- Writes that follow application code which removed their target.
 // From the moment a removal is accepted the target takes no further write, although its record stays until the
 // outermost operation ends. An operation that still had a write it needed answers notFound; one whose work was
 // already done keeps its result.
@@ -1165,7 +1164,7 @@ void relayoutRemovingTheFieldStopsTheCaret() {
         host.onRelayout({});
     }
 }
-// ---- Semantic events dispatched while an operation runs (isoduo/Isoduo-issues#336).
+// ---- Semantic events dispatched while an operation runs.
 // The events are delivered, and an accepted removal still waits for the outermost operation to end.
 
 enum class ArrangeCallback { measure, source };

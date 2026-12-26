@@ -4,13 +4,14 @@
 >
 > Applications and the V01 acceptance driver use typed handles and data connections. Native input and geometry checks use the internal host interface.
 
+This example builds a minimal V01 edit form with the official C01 label, C02 button, and C03 single-line text field. It runs with both Minimal Web and Material-inspired appearances. The two appearances share the same form logic, editing state, and acceptance cases. Only the presentation and arrangement of parts differ. Data stays in memory.
 
-The [S1 implementation ticket #15](https://github.com/isoduo/Isoduo-issues/issues/15) delivers a minimal V01 edit form built with the official C01 label, C02 button, and C03 single-line text field. It runs with both Minimal Web and Material-inspired appearances. The two appearances share the same form logic, editing state, and acceptance cases. Only the presentation and arrangement of parts differ. Data stays in memory.
+Report problems with this example in [Isoduo Issues](https://github.com/isoduo/Isoduo/issues).
 
 The public API is still unstable. Its types and callback signatures may change during S2-S5.
 
 
-## S3: tabs and page scopes (#21)
+## S3: tabs and page scopes
 
 The desktop example starts with three fixed tabs. Left and Right move the tab candidate; Enter or Space activates it, and a pointer click activates the clicked enabled tab. The selected tab and keyboard candidate are independently indicated. Disabled pages cannot be activated. An exclamation mark on a tab indicates that a member has a validation error. The framework switches to and reveals the first invalid field in a rejected cross-page confirmation group; errors on other pages remain marked on their tabs.
 
@@ -26,19 +27,19 @@ flowchart LR
     E --> F[Open first invalid field's page and reveal its focus]
 ```
 
-## S4: progress (#22)
+## S4: progress
 
 V03 starts at 50%. Its 0, 50, 100, -10 and 110 buttons change the application-owned source immediately. The progress bar and percentage clamp the displayed value to 0–100, while the source label keeps the original number visible. Reaching 100% does not imply that a background task succeeded. Reset page restores 50% and its scroll position; other pages are retained.
 
 Applications create a non-focusable `ProgressHandle` with `Ui::addProgress` and connect a read-only `Source<int>`. The source must outlive the connection and deliver change notifications on the UI thread. The handle's semantic value and numeric value report the clamped percentage; the application can read its own source separately. There is no progress write connection, and destroying the UI disconnects the subscription.
 
-## S4: tooltip (#24)
+## S4: tooltip
 
 The V03 **50%** button has explanatory text. Hover over it or give it keyboard focus and wait 500 ms; the tooltip does not take focus or intercept pointer input. Escape hides it for the current visit, and leaving and returning starts a fresh delay. Opening the dialog, hiding or disabling the source, or deactivating the window closes it. Reactivating the window recalculates eligibility and starts a new delay. The tooltip follows the source's selected appearance, wraps and stays inside the window; the source exposes its text as a semantic description.
 
 Applications attach a tooltip using `Ui::addTooltip(id, source_handle, text, delayMs)`. The source is a non-owning typed handle; the returned `TooltipHandle::visible()` reports whether the tooltip is shown. The delay defaults to 500 ms and can be shortened in tests. Removing the source invalidates the tooltip handle and cancels its pending display. In V03 the existing button still updates the application-owned progress model only when activated.
 
-## S4: modal dialog (#23)
+## S4: modal dialog
 
 V03's **Reset progress...** opens a window-modal confirmation. Initial focus is Cancel; Tab and Shift+Tab stay inside the dialog, Escape cancels, and the mask blocks background input without closing it. Confirm sets the application-owned progress to 0% and increases the confirmation count once; cancel preserves progress. The displayed result and count are reset with V03. The test seam removes the temporary opener while the dialog is open; closing then returns focus to the permanent dialog opener. The host verification seam also opens the dialog during V01 composition.
 
@@ -107,6 +108,6 @@ The V01 behavior cases drive the assembled form through public handles; native k
 | CTest `consumer_example` | An independent CMake project ([examples/consumer](../consumer)) builds and runs another form using only the public targets and `include/`. |
 | CTest `host_native` | `isoduo_host_verify --evidence DIR` uses a real Win32 window, with keyboard and mouse messages dispatched through the host's own `TranslateMessage` and `DispatchMessage`. It checks both appearances with offscreen layout and screenshots at 960 x 720 and 640 x 480 DIP, each at 100% and 150%. It does not take the foreground. |
 
-## Justified text comparison (#84)
+## Justified text comparison
 
 The **Presentation Settings** page (V04) ends with an initially justified label containing a paragraph in mixed Chinese, English, and digits, along with two dropdowns. **Alignment** offers **Left**, **Center**, **Right**, **Justify**, and **Distribute**. **Justification Method** offers **Automatic**, **Spaces Only**, and **Per Character**. Choosing from them sets the label's `textAlign` and `justifyMethod` live, so the project author can compare every alignment and method at any window width. Below it, a short label `姓　名` (surname and given name) is distributed next to the same label left-aligned. The paragraph is left-aligned while the user setting `PresentationSettings::justifyAsLeft` is on (the settings demo has the checkbox).

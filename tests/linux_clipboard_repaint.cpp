@@ -1,4 +1,4 @@
-// A clipboard result must reach the screen without further input (isoduo/Isoduo-issues#339). Each case runs the
+// A clipboard result must reach the screen without further input. Each case runs the
 // production desktop host, presses Ctrl+V or Ctrl+X, holds the clipboard peer's answer back until the frame of that key
 // press is on screen, and then sends nothing more.
 //

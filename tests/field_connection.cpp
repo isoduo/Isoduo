@@ -941,7 +941,7 @@ template <class Kind> void statefulReaderKeepsItsStateBetweenReads() {
     for (std::size_t i = 0; i < seen.size(); ++i) counted = counted && seen[i] == static_cast<int>(i) + 1;
     check(counted, "Each read finds the count the read before it left");
 }
-// ---- isoduo/Isoduo-issues#340: a stored function that replaces itself.
+// ---- A stored function that replaces itself.
 // Arms one call of a source's read or of a write to replace the function that is running, then records whether what that
 // function captured was still there when the replacement returned. The check is made from the running function's own
 // locals, so a build without AddressSanitizer reports a freed capture too.
@@ -1159,7 +1159,7 @@ void writesReplacingThemselves() {
         [&](bool) { check(bool(list.select({"b"})), "Select"); });
 }
 
-// ---- isoduo/Isoduo-issues#344: a connection that took effect asks for a repaint, since nothing else shows its value.
+// ---- A connection that took effect asks for a repaint, since nothing else shows its value.
 template <class Kind> void connectingAsksForARepaint() {
     using Value = typename Kind::Value;
     const auto ui = test::createUi();
@@ -1208,7 +1208,7 @@ template <class Kind> void connectingAsksForARepaint() {
     }
 }
 
-// ---- isoduo/Isoduo-issues#345: a source connected while another one is being connected to the same component.
+// ---- A source connected while another one is being connected to the same component.
 // A source that counts its subscriptions and runs application code from any of its functions.
 template <class Value> struct NestingSource {
     Value value;
@@ -1326,7 +1326,7 @@ void sliderInitialReadConnectingAnotherSource() {
     }
 }
 
-// ---- isoduo/Isoduo-issues#346: the application overwrites or clears the stored notification while it runs.
+// ---- The application overwrites or clears the stored notification while it runs.
 // A field's notification runs snapshot readers before it looks the field up; a label's or a progress bar's asks for a
 // repaint. Both are places where the application's code runs inside the notification.
 template <class Kind, bool overwrite> void notificationDroppedWhileItRuns() {
@@ -1392,7 +1392,7 @@ template <class Kind, bool overwrite> void notificationDroppedWhileItRuns() {
     kept();
 }
 
-// ---- isoduo/Isoduo-issues#347: a replacement can change the field even when it cannot supply the text.
+// ---- A replacement can change the field even when it cannot supply the text.
 template <class Kind, bool conflict> void replacementWithoutUsableText() {
     Model<typename Kind::Value> next{Kind::first, {}, 0};
     if constexpr (std::is_same_v<Kind, PlainText>) next.value = u"two\nlines";
