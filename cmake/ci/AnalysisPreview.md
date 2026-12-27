@@ -72,8 +72,12 @@ line endings to match Core's plan bytes. The comparison checks this digest,
 the tested revision, category and configuration, shard manifests, results
 and logs. A full scan can stand in for the preview only with identical
 inputs. An omitted analysis command loses **all** its inputs and findings.
-For retained commands compare full-only findings within that scan. The
-`omissions` object records reasons and actual command results. Each
+For retained commands compare full-only findings within that scan.
+Preview-only diagnostics also require review, even when both scans pass.
+If only one scan fails and it has no unique diagnostic to explain the
+failure, the comparison is incomplete. Neither case changes the verdict.
+
+The `omissions` object records reasons and actual command results. Each
 `analyses` entry contains `omitted_inputs` and the diagnostic arrays.
 
 The summary measures full execution through the required verdict using

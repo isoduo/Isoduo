@@ -105,6 +105,15 @@ file(WRITE "${input}/1-1.json" "${called}")
 set(extra_args -DEVENT=pull_request -DREQUIRED_WORKFLOWS=Core -DPLANNED_SKIPS=Release\ archives)
 assert_report("First complete core result: 190 s" "Build desktop: 115 s"
   "Total runner usage: 540 s" "Final required result: 330 s (success)")
+# The advisory job finishes after the last required job and consumes 22 seconds.
+string(JSON called SET "${called}" total_count 4)
+string(JSON called SET "${called}" jobs 3 "{
+  \"id\":14,\"run_id\":1,\"run_attempt\":1,\"head_sha\":\"${sha}\",\"name\":\"Selection comparison\",
+  \"status\":\"completed\",\"conclusion\":\"failure\",\"created_at\":\"2027-01-01T00:05:20Z\",
+  \"started_at\":\"2027-01-01T00:05:25Z\",\"completed_at\":\"2027-01-01T00:05:47Z\"}")
+file(WRITE "${input}/1-1.json" "${called}")
+assert_report("Selection comparison: failure, duration 22 s, queue 5 s"
+  "Total runner usage: 562 s (9.37 min)" "Final required result: 330 s (success)")
 set(extra_args -DEVENT=pull_request -DREQUIRED_WORKFLOWS=Core)
 assert_report("Final required result: unavailable (incomplete)")
 file(WRITE "${input}/runs.json" "${runs}")
