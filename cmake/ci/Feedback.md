@@ -142,6 +142,11 @@ created the run. Keep the same origin when reporting retries.
   durations across the supplied active runs, including overlapping jobs and
   optional work. Incomplete observations report the known subtotal. Runtime
   and billed minutes can differ.
+- The PR **Selection comparison** summary measures through the required
+  verdict while the advisory job is still running. To include that job's
+  duration and queue time, fetch the completed attempt and its jobs and
+  rerun the reporter. Its duration contributes to total runner usage.
+  Its outcome and finish time do not affect the required result.
 - Pass superseded run IDs as a semicolon-separated `SUPERSEDED_RUN_IDS` list
   when the event history establishes a replacement. Superseded entries are
   labeled and excluded from the current metrics. Measure their cost
@@ -201,8 +206,10 @@ Record each job's compiler hit rate from its step summary or
 `CACHE_HIT_RATE` to the baseline report, or supply the raw stats log as
 `COMPILER_STATS`. Combine jobs by summing hits and cacheable requests before
 dividing. An empty log is unavailable. The report shows Linux build step
-durations and whole-job runner usage separately. The combined GCC core
-step includes configuration and tests, and the desktop step includes
+durations and whole-job runner usage separately. In grouped runs,
+`Build Clang core` and `Build GCC core` measure compilation and linking.
+Configuration and tests run in separate steps. The historical `Build and
+test core` step includes configuration and tests. `Build desktop` includes
 configuration. Compare like steps across runs. Keep third-party and tool
 cache measurements separate.
 

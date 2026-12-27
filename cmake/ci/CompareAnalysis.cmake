@@ -134,8 +134,23 @@ foreach(path IN LISTS files)
     endif()
     math(EXPR i "${i} + 1")
   endwhile()
+  # A narrower scan can introduce findings even when full verification passes.
+  difference(extra_indices "${preview_diagnostics}" "${full_diagnostics}")
+  string(JSON extra_count LENGTH "${extra_indices}")
+  if(NOT full_status STREQUAL preview_status AND
+      ((preview_status STREQUAL "failed" AND NOT extra_count) OR
+       (full_status STREQUAL "failed" AND NOT count)))
+    incomplete("Unexplained status for ${key} (full ${full_status}, preview ${preview_status})")
+  endif()
+  set(i 0)
+  while(i LESS extra_count)
+    string(JSON index GET "${extra_indices}" ${i})
+    string(JSON line GET "${preview_diagnostics}" ${index})
+    record_finding("${key}" "Preview only (${preview_status}, full ${full_status}): ${line}")
+    math(EXPR i "${i} + 1")
+  endwhile()
   # An excluded command loses every finding, even one reproduced by its
-  # incremental scan. For retained commands compare only full-only findings.
+  # incremental scan. A retained command loses only full-only findings.
   if(proposed)
     set(lost "${missed_diagnostics}")
   else()
