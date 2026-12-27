@@ -23,6 +23,11 @@ cmake --workflow --preset linux-clang-release-core
 
 The workflow builds the core from the checked-in sources and runs the headless CTest suite. Use `linux-clang-debug-core` for Debug. With GCC, use `linux-gcc-release-core` or `linux-gcc-debug-core`. Each preset writes to its own directory under `build/`.
 
+Local builds can run without Git or Clang analysis tools. Git 2.23 or newer
+enables the verification preview fixture. The [analysis preview fixture](cmake/ci/AnalysisPreview.md)
+also needs clang-tidy, clang-query and clang-scan-deps. Missing preview tools
+leave the ordinary checks in place. CI requires all four tools.
+
 On Linux or WSL with unprivileged user and network namespaces enabled, configure, build and test without network access using:
 
 ```sh

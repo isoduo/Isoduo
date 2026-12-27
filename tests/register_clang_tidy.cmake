@@ -5,6 +5,15 @@ get_filename_component(tidy_dir "${ISODUO_CLANG_TIDY}" DIRECTORY)
 find_program(ISODUO_CLANG_QUERY NAMES clang-query HINTS "${tidy_dir}" "${compiler_dir}")
 
 if(ISODUO_CLANG_TIDY AND ISODUO_CLANG_QUERY)
+  include("${CMAKE_CURRENT_LIST_DIR}/analysis_preview.cmake")
+  find_analysis_scanner(ISODUO_CLANG_SCAN_DEPS "${ISODUO_CLANG_TIDY}")
+  if(NOT EXISTS "${ISODUO_CLANG_SCAN_DEPS}" OR IS_DIRECTORY "${ISODUO_CLANG_SCAN_DEPS}")
+    set(ISODUO_CLANG_SCAN_DEPS "")
+    if("$ENV{CI}")
+      message(FATAL_ERROR "clang-scan-deps is required for the CI analysis preview fixture")
+    endif()
+    message(STATUS "Omitting analysis_preview_fixtures because clang-scan-deps is unavailable")
+  endif()
   # Source archives have no revision history and use separate release checks.
   set(analysis_preview OFF)
   if(EXISTS "${PROJECT_SOURCE_DIR}/.git")
@@ -14,9 +23,13 @@ if(ISODUO_CLANG_TIDY AND ISODUO_CLANG_QUERY)
   foreach(test IN ITEMS identifier_naming identifier_naming_fixtures naming_coverage_fixtures
       analysis_shard_fixtures analysis_preview_fixtures empty_catch empty_catch_fixtures
       exception_escape exception_escape_fixtures)
+    if(test STREQUAL "analysis_preview_fixtures" AND (NOT Git_FOUND OR NOT ISODUO_CLANG_SCAN_DEPS))
+      continue()
+    endif()
     add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
       "-DCLANG_TIDY=${ISODUO_CLANG_TIDY}"
       "-DCLANG_QUERY=${ISODUO_CLANG_QUERY}"
+      "-DCLANG_SCAN_DEPS=${ISODUO_CLANG_SCAN_DEPS}"
       "-DANALYSIS_PREVIEW=${analysis_preview}"
       "-DISODUO_ANALYSIS_SHARDS=${ISODUO_ANALYSIS_SHARDS}"
       "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
