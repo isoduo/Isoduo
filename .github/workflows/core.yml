@@ -211,7 +211,7 @@ jobs:
       - name: Test MSVC package and consumers
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --preset windows-cl-release-core -L '^package-consumer$'
+        run: ctest --preset windows-cl-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
       - name: Check tracked line endings
         id: endings
         if: ${{ !cancelled() }}
@@ -222,7 +222,7 @@ jobs:
           producer: windows-cl
           checks: |
             windows-cl-release-core ${{ steps.tests.outcome }} core
-            windows-cl-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_cross_compiler package_contract
+            windows-cl-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_contract
             windows-cl-release-core ${{ steps.endings.outcome }} line-endings
 
   analysis:

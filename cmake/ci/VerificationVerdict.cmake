@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/VerificationPlan.cmake")
+
 function(check_identity out request evidence)
   foreach(field IN ITEMS repository pr base head revision request_id actual)
     string(JSON expected GET "${request}" "${field}")
@@ -84,12 +86,21 @@ function(verification_verdict plan request reports)
       set(outcome missing)
     endif()
     string(JSON selected GET "${check}" actual)
-    if(NOT key STREQUAL "${id}@${configuration}" OR NOT status MATCHES "^(required|trial)$"
+    verification_exception(exception "${id}" "${configuration}")
+    if(NOT key STREQUAL "${id}@${configuration}" OR NOT status MATCHES "^(required|trial|exception)$"
        OR NOT scope MATCHES "^(ordinary|archive|candidate-only)$"
        OR (scope STREQUAL "candidate-only" AND NOT actual STREQUAL "candidate")
        OR (scope STREQUAL "ordinary" AND NOT actual MATCHES "^(full|selected)$"))
       set(outcome "invalid check")
       set(verdict failure)
+    elseif(status STREQUAL "exception" OR (scope STREQUAL "ordinary" AND exception))
+      if(scope STREQUAL "ordinary" AND exception AND status STREQUAL "exception" AND
+         reason STREQUAL exception AND NOT selected AND NOT proposed AND absent)
+        set(outcome not-applicable)
+      else()
+        set(outcome "invalid exception")
+        set(verdict failure)
+      endif()
     elseif(NOT proposed AND NOT reason)
       set(outcome "invalid omission")
       set(verdict failure)

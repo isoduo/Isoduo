@@ -68,6 +68,13 @@ The summary shows proposed omissions alongside actual command outcomes.
 Existing CTest skip rules apply inside a command. No skipped command passes
 as a required result.
 
+`package_cross_compiler` requires a Windows clang-cl package. Linux Clang,
+Linux GCC and Windows MSVC core presets exclude that test and report no
+command result for it. The plan lists these exceptions with `actual` and
+`proposed` both false. The verdict shows `not-applicable` and the comparison
+lists the exceptions separately from proposed omissions. Windows clang-cl
+Debug core, Release core and Release desktop require the MSVC consumer.
+
 Each producer uploads `verification-results-<attempt>-<producer>/checks.json`.
 The report action takes one line per command with the preset, step outcome
 and space-separated check IDs. A failing command leaves the full set of
