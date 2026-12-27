@@ -75,7 +75,7 @@ function(verification_plan)
 endfunction()
 
 function(verification_impacts)
-  list(APPEND affected primary analysis ${impacts})
+  list(APPEND affected core analysis ${impacts})
   foreach(platform IN ITEMS windows linux)
     if("component" IN_LIST impacts OR platform IN_LIST impacts)
       list(APPEND affected ${platform} ${platform}-opengl ${platform}-vulkan)
@@ -115,8 +115,10 @@ endfunction()
 function(ordinary_checks)
   plan_check(text-integrity static-analysis linux-clang-release-core text)
   plan_check(line-endings static-analysis windows-cl-release-core text)
-  plan_check(primary_core core linux-clang-release-core primary)
-  plan_check(remaining_core core linux-clang-release-core matrix)
+  # The complement of primary_core includes whole-repository checks
+  # such as render_boundary and include_boundary, even for platform edits.
+  plan_check(primary_core core linux-clang-release-core core)
+  plan_check(remaining_core core linux-clang-release-core core)
   foreach(preset IN ITEMS linux-clang-release-core linux-gcc-release-core windows-clang-cl-release-core
                           windows-clang-cl-debug-core windows-cl-release-core)
     plan_check(static_analysis static-analysis "${preset}" analysis)

@@ -106,6 +106,9 @@ function(expect event base tested expected_classification expected_reason diagno
   endif()
   if(classification MATCHES "^(full|code)$")
     expect_field(ON checks primary_core@linux-clang-release-core proposed)
+    # The remaining Clang core run covers repository-wide render and
+    # include boundaries, tracked scripts and source text.
+    expect_field(ON checks remaining_core@linux-clang-release-core proposed)
     expect_field(required checks uia@windows-clang-cl-release status)
     expect_field(trial checks uia_trial@windows-clang-cl-release status)
   endif()
@@ -232,6 +235,15 @@ if(result STREQUAL "0" OR EXISTS "${root}/plan.json" OR
 endif()
 git(switch --quiet --detach "${base}")
 file(WRITE "${root}/.git/info/attributes" "* text eol=lf\n")
+file(MAKE_DIRECTORY "${root}/src")
+file(WRITE "${root}/src/linux_fonts.cpp" "// GL_TEXTURE_2D\n")
+git(add src/linux_fonts.cpp)
+git(commit --quiet -m linux-boundary)
+revision(linux_boundary)
+expect(pull_request "${base}" "${linux_boundary}" code linux "")
+expect_field(OFF checks host_native@windows-clang-cl-release proposed)
+
+git(switch --quiet --detach "${base}")
 file(MAKE_DIRECTORY "${root}/src/components")
 file(WRITE "${root}/src/components/button.cpp" "Button edit\n")
 git(add src)
