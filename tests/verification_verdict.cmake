@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/package_exception.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/VerificationVerdict.cmake")
 
 set(identity [["repository":"org/project","pr":"7","base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -240,14 +241,9 @@ file(WRITE "${root}/results/ordinary.json" "${report}")
 expect_summary(success "comparison-unavailable")
 file(READ "${root}/verdict.json" evidence)
 foreach(key IN LISTS exceptions)
-  foreach(field IN ITEMS actual proposed reason status)
-    string(JSON "${field}" GET "${checks}" "${key}" "${field}")
-  endforeach()
+  string(JSON row GET "${checks}" "${key}")
   string(JSON outcome GET "${evidence}" outcomes "${key}")
-  if(actual OR proposed OR NOT reason STREQUAL "requires-windows-clang-cl" OR
-     NOT status STREQUAL "exception" OR NOT outcome STREQUAL "not-applicable")
-    message(FATAL_ERROR "Wrong exception for ${key}: ${status}, ${reason}, ${outcome}")
-  endif()
+  expect_package_exception("${key}" "${row}" "${outcome}")
 endforeach()
 string(JSON incorrect SET "${report}" checks package_cross_compiler@linux-gcc-release-core [["success"]])
 file(WRITE "${root}/results/ordinary.json" "${incorrect}")
