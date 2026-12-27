@@ -46,6 +46,9 @@ jobs:
         run: cmake --build --preset windows-clang-cl-release
       - name: Upload archive analysis diagnostics
         if: always()
+        # Require PR evidence, but keep manual draft gates limited to
+        # eligibility and the actual archive builds and tests.
+        continue-on-error: &advisory-on-dispatch ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/upload-artifact@v4
         with:
           name: release-archive-windows-analysis
@@ -60,7 +63,7 @@ jobs:
           if-no-files-found: warn
       - uses: ./.github/actions/report-checks
         if: always()
-        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        continue-on-error: *advisory-on-dispatch
         with:
           producer: archive-windows
           checks: |
@@ -79,6 +82,7 @@ jobs:
           persist-credentials: false
       - name: Show the verification plan for this release workflow
         id: plan
+        continue-on-error: *advisory-on-dispatch
         env:
           PREVIEW_PR: ${{ github.event.pull_request.number }}
           PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
@@ -90,6 +94,7 @@ jobs:
           "-DREVISION=$GITHUB_SHA" "-DBASE=$PREVIEW_BASE" "-DHEAD=$PREVIEW_HEAD"
           "-DPLAN=$RUNNER_TEMP/release-plan.json" -P cmake/ci/PreviewVerification.cmake
       - uses: actions/upload-artifact@v4
+        continue-on-error: *advisory-on-dispatch
         with:
           name: release-plan
           path: ${{ runner.temp }}/release-plan.json
@@ -104,6 +109,7 @@ jobs:
         run: cmake --workflow --preset linux-clang-release-core
       - name: Upload archive analysis diagnostics
         if: always()
+        continue-on-error: *advisory-on-dispatch
         uses: actions/upload-artifact@v4
         with:
           name: release-archive-linux-analysis
@@ -118,7 +124,7 @@ jobs:
           if-no-files-found: warn
       - uses: ./.github/actions/report-checks
         if: always()
-        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        continue-on-error: *advisory-on-dispatch
         with:
           producer: archive-linux
           checks: |
