@@ -32,6 +32,17 @@ function(expect_rejected reason)
 endfunction()
 expect_rejected("Missing package manifest")
 
+if(WIN32)
+  # An eligible Actions consumer cannot silently skip when VS is absent.
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env GITHUB_ACTIONS=true
+    "${CMAKE_COMMAND}" "-DBUILD_DIR=${consumer}" -DBUILD_TYPE=Debug -DCROSS_COMPILER=ON -DPRODUCER=Clang
+    "-DCMAKE_FIND_ROOT_PATH=${work}/empty" -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=ONLY
+    -P "${CMAKE_CURRENT_LIST_DIR}/consumer.cmake" RESULT_VARIABLE status ERROR_VARIABLE error)
+  if(status STREQUAL "0" OR NOT error MATCHES "requires Visual Studio")
+    message(FATAL_ERROR "Expected a failed Actions check without Visual Studio, got ${status} ${error}")
+  endif()
+endif()
+
 set(transfer "$ENV{ISODUO_PACKAGE_ARTIFACTS}")
 set(producer "${work}/producer")
 file(COPY "${consumer}/source-revision.txt" DESTINATION "${producer}")
