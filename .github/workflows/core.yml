@@ -165,7 +165,6 @@ jobs:
         with:
           arch: x64
           toolset: '14.44'
-      - run: cmake --preset windows-clang-cl-debug-core
       - uses: actions/download-artifact@v4
         with:
           name: clang-cl-core-Debug-${{ github.run_attempt }}
@@ -174,10 +173,14 @@ jobs:
         with:
           name: clang-cl-core-Release-${{ github.run_attempt }}
           path: ${{ runner.temp }}/packages/Release
+      # Generate local install rules against the two prebuilt sets of libraries.
+      - run: cmake --preset windows-clang-cl-debug-core "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${{ runner.temp }}/packages/Debug/prefix/lib"
+      - run: cmake --preset windows-clang-cl-release-core "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${{ runner.temp }}/packages/Release/prefix/lib"
       - name: Check relocated combined package with clang-cl and MSVC
         id: consumers
         env:
           ISODUO_PACKAGE_ARTIFACTS: ${{ runner.temp }}/packages
+          ISODUO_PACKAGE_RELEASE_BUILD: ${{ github.workspace }}/build/Release-core
         run: ctest --preset windows-clang-cl-debug-core -FS '^package$' -R '^(consumer_example|package_cross_compiler)$'
       - uses: ./.github/actions/report-checks
         if: always() && github.event_name != 'push'
@@ -208,7 +211,7 @@ jobs:
       - name: Test MSVC package and consumers
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --preset windows-cl-release-core -L '^package-consumer$'
+        run: ctest --preset windows-cl-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
       - name: Check tracked line endings
         id: endings
         if: ${{ !cancelled() }}
@@ -219,7 +222,7 @@ jobs:
           producer: windows-cl
           checks: |
             windows-cl-release-core ${{ steps.tests.outcome }} core
-            windows-cl-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_cross_compiler package_contract
+            windows-cl-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_contract
             windows-cl-release-core ${{ steps.endings.outcome }} line-endings
 
   analysis:

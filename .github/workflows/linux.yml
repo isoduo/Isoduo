@@ -64,7 +64,7 @@ jobs:
       - name: Test package and consumers
         id: package
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
-        run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^package-consumer$'
+        run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
       - name: Report compiler cache hit rate
         id: compiler_cache
         if: ${{ !cancelled() }}
@@ -79,7 +79,7 @@ jobs:
             ${{ matrix.compiler == 'clang' && format('linux-clang-release-core {0} primary_core', steps.primary.outcome) || '' }}
             ${{ matrix.compiler == 'clang' && format('linux-clang-release-core {0} remaining_core text-integrity', steps.remaining.outcome) || '' }}
             ${{ matrix.compiler == 'gcc' && format('linux-gcc-release-core {0} core', steps.gcc.outcome) || '' }}
-            linux-${{ matrix.compiler }}-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_cross_compiler package_contract
+            linux-${{ matrix.compiler }}-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_contract
 
   analysis:
     name: Static analysis / linux-${{ matrix.compiler }}-release-core

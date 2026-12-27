@@ -68,6 +68,13 @@ The summary shows proposed omissions alongside actual command outcomes.
 Existing CTest skip rules apply inside a command. No skipped command passes
 as a required result.
 
+`package_cross_compiler` requires a Windows clang-cl package. Linux Clang,
+Linux GCC and Windows MSVC core presets exclude that test and report no
+command result for it. The plan lists these exceptions with `actual` and
+`proposed` both false. The verdict shows `not-applicable` and the comparison
+lists the exceptions separately from proposed omissions. Windows clang-cl
+Debug core, Release core and Release desktop require the MSVC consumer.
+
 Each producer uploads `verification-results-<attempt>-<producer>/checks.json`.
 The report action takes one line per command with the preset, step outcome
 and space-separated check IDs. A failing command leaves the full set of
@@ -87,8 +94,11 @@ Exercise these decisions with `ctest --test-dir <build> -R '^verification_verdic
 
 Only the checked install prefix and its manifest cross runners. The consumer
 compares the clean source revision, request, toolchain, platform, build type,
-desktop option and file hashes before relocation. The Debug consumer explicitly
-imports a matching Release prefix too. To exercise the handoff locally run
+desktop option and file hashes. On the combined runner both clang-cl core
+presets generate fresh install rules with `CMAKE_ARCHIVE_OUTPUT_DIRECTORY`
+set to the corresponding downloaded `prefix/lib`. CTest installs Debug then
+Release into one prefix, checks both payloads survived and relocates the
+result for clang-cl and MSVC consumers. To exercise the handoff locally run
 the `package_artifact` CTest, which uses disposable installations.
 
 PR archives and manual Release use the same read-only archive workflow.

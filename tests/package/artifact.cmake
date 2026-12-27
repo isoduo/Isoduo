@@ -32,6 +32,17 @@ function(expect_rejected reason)
 endfunction()
 expect_rejected("Missing package manifest")
 
+if(WIN32)
+  # An eligible Actions consumer cannot silently skip when VS is absent.
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env GITHUB_ACTIONS=true
+    "${CMAKE_COMMAND}" "-DBUILD_DIR=${consumer}" -DBUILD_TYPE=Debug -DCROSS_COMPILER=ON -DPRODUCER=Clang
+    "-DCMAKE_FIND_ROOT_PATH=${work}/empty" -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=ONLY
+    -P "${CMAKE_CURRENT_LIST_DIR}/consumer.cmake" RESULT_VARIABLE status ERROR_VARIABLE error)
+  if(status STREQUAL "0" OR NOT error MATCHES "requires Visual Studio")
+    message(FATAL_ERROR "Expected a failed Actions check without Visual Studio, got ${status} ${error}")
+  endif()
+endif()
+
 set(transfer "$ENV{ISODUO_PACKAGE_ARTIFACTS}")
 set(producer "${work}/producer")
 file(COPY "${consumer}/source-revision.txt" DESTINATION "${producer}")
@@ -41,6 +52,7 @@ foreach(config IN ITEMS Debug Release)
   file(WRITE "${producer}/package-identity-${config}.txt" "${producer_identity}")
   file(REMOVE_RECURSE "${producer}/package-prefix")
   file(WRITE "${producer}/package-prefix/lib/${config}.lib" "${config} payload")
+  file(WRITE "${producer}/package-prefix/lib/cmake/Targets-${config}.cmake" "# ${config} export")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${producer}" "-DCONFIG=${config}"
     "-DEXPORT_DIR=${transfer}/${config}" -P "${CMAKE_CURRENT_LIST_DIR}/../../cmake/ci/PackageArtifact.cmake"
     COMMAND_ERROR_IS_FATAL ANY)
@@ -48,6 +60,30 @@ foreach(config IN ITEMS Debug Release)
      EXISTS "${transfer}/${config}/source-revision.txt")
     message(FATAL_ERROR "Only the installed prefix and manifest should be exported")
   endif()
+endforeach()
+# Generate local install rules without moving either producer's build tree.
+set(ENV{ISODUO_PACKAGE_RELEASE_BUILD} "${work}/release-build")
+file(WRITE "${work}/installer/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(Installer NONE)
+install(DIRECTORY "$ENV{ISODUO_PACKAGE_ARTIFACTS}/${CMAKE_BUILD_TYPE}/prefix/" DESTINATION .)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  install(CODE [[
+    if(DEFINED ENV{REMOVE_DEBUG_EXPORT})
+      file(REMOVE "${CMAKE_INSTALL_PREFIX}/lib/cmake/Targets-Debug.cmake")
+    endif()
+  ]])
+endif()
+]=])
+file(REMOVE "${consumer}/CMakeCache.txt")
+foreach(config IN ITEMS Debug Release)
+  set(build "${consumer}")
+  if(config STREQUAL "Release")
+    set(build "$ENV{ISODUO_PACKAGE_RELEASE_BUILD}")
+    file(COPY "${producer}/source-revision.txt" "${producer}/package-identity-Release.txt" DESTINATION "${build}")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -S "${work}/installer" -B "${build}" -G "${GENERATOR}"
+    "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}" "-DCMAKE_BUILD_TYPE=${config}" COMMAND_ERROR_IS_FATAL ANY)
 endforeach()
 set(manifest "${transfer}/Release/manifest.txt")
 file(READ "${manifest}" original)
@@ -84,3 +120,10 @@ foreach(config IN ITEMS Debug Release)
     message(FATAL_ERROR "Wrong ${config} library after relocation")
   endif()
 endforeach()
+set(ENV{REMOVE_DEBUG_EXPORT} 1)
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${consumer}" "-DSOURCE_DIR=${work}"
+  "-DGENERATOR=${GENERATOR}" "-DMAKE_PROGRAM=${MAKE_PROGRAM}" -DBUILD_TYPE=Debug
+  -P "${CMAKE_CURRENT_LIST_DIR}/consumer.cmake" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(status STREQUAL "0" OR NOT error MATCHES "Targets-Debug.cmake")
+  message(FATAL_ERROR "Expected detection of Debug export removed by Release install: ${status} ${error}")
+endif()
