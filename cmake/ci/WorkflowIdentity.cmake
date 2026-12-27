@@ -1,0 +1,21 @@
+# Actions can put the run title in both name and display_title. Only
+# historical snapshots without a path use the workflow's literal name.
+function(workflow_identity output run)
+  string(JSON path ERROR_VARIABLE missing GET "${run}" path)
+  if(missing)
+    string(JSON identity ERROR_VARIABLE missing GET "${run}" name)
+  elseif(path STREQUAL ".github/workflows/core.yml")
+    set(identity Core)
+  elseif(path STREQUAL ".github/workflows/linux.yml")
+    set(identity Linux)
+  elseif(path STREQUAL ".github/workflows/render.yml")
+    set(identity Render)
+  elseif(path STREQUAL ".github/workflows/uia.yml")
+    set(identity "UIA trial")
+  else()
+    set(identity "Workflow ${path}")
+  endif()
+  # A single record must contribute only one entry to the feedback list.
+  string(REPLACE ";" "%3B" identity "${identity}")
+  set(${output} "${identity}" PARENT_SCOPE)
+endfunction()

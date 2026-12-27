@@ -14,3 +14,15 @@ execute_process(COMMAND sudo apt-get update COMMAND_ERROR_IS_FATAL ANY)
 execute_process(
   COMMAND sudo apt-get install -y --no-install-recommends ${packages}
   COMMAND_ERROR_IS_FATAL ANY)
+
+if("$ENV{ISODUO_USE_CCACHE}" STREQUAL "true")
+  execute_process(COMMAND sudo apt-get install -y --no-install-recommends ccache
+    RESULT_VARIABLE installed)
+  if(installed STREQUAL "0")
+    file(APPEND "$ENV{GITHUB_ENV}"
+      "ISODUO_COMPILER_CACHE=$ENV{RUNNER_TEMP}/isoduo-ccache\n"
+      "CCACHE_STATSLOG=$ENV{RUNNER_TEMP}/compiler.stats\n")
+  else()
+    message(STATUS "Optional ccache installation failed, compiling normally")
+  endif()
+endif()

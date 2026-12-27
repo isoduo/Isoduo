@@ -23,6 +23,11 @@ cmake --workflow --preset linux-clang-release-core
 
 The workflow builds the core from the checked-in sources and runs the headless CTest suite. Use `linux-clang-debug-core` for Debug. With GCC, use `linux-gcc-release-core` or `linux-gcc-debug-core`. Each preset writes to its own directory under `build/`.
 
+Local builds can run without Git or Clang analysis tools. Git 2.23 or newer
+enables the verification preview fixture. The [analysis preview fixture](cmake/ci/AnalysisPreview.md)
+also needs clang-tidy, clang-query and clang-scan-deps. Missing preview tools
+leave the ordinary checks in place. CI requires all four tools.
+
 On Linux or WSL with unprivileged user and network namespaces enabled, configure, build and test without network access using:
 
 ```sh
@@ -715,9 +720,31 @@ appearance and font resolution. The CTests inject allocation failures and throwi
 
 ## Continuous integration
 
-The Core, Render, UIA trial, and Linux workflows run when a pull request is opened,
-reopened, or updated with new commits, and on pushes to `main` or to tags.
-Pushes to other branches only get CI through a pull request.
+Core starts Linux, Render, Windows builds and static analysis in parallel for
+opened, reopened and updated pull requests. The same request includes Release
+archive checks when the comparison touches archive inputs. The optional UIA
+trial runs separately. Pushes to `main` and tags keep the separate Core,
+Render, Linux and UIA trial workflows. Other branches get CI through a PR.
+
+Apply `ci:full` to request fresh full checks of a PR and its subsequent
+commits. For a separate full run, select **Actions → Core → Run workflow**
+and choose the ref. The manual result identifies the tested SHA and leaves
+the PR verdict and release process unchanged.
+
+The [verification plan and job inventory](cmake/ci/Feedback.md) describe
+the six groups, the installed package handoff and how to measure each run.
+
+The `identifier_naming`, `empty_catch` and `exception_escape` CTests run up to
+four parallel shards each. Set the Actions repository variable or local environment
+variable `ISODUO_ANALYSIS_SHARDS` to 1 through 4 to change the limit. Use 1 for a
+serial comparison. An explicit CMake cache value takes precedence. Each shard
+uses the configuration's compile database. The catch-site inventory still checks
+the entire repository once per `empty_catch` run.
+
+The Actions summary lists each shard result. Download the job's analysis or
+evidence artifact for the numbered source lists, results and each category's
+`Testing/Temporary/LastTest.log`. Locally these are in `analysis/` under the
+build directory. A missing or unsuccessful shard fails the category.
 
 ## Releasing
 

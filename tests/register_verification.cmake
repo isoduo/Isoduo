@@ -1,0 +1,13 @@
+# Both preview fixtures create their own history, even in source archives.
+# The planner fixture uses git switch, introduced in Git 2.23.
+find_package(Git 2.23 QUIET)
+if(Git_FOUND)
+  add_test(NAME verification_preview COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/verification_preview.cmake")
+elseif("$ENV{CI}")
+  message(FATAL_ERROR "Git 2.23 or later is required for the CI preview fixtures")
+else()
+  message(STATUS "Omitting preview fixtures because Git 2.23 or later is unavailable")
+endif()
+add_test(NAME verification_verdict COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/verification_verdict.cmake")
+add_test(NAME verification_comparison COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/verification_comparison.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/register_clang_tidy.cmake")

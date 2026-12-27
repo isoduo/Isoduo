@@ -1,0 +1,43 @@
+name: Verification verdict
+description: Compare this attempt's check outcomes and job conclusions against its plan
+inputs:
+  plan:
+    description: Name of the uploaded plan artifact
+    required: true
+  digest:
+    description: SHA256 from the planning step
+    required: true
+  jobs:
+    description: JSON of the caller's direct dependencies
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.plan }}
+        path: ${{ runner.temp }}/plan
+    - uses: actions/download-artifact@v4
+      if: always()
+      with:
+        pattern: verification-results-${{ github.run_attempt }}-*
+        path: ${{ runner.temp }}/results
+    - name: Compare evidence and publish the verdict
+      if: always()
+      shell: bash
+      env:
+        VERIFY_PR: ${{ github.event.pull_request.number }}
+        VERIFY_BASE: ${{ github.event.pull_request.base.sha }}
+        VERIFY_HEAD: ${{ github.event.pull_request.head.sha }}
+        VERIFY_DIGEST: ${{ inputs.digest }}
+        VERIFY_NEEDS: ${{ inputs.jobs }}
+        PLAN_FILE: ${{ github.workflow == 'Release' && 'release-plan.json' || 'verification-plan.json' }}
+      run: >-
+        cmake "-DROOT=$GITHUB_WORKSPACE" "-DPLAN=$RUNNER_TEMP/plan/$PLAN_FILE" "-DRESULTS=$RUNNER_TEMP/results"
+        "-DOUTPUT=$RUNNER_TEMP/verdict.json" -P cmake/ci/ReportVerdict.cmake
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: verification-verdict-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/verdict.json
+        if-no-files-found: error

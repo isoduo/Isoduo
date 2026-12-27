@@ -1,4 +1,4 @@
-﻿# Trial only: do not require this check until 20 consecutive first-attempt passes.
+# Trial only: do not require this check until 20 consecutive first-attempt passes.
 name: UIA trial
 on:
   push:
@@ -14,30 +14,53 @@ jobs:
   uia:
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
     env:
+      ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+      PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+      PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+      PREVIEW_FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
       MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
       MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
       GALLIUM_DRIVER: llvmpipe
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
           toolset: '14.44'
+      - uses: ./.github/actions/dependencies
+        if: vars.ISODUO_DISABLE_DEPENDENCY_CACHE != 'true'
+        with:
+          preset: windows-clang-cl-release
+          mesa: 'true'
       - name: Configure Release
         run: cmake --preset windows-clang-cl-release
       - name: Build Release
+        id: build
         run: cmake --build --preset windows-clang-cl-release
       - name: Check identifier names
-        run: ctest --preset windows-clang-cl-release -R '^identifier_naming'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cmake -P cmake/CheckTrialNaming.cmake
       - name: Download, verify and install application-local Mesa DLLs
+        id: mesa
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
       - name: Run UI Automation tests
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --timeout 900 -R '^uia_'
       - name: Upload CTest diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: uia-trial-diagnostics
-          path: build/Release/Testing/Temporary/
+          path: |
+            build/Release/Testing/Temporary/
+            build/Release/analysis/
           if-no-files-found: warn

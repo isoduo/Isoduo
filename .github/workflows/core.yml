@@ -1,47 +1,332 @@
 name: Core
+# The verdict looks up this PR request title in Core's run history.
+run-name: >-
+  ${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && 'Ignored label' ||
+      github.event_name == 'pull_request' && format('PR #{0} / {1} / {2}', github.event.pull_request.number,
+        github.sha, (github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && 'ci:full' || 'preview') ||
+      github.event_name == 'workflow_dispatch' && format('Manual full / {0}', github.sha) ||
+      format('Push / {0}', github.ref) }}
 on:
   push:
     branches: [main]
     tags: ['**']
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
 
+# Only new PR requests may cancel an existing request for that PR.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.ref_type == 'tag' && format('tag-run-{0}', github.run_id)) || github.ref }}
+  group: >-
+    Core-${{ (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
+      (github.event.action == 'labeled' && github.event.label.name != 'ci:full') ||
+      (github.event_name == 'pull_request' && github.run_attempt > 1)) && format('run-{0}', github.run_id) ||
+      github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  ISODUO_ANALYSIS_SHARDS: ${{ vars.ISODUO_ANALYSIS_SHARDS }}
+  PREVIEW_PR: ${{ github.event.pull_request.number }}
+  PREVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+  PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+  PREVIEW_FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+
 jobs:
-  core:
-    runs-on: windows-latest
+  verification-preview:
+    if: &requested github.event.action != 'labeled' || github.event.label.name == 'ci:full'
+    outputs:
+      archive_revision: ${{ steps.plan.outputs.archive_revision }}
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preview verification for this revision
+        id: plan
+        env:
+          PREVIEW_PR: ${{ github.event.pull_request.number }}
+        run: >-
+          cmake "-DROOT=$GITHUB_WORKSPACE" "-DEVENT=$GITHUB_EVENT_NAME"
+          "-DREPOSITORY=$GITHUB_REPOSITORY" "-DPR=$PREVIEW_PR" "-DREQUEST_ID=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          "-DWORKFLOW=$GITHUB_WORKFLOW" "-DREF=$GITHUB_REF" "-DFORCE_FULL=$PREVIEW_FULL"
+          "-DREVISION=$GITHUB_SHA" "-DBASE=$PREVIEW_BASE" "-DHEAD=$PREVIEW_HEAD"
+          "-DPLAN=$RUNNER_TEMP/verification-plan.json" -P cmake/ci/PreviewVerification.cmake
+      - name: Upload verification plan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verification-plan.json
+          if-no-files-found: error
+  # PR and manual checks share one run and attempt. Pushes need the named
+  # Linux and Render workflow conclusions for release eligibility.
+  linux:
+    name: Linux
+    if: &grouped github.event_name != 'push' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
+    uses: ./.github/workflows/linux.yml
+  render:
+    name: Render
+    if: *grouped
+    uses: ./.github/workflows/render.yml
+  archives:
+    name: Release archives
+    needs: verification-preview
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ci:full') &&
+      (needs.verification-preview.result != 'success' || needs.verification-preview.outputs.archive_revision != '')
+    uses: ./.github/workflows/archives.yml
+
+  core:
+    if: *requested
+    name: Core / Windows clang-cl ${{ matrix.config }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: Debug
+            preset: windows-clang-cl-debug-core
+          - config: Release
+            preset: windows-clang-cl-release-core
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
           toolset: '14.44'
-      - name: Build and test Release core
-        run: cmake --workflow --preset windows-clang-cl-release-core
-      - name: Build and test Debug core with a combined Debug and Release package
-        env:
-          ISODUO_PACKAGE_RELEASE_BUILD: ${{ github.workspace }}/build/Release-core
-        run: cmake --workflow --preset windows-clang-cl-debug-core
+      - run: cmake --preset ${{ matrix.preset }}
+      - id: build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Run core tests and project checks
+        id: tests
+        run: ctest --preset ${{ matrix.preset }} -LE '^(static-analysis|package-consumer)$'
+      - name: Install the package
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --preset ${{ matrix.preset }} -R '^package_install$'
+      - name: Prepare installed files for combined package consumers
+        id: export
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: >-
+          cmake "-DBUILD_DIR=${{ github.workspace }}/build/${{ matrix.config }}-core"
+          "-DCONFIG=${{ matrix.config }}" "-DEXPORT_DIR=${{ runner.temp }}/package"
+          -P cmake/ci/PackageArtifact.cmake
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
+        with:
+          name: clang-cl-core-${{ matrix.config }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Check installed files and package contract
+        id: contract
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ctest --preset ${{ matrix.preset }} -FS '^package$' -R '^(about_package_no_json|package_contract)$'
+      - name: Check standalone Release consumers
+        id: consumers
+        if: ${{ !cancelled() && matrix.config == 'Release' && steps.install.outcome == 'success' }}
+        run: ctest --preset ${{ matrix.preset }} -FS '^package$' -R '^(consumer_example|package_cross_compiler)$'
       - name: Upload CTest logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: core-ctest-logs
-          path: |
-            build/Release-core/Testing/Temporary/
-            build/Debug-core/Testing/Temporary/
+          name: core-${{ matrix.config }}-ctest-logs-${{ github.run_attempt }}
+          path: build/${{ matrix.config }}-core/Testing/Temporary/
           if-no-files-found: warn
-  windows-cl:
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: core-${{ matrix.preset }}
+          checks: |
+            ${{ matrix.preset }} ${{ steps.tests.outcome }} core
+            ${{ matrix.preset }} ${{ steps.install.outcome }} package_install
+            ${{ matrix.preset }} ${{ steps.contract.outcome }} about_package_no_json package_contract
+            ${{ matrix.config == 'Release' && format('windows-clang-cl-release-core {0} consumer_example package_cross_compiler', steps.consumers.outcome) || '' }}
+
+  combined:
+    name: Package consumers / Windows clang-cl Debug and Release
+    needs: core
+    # Try both downloads even if a test failed after the build.
+    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check tracked line endings
-        run: cmake -P cmake/ci/CheckLineEndings.cmake
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
           toolset: '14.44'
-      - name: Build and test the core with cl.exe
-        run: cmake --workflow --preset windows-cl-release-core
+      - uses: actions/download-artifact@v4
+        with:
+          name: clang-cl-core-Debug-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packages/Debug
+      - uses: actions/download-artifact@v4
+        with:
+          name: clang-cl-core-Release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packages/Release
+      # Generate local install rules against the two prebuilt sets of libraries.
+      - run: cmake --preset windows-clang-cl-debug-core "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${{ runner.temp }}/packages/Debug/prefix/lib"
+      - run: cmake --preset windows-clang-cl-release-core "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${{ runner.temp }}/packages/Release/prefix/lib"
+      - name: Check relocated combined package with clang-cl and MSVC
+        id: consumers
+        env:
+          ISODUO_PACKAGE_ARTIFACTS: ${{ runner.temp }}/packages
+          ISODUO_PACKAGE_RELEASE_BUILD: ${{ github.workspace }}/build/Release-core
+        run: ctest --preset windows-clang-cl-debug-core -FS '^package$' -R '^(consumer_example|package_cross_compiler)$'
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: combined
+          checks: |
+            windows-clang-cl-debug-core ${{ steps.consumers.outcome }} consumer_example package_cross_compiler
+
+  windows-cl:
+    if: *requested
+    name: Core and package consumers / Windows MSVC Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - run: cmake --preset windows-cl-release-core
+      - id: build
+        run: cmake --build --preset windows-cl-release-core
+      - name: Run MSVC core tests and project checks
+        id: tests
+        run: ctest --preset windows-cl-release-core -LE '^(static-analysis|package-consumer)$'
+      - name: Test MSVC package and consumers
+        id: package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --preset windows-cl-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
+      - name: Check tracked line endings
+        id: endings
+        if: ${{ !cancelled() }}
+        run: cmake -P cmake/ci/CheckLineEndings.cmake
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: windows-cl
+          checks: |
+            windows-cl-release-core ${{ steps.tests.outcome }} core
+            windows-cl-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_contract
+            windows-cl-release-core ${{ steps.endings.outcome }} line-endings
+
+  analysis:
+    if: *requested
+    name: Static analysis / ${{ matrix.preset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [windows-clang-cl-debug-core, windows-clang-cl-release-core, windows-cl-release-core]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build --preset ${{ matrix.preset }} --target isoduo_settings_demo_revision
+      - id: static
+        run: ctest --preset ${{ matrix.preset }} -L '^static-analysis$'
+      - name: Upload analysis diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.preset }}-analysis-${{ github.run_attempt }}
+          path: build/*-core/analysis/
+          if-no-files-found: error
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: analysis-${{ matrix.preset }}
+          checks: |
+            ${{ matrix.preset }} ${{ steps.static.outcome }} static_analysis
+
+  verdict:
+    # Even a skipped check must not claim the required PR check name.
+    name: >-
+      ${{ github.event_name == 'workflow_dispatch' && 'Manual full verification' ||
+          github.event_name == 'push' && 'Push verification' ||
+          (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'Ignored label' ||
+          'Verification verdict' }}
+    needs: [verification-preview, core, combined, windows-cl, analysis, linux, render, archives]
+    if: always() && github.event_name != 'push' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/verification-verdict
+        env:
+          GH_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
+        with:
+          plan: verification-plan-${{ github.run_attempt }}
+          digest: ${{ needs.verification-preview.outputs.plan_digest }}
+          jobs: ${{ toJSON(needs) }}
+
+  comparison:
+    name: Selection comparison
+    needs: [verification-preview, verdict]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.verdict.result != 'skipped' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verification-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/comparison
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          pattern: verification-results-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/comparison
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          pattern: '*-analysis-${{ github.run_attempt }}'
+          path: ${{ runner.temp }}/comparison
+      - name: Compare the proposal to full verification
+        if: ${{ !cancelled() }}
+        env:
+          VERIFY_PR: ${{ github.event.pull_request.number }}
+          VERIFY_BASE: ${{ github.event.pull_request.base.sha }}
+          VERIFY_HEAD: ${{ github.event.pull_request.head.sha }}
+          VERIFY_DIGEST: ${{ needs.verification-preview.outputs.plan_digest }}
+          VERDICT_JOB: ${{ needs.verdict.result }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: cmake "-DROOT=$GITHUB_WORKSPACE" "-DINPUT=$RUNNER_TEMP/comparison" -P cmake/ci/ReportComparison.cmake
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selection-comparison-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/comparison/
+          if-no-files-found: warn

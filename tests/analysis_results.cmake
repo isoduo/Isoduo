@@ -1,0 +1,17 @@
+# CTest can return success for skipped tests. Require a fresh, explicit pass
+# from every planned shard, even when the scheduler returned zero.
+get_filename_component(configuration "${BUILD_DIR}" NAME)
+set(summary "### ${configuration} / ${category}\n\n")
+foreach(shard RANGE 1 ${shards})
+  set(status "missing")
+  if(EXISTS "${work}/${shard}.result")
+    file(READ "${work}/${shard}.result" status)
+  endif()
+  string(APPEND summary "- Shard ${shard} of ${shards} — ${status}\n")
+  if(NOT status STREQUAL "passed")
+    message(SEND_ERROR "Required ${category} shard ${shard}: ${status}")
+  endif()
+endforeach()
+if(DEFINED ENV{GITHUB_STEP_SUMMARY})
+  file(APPEND "$ENV{GITHUB_STEP_SUMMARY}" "${summary}\n")
+endif()
