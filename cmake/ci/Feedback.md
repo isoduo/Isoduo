@@ -87,8 +87,11 @@ Exercise these decisions with `ctest --test-dir <build> -R '^verification_verdic
 
 Only the checked install prefix and its manifest cross runners. The consumer
 compares the clean source revision, request, toolchain, platform, build type,
-desktop option and file hashes before relocation. The Debug consumer explicitly
-imports a matching Release prefix too. To exercise the handoff locally run
+desktop option and file hashes. On the combined runner both clang-cl core
+presets generate fresh install rules with `CMAKE_ARCHIVE_OUTPUT_DIRECTORY`
+set to the corresponding downloaded `prefix/lib`. CTest installs Debug then
+Release into one prefix, checks both payloads survived and relocates the
+result for clang-cl and MSVC consumers. To exercise the handoff locally run
 the `package_artifact` CTest, which uses disposable installations.
 
 PR archives and manual Release use the same read-only archive workflow.
