@@ -12,10 +12,10 @@ workflows within that run. The optional UIA trial retains its own run.
 On main and tags use the default three required workflow names. When gathering
 timings, supply only the exact skipped job names confirmed by the event and
 plan in `PLANNED_SKIPS`. For example, a PR with no archive revision can omit
-`Release archives`. On push, the Core caller omits `Linux;Render;Release archives;Push verification`
-because Linux and Render have separate push runs and Core aggregates PR and manual runs only. Unlisted skips still prevent
-a successful measurement. This report measures the jobs supplied to it and
-does not authorize a merge or release.
+`Release archives`. An unexpected skip in a required job prevents success.
+Core's `Selection comparison` is advisory and needs no entry in `PLANNED_SKIPS`.
+This report measures the jobs supplied to it and does not authorize a merge
+or release.
 
 | Group | Work and prerequisites |
 | --- | --- |
@@ -128,9 +128,23 @@ to measure older attempts. Reruns that execute only failed jobs report their
 own job usage. Add the separately measured prior attempts when comparing
 the full cost of a revision.
 
+For a push to `main` or a tag, check the Core jobs snapshot against
+[`core.yml`](../../.github/workflows/core.yml) at the measured revision.
+Linux and Render run separately. Core requests archives only on PRs and
+skips `verdict` on pushes. List only these four confirmed omissions.
+
+Actions can skip `verdict` before evaluating its name. Use its exact decoded
+`jobs[].name`, preserving line breaks and indentation as in this push example.
+If the snapshot shows the plain name, use `verdict_name="Push verification"`.
+
 ~~~sh
+verdict_name="github.event_name == 'workflow_dispatch' && 'Manual full verification' ||
+    github.event_name == 'push' && 'Push verification' ||
+    (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'Ignored label' ||
+    'Verification verdict'"
 cmake "-DRUNS_FILE=$scratch/runs.json" "-DJOBS_DIR=$scratch" \
-  "-DREVISION=$revision" "-DEVENT=$event" "-DTRIGGERED_AT=$event_time" \
+  "-DREVISION=$revision" -DEVENT=push "-DTRIGGERED_AT=$event_time" \
+  "-DPLANNED_SKIPS=Linux;Render;Release archives;$verdict_name" \
   -DFINAL_TARGET_SECONDS=2700 -P cmake/ci/ReportFeedback.cmake
 ~~~
 
