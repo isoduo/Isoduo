@@ -1,10 +1,17 @@
+function(find_analysis_scanner output tidy)
+  file(REAL_PATH "${tidy}" executable)
+  get_filename_component(tool_dir "${executable}" DIRECTORY)
+  find_program(${output} clang-scan-deps HINTS "${tool_dir}" NO_CACHE)
+  return(PROPAGATE ${output})
+endfunction()
+
 # Scan this configuration's original commands, including every definition set
 # for repeated sources. Bound the JSON size parsed by each CMake string(JSON).
 function(header_dependents)
-  file(REAL_PATH "${CLANG_TIDY}" tidy)
-  get_filename_component(tool_dir "${tidy}" DIRECTORY)
-  find_program(scanner clang-scan-deps HINTS "${tool_dir}" NO_CACHE)
-  if(NOT scanner)
+  if(NOT DEFINED CLANG_SCAN_DEPS)
+    find_analysis_scanner(CLANG_SCAN_DEPS "${CLANG_TIDY}")
+  endif()
+  if(NOT CLANG_SCAN_DEPS)
     return()
   endif()
   set(dependents "")
@@ -29,7 +36,7 @@ function(header_dependents)
     endif()
     string(REGEX REPLACE ",$" "" commands "${commands}")
     file(WRITE "${preview}/commands.json" "[${commands}]")
-    execute_process(COMMAND "${scanner}" -format=experimental-full -j 4
+    execute_process(COMMAND "${CLANG_SCAN_DEPS}" -format=experimental-full -j 4
       "-compilation-database=${preview}/commands.json"
       OUTPUT_VARIABLE graph RESULT_VARIABLE status ERROR_FILE "${preview}/scanner.log")
     file(REMOVE "${preview}/commands.json")

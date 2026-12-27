@@ -21,13 +21,25 @@ keeps full scope. Added headers also use full scope because they can
 change how existing includes resolve. Repository-wide checks, including
 catch-site counts, stay outside the proposed shard selection.
 
-To exercise the comparison locally, configure a preset with clang-tidy,
-clang-query and clang-scan-deps available. Run
+To exercise the comparison locally, configure a preset with Git 2.23 or
+newer, clang-tidy, clang-query and clang-scan-deps available. Run
 `ctest --test-dir <build> -V -R "^analysis_preview_fixtures$"` for a
 self-contained Git and Clang example. For a checkout with the event
 variables above, run the usual analysis CTests on a prepared build with
 generated headers present. Source archives retain their full release
 checks. Local runs without a tested SHA perform ordinary analysis only.
+
+The preview fixtures create their own Git histories. Without Git, local
+CTest omits both preview fixtures and the checkout-specific assertion in
+`verification_verdict`. Without clang-scan-deps, only the analysis preview
+fixture is omitted. The full clang-tidy and clang-query checks still run
+when installed. Set `-DISODUO_CLANG_SCAN_DEPS:FILEPATH=` at configure time
+to reproduce that case, or `-DCMAKE_DISABLE_FIND_PACKAGE_Git=ON` to disable
+Git discovery for fixture registration. Reconfigure after installing tools.
+With `CI=true`, test configuration requires all four tools. Run
+`ctest --test-dir <build> --output-on-failure -R "^preview_prerequisites$"`
+to check registration and CI diagnostics. The analysis preview fixture
+also checks that a missing scanner keeps all inputs for a changed header.
 
 ## Evidence for the selection trial
 
