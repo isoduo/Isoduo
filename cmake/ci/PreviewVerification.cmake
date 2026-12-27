@@ -55,7 +55,9 @@ function(select_preview)
 
   # Select the Release archive path on the entire comparison, including
   # deletions. A full fallback on an earlier path must not hide archive work.
-  if(changes MATCHES "\t([.]github/workflows/(release|archives)[.]yml|[.]gitattributes|CMakePresets[.]json|cmake/(SourceRevision[.]cmake|LinuxPresets[.]json|ci/[^/\n]+[.]cmake)|tests/release_decision[.]cmake)(\n|$)")
+  # Git-quoted paths cannot safely be ruled out by the literal path filter.
+  if(changes MATCHES "\t\"" OR
+     changes MATCHES "\t([.]github/workflows/(release|archives)[.]yml|[.]gitattributes|CMakePresets[.]json|cmake/(SourceRevision[.]cmake|LinuxPresets[.]json|ci/[^/\n]+[.]cmake)|tests/release_decision[.]cmake)(\n|$)")
     set(archive_revision "${HEAD}" PARENT_SCOPE)
   endif()
 
