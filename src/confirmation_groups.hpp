@@ -19,14 +19,47 @@ class ConfirmationGroups {
 public:
     using Members = std::vector<ConfirmationMember>;
 
+    // The callback can change live membership while this batch is in flight.
+    struct Submission {
+        Members members;
+        std::vector<ConfirmFieldChange> changes;
+
+        template <class Accept, class SetError, class FocusError>
+        void complete(const ConfirmationResult& outcome, Accept accept, SetError setError, FocusError focusError) const {
+            if (outcome.result) {
+                for (std::size_t i = 0; i < members.size(); ++i) accept(members[i], changes[i]);
+                return;
+            }
+
+            auto first = members.end();
+            for (const auto& error : outcome.errors) {
+                const auto member = std::ranges::find(members, error.field, &ConfirmationMember::field);
+                if (member == members.end()) continue;
+                setError(member->id, error.message);
+                if (!error.message.empty() && member < first) first = member;
+            }
+            if (first != members.end()) focusError(first->id);
+        }
+    };
+
     const Members& add(const Id& id, const ButtonHandle& owner, Members members) {
         return groups_.emplace(id, Group{owner, std::move(members)}).first->second.members;
     }
 
-    const Members* membersFor(const Id& id, const ButtonHandle& owner) const {
+    template <class Prepare>
+    Submission snapshot(const Id& id, const ButtonHandle& owner, Prepare prepare) const {
+        Submission batch;
         const auto group = groups_.find(id);
-        if (group == groups_.end() || group->second.owner != owner) return nullptr;
-        return &group->second.members;
+        if (group == groups_.end() || group->second.owner != owner) return batch;
+        batch.members.reserve(group->second.members.size());
+        batch.changes.reserve(group->second.members.size());
+        for (const auto& member : group->second.members) {
+            if (auto change = prepare(member)) {
+                batch.members.push_back(member);
+                batch.changes.push_back(std::move(*change));
+            }
+        }
+        return batch;
     }
 
     bool owns(std::string_view button) const { return groups_.contains(button); }

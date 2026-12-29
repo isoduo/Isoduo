@@ -584,6 +584,34 @@ void groupSubmitsEveryKindAsOneBatch() {
     check(bool(apply.invoke()) && handed(true), "An accepted batch makes every submitted value an origin");
 }
 
+void groupAcceptsSubmittedTextWhileNewerEditsSurvive() {
+    Fixture<PlainText> f;
+    auto apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    check(bool(f.field.connectSource(f.model.source())), "Connect the text source");
+    int calls = 0;
+    check(bool(f.ui->connectConfirmation(apply, {f.field}, [&](const auto& changes) {
+        check(changes.size() == 1, "One field participates");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        if (++calls == 1) {
+            check(apply.invoke().status == Status::busy, "The running Apply button rejects reentry");
+            check(bool(f.field.setValue(u"newer")), "Edit again during submission");
+            f.publish(u"source");
+            check(change.value == u"submitted" && change.origin == PlainText::first,
+                  "Editing and source notifications leave the submitted record intact");
+        } else {
+            check(change.value == u"newer" && change.origin == u"submitted",
+                  "Only the submitted value becomes the next origin");
+        }
+        return ConfirmationResult{{Status::ok, u"Saved"}, {}};
+    })), "Connect Apply");
+    check(bool(f.field.setValue(u"submitted")), "Edit the text before Apply");
+    const auto saved = apply.invoke();
+    check(saved && saved.message == u"Saved" && calls == 1 && f.shows(u"newer"),
+          "Apply keeps the callback result and the newer draft");
+    check(bool(apply.invoke()) && calls == 2, "Submit the newer draft separately");
+    check(bool(f.field.undo()) && f.shows(u"submitted"), "Text undo still reaches the previous draft");
+}
+
 template <class Kind> void failedSubscribeLeavesTheUiRunning() {
     Fixture<Kind> f;
     int reads = 0;
@@ -1655,6 +1683,7 @@ template <class Kind, bool conflict> void replacementWithoutUsableText() {
 int main() {
     const test::Case cases[] = {
         {"confirmation group: every kind in one batch", groupSubmitsEveryKindAsOneBatch},
+        {"confirmation group: acceptance preserves newer edits", groupAcceptsSubmittedTextWhileNewerEditsSurvive},
         {"checkbox: refused connections", refusesWhatItCannotConnectOrWrite<Checkbox>},
         {"checkbox: follows its source", fieldWithoutDraftFollowsSource<Checkbox>},
         {"checkbox: keeps and marks a draft", draftIsKeptAndMarked<Checkbox>},
