@@ -909,7 +909,7 @@ Both executables use the same headless workloads. The allocation variant counts
 scalar C++ `new` calls and requested bytes on the workload thread. It excludes
 aligned allocations and allocations made directly through the C allocator.
 
-Run each executable with `--benchmark_min_time=1x --benchmark_repetitions=5`
+Run each executable with `--benchmark_min_time=1x --benchmark_repetitions=6`
 and `--benchmark_out_format=json --benchmark_out=<scratch-path>`, using a different
 output file for each executable. Keep both JSON files outside the checkout.
 Reports include source revision and dirty state from configuration, compiler,
@@ -919,7 +919,42 @@ names and configurations using `real_time`. That manually timed interval covers
 the workload operation and its in-loop assertions. An unreported warmup primes
 the runtime, and per-iteration setup and teardown stay outside the interval.
 
-Run CTest with `-R '^component_benchmark_report$'` in the enabled build to
-validate both variants. The check gates completed operations and repeatable
-allocation counts, and writes both JSON reports to the build directory. The
-Linux Clang core job keeps those reports as artifacts. Timing is advisory.
+The screen workloads use 320 x 240 and 1280 x 720 viewports with 100 and
+1,000 components. Existing lifecycle workloads also cover 10,000 components. They cover arrangement after scrolling or
+resizing, successful hits, clipped misses, and draw-list geometry.
+The scroll case changes a viewport offset through the frame input interface
+before running the current layout implementation. The draw case measures
+recording geometry commands without font shaping or GPU submission.
+
+Run CTest with `-R '^component_benchmark_(compare|report)$'` in the enabled
+build. Completed operations and repeatable allocation counts are required.
+A control executes an extra hit query and must fail the work-count check.
+
+The Linux Clang core job retains the raw reports and a comparison table. For
+each screen workload and instrumentation mode, the first three repetitions establish
+a same-run baseline and the last three provide a second sample. The table
+reports medians, observed ranges, and deltas. The raw reports retain individual
+durations and standard deviations. A slowdown is flagged when the ranges do
+not overlap and the median increase exceeds their combined widths.
+
+To compare independently saved reports, run
+`cmake -DBASELINE=<saved-json> -DCANDIDATE=<new-json> -P tests/compare_component_benchmark_reports.cmake`.
+Pass `-DOUTPUT=<scratch-path>` to retain the comparison. An enabled CI build
+accepts a trusted directory of baseline screen reports through
+`ISODUO_BENCHMARK_BASELINE_DIR`. With no supplied baseline, its artifact
+records that absence alongside the same-run calibration. Saved inputs are
+checked for clean source identity, build, host, configuration, instrumentation,
+workload, completed operations and sampling compatibility.
+The host is the default comparison scope. Set `ISODUO_BENCHMARK_MACHINE_CLASS`
+only for equivalent machines. The CPU model and reported CPU/cache topology
+must still match. Comparable pairs
+report both revisions, sample ranges and median deltas.
+
+For cross-revision comparisons, use clean builds with the same platform,
+runner class, compiler version, configuration, workload, timing unit,
+iteration count, and instrumentation mode. Collect repeated same-revision
+pairs across independent runs to estimate the noise floor for each workload.
+Confirm a suspected slowdown on comparable reruns before enabling a timing
+gate. Timing classifications remain advisory. The workload reports measure
+application operations. CI feedback-time targets measure how soon contributors
+receive test results.
