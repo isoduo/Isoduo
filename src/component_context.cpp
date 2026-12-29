@@ -429,7 +429,7 @@ void ComponentWrite::onBlur(std::function<void()> callback) {
 }
 void ComponentWrite::removeSelf() {
     if (!hasInstance()) return;
-    ui_.pendingRemovals_.push_back(id());
+    ui_.operations_.requestRemoval(id());
 }
 void ComponentWrite::bind(Action action, StopReasonKind failureKind) {
     if (!hasInstance()) return;
@@ -481,7 +481,7 @@ struct ComponentWrite::OperationHold::Scope {
 ComponentWrite::OperationHold::OperationHold(ComponentWrite& component) : scope_(new Scope(component.ui_)) {}
 ComponentWrite::OperationHold::~OperationHold() noexcept(false) { delete scope_; }
 Result ComponentWrite::runAsInput(ErasedOperation operation) {
-    if (!hasInstance() || ui_.removalPending(id())) return missingComponent();
+    if (!identity_) return missingComponent();
     return ui_.runOperation(*identity_, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
 }
 void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<OwnedOperation()> make) {
@@ -489,13 +489,13 @@ void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<Own
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return;
     ui_.bind(id(), [&ui = ui_, identity = *identity_, make = std::move(make)] {
-        if (!ui.sameInstance(identity)) return missingComponent();
+        if (auto access = ui.componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
         auto operation = make();
         return ui.runOperation(identity, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
     }, failureKind);
 }
 Result ComponentWrite::perform(ErasedOperation operation) {
-    if (!hasInstance() || ui_.removalPending(id())) return missingComponent();
+    if (!identity_) return missingComponent();
     return ui_.performDeclared(*identity_, Operation{operation.name, operation.validate, operation.apply});
 }
 template <class Handle> Handle ComponentWrite::handle() {

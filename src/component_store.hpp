@@ -60,6 +60,12 @@ public:
         return found == records_.end() ? nullptr : &found->second;
     }
 
+    bool matches(std::string_view id, const std::weak_ptr<void>& lifetime) const {
+        if (lifetime.expired()) return false;
+        const auto* record = find(id);
+        return record && !lifetime.owner_before(record->lifetime) && !record->lifetime.owner_before(lifetime);
+    }
+
     // For framework-only readers. Collect owned values here before calling application code.
     template<class Read> void readInOrder(Read read) const {
         for (const auto* record : declarationOrder_) read(*record);

@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <string>
+#include <utility>
 using namespace isoduo;
 static void check(bool ok) { if (!ok) throw std::runtime_error("SEM01 failed"); }
 namespace {
@@ -75,6 +76,176 @@ void invalidTooltipCreation() {
     probe.rejects([&] { return probe.ui.addTooltip("tip", probe.source, u""); }, "text", "empty");
     test::check(bool(probe.ui.addTooltip("tip", probe.source, u"Help")), "a corrected tooltip can reuse the rejected ID and source");
 }
+
+enum class CaptureChangeKind { none, alreadyDisabled, disable, replace, stop };
+
+void invokeAcrossCapture(bool semantic, CaptureChangeKind change) {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto target = test::requireValue(ui.addButton({.id = "target", .label = u"Original"}));
+    test::requireValue(ui.addButton({.id = "witness"}));
+    auto trigger = test::requireValue(ui.addButton({.id = "trigger"}));
+    int originalCalls = 0;
+    int replacementCalls = 0;
+    int triggerCalls = 0;
+    int reads = 0;
+    int readsAtCommand = 0;
+    bool recording = false;
+    bool armed = false;
+    Status effect = Status::failed;
+    Status rebound = Status::failed;
+    test::check(bool(target.bind([&] {
+        ++originalCalls;
+        readsAtCommand = reads;
+        return Result{};
+    })), "bind the original command");
+    test::check(bool(trigger.bind([&]() -> Result {
+        ++triggerCalls;
+        throw std::runtime_error("capture stop");
+    })), "bind a command that stops the UI");
+    if (change == CaptureChangeKind::alreadyDisabled)
+        test::check(bool(target.enable(false)), "disable before capture");
+    auto label = test::requireValue(ui.addLabel({.id = "name", .target = "witness", .labelKind = LabelKind::name}));
+    test::check(bool(label.connectSource([&] {
+        if (recording) ++reads;
+        if (std::exchange(armed, false)) {
+            switch (change) {
+            case CaptureChangeKind::disable:
+                effect = target.enable(false).status;
+                break;
+            case CaptureChangeKind::replace: {
+                effect = target.remove().status;
+                auto replacement = ui.addButton({.id = "target", .label = u"Replacement"});
+                rebound = replacement ? replacement.get()->bind([&] {
+                    ++replacementCalls;
+                    return Result{};
+                }).status : replacement.status;
+                break;
+            }
+            case CaptureChangeKind::stop:
+                effect = trigger.invoke().status;
+                break;
+            default:
+                break;
+            }
+        }
+        return u"Witness";
+    })), "connect a witness name reader");
+    const auto before = test::requireValue(ui.semantics().get({"target"}));
+    auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    armed = change != CaptureChangeKind::none && change != CaptureChangeKind::alreadyDisabled;
+    recording = true;
+    const auto invoke = [&] { return semantic ? ui.semantics().perform({"target"}, Verb::invoke) : target.invoke(); };
+    const auto result = invoke();
+    recording = false;
+
+    test::check(!armed && replacementCalls == 0, "capture consumes the reentry without calling a replacement");
+    if (change == CaptureChangeKind::stop) {
+        const auto reason = ui.stopReason();
+        test::check(result.status == Status::failed && effect == Status::failed && triggerCalls == 1 && originalCalls == 0,
+                    "only the throwing command runs and the interrupted action fails");
+        test::check(reads == 1 && reason && reason->kind == StopReasonKind::applicationException &&
+                    reason->where == "invoke: action" && reason->message == "capture stop", "capture stops at the first error");
+        test::check(invoke().status == Status::failed && ui.stopReason() == reason && triggerCalls == 1,
+                    "a later action retains the first stop reason");
+        return;
+    }
+    const auto after = test::requireValue(ui.semantics().get({"target"}));
+    if (change == CaptureChangeKind::replace) {
+        test::check(result.status == Status::notFound && effect == Status::ok && rebound == Status::ok && originalCalls == 0,
+                    "an action interrupted by replacement invokes neither instance");
+        test::check(after.instance != before.instance && after.name == u"Replacement" && target.invoke().status == Status::notFound,
+                    "the original handle stays stale after ID reuse");
+        test::check(bool(ui.semantics().perform({"target"}, Verb::invoke)) && replacementCalls == 1,
+                    "a fresh action invokes the replacement once");
+    } else if (change == CaptureChangeKind::none) {
+        test::check(bool(result) && originalCalls == 1 && after.instance == before.instance && after.enabled,
+                    "an admitted action uses the original enabled instance once");
+        test::check(readsAtCommand > 0 && reads > readsAtCommand, "the command runs between before and after capture");
+    } else {
+        test::check(result.status == Status::disabled && originalCalls == 0 && after.instance == before.instance && !after.enabled,
+                    "both disabled paths refuse the same instance without invoking");
+        if (change == CaptureChangeKind::disable)
+            test::check(effect == Status::ok && reads > 0, "the same instance became disabled during capture");
+        else
+            test::check(reads == 0, "initial rejection runs no capture");
+    }
+}
+
+void typedInvokeAcrossCapture() {
+    for (auto change : {CaptureChangeKind::none, CaptureChangeKind::alreadyDisabled, CaptureChangeKind::disable,
+                        CaptureChangeKind::replace, CaptureChangeKind::stop})
+        invokeAcrossCapture(false, change);
+}
+
+void semanticInvokeAcrossCapture() {
+    for (auto change : {CaptureChangeKind::none, CaptureChangeKind::alreadyDisabled, CaptureChangeKind::disable,
+                        CaptureChangeKind::replace, CaptureChangeKind::stop})
+        invokeAcrossCapture(true, change);
+}
+
+enum class CaptureEntryKind { description, typedHover, semanticHover, semanticMenu };
+
+void entryCannotRetargetDuringCapture(CaptureEntryKind entry) {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto target = test::requireValue(ui.addButton({.id = "target", .label = u"Original"}));
+    if (entry == CaptureEntryKind::semanticMenu)
+        test::requireValue(ui.addContextMenu(target, {{.id = "command", .label = u"Command"}}));
+    test::requireValue(ui.addButton({.id = "witness"}));
+    auto label = test::requireValue(ui.addLabel({.id = "name", .target = "witness", .labelKind = LabelKind::name}));
+    bool armed = false;
+    Result removed;
+    Status added = Status::failed;
+    Status menuAdded = Status::failed;
+    test::check(bool(label.connectSource([&] {
+        if (std::exchange(armed, false)) {
+            removed = target.remove();
+            auto replacement = ui.addButton({.id = "target", .label = u"Replacement"});
+            added = replacement.status;
+            if (replacement && entry == CaptureEntryKind::semanticMenu)
+                menuAdded = ui.addContextMenu(*replacement.get(), {{.id = "command", .label = u"Command"}}).status;
+        }
+        return u"Witness";
+    })), "connect a name reader that can replace the target");
+    auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    armed = true;
+    const auto status = [&] {
+        switch (entry) {
+        case CaptureEntryKind::description: {
+            const auto result = target.describe();
+            test::check(!result.value, "the old handle cannot describe the replacement");
+            return result.status;
+        }
+        case CaptureEntryKind::typedHover: return ui.simulateHover(target).status;
+        case CaptureEntryKind::semanticHover: return ui.semantics().perform({"target"}, Verb::hover).status;
+        case CaptureEntryKind::semanticMenu: return ui.semantics().perform({"target"}, Verb::contextMenu).status;
+        }
+        throw std::logic_error("unhandled capture entry");
+    }();
+    test::check(!armed && bool(removed) && added == Status::ok, "capture retires and replaces the original button");
+    test::check(status == Status::notFound, "the in-progress operation rejects the retired instance");
+    if (entry == CaptureEntryKind::semanticMenu) {
+        test::check(menuAdded == Status::ok && !test::requireValue(ui.contextMenuOpen()),
+                    "the in-progress action never opens the replacement menu");
+        test::check(bool(ui.semantics().perform({"target"}, Verb::contextMenu)), "a fresh action opens the replacement menu");
+    } else if (entry != CaptureEntryKind::description) {
+        test::check(!test::requireValue(ui.hover()), "the in-progress action never hovers the replacement");
+        test::check(bool(ui.semantics().perform({"target"}, Verb::hover)), "a fresh action hovers the replacement");
+    }
+    test::check(test::requireValue(ui.semantics().get({"target"})).name == u"Replacement", "a fresh lookup finds the replacement");
+}
+
+void descriptionCannotRetargetDuringCapture() {
+    entryCannotRetargetDuringCapture(CaptureEntryKind::description);
+}
+void hoverCannotRetargetDuringCapture() {
+    entryCannotRetargetDuringCapture(CaptureEntryKind::typedHover);
+    entryCannotRetargetDuringCapture(CaptureEntryKind::semanticHover);
+}
+void menuCannotRetargetDuringCapture() {
+    entryCannotRetargetDuringCapture(CaptureEntryKind::semanticMenu);
+}
 }
 
 int main() {
@@ -83,6 +254,11 @@ int main() {
         {"duplicate opaque component ID", duplicateOpaqueId},
         {"1-2 invalid dialog creation", invalidDialogCreation},
         {"1-2 invalid tooltip creation", invalidTooltipCreation},
+        {"typed invoke across capture", typedInvokeAcrossCapture},
+        {"semantic invoke across capture", semanticInvokeAcrossCapture},
+        {"description cannot retarget during capture", descriptionCannotRetargetDuringCapture},
+        {"hover cannot retarget during capture", hoverCannotRetargetDuringCapture},
+        {"menu cannot retarget during capture", menuCannotRetargetDuringCapture},
     };
     if (test::run("usage diagnostics", usageCases)) return 1;
     {

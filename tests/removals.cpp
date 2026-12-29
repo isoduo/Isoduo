@@ -1236,6 +1236,8 @@ void pendingTargetRefusesOwnerWrites() {
         for (const auto& refused : {field.enable(false), field.readOnly(true), field.setTextAlign(TextAlign::right),
                                     field.setError(u"Late"), field.setValue(u"Late")})
             check(refused.status == Status::notFound, "A pending component refuses writes");
+        check(ui.semantics().perform({"field"}, Verb::setValue, std::u16string(u"Late")).status == Status::notFound,
+              "A pending component also refuses semantic writes");
         const auto* record = host.find("field");
         check(record && record->enabled && !record->readOnly && record->textAlign == TextAlign::left,
               "The record kept until the safe point is left unchanged");
@@ -1504,23 +1506,34 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     auto waiting = test::requireValue(ui.addTextField({.id = "waiting", .label = u"Waiting"}));
     auto retiring = test::requireValue(ui.addTextField({.id = "retiring", .label = u"Retiring"}));
     auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
+    auto later = test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
     bool waited = false;
-    int cancellations = 0;
+    bool laterWaited = false;
+    std::vector<Id> cancellations;
     Status written = Status::ok;
+    Status queued = Status::failed;
+    const Source<std::u16string> waitingSource{
+        [] { return std::u16string(u"text"); },
+        [&](std::function<void()>) {
+            return std::function<void()>([&] { cancellations.push_back("waiting"); });
+        }};
+    check(bool(waiting.connectSource(waitingSource)), "Connect the waiting source");
     // Named, because cl.exe 19.44 stops with an internal error when this is written inside the connectSource() call.
     const Source<std::u16string> source{
         [] { return std::u16string(u"text"); },
         [&](std::function<void()>) {
             return std::function<void()>([&] {
-                ++cancellations;
+                cancellations.push_back("retiring");
                 ui.semantics().dispatchEvents();
                 waited = host.find("waiting") != nullptr;
                 written = retiring.enable(false).status;
+                queued = later.remove().status;
+                laterWaited = host.find("later") != nullptr;
+                cancellations.push_back("returning");
             });
         }};
     check(bool(retiring.connectSource(source)), "Connect the source");
     auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
-    test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
     check(bool(trigger.bind([&] {
         check(bool(waiting.remove()) && bool(retiring.remove()), "Both removals are accepted");
         return Result{};
@@ -1528,9 +1541,11 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     check(bool(trigger.invoke()) && !ui.stopReason(), "The action runs");
     check(waited, "A dispatch during the commit does not commit inside it");
     check(written == Status::notFound, "The component being removed still refuses writes");
-    check(!host.find("waiting") && !host.find("retiring"), "Both components are removed");
+    check(queued == Status::ok && laterWaited, "A removal requested during cancellation waits for that callback");
+    check(!host.find("waiting") && !host.find("retiring") && !host.find("later"), "The active commit drains all removals");
     uiOwner.reset();
-    check(cancellations == 1, "Reentrant dispatch and UI destruction do not cancel the source again");
+    check(cancellations == std::vector<Id>{"retiring", "returning", "waiting"},
+          "The next cancellation waits for the first to return and each source is canceled once");
 }
 }
 int main() {
