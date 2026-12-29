@@ -28,3 +28,13 @@ foreach(mode same shift resize focus missing corrupt)
       "-DMODE=${mode}" "-DSCENE=${scene}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/golden/${mode}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/golden.cmake")
 endforeach()
+
+if(GTEST_SOURCE)
+  set(INSTALL_GTEST OFF CACHE BOOL "")
+  set(BUILD_GMOCK OFF CACHE BOOL "")
+  set(gtest_force_shared_crt ON CACHE BOOL "")
+  add_subdirectory("${GTEST_SOURCE}" googletest)
+  add_executable(headless_assertions assertions.cpp)
+  target_link_libraries(headless_assertions PRIVATE Isoduo::Testing Isoduo::AppearanceWeb GTest::gtest_main)
+  add_test(NAME headless_assertions COMMAND headless_assertions)
+endif()

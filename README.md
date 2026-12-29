@@ -856,6 +856,23 @@ Pass a snapshot from the same UI to `perform` with the desired semantic verb.
 The semantic tree applies the action's normal admission rules and rejects
 snapshots of removed or replaced instances.
 
+For GoogleTest, include `<isoduo/testing_gtest.hpp>` and link your test to
+`Isoduo::Testing` and `GTest::gtest` from your application's GoogleTest setup.
+The adapter returns GoogleTest assertion results, so use `EXPECT_TRUE` for
+nonfatal checks and `ASSERT_TRUE` for fatal checks.
+
+```cpp
+using namespace isoduo::testing;
+EXPECT_TRUE(hasText(session, {"save"}, u"Save"));
+EXPECT_TRUE(hasText(session, {"save"}, u"Cancel", false));
+ASSERT_TRUE(isVisible(session, u"Save"));
+EXPECT_TRUE(isEnabled(session, u"Save", false));
+```
+
+Text checks compare the semantic name by node reference. State checks resolve
+one exact semantic name and compare its snapshot flag to the expected boolean.
+A missing or ambiguous target fails even when the expected state is false.
+
 The [standalone sample](examples/headless_testing) can be configured
 with `-DCMAKE_PREFIX_PATH=<install-prefix> -DCMAKE_BUILD_TYPE=Release`, built,
 and run with CTest.
