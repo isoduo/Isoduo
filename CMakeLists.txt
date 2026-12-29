@@ -119,6 +119,7 @@ if(ISODUO_BUILD_TESTS)
       "-DARCHIVE=${PROJECT_SOURCE_DIR}/third_party/benchmark.tar.gz"
       -P "${PROJECT_SOURCE_DIR}/tests/component_benchmark_report.cmake")
   endif()
+  include(GoogleTest)
   block()
     include(tests/googletest.cmake)
     include(tests/headless_google_test.cmake)

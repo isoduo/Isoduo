@@ -24,7 +24,6 @@ if(UNIX)
   target_link_libraries(isoduo_gmock_main PUBLIC Threads::Threads)
 endif()
 
-include(GoogleTest)
 add_executable(isoduo_button_tests tests/button.cpp)
 isoduo_target(isoduo_button_tests)
 target_include_directories(isoduo_button_tests PRIVATE src)
