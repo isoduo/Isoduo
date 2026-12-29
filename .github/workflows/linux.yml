@@ -187,6 +187,8 @@ jobs:
         id: static
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape|cpp_diagnostics)'
+      - name: Check Linux lifecycle trial build validation
+        run: cmake "-DFIXTURE_ROOT=${{ runner.temp }}/isoduo-lifecycle-fixture-${{ matrix.compiler }}" -P tests/linux_lifecycle_trial.cmake
       - name: Install virtual desktop trial tools
         id: lifecycle_packages
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -196,12 +198,12 @@ jobs:
         id: lifecycle
         if: ${{ !cancelled() && steps.lifecycle_packages.outcome == 'success' }}
         continue-on-error: true
-        run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxLifecycle.cmake
+        run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" "-DPRESET=linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxLifecycle.cmake
       - uses: actions/upload-artifact@v4
         if: always() && steps.lifecycle.outcome != 'skipped'
         continue-on-error: true
         with:
-          name: linux-lifecycle-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: linux-lifecycle-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: build/linux-${{ matrix.compiler }}-release/linux-lifecycle.xml
           if-no-files-found: error
       - name: Upload analysis diagnostics
