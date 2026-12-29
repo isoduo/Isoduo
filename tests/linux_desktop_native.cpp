@@ -4,6 +4,7 @@
 #include "client_geometry.hpp"
 #include "desktop_paint.hpp"
 #include "renderer.hpp"
+#include "renderer_failure_checks.hpp"
 #include "check.hpp"
 #include "stop_checks.hpp"
 #include "core_internal.hpp"
@@ -370,9 +371,10 @@ int focusReveal(DesktopConfig config) {
     return 0;
 }
 
-void applicationFrames(DesktopConfig config) {
+int applicationFrames(DesktopConfig config) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
+    auto draft = test::requireValue(ui.addTextField({.id = "draft", .value = u"Unsaved edit"}));
     auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
     auto spacer = test::requireValue(ui.addDrawingArea({.id = "spacer", .label = u"Spacer"}));
     auto page = [&] { return layout::scroll(layout::column({
@@ -383,13 +385,32 @@ void applicationFrames(DesktopConfig config) {
     int calls = 0, presents = 0, recovery = 0;
     config.onRendererFailed = [&](Desktop& host, const RendererFailure&) {
         check(calls == 1 && !test::requireValue(ui.animating()), "Failed presentation pauses the continuation");
+        check(presents == 0, "The failed first frame is not presented");
+        check(rendererFailurePreservesDraft(draft, u"Unsaved edit"), "Renderer failure makes the draft read-only");
+        hooks.failRebuildOnce = true;
+        check(host.rebuildRenderer().status == Status::failed && host.rendererFailed(),
+              "A controlled rebuild failure leaves the renderer failed");
+        check(rendererFailurePreservesDraft(draft, u"Unsaved edit"), "Failed rebuild leaves the draft read-only");
         check(area.cancelFrame() && area.requestFrame(), "Accept cancellation and requests during failure");
         check(bool(host.rebuildRenderer()), "Rebuild after the callback already ran");
+        check(draft.draft().value == u"Unsaved edit" && bool(draft.setValue(u"Recovered edit")),
+              "Successful rebuild preserves the draft and restores editing");
         ++recovery;
     };
     auto opened = LinuxDesktopTest::create(ui, webAppearance(), page, scroll, config, &hooks);
+    if (config.renderBackend == RenderBackendKind::vulkan && opened.failure &&
+        (opened.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         opened.failure->kind == StartupFailureKind::contextVersion)) {
+        std::cerr << utf8FromUtf16(opened.failure->message) << '\n';
+        return 77;
+    }
     checkStartup(opened);
     auto& host = *opened.desktop;
+    check(host.nativeWindow() && (!config.backend || host.nativeWindow()->backend == *config.backend),
+          "The native window uses the requested desktop backend");
+    const auto caps = host.capabilities();
+    check(caps.renderBackend == config.renderBackend && !caps.renderer.empty(), "The desktop uses the requested renderer");
+    std::cout << "Renderer " << utf8FromUtf16(caps.renderer) << " / " << utf8FromUtf16(caps.version) << '\n';
     check(ui.simulateFrame({}).status == Status::notSupported, "Desktop owns frame time");
     using namespace std::chrono_literals;
     std::chrono::steady_clock::time_point now{};
@@ -467,6 +488,7 @@ void applicationFrames(DesktopConfig config) {
     check(ordered, "Ordered times and no submissions for callback-only frames");
     check(clipped, "Scrolling out pauses the request");
     check(resumed, "Visibility restoration runs the callback at the advanced time");
+    return 0;
 }
 void checkFaults(DesktopConfig config) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -713,8 +735,7 @@ int main(int argc, char** argv) {
             if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
                 return uiStop(config, StopScenario::openGLDebug);
             check(mode == "frames", "Unknown renderer verification mode");
-            applicationFrames(config);
-            return 0;
+            return applicationFrames(config);
         }
         if (mode == "retained-item-painting") retainedItemPainting();
         else if (mode == "locale") concurrentX11Locale(config);

@@ -774,7 +774,10 @@ inline int run(DesktopConfig config) {
 #ifdef _WIN32
         config.backend = DesktopBackendKind::windows;
 #else
-        config.backend = baseline.desktop->nativeWindow()->backend;
+        const auto* window = baseline.desktop->nativeWindow();
+        check(window && (!config.backend || window->backend == *config.backend),
+              "Desktop uses the requested native window backend");
+        config.backend = window->backend;
 #endif
         check(capabilities.renderBackend == config.renderBackend, "Desktop uses the requested backend");
         std::cout << utf8FromUtf16(capabilities.renderer) << " / " << utf8FromUtf16(capabilities.vendor) << " / "
