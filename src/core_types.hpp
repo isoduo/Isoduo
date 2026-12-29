@@ -99,7 +99,7 @@ struct MenuView {
 class HostClaim {
 public:
     explicit HostClaim(Ui& ui);
-    HostClaim(HostClaim&& other) noexcept : state_(std::exchange(other.state_, nullptr)) {}
+    HostClaim(HostClaim&& other) noexcept : state_(std::exchange(other.state_, nullptr)), lifetime_(std::move(other.lifetime_)) {}
     ~HostClaim();
     Status status() const { return state_ ? Status::ok : Status::busy; }
     UiState& state() const { return *state_; }
@@ -107,6 +107,7 @@ public:
     void release();
 private:
     UiState* state_;
+    std::weak_ptr<void> lifetime_;
 };
 const Placement* findPlacement(const Frame& frame, std::string_view id) noexcept;
 const Placement* hitPlacement(const Frame& frame, int x, int y);

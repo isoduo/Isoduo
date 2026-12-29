@@ -11,3 +11,7 @@ add_test(NAME headless_lifecycle COMMAND headless_lifecycle)
 add_executable(headless_semantics semantics.cpp)
 target_link_libraries(headless_semantics PRIVATE Isoduo::Testing Isoduo::AppearanceWeb)
 add_test(NAME headless_semantics COMMAND headless_semantics)
+
+add_executable(headless_pointer pointer.cpp)
+target_link_libraries(headless_pointer PRIVATE Isoduo::Testing Isoduo::AppearanceWeb)
+add_test(NAME headless_pointer COMMAND headless_pointer)
