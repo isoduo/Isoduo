@@ -227,31 +227,76 @@ void buttonAction() {
     check(!Probe::invoking(*ui) && Probe::executing(*ui).empty(), "No action remains in progress");
 }
 
-void replacingButtonAction() {
+void replacingButtonAction(bool semantic) {
     auto ui = test::createUi();
     auto button = test::requireValue(ui->addButton({.id = "go"}));
+    const auto invoke = [&] { return semantic ? ui->semantics().perform({"go"}, Verb::invoke) : button.invoke(); };
     auto lifetime = std::make_shared<int>(0);
     std::weak_ptr<int> running = lifetime;
     int replacementCalls = 0;
     bool retained = false;
+    bool executing = false;
+    Status nested = Status::ok;
     check(bool(button.bind([&, lifetime = std::move(lifetime), invocations = 0]() mutable {
         ++*lifetime;
         if (++invocations == 1) return Result{};
         auto* const observed = &retained;
         auto* const calls = &replacementCalls;
         const auto observer = running;
+        executing = test::requireValue(button.executing());
+        nested = invoke().status;
         const bool replaced = bool(button.bind([calls] {
             ++*calls;
             return Result{};
         }));
         if (auto live = observer.lock()) *observed = *live == 2;
-        return replaced ? Result{} : Result{Status::failed, {}};
+        return replaced && button.enable(false) ? Result{Status::ok, u"completed"} : Result{Status::failed, {}};
     })), "Bind the original action");
-    check(bool(button.invoke()), "The first invocation preserves the original action's state");
-    check(bool(button.invoke()), "The original action completes");
+    check(bool(invoke()), "The first invocation preserves the original action's state");
+    const auto completed = invoke();
+    check(completed.status == Status::ok && completed.message == u"completed",
+          "The original action keeps its result after disabling its button");
     check(retained && running.expired(), "The original capture lives through replacement and until return");
-    check(replacementCalls == 0, "Replacing the action does not invoke it");
-    check(bool(button.invoke()) && replacementCalls == 1, "The next invocation runs the replacement once");
+    check(nested == Status::busy && executing && !test::requireValue(button.executing()),
+          "Nested invocation rejects while the outer command is executing");
+    check(invoke().status == Status::disabled && replacementCalls == 0,
+          "The disabled button rejects invocation without running the replacement");
+    check(bool(button.enable(true)) && bool(invoke()) && replacementCalls == 1,
+          "Reenabling the button admits the replacement once");
+}
+
+void removingInvokedButton(bool semantic) {
+    auto ui = test::createUi();
+    auto button = test::requireValue(ui->addButton({.id = "go"}));
+    const auto oldInstance = test::requireValue(ui->semantics().get({"go"})).instance;
+    const auto invoke = [&] { return semantic ? ui->semantics().perform({"go"}, Verb::invoke) : button.invoke(); };
+    int originalCalls = 0;
+    Status nestedTyped = Status::ok;
+    Status nestedSemantic = Status::ok;
+    check(bool(button.bind([&] {
+        ++originalCalls;
+        if (auto removed = button.remove(); !removed) return removed;
+        nestedTyped = button.invoke().status;
+        nestedSemantic = ui->semantics().perform({"go"}, Verb::invoke).status;
+        return Result{Status::ok, u"removed"};
+    })), "Bind the self-removing action");
+    const auto completed = invoke();
+    check(completed.status == Status::ok && completed.message == u"removed" && originalCalls == 1,
+          "The retired button's command keeps its completed result");
+    check(nestedTyped == Status::notFound && nestedSemantic == Status::notFound,
+          "Pending removal refuses nested invocation through either channel");
+    check(!ui->stopReason() && ui->semantics().get({"go"}).status == Status::notFound,
+          "Removal retires the node without stopping the UI");
+
+    auto replacement = test::requireValue(ui->addButton({.id = "go"}));
+    int replacementCalls = 0;
+    check(bool(replacement.bind([&] { ++replacementCalls; return Result{}; })), "Bind the new instance");
+    check(test::requireValue(ui->semantics().get({"go"})).instance != oldInstance,
+          "The replacement receives a new semantic instance number");
+    check(button.invoke().status == Status::notFound && replacementCalls == 0,
+          "The original handle cannot run the new command");
+    check(bool(ui->semantics().perform({"go"}, Verb::invoke)) && replacementCalls == 1,
+          "A fresh semantic request runs the replacement once");
 }
 
 // An action the framework binds itself records its own stop reason.
@@ -378,7 +423,10 @@ int main() {
         {"list selection", listSelection},
         {"confirmation group", confirmationGroup},
         {"button action", buttonAction},
-        {"button action replaces itself", replacingButtonAction},
+        {"typed button action replaces itself", [] { replacingButtonAction(false); }},
+        {"semantic button action replaces itself", [] { replacingButtonAction(true); }},
+        {"typed button action removes itself", [] { removingInvokedButton(false); }},
+        {"semantic button action removes itself", [] { removingInvokedButton(true); }},
         {"framework action", frameworkAction},
         {"dialog result", dialogResult},
         {"page change", pageChange},
