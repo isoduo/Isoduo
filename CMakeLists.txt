@@ -21,6 +21,7 @@ include(CMakePackageConfigHelpers)
 configure_file(cmake/version.hpp.in "${PROJECT_BINARY_DIR}/generated/include/isoduo/version.hpp" @ONLY)
 option(ISODUO_BUILD_DESKTOP "Build the native desktop host" ON)
 option(ISODUO_BUILD_TESTS "Build behavior tests" ON)
+option(ISODUO_BUILD_TESTING "Build the optional application testing module" OFF)
 include(cmake/ci/CompilerCache.cmake)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/ThirdPartyManifest.cmake)
@@ -51,6 +52,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_DL_LIBS)
   target_link_libraries(isoduo_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 add_library(Isoduo::Core ALIAS isoduo_core)
+if(ISODUO_BUILD_TESTING)
+  add_library(isoduo_testing STATIC src/testing.cpp)
+  isoduo_target(isoduo_testing)
+  target_link_libraries(isoduo_testing PUBLIC Isoduo::Core)
+  add_library(Isoduo::Testing ALIAS isoduo_testing)
+endif()
 add_library(isoduo_appearance_web STATIC src/appearance_web.cpp)
 isoduo_target(isoduo_appearance_web)
 add_library(Isoduo::AppearanceWeb ALIAS isoduo_appearance_web)
@@ -219,7 +226,7 @@ if(ISODUO_BUILD_TESTS)
       "-DCONFIG=$<CONFIG>" "-DCOMPILER_ID=${CMAKE_CXX_COMPILER_ID}" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}"
       -P "${PROJECT_SOURCE_DIR}/tests/package/artifact.cmake")
     add_test(NAME package_install COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
-      "-DCONFIG=$<CONFIG>" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}"
+      "-DCONFIG=$<CONFIG>" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}" "-DTESTING=${ISODUO_BUILD_TESTING}"
       "-DSTATIC_PREFIX=${CMAKE_STATIC_LIBRARY_PREFIX}" "-DSTATIC_SUFFIX=${CMAKE_STATIC_LIBRARY_SUFFIX}"
       -P "${PROJECT_SOURCE_DIR}/tests/package/install.cmake")
     set_tests_properties(package_install PROPERTIES FIXTURES_SETUP package)
@@ -229,7 +236,9 @@ if(ISODUO_BUILD_TESTS)
       "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
       "-DGENERATOR=${CMAKE_GENERATOR}" "-DCOMPILER=${CMAKE_CXX_COMPILER}"
       "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" "-DBUILD_TYPE=$<CONFIG>" "-DMULTI_CONFIG=${package_multi_config}"
-      "-DDESKTOP=${ISODUO_BUILD_DESKTOP}" "-DTOOLSET=${ISODUO_PACKAGE_MSVC_TOOLSET_VERSION}")
+      "-DDESKTOP=${ISODUO_BUILD_DESKTOP}" "-DTESTING=${ISODUO_BUILD_TESTING}"
+      "-DSTATIC_PREFIX=${CMAKE_STATIC_LIBRARY_PREFIX}" "-DSTATIC_SUFFIX=${CMAKE_STATIC_LIBRARY_SUFFIX}"
+      "-DTOOLSET=${ISODUO_PACKAGE_MSVC_TOOLSET_VERSION}")
     if(NOT ISODUO_BUILD_DESKTOP AND CMAKE_BUILD_TYPE STREQUAL "Release" AND
        CMAKE_GENERATOR STREQUAL "Ninja" AND Git_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
       add_test(NAME button_archive COMMAND "${CMAKE_COMMAND}" ${package_test_options}
@@ -701,6 +710,12 @@ if(ISODUO_INSTALL)
     install(EXPORT Isoduo${component}Targets NAMESPACE Isoduo:: DESTINATION lib/cmake/Isoduo)
   endforeach()
   install(FILES include/isoduo/result.hpp include/isoduo/core.hpp include/isoduo/semantics.hpp include/isoduo/presentation.hpp include/isoduo/layout.hpp include/isoduo/appearance.hpp "${PROJECT_BINARY_DIR}/generated/include/isoduo/version.hpp" DESTINATION include/isoduo)
+  if(ISODUO_BUILD_TESTING)
+    set_target_properties(isoduo_testing PROPERTIES EXPORT_NAME Testing DEBUG_POSTFIX d)
+    install(TARGETS isoduo_testing EXPORT IsoduoTestingTargets ARCHIVE DESTINATION lib)
+    install(EXPORT IsoduoTestingTargets NAMESPACE Isoduo:: DESTINATION lib/cmake/Isoduo)
+    install(FILES include/isoduo/testing.hpp DESTINATION include/isoduo)
+  endif()
   install(FILES LICENSE THIRD_PARTY_NOTICES.txt DESTINATION share/doc/Isoduo)
   if(ISODUO_BUILD_DESKTOP)
     set_target_properties(isoduo_diagnostics PROPERTIES EXPORT_NAME Diagnostics DEBUG_POSTFIX d)

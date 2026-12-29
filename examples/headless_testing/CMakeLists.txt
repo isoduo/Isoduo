@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.25)
+project(IsoduoHeadlessExample LANGUAGES CXX)
+
+find_package(Isoduo REQUIRED)
+if(TARGET Isoduo::Testing)
+  message(FATAL_ERROR "Default lookup imported Testing")
+endif()
+find_package(Isoduo REQUIRED COMPONENTS Testing)
+if(TARGET Isoduo::Desktop)
+  message(FATAL_ERROR "Testing imported Desktop")
+endif()
+
+enable_testing()
+add_executable(headless_example main.cpp)
+target_link_libraries(headless_example PRIVATE Isoduo::Testing)
+add_test(NAME headless_example COMMAND headless_example)
