@@ -18,3 +18,17 @@ if(NOT trial_result STREQUAL "77" OR
    NOT trial_error MATCHES "PR03 UNAVAILABLE requires an isolated GitHub-hosted profile")
   message(FATAL_ERROR "PR03 executable did not refuse the local profile (${trial_result}): ${trial_error}")
 endif()
+
+function(check_discovery scenario expected_result expected_output)
+  execute_process(COMMAND "${TRIAL_PROGRAM}" --test-discovery "${scenario}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 10)
+  if(NOT result STREQUAL "${expected_result}" OR
+     NOT "${output}${error}" MATCHES "${expected_output}")
+    message(FATAL_ERROR "PR03 discovery ${scenario} (${result}): ${output}${error}")
+  endif()
+endfunction()
+
+check_discovery(delayed 0 "PR03 DirectWrite found the staged face on attempt 3")
+check_discovery(present 0 "PR03 DirectWrite found the staged face on attempt 1")
+check_discovery(absent 77 "PR03 UNAVAILABLE staged face missing after 21 refreshed local DirectWrite queries")
+check_discovery(failed 77 "PR03 UNAVAILABLE refresh system font collection HRESULT=0x80004005")

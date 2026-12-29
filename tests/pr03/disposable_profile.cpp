@@ -1,12 +1,15 @@
-// Runs only as the last desktop action on a fresh GitHub-hosted Windows VM.
+// Registration runs only as the last desktop action on a fresh GitHub-hosted Windows VM.
 #include "primary.hpp"
 #include <windows.h>
 #include <dwrite_3.h>
 #include <shlobj.h>
 #include <wrl/client.h>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <string_view>
+#include <thread>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -39,28 +42,70 @@ ComPtr<IDWriteFactory3> isolatedFactory() {
     return factory;
 }
 
+struct Discovery {
+    const char* operation = nullptr;
+    HRESULT result = S_OK;
+    UINT32 count = 0;
+    BOOL exists = FALSE;
+};
+
+Discovery discoverFace(IDWriteFactory3& factory, IDWriteFontFaceReference& face) {
+    // The collection API can explicitly refresh installed fonts. The factory's
+    // direct system-set getter has no checkForUpdates parameter.
+    ComPtr<IDWriteFontCollection1> collection;
+    const auto collectionResult = factory.GetSystemFontCollection(FALSE, &collection, TRUE);
+    if (FAILED(collectionResult)) return {"refresh system font collection", collectionResult};
+    ComPtr<IDWriteFontSet> set;
+    const auto setResult = collection->GetFontSet(&set);
+    if (FAILED(setResult)) return {"get refreshed system font set", setResult};
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    const auto findResult = set->FindFontFaceReference(&face, &index, &exists);
+    return {"find staged face in refreshed system font set", findResult, set->GetFontCount(), exists};
+}
+
+int awaitDiscovery(auto query, auto wait) {
+    constexpr int maxAttempts = 21;
+    UINT32 lastCount = 0;
+    for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
+        if (attempt > 1) wait();
+        const auto result = query();
+        if (FAILED(result.result)) return directWriteUnavailable(result.operation, result.result);
+        if (result.exists) {
+            std::cout << "PR03 DirectWrite found the staged face on attempt " << attempt << '\n';
+            return 0;
+        }
+        lastCount = result.count;
+    }
+    std::cerr << "PR03 UNAVAILABLE staged face missing after " << maxAttempts
+              << " refreshed local DirectWrite queries (" << lastCount
+              << " faces in the last set) after HKCU registration and AddFontResourceExW\n";
+    return 77;
+}
+
 int verifyRegistration(const std::filesystem::path& path) {
     ComPtr<IDWriteFactory3> factory;
     const auto factoryResult = DWriteCreateFactory(
         DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory3),
         reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
     if (FAILED(factoryResult)) return directWriteUnavailable("DWriteCreateFactory", factoryResult);
-    ComPtr<IDWriteFontSet> set;
-    const auto setResult = factory->GetSystemFontSet(&set);
-    if (FAILED(setResult)) return directWriteUnavailable("GetSystemFontSet", setResult);
     ComPtr<IDWriteFontFaceReference> face;
     const auto faceResult = factory->CreateFontFaceReference(path.c_str(), nullptr, 0, DWRITE_FONT_SIMULATIONS_NONE, &face);
     if (FAILED(faceResult)) return directWriteUnavailable("CreateFontFaceReference", faceResult);
-    UINT32 index = 0;
-    BOOL exists = FALSE;
-    const auto findResult = set->FindFontFaceReference(face.Get(), &index, &exists);
-    if (FAILED(findResult)) return directWriteUnavailable("FindFontFaceReference", findResult);
-    if (!exists) {
-        std::cerr << "PR03 UNAVAILABLE registered face missing from DirectWrite system font set ("
-                  << set->GetFontCount() << " faces) after HKCU registration and AddFontResourceExW\n";
-        return 77;
-    }
-    return 0;
+    return awaitDiscovery([&] { return discoverFace(*factory.Get(), *face.Get()); },
+                          [] { std::this_thread::sleep_for(std::chrono::milliseconds(250)); });
+}
+
+// Controlled discovery results exercise the same bounded decision without opening a profile.
+int testDiscovery(std::wstring_view scenario) {
+    if (scenario != L"present" && scenario != L"delayed" && scenario != L"absent" && scenario != L"failed") return 2;
+    int publication = 0;
+    return awaitDiscovery([&] {
+        if (scenario == L"failed" && publication == 1)
+            return Discovery{"refresh system font collection", E_FAIL};
+        const bool exists = scenario == L"present" || (scenario == L"delayed" && publication >= 2);
+        return Discovery{nullptr, S_OK, 272, exists};
+    }, [&] { ++publication; });
 }
 
 struct Registration {
@@ -78,6 +123,8 @@ struct Registration {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--test-discovery")
+        return testDiscovery(argv[2]);
     if (argc != 3 || std::wstring_view(argv[1]) != L"--disposable-profile" || !hosted())
         return unavailable("requires an isolated GitHub-hosted profile");
     std::error_code error;
