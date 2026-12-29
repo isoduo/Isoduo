@@ -13,6 +13,9 @@ if(LIFECYCLE_TRIAL)
 endif()
 
 set(packages clang-tidy clang-tools)
+if(COVERAGE)
+  list(APPEND packages clang llvm libclang-rt-dev)
+endif()
 if(DESKTOP)
   list(APPEND packages
     pkg-config libegl-dev libx11-dev libx11-xcb-dev libxcb1-dev

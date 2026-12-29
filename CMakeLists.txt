@@ -25,6 +25,7 @@ option(ISODUO_BUILD_TESTING "Build the optional application testing module" OFF)
 option(ISODUO_BUILD_BENCHMARKS "Build headless component benchmarks" OFF)
 set(ISODUO_BENCHMARK_BASELINE_DIR "" CACHE PATH "Directory of saved comparable component benchmark JSON reports")
 set(ISODUO_BENCHMARK_MACHINE_CLASS "" CACHE STRING "Comparable benchmark machine class; defaults to the local host")
+include(cmake/ci/CoverageOptions.cmake)
 include(cmake/ci/CompilerCache.cmake)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/ThirdPartyManifest.cmake)
@@ -908,4 +909,18 @@ if(ISODUO_BUILD_TESTS AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
   target_link_libraries(isoduo_settings_persistence_tests PRIVATE isoduo_settings_demo isoduo_appearance_web isoduo_appearance_material)
   register_host_application_cases(settings_persistence isoduo_settings_persistence_tests
     LABELS primary_core)
+endif()
+
+if(ISODUO_BUILD_TESTS)
+  add_test(NAME changed_coverage_policy COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_DIR=${CMAKE_CURRENT_BINARY_DIR}/coverage-policy-fixture"
+    "-DREPORTER=${PROJECT_SOURCE_DIR}/cmake/ci/ChangedCoverage.cmake"
+    -P "${PROJECT_SOURCE_DIR}/cmake/ci/TestChangedCoverage.cmake")
+endif()
+if(ISODUO_LLVM_COVERAGE)
+  add_test(NAME llvm_coverage_driver COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_DIR=${CMAKE_CURRENT_BINARY_DIR}/coverage-driver-fixture"
+    "-DMODULE_DIR=${PROJECT_SOURCE_DIR}/cmake/ci"
+    "-DCLANG=${CMAKE_CXX_COMPILER}"
+    -P "${PROJECT_SOURCE_DIR}/cmake/ci/TestLLVMCoverageDriver.cmake")
 endif()
