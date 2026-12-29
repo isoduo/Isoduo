@@ -1347,15 +1347,19 @@ void stoppedLabelConnectionEndsAtTeardown() {
     int repaints = 0;
     int cancellations = 0;
     std::function<void()> notification;
+    const std::function<void()> cancel = [&] {
+        ++cancellations;
+        notification();
+    };
+    Source<std::u16string> source;
+    source.read = []() -> std::u16string { throw std::runtime_error("label read failed"); };
+    source.subscribe = [&](std::function<void()> changed) {
+        notification = std::move(changed);
+        return cancel;
+    };
     auto ui = test::createUi();
     const auto label = ShownLabel::add(*ui);
-    check(bool(label.connectSource({
-        []() -> std::u16string { throw std::runtime_error("label read failed"); },
-        [&](std::function<void()> changed) {
-            notification = std::move(changed);
-            return [&] { ++cancellations; notification(); };
-        }
-    })), "Subscribe to an on-demand reader");
+    check(bool(label.connectSource(std::move(source))), "Subscribe to an on-demand reader");
     detail::access(*ui).onInvalidate([&] { ++repaints; });
     check(label.describe().status == Status::failed && ui->stopReason(), "A throwing read stops the UI");
     const int afterStop = repaints;

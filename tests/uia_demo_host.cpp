@@ -93,14 +93,15 @@ int wmain(int argc, wchar_t** argv) {
         int saves = 0; demo.onSave([&](const auto&) { ++saves; return std::u16string{}; });
         const auto& appearance = argc > 1 && std::wstring_view(argv[1]) == L"material" ? isoduo::materialAppearance() : isoduo::webAppearance();
         isoduo::DesktopConfig options; options.title = argc > 1 && std::wstring_view(argv[1]) == L"material" ? u"Isoduo Settings Demo — Material-inspired" : u"Isoduo Settings Demo — Minimal Web";
-        isoduo::detail::DesktopHost host(demo.ui, appearance, [&] { return demo.page(); }, demo.scroll, options, false, true);
+        const DWORD launcher = axeLauncher(argc, argv);
+        isoduo::detail::DesktopHost host(demo.ui, appearance, [&] { return demo.page(); }, demo.scroll, options, false, launcher == 0);
         host.onCloseRequest([&] { return demo.requestClose() ? isoduo::CloseDecision::close : isoduo::CloseDecision::keepOpen; });
         demo.onClose([&] { host.onCloseRequest({}); PostMessageW(host.window(), WM_CLOSE, 0, 0); });
         demo.onDirtyChanged([&](bool dirty) { auto title = (dirty ? u"*" : u"") + options.title; SetWindowTextW(host.window(), reinterpret_cast<const wchar_t*>(title.c_str())); });
         active = &demo; originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(host.window(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(testProc)));
-        ShowWindow(host.window(), SW_SHOWNOACTIVATE); UpdateWindow(host.window());
+        showAxeHost(host.window(), launcher);
         auto result = host.run();
-        returnAxeForeground(host.window(), argc, argv);
+        returnAxeForeground(host.window(), launcher);
         return saves == 0 ? result : 1;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }
