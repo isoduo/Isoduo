@@ -56,7 +56,7 @@ struct ComponentCalls {
             // The initial value is read before the semantic capture, and only for a source that is otherwise admitted.
             if (auto access = ui.configurationAccess(id); !access) return access;
             if (source.read && source.subscribe) {
-                const auto installed = ui.fieldAt<SliderHandle>(id).source.read.hold();
+                const auto installed = ui.fieldAt<SliderHandle>(id).source.installation();
                 const auto initial = ui.readSource(source.read, Policy::initialReadSite);
                 if (!initial) return {Status::failed, u"Source read failed"};
                 // Read is application code: it may have removed the component.
@@ -66,7 +66,7 @@ struct ComponentCalls {
                 if (!refusal.empty()) return ui.rejectUsage(Policy::sourceConnection, std::u16string(refusal), id);
                 // A source connected during the read stays, as it does when the read after installing connects one
                 // (FieldConnection::sourceChanged): this call succeeds and leaves nothing to subscribe for.
-                if (ui.fieldAt<SliderHandle>(id).source.read.hold() != installed) return {};
+                if (ui.fieldAt<SliderHandle>(id).source.installation() != installed) return {};
             }
             return ui.runOperation(id, CallChannel::typed, sourceOperation<SliderHandle>(source));
         }, componentGone, Policy::sourceConnection, false);

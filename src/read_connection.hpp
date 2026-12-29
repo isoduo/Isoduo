@@ -11,6 +11,9 @@ public:
     ReadConnection(const ReadConnection&) = delete;
     ReadConnection& operator=(const ReadConnection&) = delete;
 
+    explicit operator bool() const { return bool(installed_); }
+    std::shared_ptr<const void> installation() const { return installed_; }
+
     struct ReadResult {
         std::optional<T> value;
         bool current = false;
@@ -23,20 +26,25 @@ public:
         return {std::move(value), running->current};
     }
 
-    Result replace(ComponentWrite& component, Source<T> source, std::string_view bareUnsubscribeSite) {
+    Result replace(ComponentWrite& component, Source<T> source, std::string_view bareUnsubscribeSite,
+                   void (*changed)(ComponentWrite&) = nullptr, bool* current = nullptr) {
         auto next = std::make_shared<Installation>(std::move(source.read));
         if (!source.subscribe) {
             auto previous = std::exchange(disconnect_, {});
-            install(std::move(next));
-            return component.unsubscribe(std::move(previous), bareUnsubscribeSite);
+            install(next);
+            auto result = component.unsubscribe(std::move(previous), bareUnsubscribeSite);
+            if (current) *current = next->current;
+            return result;
         }
         auto notify = component.sourceNotification([installation = std::weak_ptr<Installation>(next)] {
             const auto held = installation.lock();
             return held && held->current;
-        });
-        return component.replaceSubscription(disconnect_,
+        }, changed);
+        auto result = component.replaceSubscription(disconnect_,
             [&] { return source.subscribe(std::move(notify)); },
-            [&] { install(std::move(next)); });
+            [&] { install(next); });
+        if (current) *current = next->current;
+        return result;
     }
 
     // The component lifecycle invokes this at its existing cleanup boundary.

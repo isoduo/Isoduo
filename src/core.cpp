@@ -216,20 +216,31 @@ Result detail::UsageError::operator()(std::u16string message) const {
 }
 
 std::function<void()> detail::UiState::sourceNotification(
-    std::weak_ptr<void> lifetime, Id id, void (UiState::*changed)(const Id&), std::function<bool()> current) {
+    std::weak_ptr<void> lifetime, Id id, std::function<bool()> current, void (*changed)(ComponentWrite&)) {
     // The id is shared, so that a run keeps it without allocating.
     return [this, owner = owner_, lifetime = std::move(lifetime), id = std::make_shared<const Id>(std::move(id)),
-            changed, current = std::move(current)] {
+            changed, current = current ? std::make_shared<const std::function<bool()>>(std::move(current)) : nullptr] {
         if (std::this_thread::get_id() != owner || lifetime.expired() || stopped()) return;
-        if (current && !current()) return;
+        if (current && !(*current)()) return;
         // Application code run from here on may overwrite or clear this function, which destroys what it captured:
         // only these copies are read below.
         UiState& ui = *this;
         const auto kept = id;
         const auto handler = changed;
+        const auto stillCurrent = current;
+        const auto alive = lifetime;
         detail::publicOperation(&ui, [&] {
             if (ui.removalPending(*kept)) return;
-            if (handler) (ui.*handler)(*kept);
+            if (handler) {
+                OperationScope operation(&ui);
+                // Semantic capture can replace the source or remove the component.
+                if (alive.expired() || ui.stopped() || ui.removalPending(*kept) ||
+                    (stillCurrent && !(*stillCurrent)())) return;
+                auto* component = ui.find(*kept);
+                if (!component) throw std::logic_error("Component has no record");
+                ComponentWrite write(ui, *component);
+                handler(write);
+            }
             else if (ui.invalidate_) ui.invalidate_();
         });
     };

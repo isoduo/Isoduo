@@ -434,9 +434,10 @@ void ComponentWrite::bind(Action action, StopReasonKind failureKind) {
     if (!hasInstance()) return;
     ui_.bind(id(), std::move(action), failureKind);
 }
-std::function<void()> ComponentWrite::sourceNotification(std::function<bool()> current) {
+std::function<void()> ComponentWrite::sourceNotification(std::function<bool()> current,
+                                                         void (*changed)(ComponentWrite&)) {
     if (!hasInstance()) return {};
-    return ui_.sourceNotification(identity_->lifetime_, id(), nullptr, std::move(current));
+    return ui_.sourceNotification(identity_->lifetime_, id(), std::move(current), changed);
 }
 void ComponentWrite::faultPoint(FaultPoint point) {
     if (!hasInstance()) return;

@@ -40,16 +40,19 @@ Result UiState::setRichValue(std::string_view id, RichText value) {
     }, "TextFieldHandle::setRichValue");
 }
 Result UiState::submitField(std::string_view id, TextFieldState& field, const TextFieldWrite& write, bool command) {
+    const auto installation = field.source.installation();
     return field.submit(handleFor<TextFieldHandle>(id), write, [&](auto invokeWrite, auto accept) -> Result {
         const auto result = callApplication(Stop{"submitField: write"},
                                             std::array{&field.submitting, command ? &invoking_ : nullptr}, invokeWrite);
         if (!result) return {Status::failed, u"Modification failed"};
         if (stopped()) return {Status::failed, {}};
-        if (*result) {
-            accept();
-            setError(id, u"");
+        if (field.source.installation() == installation) {
+            if (*result) {
+                accept();
+                setError(id, u"");
+            }
+            else { setError(id, result->message); if (command) focus(id); }
         }
-        else { setError(id, result->message); if (command) focus(id); }
         auto notification = notify();
         return notification ? *result : notification;
     });

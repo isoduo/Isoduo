@@ -1290,6 +1290,116 @@ template <class Kind> void sourceReadsAndRepaints() {
     check(first.cancelled == 1 && second.cancelled == 1, "Each subscription ends once");
 }
 
+void notificationDisplacedDuringSemanticCapture() {
+    NestingSource<bool> original{false}, replacement{true};
+    bool armed = false;
+    Result nested;
+    int repaints = 0;
+    Fixture<Checkbox> f;
+    check(bool(f.field.connectSource(original.source())), "Connect the original source");
+    const auto reader = test::requireValue(f.ui->addLabel({.id = "reader", .label = u"Reader"}));
+    check(bool(reader.connectSource([&] {
+        if (std::exchange(armed, false)) nested = f.field.connectSource(replacement.source());
+        return std::u16string(u"Reader");
+    })), "Connect a snapshot reader that replaces the source");
+    auto subscription = test::requireValue(f.ui->semantics().subscribe([](const SemanticEvent&) {}));
+    detail::access(*f.ui).onInvalidate([&] { ++repaints; });
+    armed = true;
+    original.changed();
+    check(!armed && bool(nested) && replacement.live() == 1, "Semantic capture installs the replacement");
+    check(replacement.reads == 1 && repaints == 1, "Only the nested installation reads and repaints");
+    check(f.shows(true), "The replacement value is shown");
+}
+
+void writerCompletesAcrossSourceReplacement() {
+    for (const bool accepts : {true, false}) {
+        NestingSource<bool> original{true}, replacement{true};
+        Fixture<Checkbox> f;
+        std::vector<Change<CheckboxHandle>> written;
+        Result nested;
+        check(bool(f.field.connectSource(original.source())), "Connect the original source");
+        check(bool(f.field.connectImmediate([&](const Change<CheckboxHandle>& change) {
+            written.push_back(change);
+            if (written.size() != 1) return Result{};
+            nested = f.field.connectSource(replacement.source());
+            return accepts ? Result{} : Result{Status::invalidValue, u"Writer refused"};
+        })), "Connect a writer that replaces its source");
+        const auto result = f.field.toggle();
+        check(bool(nested) && original.live() == 0 && replacement.live() == 1, "The new source stays current");
+        check(result.status == (accepts ? Status::ok : Status::invalidValue) &&
+              result.message == (accepts ? u"" : u"Writer refused"), "Return the original writer result");
+        check(written.size() == 1 && written.front().origin && !written.front().value,
+              "The original change is written once");
+        check(showsError(f, u""), "The displaced write does not set a validation error");
+        check(bool(f.field.toggle()) && written.size() == 2 && written.back().origin,
+              "The displaced write does not replace the current origin");
+    }
+}
+
+void stoppedFieldConnectionEndsAtTeardown() {
+    NestingSource<bool> model{true};
+    int repaints = 0;
+    Fixture<Checkbox> f;
+    check(bool(f.field.connectSource(model.source())), "Install a field source");
+    detail::access(*f.ui).onInvalidate([&] { ++repaints; });
+    model.onRead = [](int) { throw std::runtime_error("field read failed"); };
+    model.changed();
+    check(bool(f.ui->stopReason()) && model.cancelled == 0, "A throwing field read stops the UI");
+    const int reads = model.reads, beforeRepaints = repaints;
+    model.changed();
+    f.ui.reset();
+    model.changed();
+    check(model.reads == reads && repaints == beforeRepaints && model.cancelled == 1,
+          "Stop and teardown suppress notifications and cancel the subscription once");
+}
+
+template <class Kind> void fieldNotificationRequiresCurrentInstallation() {
+    int reads = 0;
+    int repaints = 0;
+    int cancellations = 0;
+    int writes = 0;
+    bool earlyDidWork = false, cancellationDidWork = false;
+    std::vector<std::function<void()>> notifications;
+    using Value = typename Kind::Value;
+    Value first = Kind::first, second = Kind::second;
+    const auto didWork = [&](const auto& notify) {
+        const int beforeReads = reads, beforeRepaints = repaints, beforeWrites = writes;
+        notify();
+        return reads != beforeReads || repaints != beforeRepaints || writes != beforeWrites;
+    };
+    const auto source = [&](Value& value) -> Source<Value> {
+        return {[&, model = &value] { ++reads; return *model; }, [&](std::function<void()> notify) {
+            earlyDidWork |= didWork(notify);
+            notifications.push_back(notify);
+            return [&, notify] {
+                ++cancellations;
+                cancellationDidWork |= didWork(notify);
+            };
+        }};
+    };
+    const auto a = source(first);
+    Fixture<Kind> f;
+    detail::access(*f.ui).onInvalidate([&] { ++repaints; });
+    check(bool(f.field.connectSource(a)), "Install A");
+    check(bool(f.field.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect a writer");
+    check(bool(f.field.connectSource(source(second))), "Install B");
+    check(!earlyDidWork, "An early field notification does no work");
+    check(!cancellationDidWork, "A cancellation-time field notification does no work");
+    check(!didWork(notifications[0]), "A displaced notification does no work");
+    check(bool(f.field.connectSource(a)), "Reinstall A");
+    check(!didWork(notifications[0]), "The first installation of A stays displaced");
+    check(!didWork(notifications[1]), "The installation of B stays displaced");
+    check(f.shows(Kind::first), "Ignored notifications leave the installed value intact");
+    first = Kind::second;
+    const int beforeReads = reads, beforeRepaints = repaints;
+    notifications[2]();
+    check(reads == beforeReads + 1 && repaints == beforeRepaints + 1 && writes == 0,
+          "A current notification reads and repaints without writing");
+    check(f.shows(Kind::second), "The current notification updates the field");
+    f.ui.reset();
+    check(cancellations == 3 && !cancellationDidWork, "Each installation is cancelled once without notifying");
+}
+
 void labelNotificationRequiresCurrentInstallation() {
     int repaints = 0;
     int reads = 0;
@@ -1793,6 +1903,16 @@ int main() {
         {"label: notifications require the current installation", labelNotificationRequiresCurrentInstallation},
         {"label: subscription cleanup after stop", stoppedLabelConnectionEndsAtTeardown},
         {"progress: source reads and repaints", sourceReadsAndRepaints<ShownProgress>},
+        {"checkbox: notification displaced during semantic capture", notificationDisplacedDuringSemanticCapture},
+        {"checkbox: writer completes across source replacement", writerCompletesAcrossSourceReplacement},
+        {"checkbox: subscription cleanup after stop", stoppedFieldConnectionEndsAtTeardown},
+        {"checkbox: notifications require the current installation", fieldNotificationRequiresCurrentInstallation<Checkbox>},
+        {"text: notifications require the current installation", fieldNotificationRequiresCurrentInstallation<PlainText>},
+        {"rich text: notifications require the current installation", fieldNotificationRequiresCurrentInstallation<RichTextKind>},
+        {"radio group: notifications require the current installation", fieldNotificationRequiresCurrentInstallation<RadioGroup>},
+        {"slider: notifications require the current installation", fieldNotificationRequiresCurrentInstallation<Slider>},
+        {"dropdown: notifications require the current installation", fieldNotificationRequiresCurrentInstallation<Dropdown>},
+        {"list: notifications require the current installation", fieldNotificationRequiresCurrentInstallation<List>},
         {"checkbox: source reads and repaints", sourceReadsAndRepaints<Checkbox>},
         {"text: source reads and repaints", sourceReadsAndRepaints<PlainText>},
         {"rich text: source reads and repaints", sourceReadsAndRepaints<RichTextKind>},
