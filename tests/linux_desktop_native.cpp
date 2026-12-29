@@ -374,9 +374,12 @@ int focusReveal(DesktopConfig config) {
 int applicationFrames(DesktopConfig config) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
-    auto draft = test::requireValue(ui.addTextField({.id = "draft", .value = u"Unsaved edit"}));
+    auto draft = test::requireValue(ui.addTextField({.id = "draft", .value = u"Saved value"}));
+    check(bool(draft.connectSource({[] { return std::u16string(u"Saved value"); }, test::ignoreNotifications})),
+          "Connect the draft's saved value");
     check(bool(draft.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })),
           "Connect the draft's write policy");
+    check(bool(draft.setValue(u"Unsaved edit")), "Create an unsaved edit before opening the desktop");
     auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
     auto spacer = test::requireValue(ui.addDrawingArea({.id = "spacer", .label = u"Spacer"}));
     auto page = [&] { return layout::scroll(layout::column({
