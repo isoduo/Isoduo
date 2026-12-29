@@ -52,6 +52,7 @@ private:
 };
 class ComponentRead;
 class ComponentWrite;
+template <class T> class ReadConnection;
 // One public operation, declared once: its name, a validate step and an apply step. The executor (runOperation in
 // core_internal.hpp) is the only caller of the two steps. Validate takes
 // `Result (const ComponentRead&, const UsageError&)`, so it can only look, and apply takes `Result (ComponentWrite&)` (ADR
@@ -327,7 +328,7 @@ public:
     Result perform(ErasedOperation operation);
     // ---- The application's source: how an incoming value is subscribed and installed.
     // What a source calls when its value changed; it reads the value again through the component's own handling.
-    std::function<void()> sourceNotification();
+    std::function<void()> sourceNotification(std::function<bool()> current = {});
     // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
     template <class Installed, class Next, class Subscribe>
     Result replaceSource(Installed& installed, std::function<void()>& disconnect, Next source, Subscribe&& subscribe) {
@@ -337,6 +338,7 @@ public:
     // ---- Test fault injection (UiState::injectedFault_): the named step throws once when armed.
     void faultPoint(FaultPoint point);
 private:
+    template <class T> friend class ReadConnection;
     // Runs application code that stops the UI environment when it throws; false when it did.
     bool runApplication(std::string_view where, const std::function<void()>& call);
     // The steps of replaceSource, which names no source type: `subscribe` runs in a containing call, and `install` runs once

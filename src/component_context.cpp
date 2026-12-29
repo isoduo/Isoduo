@@ -231,8 +231,8 @@ void ComponentWrite::onBlur(std::function<void()> callback) {
 }
 void ComponentWrite::removeSelf() { ui_.pendingRemovals_.push_back(id()); }
 void ComponentWrite::bind(Action action, StopReasonKind failureKind) { ui_.bind(id(), std::move(action), failureKind); }
-std::function<void()> ComponentWrite::sourceNotification() {
-    return ui_.sourceNotification(ui_.componentLifetime(id()), id());
+std::function<void()> ComponentWrite::sourceNotification(std::function<bool()> current) {
+    return ui_.sourceNotification(ui_.componentLifetime(id()), id(), nullptr, std::move(current));
 }
 void ComponentWrite::faultPoint(FaultPoint point) { ui_.faultPoint(point); }
 bool ComponentWrite::runApplication(std::string_view where, const std::function<void()>& call) {

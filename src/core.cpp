@@ -216,10 +216,12 @@ Result detail::UsageError::operator()(std::u16string message) const {
 }
 
 std::function<void()> detail::UiState::sourceNotification(
-    std::weak_ptr<void> lifetime, Id id, void (UiState::*changed)(const Id&)) {
+    std::weak_ptr<void> lifetime, Id id, void (UiState::*changed)(const Id&), std::function<bool()> current) {
     // The id is shared, so that a run keeps it without allocating.
-    return [this, owner = owner_, lifetime = std::move(lifetime), id = std::make_shared<const Id>(std::move(id)), changed] {
+    return [this, owner = owner_, lifetime = std::move(lifetime), id = std::make_shared<const Id>(std::move(id)),
+            changed, current = std::move(current)] {
         if (std::this_thread::get_id() != owner || lifetime.expired() || stopped()) return;
+        if (current && !current()) return;
         // Application code run from here on may overwrite or clear this function, which destroys what it captured:
         // only these copies are read below.
         UiState& ui = *this;

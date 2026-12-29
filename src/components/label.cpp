@@ -1,21 +1,18 @@
 // The label component type module (module.hpp says what a module holds).
 #include "module.hpp"
-#include "../field_connection.hpp"
 #include "../justify.hpp"
+#include "../read_connection.hpp"
 #include "../vertical.hpp"
 #include <cmath>
 #include <stdexcept>
 
 namespace isoduo {
 namespace detail {
-// A bound label's read, and the cancellation of its source subscription (empty for a read function alone). The label reads
-// owner data on demand, so it never holds a copy of the text. And the sideways reading position of vertical writing, which
-// layout regions point to.
+// A label reads the owner's text on demand and retains the sideways reading position for vertical layout.
 struct LabelState final : InstanceState {
-    InstalledRead<std::u16string> read;
-    StoredCallback<std::function<void()>> disconnect;
+    ReadConnection<std::u16string> connection;
     ScrollState scroll;
-    void unsubscribe() override { if (disconnect) disconnect.get()(); }
+    void unsubscribe() override { connection.unsubscribe(); }
 };
 template <> struct TypeModule<LabelHandle> {
     using State = LabelState;
@@ -23,27 +20,17 @@ template <> struct TypeModule<LabelHandle> {
     static std::optional<std::u16string> shownText(const ComponentRead& c) {
         if (c.component().labelKind == LabelKind::error) return c.labelTargetError();
         const auto* state = c.state<State>();
-        if (state && state->read) return c.readSource(state->read, "Label::displayText: read");
+        if (state) return state->connection.read(c, "Label::displayText: read").value;
         return std::nullopt;
     }
     // ---- Operations. Each declaration borrows its arguments until it has run. All are owner configuration. The text flow
     // ones are shared with text fields (detail::textFlowOperation, components/module.hpp).
-    // With `subscribe`, the owner's notifications ask for a repaint until the Ui ends or the label is bound again;
-    // binding again cancels the previous subscription once the new one exists (replaceSource: a throwing subscribe keeps
-    // the old binding). A binding that took effect asks for a repaint, which shows the new text.
-    static Result bind(ComponentWrite& c, std::function<std::u16string()> read,
-                       decltype(Source<std::u16string>::subscribe) subscribe) {
+    // A successful installation asks for a repaint, which reads the new text on demand.
+    static Result bind(ComponentWrite& c, Source<std::u16string> source) {
         auto* state = c.state<State>();
         if (!state) throw std::logic_error("Component has no label state");
-        InstalledRead<std::u16string> installed(std::move(read));
-        if (subscribe) {
-            auto changed = c.sourceNotification();
-            if (auto r = c.replaceSource(state->read, state->disconnect.get(), std::move(installed),
-                                         [&](const auto&) { return subscribe(changed); }); !r) return r;
-        } else {
-            state->read = std::move(installed);
-            if (auto r = c.unsubscribe(std::exchange(state->disconnect.get(), {}), "bindText: unsubscribe"); !r) return r;
-        }
+        if (auto result = state->connection.replace(c, std::move(source), "bindText: unsubscribe"); !result)
+            return result;
         c.invalidate();
         return {};
     }
@@ -54,7 +41,7 @@ template <> struct TypeModule<LabelHandle> {
                 if (!read) return usage(u"A label source requires a reader");
                 return {};
             },
-            [&read](ComponentWrite& c) { return bind(c, std::move(read), {}); }};
+            [&read](ComponentWrite& c) { return bind(c, {std::move(read), {}}); }};
     }
     static auto connectSource(Source<std::u16string>& source) {
         return Operation{"LabelHandle::connectSource",
@@ -64,7 +51,7 @@ template <> struct TypeModule<LabelHandle> {
                 return {};
             },
             [&source](ComponentWrite& c) {
-                return bind(c, std::move(source.read), std::move(source.subscribe));
+                return bind(c, std::move(source));
             }};
     }
     // A changed writing property asks the host for a new frame.
