@@ -174,6 +174,23 @@ jobs:
         id: static
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape)'
+      - name: Install virtual desktop trial tools
+        id: lifecycle_packages
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
+        continue-on-error: true
+        run: cmake -DLIFECYCLE_TRIAL=ON -P cmake/ci/InstallLinuxPackages.cmake
+      - name: Trial native X11 and Wayland window closure
+        id: lifecycle
+        if: ${{ !cancelled() && steps.lifecycle_packages.outcome == 'success' }}
+        continue-on-error: true
+        run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxLifecycle.cmake
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.lifecycle.outcome != 'skipped'
+        continue-on-error: true
+        with:
+          name: linux-lifecycle-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/linux-${{ matrix.compiler }}-release/linux-lifecycle.xml
+          if-no-files-found: error
       - name: Upload analysis diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -195,6 +212,7 @@ jobs:
             linux-${{ matrix.compiler }}-release ${{ steps.desktop_build.outcome }} desktop_build
             linux-${{ matrix.compiler }}-release ${{ steps.events.outcome }} linux_x11_events
             linux-${{ matrix.compiler }}-release ${{ steps.window.outcome }} wayland_window
+            linux-${{ matrix.compiler }}-release ${{ steps.lifecycle.outcome }} linux_lifecycle
             linux-${{ matrix.compiler }}-release ${{ steps.x_clipboard.outcome }} linux_x11_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.wl_clipboard.outcome }} wayland_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.repaint.outcome }} linux_x11_clipboard_repaint wayland_clipboard_repaint

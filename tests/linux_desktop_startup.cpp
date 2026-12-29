@@ -46,7 +46,23 @@ void bothDisplayVariables() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    // The other desktop is live in a private session. A fallback would now
+    // succeed, unlike the fixture in which both displays are unavailable.
+    if (argc == 2 && std::string_view(argv[1]) == "--opposite") {
+        if (!getenv("ISODUO_VIRTUAL_SESSION") || !getenv("XDG_SESSION_TYPE")) return 2;
+        const auto missing = std::string_view(getenv("XDG_SESSION_TYPE")) == "x11" ?
+            DesktopBackendKind::wayland : DesktopBackendKind::x11;
+        try {
+            expectWindowFailure(missing, missing);
+            std::cout << "PASS explicit unavailable backend did not fall back\n";
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "FAIL " << error.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc != 1) return 2;
     const test::Case cases[] = {
         {"Unavailable native displays report structured failures", noDisplay},
         {"The login session chooses the backend unless explicitly overridden", bothDisplayVariables},

@@ -74,7 +74,27 @@ if(ISODUO_BUILD_TESTS)
   add_executable(isoduo_linux_desktop_native tests/linux_desktop_native.cpp)
   isoduo_target(isoduo_linux_desktop_native)
   target_include_directories(isoduo_linux_desktop_native PRIVATE src third_party)
-  target_link_libraries(isoduo_linux_desktop_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb Isoduo::AppearanceMaterial)
+  target_link_libraries(isoduo_linux_desktop_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb Isoduo::AppearanceMaterial
+    PkgConfig::ISODUO_LINUX_DESKTOP)
+  add_executable(isoduo_linux_session tests/linux_virtual_session.cpp)
+  isoduo_target(isoduo_linux_session)
+  add_executable(isoduo_linux_lifecycle tests/linux_window_lifecycle.cpp)
+  isoduo_target(isoduo_linux_lifecycle)
+  foreach(protocol IN ITEMS x11 wayland)
+    foreach(mode IN ITEMS close program wrapper)
+      add_test(NAME linux_lifecycle_${protocol}_${mode}
+        COMMAND isoduo_linux_session ${protocol} 30 "$<TARGET_FILE:isoduo_linux_lifecycle>"
+          "$<TARGET_FILE:isoduo_linux_desktop_native>" ${protocol} ${mode})
+      set_tests_properties(linux_lifecycle_${protocol}_${mode} PROPERTIES
+        LABELS linux_lifecycle TIMEOUT 40 SKIP_RETURN_CODE 77)
+    endforeach()
+    add_test(NAME linux_lifecycle_${protocol}_session COMMAND "${CMAKE_COMMAND}"
+      "-DSESSION=$<TARGET_FILE:isoduo_linux_session>" "-DBACKEND=${protocol}"
+      "-DDRIVER=$<TARGET_FILE:isoduo_linux_lifecycle>" "-DPROBE=$<TARGET_FILE:isoduo_linux_desktop_native>"
+      "-DSTARTUP=$<TARGET_FILE:isoduo_linux_desktop_startup_tests>"
+      -P "${PROJECT_SOURCE_DIR}/tests/linux_virtual_session.cmake")
+    set_tests_properties(linux_lifecycle_${protocol}_session PROPERTIES LABELS linux_lifecycle TIMEOUT 90)
+  endforeach()
   add_test(NAME retained_item_painting COMMAND isoduo_linux_desktop_native auto retained-item-painting)
   add_test(NAME desktop_opengl_debug_error_opengl
     COMMAND isoduo_linux_desktop_native auto opengl-debug-error --render-backend opengl)
