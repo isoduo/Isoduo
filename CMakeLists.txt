@@ -23,6 +23,7 @@ option(ISODUO_BUILD_DESKTOP "Build the native desktop host" ON)
 option(ISODUO_BUILD_TESTS "Build behavior tests" ON)
 option(ISODUO_BUILD_TESTING "Build the optional application testing module" OFF)
 option(ISODUO_BUILD_BENCHMARKS "Build headless component benchmarks" OFF)
+include(cmake/ci/CoverageOptions.cmake)
 include(cmake/ci/CompilerCache.cmake)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/ThirdPartyManifest.cmake)
@@ -860,4 +861,11 @@ if(ISODUO_BUILD_TESTS AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
   target_include_directories(isoduo_settings_persistence_tests PRIVATE tests src)
   target_link_libraries(isoduo_settings_persistence_tests PRIVATE isoduo_settings_demo isoduo_appearance_web isoduo_appearance_material)
   add_primary_core_test(settings_persistence isoduo_settings_persistence_tests)
+endif()
+
+if(ISODUO_BUILD_TESTS)
+  add_test(NAME changed_coverage_policy COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_DIR=${CMAKE_CURRENT_BINARY_DIR}/coverage-policy-fixture"
+    "-DREPORTER=${PROJECT_SOURCE_DIR}/cmake/ci/ChangedCoverage.cmake"
+    -P "${PROJECT_SOURCE_DIR}/cmake/ci/TestChangedCoverage.cmake")
 endif()

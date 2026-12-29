@@ -251,3 +251,37 @@ jobs:
             linux-${{ matrix.compiler }}-release ${{ steps.repaint.outcome }} linux_x11_clipboard_repaint wayland_clipboard_repaint
             linux-${{ matrix.compiler }}-release ${{ steps.sweep.outcome }} renderer_fault_sweep_opengl renderer_fault_sweep_vulkan
             linux-${{ matrix.compiler }}-release ${{ steps.static.outcome }} static_analysis
+
+  coverage:
+    name: LLVM core coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install LLVM coverage tools
+        run: cmake -DCOVERAGE=ON -P cmake/ci/InstallLinuxPackages.cmake
+      - name: Configure instrumented Clang core
+        run: cmake --preset linux-clang-release-core -DISODUO_LLVM_COVERAGE=ON -DISODUO_INSTALL=OFF
+      - name: Build instrumented Clang core
+        run: cmake --build --preset linux-clang-release-core
+      - name: Measure coverage
+        run: >-
+          cmake "-DSOURCE_DIR=${{ github.workspace }}"
+          "-DBUILD_DIR=${{ github.workspace }}/build/linux-clang-release-core"
+          "-DREPORT_DIR=${{ runner.temp }}/llvm-coverage"
+          "-DBASE=${{ github.event.pull_request.base.sha || github.event.before || github.sha }}"
+          "-DSTAGE=${{ vars.ISODUO_COVERAGE_STAGE || 'baseline' }}"
+          -DPARALLEL=2 -P cmake/ci/RunLLVMCoverage.cmake
+      - name: Keep coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llvm-core-coverage-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/llvm-coverage/*/summary.md
+            ${{ runner.temp }}/llvm-coverage/*/coverage.info
+            ${{ runner.temp }}/llvm-coverage/*/coverage.txt
+            ${{ runner.temp }}/llvm-coverage/*/tests.xml
+            ${{ runner.temp }}/llvm-coverage/*/diff
