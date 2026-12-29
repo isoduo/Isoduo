@@ -503,6 +503,8 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
     target_compile_definitions(isoduo_uia_demo_client PRIVATE NOMINMAX UNICODE _UNICODE)
     target_link_libraries(isoduo_uia_demo_client PRIVATE uiautomationcore ole32 oleaut32 uuid)
     add_test(NAME axe_windows_demo_states COMMAND isoduo_uia_demo_host --check-axe-states)
+    add_test(NAME axe_windows_workflow COMMAND "${CMAKE_COMMAND}"
+      "-DWORK=${CMAKE_BINARY_DIR}/axe-workflow-fixture" -P "${PROJECT_SOURCE_DIR}/tests/axe_windows_workflow.cmake")
     add_test(NAME axe_windows_fixture COMMAND "${CMAKE_COMMAND}"
       "-DWORK=${CMAKE_BINARY_DIR}/axe-fixture" -P "${PROJECT_SOURCE_DIR}/tests/axe_windows_fixture.cmake")
     add_executable(isoduo_axe_windows tests/axe_windows.cpp)

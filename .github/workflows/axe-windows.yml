@@ -29,12 +29,7 @@ jobs:
           arch: x64
           toolset: '14.44'
       - name: Download pinned Axe.Windows CLI archive
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP AxeWindowsCLI-2.4.2.zip
-          Invoke-WebRequest 'https://github.com/microsoft/axe-windows/releases/download/v2.4.2/AxeWindowsCLI-2.4.2.zip' -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive).Hash -ne 'aeca43f41c89b3ffb1db84011539e609ecd7cb3badd6e78fada2ada327d10a64') {
-            throw 'Unverified Axe.Windows CLI archive'
-          }
+        run: cmake -P cmake/DownloadAxeWindows.cmake
       - name: Configure Release
         run: cmake --preset windows-clang-cl-release "-DISODUO_AXE_ARCHIVE:FILEPATH=$env:RUNNER_TEMP/AxeWindowsCLI-2.4.2.zip"
       - name: Build trial hosts and driver
@@ -44,24 +39,7 @@ jobs:
       - name: Run 26-state Axe.Windows trial
         env:
           ISODUO_AXE_EVIDENCE: ${{ runner.temp }}/axe-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          if (Test-Path -LiteralPath $env:ISODUO_AXE_EVIDENCE) {
-            throw 'Axe.Windows evidence directory already exists'
-          }
-          $mutex = [Threading.Mutex]::new($false, 'Local\IsoduoSeven360ff5Desktop')
-          $taken = $false
-          try {
-            try { $taken = $mutex.WaitOne() }
-            catch [Threading.AbandonedMutexException] { $taken = $true }
-            ctest --preset windows-clang-cl-release --no-tests=error -R '^axe_windows_trial$'
-            if ($LASTEXITCODE -ne 0) { throw "Axe.Windows CTest exited $LASTEXITCODE" }
-            if (-not (Test-Path -LiteralPath "$env:ISODUO_AXE_EVIDENCE/complete.txt" -PathType Leaf)) {
-              throw 'Axe.Windows trial did not complete'
-            }
-          } finally {
-            if ($taken) { $mutex.ReleaseMutex() }
-            $mutex.Dispose()
-          }
+        run: cmake -P cmake/RunAxeWindowsTrial.cmake
       - name: Upload trial evidence
         if: always()
         uses: actions/upload-artifact@v4
