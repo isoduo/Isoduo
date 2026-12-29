@@ -55,11 +55,13 @@ int main(int argc, char** argv) {
     if (mode == "readonly") check(bool(field.readOnly(true)), "read-only field");
     check(bool(field.focus()), "initial focus");
     std::optional<ButtonHandle> copy;
+    bool copied = false;
     if (automated && source) {
         copy = test::requireValue(ui.addButton({.id = "copy", .label = u"Copy payload"}));
         check(bool(copy->bind([&] {
             check(bool(field.select(0, static_cast<unsigned>(initial.text.size()))), "Select the entire payload");
             check(bool(field.copy()), "Copy to the native clipboard");
+            copied = true;
             std::cout << "Copy accepted" << std::endl;
             return Result{};
         })), "Connect copy action");
@@ -105,6 +107,9 @@ int main(int argc, char** argv) {
             std::cout << event.code << ": " << event.nativeMessage << std::endl;
     };
     auto created = Desktop::create(ui, webAppearance(), [&] {
+        // Keep the source's event loop free to serve incremental requests
+        // without painting the selected large document.
+        if (copied) return layout::column({layout::component(*copy)});
         if (copy) return layout::column({layout::component(field), layout::component(*copy)});
         return layout::column({layout::component(field)});
     }, scroll, desktop);
