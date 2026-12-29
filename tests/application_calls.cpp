@@ -372,8 +372,8 @@ TEST(application_calls, stopReasonOfCall) { stopReasonOfCall(); }
 TEST(application_calls, rethrownCall) { rethrownCall(); }
 TEST(application_calls, immediateWrite) { immediateWrite(); }
 TEST(application_calls, textImmediateWrite) { textImmediateWrite(); }
-TEST(application_calls, textConfirmedWrite_false) { [] { textConfirmedWrite(false); (); }
-TEST(application_calls, textConfirmedWrite_true) { [] { textConfirmedWrite(true); (); }
+TEST(application_calls, textConfirmedWrite_false) { textConfirmedWrite(false); }
+TEST(application_calls, textConfirmedWrite_true) { textConfirmedWrite(true); }
 TEST(application_calls, fieldConfirmedWrite) { fieldConfirmedWrite(); }
 TEST(application_calls, listSelection) { listSelection(); }
 TEST(application_calls, confirmationGroup) { confirmationGroup(); }
