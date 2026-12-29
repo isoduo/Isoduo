@@ -25,7 +25,7 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
     if constexpr (std::is_same_v<Handle, TextFieldHandle>)
         if (static_cast<const TextFieldState&>(*this).isRich()) site = FieldPolicy<Handle>::richReadSite;
     const auto read = source.read.hold();  // read may connect another source
-    auto latest = ui.readSource(*read, site);
+    auto latest = ui.readSource(retainApplication(read), site);
     // Checked before this record is touched again: read is application code.
     if (!latest || component.lifetime().expired() || ui.removalPending(id)) return;
     // A source connected during the read has already answered for itself; the replaced one's answer is dropped.
@@ -165,7 +165,7 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
     } else {
     UiState& ui = UiState::foundationOf(component);
     const auto result = ui.callApplication(Stop{where}, std::array{&this->submitting},
-                                           [&, write = this->immediate.hold()] { return (*write)(change); });
+                                           retainApplication(this->immediate.hold(), change));
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
     return *result;
@@ -188,7 +188,7 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
     if (ui.invalidate_) ui.invalidate_();
     if (!immediate || submitting) return ui.notify();
     const auto result = ui.callApplication(Stop{"writeImmediately"}, std::array{&submitting},
-                                           [&, write = immediate.hold()] { return (*write)(change); });
+                                           retainApplication(immediate.hold(), change));
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
     if (*result) { this->origin = change.value; ui.setError(id, u""); }
@@ -217,7 +217,7 @@ Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& compo
     } else {
         Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
         const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&submitting, &ui.invoking_},
-                                               [&, write = confirmed.hold()] { return (*write)(change); });
+                                               retainApplication(confirmed.hold(), change));
         if (!result) return {Status::failed, u"Modification failed"};
         if (ui.stopped()) return {Status::failed, {}};
         if (*result) { this->origin = change.value; ui.setError(id, u""); }

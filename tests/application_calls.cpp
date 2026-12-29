@@ -8,6 +8,7 @@
 #include "components/text_field_state.hpp"
 #include "core_internal.hpp"
 #include <array>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -226,6 +227,33 @@ void buttonAction() {
     check(!Probe::invoking(*ui) && Probe::executing(*ui).empty(), "No action remains in progress");
 }
 
+void replacingButtonAction() {
+    auto ui = test::createUi();
+    auto button = test::requireValue(ui->addButton({.id = "go"}));
+    auto lifetime = std::make_shared<int>(0);
+    std::weak_ptr<int> running = lifetime;
+    int replacementCalls = 0;
+    bool retained = false;
+    check(bool(button.bind([&, lifetime = std::move(lifetime), invocations = 0]() mutable {
+        ++*lifetime;
+        if (++invocations == 1) return Result{};
+        auto* const observed = &retained;
+        auto* const calls = &replacementCalls;
+        const auto observer = running;
+        const bool replaced = bool(button.bind([calls] {
+            ++*calls;
+            return Result{};
+        }));
+        if (auto live = observer.lock()) *observed = *live == 2;
+        return replaced ? Result{} : Result{Status::failed, {}};
+    })), "Bind the original action");
+    check(bool(button.invoke()), "The first invocation preserves the original action's state");
+    check(bool(button.invoke()), "The original action completes");
+    check(retained && running.expired(), "The original capture lives through replacement and until return");
+    check(replacementCalls == 0, "Replacing the action does not invoke it");
+    check(bool(button.invoke()) && replacementCalls == 1, "The next invocation runs the replacement once");
+}
+
 // An action the framework binds itself records its own stop reason.
 void frameworkAction() {
     auto ui = test::createUi();
@@ -350,6 +378,7 @@ int main() {
         {"list selection", listSelection},
         {"confirmation group", confirmationGroup},
         {"button action", buttonAction},
+        {"button action replaces itself", replacingButtonAction},
         {"framework action", frameworkAction},
         {"dialog result", dialogResult},
         {"page change", pageChange},

@@ -34,9 +34,6 @@ class Desktop;
 struct RenderDiagnostic;
 namespace detail {
 struct TextFieldWrite;
-inline const char* stopReasonCode(StopReasonKind kind) noexcept {
-    return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
-}
 // What callApplication does when application code throws (ADR 0022); every call site names one.
 struct Contain {};  // the UI environment keeps running; the caller answers with its own failed result
 struct Stop {       // the UI environment stops, recording the reason, `where` and the exception's message
@@ -596,60 +593,31 @@ public:
     bool stopped() const noexcept { return bool(stopReason_); }
     std::shared_ptr<const std::atomic<bool>> stopAdmission() const noexcept { return stopAdmission_; }
     const std::shared_ptr<const StopReason>& stopReason() const noexcept { return stopReason_; }
-    // Not const: a read that throws stops the UI environment (ADR 0022). The caller owns or holds `read` for the call:
-    // application code may replace an installed one (InstalledRead).
-    template <class T>
-    std::optional<T> readSource(const std::function<T()>& read, std::string_view where) {
+    // A read that throws stops the UI environment (ADR 0022).
+    template <class Read>
+    Answered<Read> readSource(Read&& read, std::string_view where) {
         if (stopped()) return std::nullopt;
         auto value = callApplication(Stop{where}, std::array<bool*, 0>{}, read);
         if (stopped()) return std::nullopt;
         return value;
     }
-    // The boundary around a framework call into application code. Every such call goes through here and says what an
-    // exception does. The flags (null entries are skipped) are true for the duration of the call and false afterwards,
-    // however it ends. No value means the call threw; a call without a result answers std::monostate when it returns.
-    template <class Call>
-    using Answered = std::optional<std::conditional_t<std::is_void_v<std::invoke_result_t<Call&>>, std::monostate,
-                                                      std::invoke_result_t<Call&>>>;
-    // Contain touches no UI environment, so code that has none (the diagnostic receiver) calls it too.
+    // Keep the existing call sites while handing execution to the shared boundary.
     template <class Flags, class Call>
     static Answered<Call> callApplication(Contain, const Flags& flags, Call&& call) {
-        return applicationBoundary(flags, call, [] {});
+        return executeApplication(flags, call);
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call) {
-        return applicationBoundary(flags, call,
-                                   [&] { stop(onThrow.kind, onThrow.where, std::current_exception()); });
+        return executeApplication(flags, call,
+                                  [&] { stop(onThrow.kind, onThrow.where, std::current_exception()); });
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(StopAndRethrow onThrow, const Flags& flags, Call&& call) {
-        return applicationBoundary(flags, call, [&] {
+        return executeApplication(flags, call, [&] {
             if (std::this_thread::get_id() == owner_) stop(onThrow.where, std::current_exception());
             throw;
         });
     }
-private:
-    // The one handler of application exceptions; onThrow runs while the exception is being handled.
-    template <class Flags, class Call, class OnThrow>
-    static Answered<Call> applicationBoundary(const Flags& flags, Call& call, OnThrow&& onThrow) {
-        struct Lower {
-            const Flags& flags;
-            ~Lower() { for (bool* flag : flags) if (flag) *flag = false; }
-        } lower{flags};
-        for (bool* flag : flags) if (flag) *flag = true;
-        try {
-            if constexpr (std::is_void_v<std::invoke_result_t<Call&>>) {
-                call();
-                return std::monostate{};
-            } else {
-                return call();
-            }
-        } catch (...) {
-            onThrow();
-            return std::nullopt;
-        }
-    }
-public:
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
