@@ -167,9 +167,11 @@ template <> struct TypeModule<ListHandle> {
         auto& field = state.connection;
         std::optional<OptionValue> selected;
         if (field.source) {
-            auto read = field.source.read(c, "moveFocus: read list selection").value;
-            if (!read) return {Status::failed, {}};
-            selected = std::move(*read);
+            auto read = field.source.read(c, "moveFocus: read list selection");
+            if (!read.value) return {Status::failed, {}};
+            if (read.current) selected = std::move(*read.value);
+            // A nested connection's refresh has already read its selection.
+            else if (field.connected) selected = field.sourceValue;
         }
         auto valid = [&](const auto& row) { return row.enabled && selected && row.value == *selected; };
         auto& items = field.policy.items;
