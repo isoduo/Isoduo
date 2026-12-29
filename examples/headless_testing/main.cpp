@@ -13,7 +13,7 @@ auto composePage(isoduo::Ui& ui) {
 }
 
 int main() {
-    auto session = isoduo::testing::Session::create();
+    auto session = isoduo::TestingSession::create();
     if (!session) return fail("Headless session creation failed");
     auto ui = (*session.get())->ui();
     if (!ui) return fail("Owned UI unavailable");
@@ -25,11 +25,11 @@ int main() {
 
     auto applicationUi = isoduo::Ui::create();
     if (!applicationUi) return fail("Application UI creation failed");
-    auto borrowed = isoduo::testing::Session::borrow(**applicationUi.get());
+    auto borrowed = isoduo::TestingSession::borrow(**applicationUi.get());
     if (!borrowed) return fail("Could not borrow application UI");
     auto borrowedUi = (*borrowed.get())->ui();
     if (!borrowedUi || *borrowedUi.get() != applicationUi.get()->get())
-        return fail("Session did not expose the application UI");
+        return fail("TestingSession did not expose the application UI");
     auto applicationButton = composePage(**borrowedUi.get());
     if (!applicationButton) return fail("Borrowed page composition failed");
     borrowed.value.reset();

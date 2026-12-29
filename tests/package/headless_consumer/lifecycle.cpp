@@ -26,7 +26,7 @@ void operator delete(void* memory, std::size_t) noexcept { ::operator delete(mem
 namespace {
 using isoduo::Status;
 using isoduo::Ui;
-using isoduo::testing::Session;
+using isoduo::TestingSession;
 
 void check(bool passed, const char* message) {
     if (passed) return;
@@ -36,15 +36,15 @@ void check(bool passed, const char* message) {
 
 void creationFailure() {
     rejectAllocation = true;
-    auto failed = Session::create();
+    auto failed = TestingSession::create();
     check(allocationRejected && failed.status == Status::failed && !failed.value,
           "Allocation failure must leave no session");
-    check(bool(Session::create()), "Creation must recover after allocation failure");
+    check(bool(TestingSession::create()), "Creation must recover after allocation failure");
 }
 
 void independentSessions() {
-    auto first = Session::create();
-    auto second = Session::create();
+    auto first = TestingSession::create();
+    auto second = TestingSession::create();
     check(first && second, "Create two headless sessions");
     auto firstUi = (*first.get())->ui();
     auto secondUi = (*second.get())->ui();
@@ -60,10 +60,10 @@ void borrowedLifetimeAndThread() {
     auto application = Ui::create();
     check(bool(application), "Create application environment");
     auto& ui = **application.get();
-    auto borrowed = Session::borrow(ui);
+    auto borrowed = TestingSession::borrow(ui);
     check(bool(borrowed), "Borrow the application environment on its UI thread");
     std::jthread other([&] {
-        check(Session::borrow(ui).status == Status::wrongThread, "A foreign thread cannot borrow the application UI");
+        check(TestingSession::borrow(ui).status == Status::wrongThread, "A foreign thread cannot borrow the application UI");
         check((*borrowed.get())->ui().status == Status::wrongThread, "A foreign thread cannot access the session UI");
     });
     other.join();
@@ -77,7 +77,7 @@ void stoppedUi() {
     auto application = Ui::create();
     check(bool(application), "Create UI for stopped-session case");
     auto& ui = **application.get();
-    auto borrowed = Session::borrow(ui);
+    auto borrowed = TestingSession::borrow(ui);
     auto text = ui.addTextField({.id = "text"});
     check(borrowed && text, "Borrow running UI and add source field");
     check(bool(text.get()->connectSource({
@@ -93,7 +93,7 @@ void stoppedUi() {
     failRead = true;
     changed();
     check(bool(ui.stopReason()), "The failed source read must stop the environment");
-    check((*borrowed.get())->ui().status == Status::failed && Session::borrow(ui).status == Status::failed,
+    check((*borrowed.get())->ui().status == Status::failed && TestingSession::borrow(ui).status == Status::failed,
           "Existing and new borrows must reject a stopped UI");
 }
 }

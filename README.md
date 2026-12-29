@@ -851,8 +851,8 @@ plain C++. The [standalone sample](examples/headless_testing) can be configured
 with `-DCMAKE_PREFIX_PATH=<install-prefix> -DCMAKE_BUILD_TYPE=Release`, built,
 and run with CTest.
 
-`isoduo::testing::Session::create()` owns a new UI on the calling thread.
-`Session::borrow(ui)` uses the application's existing UI on its owner thread.
+`isoduo::TestingSession::create()` owns a new UI on the calling thread.
+`TestingSession::borrow(ui)` uses the application's existing UI on its owner thread.
 Both return a query containing a unique session on success. Reuse the same
 page composition with the UI returned by `session->ui()`. Access and destroy
 the session on the UI thread. Destroying an owning session destroys the UI.
