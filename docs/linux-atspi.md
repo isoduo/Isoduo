@@ -23,7 +23,12 @@ edits while the registry and host stay live. The other runs without an
 accessibility service. The shared session launcher owns the process
 group and bounds setup, execution and teardown.
 
-This suite is prepared for integration with verification planning.
+The Linux desktop workflow runs this suite as an advisory trial on Clang
+and GCC, with JUnit and context artifacts identified by revision, run,
+attempt and compiler. The `linux_atspi_inventory` fixture exercises the
+report validator without a display. It checks missing, skipped and failed
+cases, including runs with a stale passing report.
+
 Before promotion require 20 consecutive distinct hosted revisions with
 complete first attempts under both compilers. Preserve each run's SHA,
 configuration, first result and JUnit output. Investigate any failure,

@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 
+if(ATSPI_TRIAL)
+  execute_process(COMMAND sudo apt-get install -y --no-install-recommends
+    at-spi2-core dbus-daemon COMMAND_ERROR_IS_FATAL ANY)
+  return()
+endif()
+
 if(LIFECYCLE_TRIAL)
   execute_process(COMMAND sudo apt-get install -y --no-install-recommends
     openbox wmctrl xdotool sway wtype COMMAND_ERROR_IS_FATAL ANY)

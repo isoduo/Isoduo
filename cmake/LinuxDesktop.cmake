@@ -169,6 +169,8 @@ if(ISODUO_BUILD_TESTS)
   target_include_directories(isoduo_linux_accessibility_host PRIVATE src)
   target_link_libraries(isoduo_linux_accessibility_host PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb PkgConfig::ISODUO_LINUX_DESKTOP)
   find_program(ISODUO_DBUS_RUN_SESSION dbus-run-session)
+  add_test(NAME linux_atspi_inventory COMMAND "${CMAKE_COMMAND}"
+    -P "${PROJECT_SOURCE_DIR}/tests/linux_atspi_inventory.cmake")
   if(ISODUO_DBUS_RUN_SESSION)
     add_executable(isoduo_linux_accessibility_client tests/linux_accessibility_client.cpp)
     isoduo_target(isoduo_linux_accessibility_client)
