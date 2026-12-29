@@ -204,14 +204,14 @@ int ComponentRead::focusRingWidth(const Appearance& appearance, float scale) con
 }
 InstanceState* ComponentRead::instance() const {
     if (!hasInstance()) return nullptr;
-    const auto entry = ui_.instances_.find(id());
-    return entry == ui_.instances_.end() ? nullptr : entry->second.state.get();
+    const auto entry = ui_.components_.find(id());
+    return !entry ? nullptr : entry->state.get();
 }
 std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
     if (!hasInstance()) return nullptr;
-    const auto entry = ui_.instances_.find(id());
-    if (entry == ui_.instances_.end()) return nullptr;
-    return entry->second.state;
+    const auto entry = ui_.components_.find(id());
+    if (!entry) return nullptr;
+    return entry->state;
 }
 
 Result ComponentWrite::setError(std::u16string message) {
@@ -429,7 +429,7 @@ void ComponentWrite::onBlur(std::function<void()> callback) {
 }
 void ComponentWrite::removeSelf() {
     if (!hasInstance()) return;
-    ui_.pendingRemovals_.push_back(id());
+    ui_.operations_.requestRemoval(id());
 }
 void ComponentWrite::bind(Action action, StopReasonKind failureKind) {
     if (!hasInstance()) return;
@@ -470,8 +470,8 @@ Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
     auto previous = std::exchange(disconnect, std::move(subscription.front()));
     install();
     // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
-    if (previous && !ui_.callApplication(Stop{"replaceSource: unsubscribe"}, std::array<bool*, 0>{}, previous))
-        return {Status::failed, u"Unsubscription failed"};
+    if (auto canceled = unsubscribe(std::move(previous), "replaceSource: unsubscribe"); !canceled)
+        return canceled;
     return ui_.stopped() ? Result{Status::failed, {}} : Result{};
 }
 struct ComponentWrite::OperationHold::Scope {
@@ -481,7 +481,7 @@ struct ComponentWrite::OperationHold::Scope {
 ComponentWrite::OperationHold::OperationHold(ComponentWrite& component) : scope_(new Scope(component.ui_)) {}
 ComponentWrite::OperationHold::~OperationHold() noexcept(false) { delete scope_; }
 Result ComponentWrite::runAsInput(ErasedOperation operation) {
-    if (!hasInstance() || ui_.removalPending(id())) return missingComponent();
+    if (!identity_) return missingComponent();
     return ui_.runOperation(*identity_, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
 }
 void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<OwnedOperation()> make) {
@@ -489,13 +489,13 @@ void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<Own
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return;
     ui_.bind(id(), [&ui = ui_, identity = *identity_, make = std::move(make)] {
-        if (!ui.sameInstance(identity)) return missingComponent();
+        if (auto access = ui.componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
         auto operation = make();
         return ui.runOperation(identity, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
     }, failureKind);
 }
 Result ComponentWrite::perform(ErasedOperation operation) {
-    if (!hasInstance() || ui_.removalPending(id())) return missingComponent();
+    if (!identity_) return missingComponent();
     return ui_.performDeclared(*identity_, Operation{operation.name, operation.validate, operation.apply});
 }
 template <class Handle> Handle ComponentWrite::handle() {

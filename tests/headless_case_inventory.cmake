@@ -3,7 +3,10 @@ cmake_minimum_required(VERSION 3.25)
 file(STRINGS "${INVENTORY}" crosswalk)
 if(DEFINED ADDITIONS)
   file(STRINGS "${ADDITIONS}" additions)
-  list(APPEND crosswalk ${additions})
+  # Cases introduced after the migration inventories were frozen.
+  list(APPEND crosswalk ${additions}
+    "list_page.focusUsesReplacementSelection\tAll\tFocus uses replacement selection"
+    "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections")
 endif()
 set(expected)
 set(suites)

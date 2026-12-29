@@ -1038,23 +1038,111 @@ void listReadReplacingItsSource() {
             check(shown.size() == 2 && shown[0].selected && !shown[1].selected,
                   "The current snapshot keeps the selection returned by the running reader");
         }},
-        {"select", [](const ListHandle& list) { check(bool(list.select({"b"})), "Select"); }},
-        {"setItems", [&](const ListHandle& list) { check(bool(list.setItems(items)), "Replace the items"); }},
+        {"select different", [](const ListHandle& list) {
+            check(list.select({"b"}).status == Status::busy, "A stale origin cannot start a selection write");
+        }},
+        {"select same", [](const ListHandle& list) {
+            check(list.select({"a"}).status == Status::busy, "A stale origin cannot make selection a no-op");
+        }},
+        {"keep selected item", [](const ListHandle& list) {
+            check(list.setItems({{{"a"}, u"Changed"}, {{"b"}, u"Beta"}}).status == Status::busy,
+                  "A stale selection prevents item replacement even when it would stay offered");
+        }},
+        {"drop selected item", [](const ListHandle& list) {
+            check(list.setItems({{{"b"}, u"Beta"}}).status == Status::busy,
+                  "A stale selection cannot start a clearing write");
+        }},
         {"focus", [](const ListHandle& list) { check(bool(list.focus()), "Focus"); }},
     };
     for (const auto& [name, path] : paths) {
         Replacing replacing;
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, items));
-        check(bool(list.connectSource({replacing.answering(first), test::ignoreNotifications})), "Connect");
-        check(bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "Connect a write");
-        replacing.replace = [&] { check(bool(list.connectSource(constantSource(second))), "Reconnect inside read"); };
+        int oldReads = 0, newReads = 0, readsAtReplacement = 0;
+        auto read = [&, answer = replacing.answering(first)] { ++oldReads; return answer(); };
+        check(bool(list.connectSource({std::move(read), test::ignoreNotifications})), "Connect");
+        int writes = 0;
+        std::optional<OptionValue> writtenOrigin;
+        check(bool(list.connectImmediate([&](const Change<ListHandle>& change) {
+            ++writes;
+            writtenOrigin = change.origin;
+            return Result{};
+        })), "Connect a write");
+        replacing.replace = [&] {
+            check(bool(list.connectSource({[&] { ++newReads; return second; }, test::ignoreNotifications})),
+                  "Reconnect inside read");
+            readsAtReplacement = newReads;
+        };
+        const std::string_view operation = name;
+        const bool writeOperation = operation != "describe" && operation != "focus";
+        if (writeOperation)
+            check(bool(list.focus(operation == "select same" ? *second : *first)), "Place the candidate before the write");
+        const auto candidate = test::requireValue(list.describe()).candidate;
+        const int readsBeforeOperation = oldReads;
         replacing.armed = true;
         path(list);
         replacing.expectSurvived(name);
-        const auto shown = test::requireValue(list.describe()).items;
-        check(shown.size() == 2 && !shown[0].selected && shown[1].selected, "The new source takes effect afterwards");
+        if (writeOperation)
+            check(oldReads == readsBeforeOperation + 1 && newReads == readsAtReplacement, "The pending operation does not retry");
+        const auto snapshot = test::requireValue(list.describe());
+        const auto& shown = snapshot.items;
+        check(writes == 0, "The operation did not invoke a writer");
+        check(shown.size() == 2 && shown[0].label == u"Alpha" && !shown[0].selected && shown[1].selected,
+              "The original items remain and the new source takes effect afterwards");
+        if (writeOperation) {
+            check(snapshot.candidate == candidate, "The aborted operation leaves the candidate in place");
+            check(bool(list.select(*first)) && writes == 1 && writtenOrigin == second,
+                  "An independent selection writes once with the replacement source as origin");
+        }
     }
+}
+
+void listWriterReplacingItsSource() {
+    for (const bool accept : {false, true}) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"},
+            {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}));
+        const std::optional<OptionValue> origin{{"a"}}, desired{{"b"}}, replacement{{"c"}};
+        check(bool(list.connectSource(constantSource(origin))), "Connect the original source");
+        int writes = 0;
+        const Result expected = accept ? Result{} : Result{Status::invalidValue, u"Declined"};
+        check(bool(list.connectImmediate([&](const Change<ListHandle>& change) {
+            ++writes;
+            check(change.field == list && change.origin == origin && change.value == desired, "The writer gets the live origin");
+            check(bool(list.connectSource(constantSource(replacement))), "Reconnect inside the writer");
+            return expected;
+        })), "Connect a write");
+        const auto result = ui.semantics().perform({"list", *desired}, Verb::select);
+        check(result.status == expected.status && result.message == expected.message && writes == 1,
+              "The semantic selection returns the result of its single write");
+        const auto shown = test::requireValue(list.describe());
+        check(shown.items[2].selected, "The replacement source supplies subsequent selections");
+    }
+}
+
+void semanticListSelectionKeepsNestedCandidate() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"},
+        {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}));
+    const std::optional<OptionValue> oldSelection{{"a"}}, newSelection{{"c"}};
+    int beforeReplacement = 0, writes = 0;
+    auto read = [&] {
+        // The semantic call reads once to resolve the item before it reads the write origin.
+        if (beforeReplacement > 0 && --beforeReplacement == 0) {
+            check(bool(list.connectSource(constantSource(newSelection))), "Reconnect during the origin read");
+            check(bool(list.focus(*newSelection)), "Move the candidate in the nested call");
+        }
+        return oldSelection;
+    };
+    check(bool(list.connectSource({read, test::ignoreNotifications})), "Connect the original source");
+    check(bool(list.connectImmediate([&](const Change<ListHandle>&) { ++writes; return Result{}; })), "Connect a write");
+    check(bool(list.focus(*oldSelection)), "Place the original candidate");
+    beforeReplacement = 2;
+    check(ui.semantics().perform({"list", OptionValue{"b"}}, Verb::select).status == Status::busy && writes == 0,
+          "The semantic selection aborts before writing");
+    check(test::requireValue(list.describe()).candidate == newSelection, "The nested candidate remains in effect");
 }
 // A field keeps what its source last answered, so the answer of a read that replaced the source must not overwrite what
 // the new source has given meanwhile. The read runs for the connection and for each notification.
@@ -1931,6 +2019,8 @@ TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_List) { n
 TEST(field_connection, labelReadReplacingItsSource) { labelReadReplacingItsSource(); }
 TEST(field_connection, progressReadReplacingItsSource) { progressReadReplacingItsSource(); }
 TEST(field_connection, listReadReplacingItsSource) { listReadReplacingItsSource(); }
+TEST(field_connection, listWriterReplacingItsSource) { listWriterReplacingItsSource(); }
+TEST(field_connection, semanticListSelectionKeepsNestedCandidate) { semanticListSelectionKeepsNestedCandidate(); }
 TEST(field_connection, fieldReadsReplacingTheirSource) { fieldReadsReplacingTheirSource(); }
 TEST(field_connection, mutableReadKeepsItsState) { mutableReadKeepsItsState(); }
 TEST(field_connection, writesReplacingThemselves) { writesReplacingThemselves(); }

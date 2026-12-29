@@ -268,6 +268,12 @@ title.connectSource([&] { return u"Templates"; });                      // text 
 clock.connectSource({[&] { return now_text(); }, subscribe_to_clock});  // a notification repaints
 ```
 
+If the source reconnects during the successful selection read that prepares `ListHandle::select()` or
+`ListHandle::setItems()`, the pending operation returns `Status::busy`. It leaves the items and candidate as
+the nested calls left them and skips the write callback. The application can start a separate operation after
+the call returns to use the new source. If the write callback has already started, it finishes once and the
+operation reports its result under the usual failure and removal rules.
+
 Every handle kind (`TextFieldHandle`, `ButtonHandle`, ..., `DialogHandle`, `TooltipHandle`, `ContextMenuHandle`) compares with `==` against handles of its own kind: two handles are equal when they control the same thing now. Two default-constructed handles are equal and differ from every real one; a button removed and created again under the same id gives a different handle (the old one keeps answering `notFound`); the same id in another `Ui` is a different handle; a context menu attached again to a recreated target is the same handle, since the old handle controls the new attachment. Comparing handles of two kinds (`TextFieldHandle == CheckboxHandle`) does not compile, and `ComponentHandle` and `ConfirmField` compare through their alternatives. Handles have no hash.
 
 Application code can permanently remove a label, text field, button, checkbox, radio group, slider, progress display,
@@ -750,6 +756,15 @@ ctest --test-dir <build-dir> --output-on-failure -R "^public_api_failure_allocat
 
 Use `ctest --test-dir <build-dir> -N` to list the names discovered for the
 configured platform.
+
+## Verify read connections
+
+`field_connection` exercises early and stale notifications, semantic capture, nested replacement, in-flight reads
+and writes, and cleanup through public handles. It covers both label connection forms, progress and all field kinds.
+`list_page` checks the focus candidate and the next keyboard action after reconnection. `removals`,
+`public_api_failure` and `subscription_termination` cover removal and failure cleanup.
+`public_core_contract` compiles and runs the core consumer. `component_registry` compiles the ownership checks,
+and `include_boundary` checks the component modules' include paths.
 
 ## Rerun the button test
 

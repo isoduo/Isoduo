@@ -42,7 +42,7 @@ template <> struct TypeModule<ListHandle> {
             [&write](ComponentWrite& c) -> Result { stateOf(c).connection.immediate = std::move(write); return {}; }};
     }
     // `value` must not live in the list's own state: the write may change the items and the cursor.
-    static auto select(const OptionValue& value) {
+    static auto select(const OptionValue& value, bool moveCandidate = true) {
         return Operation{"ListHandle::select",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.availableOption(value); !access) return access;
@@ -56,20 +56,25 @@ template <> struct TypeModule<ListHandle> {
                 if (c.dispatching() || field.submitting) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
-            [&value](ComponentWrite& c) -> Result {
+            [&value, moveCandidate](ComponentWrite& c) -> Result {
                 auto& state = stateOf(c);
                 auto& field = state.connection;
                 const auto list = c.handle<ListHandle>();
-                auto origin = field.source.read(c, "ListHandle::select: read").value;
-                if (!origin) return {Status::failed, {}};
+                auto origin = field.source.read(c, "ListHandle::select: read");
+                if (!origin.value) return {Status::failed, {}};
                 if (auto access = c.configurationAccess(true); !access) return access;  // read may have removed the list
-                if (*origin == value) { state.cursor = value; c.invalidate(); return {}; }
-                Change<ListHandle> change{list, value, std::move(*origin)};
+                if (!origin.current) return {Status::busy, u"The list read connection changed"};
+                if (*origin.value == value) {
+                    if (moveCandidate) state.cursor = value;
+                    c.invalidate();
+                    return {};
+                }
+                Change<ListHandle> change{list, value, std::move(*origin.value)};
                 const auto installation = field.source.installation();
                 const auto result = field.writeThrough(c, "ListHandle::select: write", change);
                 if (result) {
                     if (field.source.installation() == installation) {
-                        state.cursor = value;
+                        if (moveCandidate) state.cursor = value;
                         c.invalidate();
                     }
                     if (auto notified = c.notify(); !notified) return notified;
@@ -77,8 +82,8 @@ template <> struct TypeModule<ListHandle> {
                 return result;
             }};
     }
-    // A selection by key, pointer, menu row or semantic request: it reports no usage diagnostic. `value` is copied: the
-    // write may change the items and the cursor it came from.
+    // Runs the declared selection through the component's action channel. Copy the value because application callbacks
+    // may replace the items or move the candidate.
     static Result selectByUser(ComponentWrite& c, OptionValue value) {
         return c.perform(select(value));
     }
@@ -136,11 +141,12 @@ template <> struct TypeModule<ListHandle> {
                 std::optional<OptionValue> selected;
                 if (field.immediate && field.source) {
                     // A write still reports the live selection immediately before it runs.
-                    auto latest = field.source.read(c, "ListHandle::setItems: read").value;
-                    if (!latest) return {Status::failed, {}};
+                    auto latest = field.source.read(c, "ListHandle::setItems: read");
+                    if (!latest.value) return {Status::failed, {}};
                     if (alive.expired()) return {Status::notFound, std::u16string(componentGone)};
                     if (auto access = c.configurationAccess(); !access) return access;
-                    selected = std::move(*latest);
+                    if (!latest.current) return {Status::busy, u"The list read connection changed"};
+                    selected = std::move(*latest.value);
                 }
                 if (selected && !exists(*selected)) {
                     Change<ListHandle> change{list, std::nullopt, selected};
@@ -167,9 +173,11 @@ template <> struct TypeModule<ListHandle> {
         auto& field = state.connection;
         std::optional<OptionValue> selected;
         if (field.source) {
-            auto read = field.source.read(c, "moveFocus: read list selection").value;
-            if (!read) return {Status::failed, {}};
-            selected = std::move(*read);
+            auto read = field.source.read(c, "moveFocus: read list selection");
+            if (!read.value) return {Status::failed, {}};
+            if (read.current) selected = std::move(*read.value);
+            // A nested connection's refresh has already read its selection.
+            else if (field.connected) selected = field.sourceValue;
         }
         auto valid = [&](const auto& row) { return row.enabled && selected && row.value == *selected; };
         auto& items = field.policy.items;
@@ -188,13 +196,7 @@ template <> struct TypeModule<ListHandle> {
         }
         if (!row || verb != Verb::select) return std::nullopt;
         // A semantic selection does not move the entry cursor.
-        return c.scoped([&]() -> std::optional<Result> {
-            auto& state = stateOf(c);
-            const auto previous = state.cursor;
-            auto result = selectByUser(c, *row);
-            state.cursor = previous;
-            return result;
-        });
+        return c.scoped([&] { return c.perform(select(*row, false)); });
     }
     // A row chosen from the context menu is selected and becomes the entry cursor.
     static void menuRowChosen(ComponentWrite& c, const OptionValue& value) {
