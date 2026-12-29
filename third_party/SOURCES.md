@@ -10,7 +10,14 @@
 Archives retain upstream copyright and license documents; CMake verifies archives before extraction.
 Extraction skips only the non-build CLAUDE.md symlink. Sources are expanded under ignored build/sources.
 FreeType optional Zlib/BZip2/PNG/Brotli/HarfBuzz auto-hinting dependencies disabled. HarfBuzz links FreeType; experimental raster/vector/GPU, subset, CLI tools disabled.
-Khronos headers come from the preceding minimal-build prototype. No fonts are included; use locally installed Windows fonts only. This does not select the product's default font policy.
+Khronos headers come from the preceding minimal-build prototype. Native font
+discovery uses locally installed fonts. The [reference scene](../tests/package/headless_consumer/reference/README.md)
+pins a separate font fixture for CPU comparison tests.
+
+- LodePNG, commit `fd467c099360e7f35e9be8a5d5041d91f7d2f905`:
+  https://codeload.github.com/lvandeve/lodepng/tar.gz/fd467c099360e7f35e9be8a5d5041d91f7d2f905
+  SHA256 `f4bd50b5d4e33cbe5dc4af1f8fa8c238f5bbdab2f1d591e10817879ccdf70a67`.
+  Only the opt-in Testing archive compiles LodePNG. That package installs its license.
 
 # Pinned Khronos headers
 
