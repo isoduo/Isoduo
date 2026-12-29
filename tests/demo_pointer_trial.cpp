@@ -26,10 +26,14 @@ POINT center(Rect bounds) {
 
 class Trial {
 public:
-    explicit Trial(const Appearance& appearance)
-        : host_(demo_.ui, appearance, [this] { return demo_.page(); }, demo_.scroll, DesktopConfig{}),
-          window_(host_.window()) {
+    Trial(const Appearance& appearance, bool geometryOnly)
+        : host_(demo_.ui, appearance, [this] { return demo_.page(); }, demo_.scroll, DesktopConfig{}, false, geometryOnly),
+          window_(host_.window()), geometryOnly_(geometryOnly) {
         host_.clientSize(800, 540);
+        if (geometryOnly_) {
+            settle();
+            return;
+        }
         ShowWindow(window_, SW_SHOW);
         SetForegroundWindow(window_);
         settle();
@@ -49,8 +53,14 @@ public:
 
     void run(std::string_view name) {
         require(bool(demo_.nav.select({"items"})), "Could not select Items");
+        // The initial focus reveal can scroll General. Items shares its scroll
+        // state, so explicitly start this fixture at the top of the new page.
+        demo_.scroll.offset = 0;
         settle();
-        require(frame().maximum > 0 && frame().offset == 0, "Items must start with a scrollable page at the top");
+        std::cout << "Items maximum=" << frame().maximum << " offset=" << frame().offset
+                  << " extent=" << frame().extent << '\n';
+        require(frame().maximum > 0, "Items must have a scrollable page");
+        require(frame().offset == 0, "Items must start at the top");
         if (name == "RI03") {
             dragPageToTop();
         } else if (name == "RI01") {
@@ -64,6 +74,7 @@ private:
     Demo demo_{AboutInfo{}};
     detail::DesktopHost host_;
     HWND window_;
+    bool geometryOnly_;
     bool leftButtonDown_ = false;
 
     const Frame& frame() const { return host_.frame(); }
@@ -76,12 +87,16 @@ private:
     }
 
     void settle() {
-        const auto end = GetTickCount64() + 100;
-        do {
+        if (geometryOnly_) {
             host_.pump();
-            guard();
-            Sleep(5);
-        } while (GetTickCount64() < end);
+        } else {
+            const auto end = GetTickCount64() + 100;
+            do {
+                host_.pump();
+                guard();
+                Sleep(5);
+            } while (GetTickCount64() < end);
+        }
         host_.paint();
         require(!host_.failed(), "Desktop host failed");
     }
@@ -158,7 +173,11 @@ private:
         const auto focused = placed(demo_.itemNote);
         require(focused.view.lines.size() == 3 && focused.view.first == 0, "Expected all three note lines after focus");
         const int secondRow = focused.view.text.y + focused.view.lines[1].top + focused.view.rowHeight / 2;
-        move({focused.caretX(17), secondRow});
+        const POINT markerTarget{focused.caretX(17), secondRow};
+        require(intersect(focused.view.text, focused.clip).contains(markerTarget.x, markerTarget.y),
+                "RI01 second-line marker target must be visible");
+        if (geometryOnly_) return;
+        move(markerTarget);
         mouse(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
         const auto* menu = frame().menuPanel();
         require(menu && menu->id == "items.dialog.note/menu", "RI01 right-click did not open the note context menu");
@@ -181,6 +200,8 @@ private:
         const auto start = center(frame().thumb);
         const int travel = frame().track.h - frame().thumb.h;
         require(travel >= 8, "Expected room for intermediate thumb positions");
+        require(frame().track.contains(start.x, start.y - travel), "RI03 drag endpoint must be on the track");
+        if (geometryOnly_) return;
         std::array<int, 5> offsets{frame().offset};
         move(start);
         mouse(MOUSEEVENTF_LEFTDOWN);
@@ -208,6 +229,7 @@ private:
         const auto start = center(frame().thumb);
         const int travel = frame().track.h - frame().thumb.h;
         require(travel >= 8, "RI04 requires a scrollable page behind the dialog");
+        require(frame().track.contains(start.x, start.y - travel), "RI04 drag endpoint must be on the track");
         const int before = frame().offset;
         openNote();
         const auto dropdownOpen = [this] {
@@ -216,7 +238,12 @@ private:
             });
         };
         require(!dropdownOpen(), "RI04 color dropdown should start closed");
-        move(center(placed(demo_.itemNoteColor).bounds));
+        const auto colorPlacement = placed(demo_.itemNoteColor);
+        const auto color = center(colorPlacement.bounds);
+        require(colorPlacement.clip.contains(color.x, color.y), "RI04 color dropdown target must be visible");
+        require(frame().offset == before, "RI04 setup must preserve the page offset");
+        if (geometryOnly_) return;
+        move(color);
         mouse(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
         require(dropdownOpen(), "RI04 color dropdown did not open");
         key(VK_ESCAPE);
@@ -238,21 +265,22 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
+    const bool geometryOnly = argc == 4 && std::string_view(argv[3]) == "--geometry";
     char isolated[2]{};
-    if (GetEnvironmentVariableA("ISODUO_ISOLATED_POINTER_TRIAL", isolated, sizeof(isolated)) != 1 ||
-        isolated[0] != '1') {
+    if (!geometryOnly && (GetEnvironmentVariableA("ISODUO_ISOLATED_POINTER_TRIAL", isolated, sizeof(isolated)) != 1 ||
+        isolated[0] != '1')) {
         std::cerr << "Unavailable: isolated Windows input runner required\n";
         return 77;
     }
     try {
-        require(argc == 3, "Expected appearance and RI case");
+        require(argc == 3 || geometryOnly, "Expected appearance and RI case");
         const std::string_view appearance = argv[1];
         const std::string_view name = argv[2];
         require(appearance == "web" || appearance == "material", "Unknown appearance");
         require(name == "RI01" || name == "RI03" || name == "RI04", "Unknown RI case");
         if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
             throw InputUnavailable("Per-monitor DPI awareness unavailable");
-        Trial(appearance == "web" ? webAppearance() : materialAppearance()).run(name);
+        Trial(appearance == "web" ? webAppearance() : materialAppearance(), geometryOnly).run(name);
         std::cout << name << ' ' << appearance << " passed\n";
         return 0;
     } catch (const InputUnavailable& e) {
