@@ -488,9 +488,16 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
     add_test(NAME about_executable_nodiag COMMAND isoduo_about_executable_tests $<TARGET_FILE:isoduo_settings_demo_web_nodiag> Off)
     add_executable(isoduo_demo_settings_smoke tests/demo_settings_smoke.cpp)
     isoduo_target(isoduo_demo_settings_smoke)
-    target_link_libraries(isoduo_demo_settings_smoke PRIVATE uiautomationcore ole32 oleaut32 user32)
+    target_include_directories(isoduo_demo_settings_smoke SYSTEM PRIVATE examples/settings_demo/third_party/nlohmann)
+    target_link_libraries(isoduo_demo_settings_smoke PRIVATE uiautomationcore ole32 oleaut32 user32 shell32 uuid)
     add_test(NAME demo_settings_smoke COMMAND isoduo_demo_settings_smoke
       $<TARGET_FILE:isoduo_settings_demo_web> $<TARGET_FILE:isoduo_settings_demo_material>)
+    option(ISODUO_TRIAL_WINDOWS_DEFAULT_SETTINGS "Register the disposable Windows profile settings trial" OFF)
+    if(ISODUO_TRIAL_WINDOWS_DEFAULT_SETTINGS)
+      add_test(NAME demo_settings_default_profile COMMAND isoduo_demo_settings_smoke
+        $<TARGET_FILE:isoduo_settings_demo_web> $<TARGET_FILE:isoduo_settings_demo_material> --default-profile)
+      set_tests_properties(demo_settings_default_profile PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
   endif()
   if(ISODUO_BUILD_TESTS)
     # Native verification: real window, real message translation/dispatch, offscreen evidence.

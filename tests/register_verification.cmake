@@ -14,4 +14,5 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ISODUO_BUILD_DESKTOP)
   add_test(NAME linux_display_independent COMMAND "${CMAKE_COMMAND}"
     -P "${CMAKE_CURRENT_LIST_DIR}/linux_display_independent.cmake")
 endif()
+add_test(NAME default_settings_trial_result COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/default_settings_trial.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/register_clang_tidy.cmake")
