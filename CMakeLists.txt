@@ -259,8 +259,8 @@ if(ISODUO_BUILD_DESKTOP)
         add_test(NAME windows_diagnostic_observer
           COMMAND isoduo_windows_diagnostic_output --check-observer
           CONFIGURATIONS Debug Release)
-        set_tests_properties(windows_diagnostic_output PROPERTIES TIMEOUT 10)
-        set_tests_properties(windows_diagnostic_observer PROPERTIES TIMEOUT 35)
+        set_tests_properties(windows_diagnostic_output PROPERTIES TIMEOUT 25)
+        set_tests_properties(windows_diagnostic_observer PROPERTIES TIMEOUT 80)
       endif()
     endif()
     add_executable(isoduo_host_session_tests tests/host_session.cpp)

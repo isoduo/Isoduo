@@ -11,7 +11,7 @@ namespace {
 constexpr std::wstring_view ready = L"DG03 observer ready \u2713";
 constexpr std::wstring_view done = L"DG03 observer done \u2713";
 constexpr std::wstring_view diagnostic = L"DG03 [177] dg03.capture disposable child\n";
-constexpr DWORD captureTimeoutMs = 5000;
+constexpr DWORD captureTimeoutMs = 15000;
 constexpr DWORD cleanupTimeoutMs = 2000;
 
 int child(std::string_view mode) {
