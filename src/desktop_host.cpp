@@ -504,7 +504,7 @@ void DesktopHost::runTimer() {
             hostSession_.beginAnimationFrame();
             detail::UiState::HostFrame clock(state);
             state.dispatchFrames();
-            if (window_ && GetUpdateRect(window_, nullptr, FALSE)) pendingPaintTime_ = clock.time();
+            if (!hidden_ && window_ && GetUpdateRect(window_, nullptr, FALSE)) pendingPaintTime_ = clock.time();
         }
     }
     scheduleTimer();
@@ -519,7 +519,10 @@ void DesktopHost::refreshVisibility() {
     const bool hidden = unavailable || covered_;
     if (hidden == hidden_) { scheduleTimer(); return; }
     hidden_ = hidden;
-    if (hidden && window_) KillTimer(window_, presentRetryTimer);
+    if (hidden) {
+        pendingPaintTime_.reset();
+        if (window_) KillTimer(window_, presentRetryTimer);
+    }
     claim_.state().setWindowHidden(hidden);
     scheduleTimer();  // hiding lands every running transition at once
 }

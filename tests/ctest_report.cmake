@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
-set(work "${BUILD_DIR}/ctest-report-fixture")
+# The fixture directory is interpolated into generated CMake source.
+file(TO_CMAKE_PATH "${BUILD_DIR}/ctest-report-fixture" work)
 file(MAKE_DIRECTORY "${work}")
 if(NOT FIXTURE_CHILD)
   set(sentinel "${work}/host-summary.md")
@@ -109,6 +110,8 @@ unset(ENV{GITHUB_RUN_ATTEMPT})
 # Supply controlled responses at the CTest process boundary. Seed a previous
 # successful result so a missing new result cannot reuse it.
 file(WRITE "${work}/ctest-response.cmake" [=[
+cmake_minimum_required(VERSION 3.25)
+
 foreach(index RANGE 0 ${CMAKE_ARGC})
   if(CMAKE_ARGV${index} STREQUAL "--show-only=json-v1")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E echo [[{"tests":[{"name":"legacy"}]}]])

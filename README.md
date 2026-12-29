@@ -870,7 +870,16 @@ This option defaults to OFF and works with `ISODUO_BUILD_TESTS=OFF` and
 `ISODUO_BUILD_DESKTOP=OFF`. In an application test project, use
 `find_package(Isoduo REQUIRED COMPONENTS Testing)` and link `Isoduo::Testing`.
 The module uses `Isoduo::Core` and works with any assertion library or with
-plain C++. The [standalone sample](examples/headless_testing) can be configured
+plain C++. Use `node({id})` to look up a component or
+`node({ownerId, OptionValue{value}})` to look up an option by its stable value.
+`findAll` and `findOne` accept optional role and exact name filters.
+`findAll` returns an empty collection when nothing matches. `findOne` reports
+`notFound` for zero matches and `invalidValue` for multiple matches.
+Pass a snapshot from the same UI to `perform` with the desired semantic verb.
+The semantic tree applies the action's normal admission rules and rejects
+snapshots of removed or replaced instances.
+
+The [standalone sample](examples/headless_testing) can be configured
 with `-DCMAKE_PREFIX_PATH=<install-prefix> -DCMAKE_BUILD_TYPE=Release`, built,
 and run with CTest.
 
