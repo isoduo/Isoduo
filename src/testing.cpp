@@ -80,4 +80,52 @@ Result TestingSession::perform(const NodeSnapshot& target, Verb verb, Argument a
     return (*current.get())->semantics().performImpl(
         target.ref, verb, std::move(argument), target.instance, std::source_location::current());
 }
+
+Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) noexcept {
+    auto target = ui();
+    if (!target) return {target.status, std::move(target.message)};
+    auto& state = detail::access(**target.get());
+    return detail::publicOperation(&state, [&] {
+        auto result = state.advanceFrameTime(advance, true);
+        if (result.status == Status::invalidValue)
+            return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
+        return result;
+    });
+}
+
+Result TestingSession::runFrame() noexcept {
+    auto target = ui();
+    if (!target) return {target.status, std::move(target.message)};
+    return (*target.get())->simulateFrame({});
+}
+
+Result TestingSession::runUntilIdle(std::size_t maxFrames,
+                                    std::chrono::steady_clock::duration frameInterval) noexcept {
+    auto target = ui();
+    if (!target) return {target.status, std::move(target.message)};
+    auto& state = detail::access(**target.get());
+    return detail::publicOperation(&state, [&]() -> Result {
+        using Clock = std::chrono::steady_clock;
+        if (frameInterval <= Clock::duration::zero())
+            return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
+        if (auto result = state.advanceFrameTime({}, true); !result) return result;
+        for (std::size_t frames = 0; ; ++frames) {
+            auto pending = state.animating();
+            if (!pending) return {pending.status, std::move(pending.message)};
+            const bool tooltipPending = state.tooltipDeadline().has_value();
+            if (!*pending.get() && !tooltipPending) return {};
+            if (frames == maxFrames)
+                return {Status::busy, tooltipPending ? u"Frame limit reached with a pending tooltip timer"
+                                                     : u"Frame limit reached with runnable work remaining"};
+            if (frames != 0) {
+                if (auto result = state.advanceFrameTime(frameInterval, true); !result) {
+                    if (result.status == Status::invalidValue)
+                        return state.rejectUsage("TestingSession::runUntilIdle", std::move(result.message));
+                    return result;
+                }
+            }
+            if (auto result = state.dispatchFrames(); !result) return result;
+        }
+    });
+}
 }

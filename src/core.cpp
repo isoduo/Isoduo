@@ -525,15 +525,33 @@ void detail::UiState::setWindowHidden(bool hidden) {
     // A redraw requested before the window hid was never painted, and requestRedraw only asks once: ask again here.
     if (restored && drawingsPending()) invalidate();
 }
-Result detail::UiState::simulateFrame(FrameClock::duration advance) {
+Result detail::UiState::advanceFrameTime(FrameClock::duration advance, bool testingTimers) {
     if (auto r = mutationAccess(); !r) return r;
     if (dispatchingFrames_) return {Status::busy, u"Frame in progress"};
     if (stopped()) return {Status::failed, u"UI is stopped"};
     if (hostClaimed_.test()) return {Status::notSupported, u"Desktop supplies frames"};
     if (advance < FrameClock::duration::zero() || advance > FrameClock::time_point::max() - frameTime_)
-        return rejectUsage("Ui::simulateFrame", u"Frame advance must be nonnegative and representable");
+        return {Status::invalidValue, u"Frame advance must be nonnegative and representable"};
+    if (testingTimers && !tooltipClock_) {
+        tooltipClock([this] {
+            return static_cast<std::uint64_t>(std::chrono::floor<std::chrono::milliseconds>(frameTime_.time_since_epoch()).count());
+        });
+        windowActive(true);
+        if (stopped()) return {Status::failed, u"UI is stopped"};
+    }
     frameTime_ += advance;
     animationTime([this] { return frameTime_; });
+    if (testingTimers) {
+        refreshTooltips();
+        if (stopped()) return {Status::failed, u"UI is stopped"};
+    }
+    return {};
+}
+Result detail::UiState::simulateFrame(FrameClock::duration advance) {
+    if (auto r = advanceFrameTime(advance); !r) {
+        if (r.status == Status::invalidValue) return rejectUsage("Ui::simulateFrame", r.message);
+        return r;
+    }
     return dispatchFrames();
 }
 bool detail::UiState::animationRunning() const {
