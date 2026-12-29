@@ -1029,43 +1029,36 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
     for (const auto& member : confirmationGroups_.add(button.id_, button, std::move(ordered)))
         withConnection(member.id, [](auto& connection) { connection.confirmationMember = true; });
     bind(button.id_, [this, button, submit = std::move(submit)] {
-        std::vector<ConfirmField> remaining;
-        if (const auto* members = confirmationGroups_.membersFor(button.id_, button)) {
-            remaining.reserve(members->size());
-            for (const auto& member : *members) {
-                if (removalPending(member.id)) continue;
-                if (std::visit([](const auto& handle) { return !handle.lifetime_.expired(); }, member.field))
-                    remaining.push_back(member.field);
-            }
-        }
-        if (remaining.empty()) return Result{};
-        std::vector<ConfirmFieldChange> changes;
+        const auto live = [this](const ConfirmationMember& member) {
+            return !removalPending(member.id) && layoutId(ComponentHandle{std::visit(
+                [](const auto& handle) -> ComponentHandle { return handle; }, member.field)}).has_value();
+        };
         std::vector<bool*> submitting;
-        for (const auto& member : remaining) std::visit([&](const auto& h) {
-            auto& f = fieldAt<std::decay_t<decltype(h)>>(h.id_);
-            changes.push_back(f.draftChange(h));
-            submitting.push_back(&f.submitting);
-        }, member);
+        const auto batch = confirmationGroups_.snapshot(button.id_, button,
+            [&](const ConfirmationMember& member) -> std::optional<ConfirmFieldChange> {
+                if (!live(member)) return std::nullopt;
+                return std::visit([&](const auto& handle) {
+                    auto& field = fieldAt<std::decay_t<decltype(handle)>>(member.id);
+                    submitting.push_back(&field.submitting);
+                    return field.draftChange(handle);
+                }, member.field);
+            });
+        if (batch.members.empty()) return Result{};
         const auto answer = callApplication(Stop{"connectConfirmation: submit"}, submitting,
-                                            [&] { return submit(changes); });
+                                            [&] { return submit(batch.changes); });
         if (!answer || stopped()) return Result{Status::failed, {}};
-        const ConfirmationResult& outcome = *answer;
-        if (outcome.result) for (std::size_t i = 0; i < remaining.size(); ++i) std::visit([&](const auto& h) {
-            fieldAt<std::decay_t<decltype(h)>>(h.id_).acceptDraft(changes[i]); setError(h.id_, u"");
-        }, remaining[i]);
-        if (!outcome.result) {
-            std::optional<std::size_t> first;
-            for (const auto& error : outcome.errors) {
-                auto id = std::visit([&](const auto& h) { return layoutId(ComponentHandle{h}); }, error.field);
-                if (!id) continue;
-                for (std::size_t i = 0; i < remaining.size(); ++i) {
-                    auto fieldId = std::visit([&](const auto& h) { return h.id_; }, remaining[i]);
-                    if (fieldId == *id) { setError(*id, error.message); if (!error.message.empty() && (!first || i < *first)) first = i; break; }
-                }
-            }
-            if (first) std::visit([&](const auto& h) { focusError(h.id_); }, remaining[*first]);
-        }
-        auto notification = notify(); return notification ? outcome.result : notification;
+        batch.complete(*answer,
+            [&](const ConfirmationMember& member, const ConfirmFieldChange& change) {
+                if (!live(member)) return;
+                std::visit([&](const auto& handle) {
+                    fieldAt<std::decay_t<decltype(handle)>>(member.id).acceptDraft(change);
+                }, member.field);
+                setError(member.id, u"");
+            },
+            [this](const Id& id, const std::u16string& message) { setError(id, message); },
+            [this](const Id& id) { focusError(id); });
+        auto notification = notify();
+        return notification ? answer->result : notification;
     }, StopReasonKind::internalError);
     return {};
 }
