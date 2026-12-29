@@ -40,7 +40,7 @@ function(check scenario diagnostic)
   set(ENV{GITHUB_OUTPUT} "${dir}/outputs")
   file(WRITE "${dir}/CTestTestfile.cmake" "add_test(linux_fonts_extra \"${CMAKE_COMMAND}\" -E false)\n")
   foreach(name IN LISTS linux_display_independent_cases)
-    if((scenario STREQUAL "missing-individual" AND name STREQUAL "linux_fonts.LinuxFonts.resolveFixture") OR
+    if((scenario STREQUAL "missing-individual" AND name STREQUAL "host_session_frame.last_transition_hands_off_its_endpoint") OR
         (scenario STREQUAL "missing" AND name MATCHES "^linux_keys[.]"))
       continue()
     endif()
@@ -95,7 +95,7 @@ function(check scenario diagnostic)
   endforeach()
 endfunction()
 
-check(missing-individual "Missing registration for[ \r\n]+linux_fonts[.]LinuxFonts[.]resolveFixture")
+check(missing-individual "Missing registration for[ \r\n]+host_session_frame[.]last_transition_hands_off_its_endpoint")
 check(complete "")
 check(missing "Missing registration for[ \r\n]+linux_keys")
 check(duplicate "Unexpected or duplicate registration")

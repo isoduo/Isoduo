@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 // #81 rich text through the public core seams: the value type, typed editing, shortcuts, clipboard,
 // data connections and the semantic layer. Expected values are worked out by hand in each case.
@@ -880,46 +880,144 @@ void compositionTakesTheTypingStyleAndCommitsAsOneStyledUndoEntry() {
     check(bool(field.undo()) && test::requireValue(field.richValue()).text == u"ab" && spansOf(field) == Spans{bold(0, 1)}, "One undo removes the committed text and its style");
 }
 
-const test::Case cases[] = {
-    {"delayed_paste_requires_original_selection", delayedPasteRequiresOriginalSelection},
-    {"delayed_clipboard_respects_editing_admission", delayedClipboardRespectsEditingAdmission},
-    {"normalization_merges_sorts_and_drops_empty_spans", normalizationMergesSortsAndDropsEmptySpans},
-    {"normalization_rejects_overlap_and_out_of_range_spans", normalizationRejectsOverlapAndOutOfRangeSpans},
-    {"a_rich_field_is_a_multi_line_option_fixed_at_creation", aRichFieldIsAMultiLineOptionFixedAtCreation},
-    {"rich_values_are_read_and_written_in_normal_form", richValuesAreReadAndWrittenInNormalForm},
-    {"styles_apply_to_a_range_and_are_one_undo_entry", stylesApplyToARangeAndAreOneUndoEntry},
-    {"read_only_and_unconnected_rich_fields_refuse_style_edits", readOnlyAndUnconnectedRichFieldsRefuseStyleEdits},
-    {"max_length_counts_plain_characters_only", maxLengthCountsPlainCharactersOnly},
-    {"ctrl_b_toggles_the_selection_and_all_three_shortcuts_work", ctrlBTogglesTheSelectionAndAllThreeShortcutsWork},
-    {"a_partly_styled_selection_becomes_fully_styled_first", aPartlyStyledSelectionBecomesFullyStyledFirst},
-    {"without_a_selection_ctrl_b_changes_the_next_typed_text_only", withoutASelectionCtrlBChangesTheNextTypedTextOnly},
-    {"typed_text_follows_the_previous_character_or_the_next_at_a_paragraph_start", typedTextFollowsThePreviousCharacterOrTheNextAtAParagraphStart},
-    {"each_styled_insertion_is_one_undo_entry", eachStyledInsertionIsOneUndoEntry},
-    {"the_field_takes_ctrl_b_before_an_application_shortcut", theFieldTakesCtrlBBeforeAnApplicationShortcut},
-    {"a_color_name_resolves_per_theme_and_unknown_names_keep_their_name", aColorNameResolvesPerThemeAndUnknownNamesKeepTheirName},
-    {"external_source_changes_and_conflicts_cover_styles", externalSourceChangesAndConflictsCoverStyles},
-    {"a_reset_restarts_the_draft_from_the_source_styles", resettingToTheSourceRestartsTheDraftFromItsStyles},
-    {"confirmed_and_immediate_writes_carry_the_rich_value", confirmedAndImmediateWritesCarryTheRichValue},
-    {"a_confirmation_group_takes_a_rich_field_in_the_mixed_form", aConfirmationGroupTakesARichFieldInTheMixedForm},
-    {"copy_and_paste_keep_styles_between_rich_fields", copyAndPasteKeepStylesBetweenRichFields},
-    {"a_color_name_missing_from_the_target_list_survives_a_paste", aColorNameMissingFromTheTargetListSurvivesAPaste},
-    {"external_plain_text_takes_the_typing_style", externalPlainTextTakesTheTypingStyle},
-    {"other_fields_and_hosts_get_plain_text_only", otherFieldsAndHostsGetPlainTextOnly},
-    {"cut_removes_styled_text_and_undo_restores_it", cutRemovesStyledTextAndUndoRestoresIt},
-    {"a_rich_paste_over_the_limit_is_refused_whole", aRichPasteOverTheLimitIsRefusedWhole},
-    {"the_semantic_layer_reads_and_writes_styles_like_the_typed_calls", theSemanticLayerReadsAndWritesStylesLikeTheTypedCalls},
-    {"style_changes_raise_a_property_event_and_colors_resolve_for_the_theme", styleChangesRaiseAPropertyEventAndColorsResolveForTheTheme},
-    {"wrapping_and_caret_stops_follow_the_width_of_bold_text", wrappingAndCaretStopsFollowTheWidthOfBoldText},
-    {"a_style_change_alone_re_wraps_the_next_arrange", aStyleChangeAloneReWrapsTheNextArrange},
-    {"each_run_is_painted_in_its_face_color_and_underline", eachRunIsPaintedInItsFaceColorAndUnderline},
-    {"aligned_rich_lines_move_their_runs_with_the_line", alignedRichLinesMoveTheirRunsWithTheLine},
-    {"unknown_color_names_and_disabled_fields_use_the_plain_colors", unknownColorNamesAndDisabledFieldsUseThePlainColors},
-    {"a_rich_field_without_styles_lays_out_like_a_plain_one", aRichFieldWithoutStylesLaysOutLikeAPlainOne},
-    {"composition_takes_the_typing_style_and_commits_as_one_styled_undo_entry", compositionTakesTheTypingStyleAndCommitsAsOneStyledUndoEntry},
-};
 }
 
-int main(int argc, char** argv) {
-    test::registerHeadlessCases("richtext", cases);
-    return test::runHeadless(argc, argv);
+TEST(richtext, delayed_paste_requires_original_selection) {
+    delayedPasteRequiresOriginalSelection();
+}
+
+TEST(richtext, delayed_clipboard_respects_editing_admission) {
+    delayedClipboardRespectsEditingAdmission();
+}
+
+TEST(richtext, normalization_merges_sorts_and_drops_empty_spans) {
+    normalizationMergesSortsAndDropsEmptySpans();
+}
+
+TEST(richtext, normalization_rejects_overlap_and_out_of_range_spans) {
+    normalizationRejectsOverlapAndOutOfRangeSpans();
+}
+
+TEST(richtext, a_rich_field_is_a_multi_line_option_fixed_at_creation) {
+    aRichFieldIsAMultiLineOptionFixedAtCreation();
+}
+
+TEST(richtext, rich_values_are_read_and_written_in_normal_form) {
+    richValuesAreReadAndWrittenInNormalForm();
+}
+
+TEST(richtext, styles_apply_to_a_range_and_are_one_undo_entry) {
+    stylesApplyToARangeAndAreOneUndoEntry();
+}
+
+TEST(richtext, read_only_and_unconnected_rich_fields_refuse_style_edits) {
+    readOnlyAndUnconnectedRichFieldsRefuseStyleEdits();
+}
+
+TEST(richtext, max_length_counts_plain_characters_only) {
+    maxLengthCountsPlainCharactersOnly();
+}
+
+TEST(richtext, ctrl_b_toggles_the_selection_and_all_three_shortcuts_work) {
+    ctrlBTogglesTheSelectionAndAllThreeShortcutsWork();
+}
+
+TEST(richtext, a_partly_styled_selection_becomes_fully_styled_first) {
+    aPartlyStyledSelectionBecomesFullyStyledFirst();
+}
+
+TEST(richtext, without_a_selection_ctrl_b_changes_the_next_typed_text_only) {
+    withoutASelectionCtrlBChangesTheNextTypedTextOnly();
+}
+
+TEST(richtext, typed_text_follows_the_previous_character_or_the_next_at_a_paragraph_start) {
+    typedTextFollowsThePreviousCharacterOrTheNextAtAParagraphStart();
+}
+
+TEST(richtext, each_styled_insertion_is_one_undo_entry) {
+    eachStyledInsertionIsOneUndoEntry();
+}
+
+TEST(richtext, the_field_takes_ctrl_b_before_an_application_shortcut) {
+    theFieldTakesCtrlBBeforeAnApplicationShortcut();
+}
+
+TEST(richtext, a_color_name_resolves_per_theme_and_unknown_names_keep_their_name) {
+    aColorNameResolvesPerThemeAndUnknownNamesKeepTheirName();
+}
+
+TEST(richtext, external_source_changes_and_conflicts_cover_styles) {
+    externalSourceChangesAndConflictsCoverStyles();
+}
+
+TEST(richtext, a_reset_restarts_the_draft_from_the_source_styles) {
+    resettingToTheSourceRestartsTheDraftFromItsStyles();
+}
+
+TEST(richtext, confirmed_and_immediate_writes_carry_the_rich_value) {
+    confirmedAndImmediateWritesCarryTheRichValue();
+}
+
+TEST(richtext, a_confirmation_group_takes_a_rich_field_in_the_mixed_form) {
+    aConfirmationGroupTakesARichFieldInTheMixedForm();
+}
+
+TEST(richtext, copy_and_paste_keep_styles_between_rich_fields) {
+    copyAndPasteKeepStylesBetweenRichFields();
+}
+
+TEST(richtext, a_color_name_missing_from_the_target_list_survives_a_paste) {
+    aColorNameMissingFromTheTargetListSurvivesAPaste();
+}
+
+TEST(richtext, external_plain_text_takes_the_typing_style) {
+    externalPlainTextTakesTheTypingStyle();
+}
+
+TEST(richtext, other_fields_and_hosts_get_plain_text_only) {
+    otherFieldsAndHostsGetPlainTextOnly();
+}
+
+TEST(richtext, cut_removes_styled_text_and_undo_restores_it) {
+    cutRemovesStyledTextAndUndoRestoresIt();
+}
+
+TEST(richtext, a_rich_paste_over_the_limit_is_refused_whole) {
+    aRichPasteOverTheLimitIsRefusedWhole();
+}
+
+TEST(richtext, the_semantic_layer_reads_and_writes_styles_like_the_typed_calls) {
+    theSemanticLayerReadsAndWritesStylesLikeTheTypedCalls();
+}
+
+TEST(richtext, style_changes_raise_a_property_event_and_colors_resolve_for_the_theme) {
+    styleChangesRaiseAPropertyEventAndColorsResolveForTheTheme();
+}
+
+TEST(richtext, wrapping_and_caret_stops_follow_the_width_of_bold_text) {
+    wrappingAndCaretStopsFollowTheWidthOfBoldText();
+}
+
+TEST(richtext, a_style_change_alone_re_wraps_the_next_arrange) {
+    aStyleChangeAloneReWrapsTheNextArrange();
+}
+
+TEST(richtext, each_run_is_painted_in_its_face_color_and_underline) {
+    eachRunIsPaintedInItsFaceColorAndUnderline();
+}
+
+TEST(richtext, aligned_rich_lines_move_their_runs_with_the_line) {
+    alignedRichLinesMoveTheirRunsWithTheLine();
+}
+
+TEST(richtext, unknown_color_names_and_disabled_fields_use_the_plain_colors) {
+    unknownColorNamesAndDisabledFieldsUseThePlainColors();
+}
+
+TEST(richtext, a_rich_field_without_styles_lays_out_like_a_plain_one) {
+    aRichFieldWithoutStylesLaysOutLikeAPlainOne();
+}
+
+TEST(richtext, composition_takes_the_typing_style_and_commits_as_one_styled_undo_entry) {
+    compositionTakesTheTypingStyleAndCommitsAsOneStyledUndoEntry();
 }

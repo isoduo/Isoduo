@@ -21,7 +21,7 @@ require_linux_desktop_build("${BUILD_DIR}" "${PRESET}")
 
 linux_display_independent_checks(expected)
 list(JOIN expected "|" names)
-set(ctest "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}" -R "^(${names})([.][A-Za-z][A-Za-z0-9]*[.][A-Za-z][A-Za-z0-9]*)?$")
+set(ctest "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}" -R "^(${names})([.][A-Za-z][A-Za-z0-9_]*([.][A-Za-z][A-Za-z0-9_]*)?)?$")
 execute_process(COMMAND ${ctest} --show-only=json-v1
   OUTPUT_VARIABLE inventory COMMAND_ERROR_IS_FATAL ANY)
 string(JSON count LENGTH "${inventory}" tests)

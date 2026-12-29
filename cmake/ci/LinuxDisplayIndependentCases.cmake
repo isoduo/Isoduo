@@ -1,7 +1,10 @@
 # Reviewed CTest names for both Linux Release desktop presets.
 # Update this list alongside changes to the selected registrations.
 set(linux_display_independent_cases
-  host_session_frame
+  host_session_frame.callbacks_can_continue_without_drawing
+  host_session_frame.last_transition_hands_off_its_endpoint
+  host_session_frame.redraw_and_continuation_are_independent
+  host_session_frame.requests_share_one_nondecreasing_sample
   linux_desktop_startup
   linux_demo_perf_report
   settings_startup_linux

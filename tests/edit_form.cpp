@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 #include "presentation_matrix.hpp"
 #include "x04_drivers.hpp"
 #include "isoduo/semantics.hpp"
@@ -3112,140 +3112,186 @@ void presentationCombinationMatrix() {
 
 }
 
-int main(int argc, char** argv) {
-    const test::Case cases[] = {
-        {"Showcase drawing motion", showcaseDrawingMotion},
-        {"MX01 presentation matrix", presentationCombinationMatrix},
-        {"PS01 presentation settings", presentationSettingsAreAtomic},
-        {"PS size scaling", presentationSizeScalesExplicitAndDefaultText},
-        {"PS02-04 reflow", presentationReflowPreservesEditAndPopup},
-        {"PS unfocused field anchor", unfocusedFieldPreservesVisibleCharacter},
-        {"PS03 font reflow", fontSwitchReflowsActiveComposition},
-        {"PS05-06 reflow", presentationReflowKeepsTooltipAndModal},
-        {"PS07 scroll anchor", ps07ListAnchorSurvivesSizeChange},
-        {"PS08 large text", ps08LargeTextWrapsWithoutOverlap},
-        {"PV02 theme geometry", themeSwitchPreservesShowcaseGeometry},
-        {"PV01 palette contrast", themeVariantsHaveAccessiblePalettes},
-        {"DN01 V01 layout", compactShowcaseHasSmallerNonoverlappingLayout},
-        {"DN02 compact targets", compactTargetsMeetMinimumHeight},
-        {"DN01 compact field reflows", compactDensityReflowsFields},
-        {"V04 compact checkbox", v04CompactCheckboxAppliesDensity},
-
-        {"V04 justify comparison", v04JustifyComparisonFollowsItsDropdowns},
-        {"V04 size slider", v04SliderUpdatesGlobalTextSize},
-        {"V04 font selection", v04FontChoiceAppliesAndReportsFallback},
-        {"V04 installed catalog and fallback", v04CatalogFontCanBeSelectedAndReset},
-        {"N01 long field label and error", longFieldLabelAndErrorKeepTheirAssociation},
-        {"N03 radio boundaries in each appearance", radioBoundariesUnderTheAppearance},
-        {"N04 slider boundaries in each appearance", sliderNonDivisibleUnderTheAppearance},
-        {"N05 disabled tabs in each appearance", disabledTabsUnderTheAppearance},
-        {"X01 keyboard journey", keyboardCompletesTheThreePageJourney},
-        {"X05 page reset and rerun", resetsReproduceCasesAndPreserveOtherPages},
-        {"X04 name conflict has a field cue", x04NameConflictIsDrawnAtField},
-        {"X04 name read-only at each size and scale", x04NameReadOnlySizeScale},
-        {"X04 executing inventory at each size and scale", x04ExecutingInventoryAtEachSizeAndScale},
-        {"X04 fixed placements fit each client", x04FixedPlacementsFitEachClient},
-        {"X04 clipped inventory at each size and scale", x04ClippedInventoryAtEachSizeAndScale},
-        {"X04 error inventory at each size and scale", [] { x04ErrorInventoryAtEachSizeAndScale(); }},
-        {"X04 scrollable text inventory", x04ScrollableTextInventory},
-        {"Dark focus inventory", darkFocusInventory},
-        {"F72 nothing drawn before input", focusVisibility::nothingIsDrawnBeforeAnyInput},
-        {"F72 tab after pointer draws", focusVisibility::tabAfterPointerDrawsIt},
-        {"F72 keys open, chords do not", focusVisibility::everyRealKeyOpensButModifierChordsDoNot},
-        {"F72 lone Alt and a menu-closing F10 do not show it", focusVisibility::aLoneAltOrAMenuClosingF10DoesNotShowTheIndicator},
-        {"F72 pointer hides, wheel does not",focusVisibility::pointerHidesEverywhereButWheelDoesNot},
-        {"F72 programmatic focus keeps state", focusVisibility::programmaticFocusKeepsTheCurrentState},
-        {"F72 text field exception", focusVisibility::editableTextAlwaysDrawsButReadOnlyFollowsTheRule},
-        {"F72 multi-line text field", focusVisibility::multilineTextFollowsTheTextFieldRule},
-        {"F72 system keyboard cues", focusVisibility::systemSettingForcesDisplayAndFollowsChanges},
-        {"F72 always mode", focusVisibility::alwaysModeForcesDisplayAndRevertsLive},
-        {"F72 tooltip after click", focusVisibility::tooltipWaitsForKeyboardAfterAClick},
-        {"F72 slider ring", focusVisibility::sliderFocusIsARingAroundTheTitleAndTheTrack},
-        {"F72 slider thumb after pointer", focusVisibility::sliderThumbStaysNormalAfterPointerUse},
-        {"Dark error inventory", [] { x04ErrorInventoryAtEachSizeAndScale(true); }},
-        {"Dark disabled inventory", [] { x04DisabledInventoryAtEachSizeAndScale(true); }},
-        {"Dark selected inventory", [] { x04SelectedInventoryAtEachSizeAndScale(true); }},
-        {"X04 candidate inventory at each size and scale", x04CandidateInventoryAtEachSizeAndScale},
-        {"X04 search read-only at each size and scale", x04SearchReadOnlyAtEachSizeAndScale},
-        {"X04 modal inventory at each size and scale", x04ModalInventoryAtEachSizeAndScale},
-        {"X04 tooltip at each size and scale", x04TooltipAtEachSizeAndScale},
-        {"X04 normal inventory at each size and scale", x04NormalInventoryAtEachSizeAndScale},
-        {"X04 disabled inventory at each size and scale", [] { x04DisabledInventoryAtEachSizeAndScale(); }},
-        {"X04 group conflicts at each size and scale", x04GroupConflictsAtEachSizeAndScale},
-        {"X04 selected inventory at each size and scale", [] { x04SelectedInventoryAtEachSizeAndScale(); }},
-        {"X04 hidden inventory at each size and scale", x04HiddenInventoryAtEachSizeAndScale},
-        {"DL02 DL03 state matrix", drawCommandStateMatrix},
-        {"X04 painted text and semantic baseline", visibleTextAgreesWithSemanticsOnEachPage},
-        {"X04 painted state and modal text", paintedStatesAgreeWithSemantics},
-        {"Clipped list bounds paint work", listPaintsOnlyVisibleRows},
-        {"X04 hidden pages and clipped targets", hiddenAndClippedComponentsAreNotVisibleOrAdmitted},
-        {"D01 text survives scale change", d01TextSurvivesScaleChange},
-        {"D01 popup survives scale change", d01PopupSurvivesScaleChange},
-        {"X02 popup and scroll size/scale matrix", popupAndScrollMatrix},
-        {"P08 repeated removal and reset storage", repeatedV03RemoveResetKeepsStorageBounded},
-        {"P08 reset and page isolation", v03ResetRestoresTheTemporarySourceAndKeepsOtherPages},
-        {"P06 tooltip layout", tooltipLayoutIsReadableAndPointerTransparent},
-        {"C11 tooltip lifetime and window focus", tooltipWindowModalAndSourceLifetime},
-        {"P05 tooltip pointer visit", tooltipPointerVisitCanRestartAfterEscape},
-        {"P05 tooltip keyboard delay and Escape", tooltipKeyboardDelayAndEscape},
-        {"R24 tooltip resumes after focus returns", tooltipDelayWaitsForFocusAfterRendererRecovery},
-        {"Closed dialog members are hidden", closedDialogMembersAreHiddenAndRejectInput},
-        {"P01 cancel dialog", dialogCancelPreservesProgress},
-        {"P02 P03 modal input and confirm", dialogConfinesInputAndConfirmsOnce},
-        {"P05 pointer focus tooltip", tooltipPointerFocusEndsOnLeave},
-        {"P04 removed opener and Escape", dialogEscapeAndRemovedOpener},
-        {"P04 removed opener and confirm", dialogRemovedOpenerCanConfirm},
-        {"P07 progress display and source", progressDisplaysClampedValuesWithoutChangingTheModel},
-        {"L07 L08 R07 page scopes", pagesKeepIndependentDraftsHistoryAndScroll},
-        {"L01 L02 V02 navigation in each appearance", v02EmptySingleAndNavigation},
-        {"L03 L04 L05 R03 R10 V02 identities", v02IdentityFilterAndDelete},
-        {"N08 R11 V02 neighbors", v02DisabledAndFilteredNeighbors},
-        {"F08 region confirmation and error order", regionIsInTheFormConfirmationGroup},
-        {"F01 five fields apply once", allFiveFieldsApplyOnce},
-        {"G11 checkbox conflict is visible and recoverable", checkboxConflictIsVisibleAndCanUseLatest},
-        {"X04 assembled checkbox conflict and latest action", assembledCheckboxConflictOffersLatest},
-        {"G11 option conflicts are visible and recoverable", optionConflictsAreVisibleAndCanUseLatest},
-        {"G11 volume conflict", volumeConflictOffersLatest},
-        {"F09 volume confirmation", volumeIsAConfirmedFormField},
-        {"F09 checkbox and radio apply together", checkboxAndRadioAreAppliedTogether},
-        {"G11 source updates offer the latest value", sourceUpdatesOfferTheLatestValue},
-        {"SEM02 SEM03 SEM08 showcase tree", semanticShowcaseStatesAndIdentity},
-        {"SEM11 unnamed diagnostic", semanticUnnamedDiagnostic},
-        {"Semantic tree reads registered components", semanticTreeReadsRegisteredComponents},
-        {"Semantic form operations", semanticFormOperations},
-        {"Semantic modal operations", semanticModalOperations},
-        {"Semantic list operations", semanticListOperations},
-        {"Semantic text and thread", semanticTextAndThread},
-        {"Semantic admission priority", semanticAdmissionPriority},
-        {"Semantic renderer failure", semanticRendererFailure},
-        {"Semantic notifications", semanticNotifications},
-        {"Semantic focus driver", semanticFocusDriver},
-        {"Semantic subscriber exception boundary", semanticSubscriberExceptionBoundary},
-        {"Semantic removal notification", semanticRemovalNotification},
-        {"Semantic verb drivers", semanticVerbDrivers},
-        {"Semantic wrong-thread drivers", semanticWrongThreadDrivers},
-        {"Semantic busy and removed drivers", semanticBusyAndRemovedDrivers},
-        {"AC04 initial values, apply and reset", initialValuesApplyAndReset},
-        {"AC05 blank name error follows blur and apply", blankNameErrorFollowsBlurAndApply},
-        {"AC06 apply button starts once", applyButtonStartsOnce},
-        {"AC09 paste, undo and redo never touch the applied result", pasteUndoRedoNeverTouchesApplied},
-        {"AC10 read-only and disabled fixtures restrict and recover", readOnlyAndDisabledFixturesRestrictAndRecover},
-        {"AC11 keyboard reaches every entry and semantics answer", keyboardReachesEveryEntryAndSemanticsAnswer},
-        {"AC12 both appearances give same results", bothAppearancesGiveSameResults},
-    };
-    const test::Case compactCases[] = {
-        {"DN03 F01", allFiveFieldsApplyOnce},
-        {"DN03 L02", v02EmptySingleAndNavigation},
-        {"DN03 P02", dialogConfinesInputAndConfirmsOnce},
-    };
-    for (const auto* each : {&webAppearance(), &materialAppearance()}) {
-        const bool web = each == &webAppearance();
-        test::registerHeadlessCases(web ? "edit_form_web_shipped" : "edit_form_material_shipped", cases,
-            [each] { appearance = each; ids = editForm::defaultIds(); behaviorDensity = Density::standard; });
-        test::registerHeadlessCases(web ? "edit_form_web_alternate" : "edit_form_material_alternate", cases,
-            [each] { appearance = each; ids = alternateIds(); behaviorDensity = Density::standard; });
-        test::registerHeadlessCases(web ? "edit_form_web_compact" : "edit_form_material_compact", compactCases,
-            [each] { appearance = each; ids = editForm::defaultIds(); behaviorDensity = Density::compact; });
+class edit_form_web_shipped : public testing::Test {
+    void SetUp() override {
+        appearance = &webAppearance();
+        ids = editForm::defaultIds();
+        behaviorDensity = Density::standard;
     }
-    return test::runHeadless(argc, argv);
-}
+};
+
+class edit_form_web_alternate : public testing::Test {
+    void SetUp() override {
+        appearance = &webAppearance();
+        ids = alternateIds();
+        behaviorDensity = Density::standard;
+    }
+};
+
+class edit_form_web_compact : public testing::Test {
+    void SetUp() override {
+        appearance = &webAppearance();
+        ids = editForm::defaultIds();
+        behaviorDensity = Density::compact;
+    }
+};
+
+class edit_form_material_shipped : public testing::Test {
+    void SetUp() override {
+        appearance = &materialAppearance();
+        ids = editForm::defaultIds();
+        behaviorDensity = Density::standard;
+    }
+};
+
+class edit_form_material_alternate : public testing::Test {
+    void SetUp() override {
+        appearance = &materialAppearance();
+        ids = alternateIds();
+        behaviorDensity = Density::standard;
+    }
+};
+
+class edit_form_material_compact : public testing::Test {
+    void SetUp() override {
+        appearance = &materialAppearance();
+        ids = editForm::defaultIds();
+        behaviorDensity = Density::compact;
+    }
+};
+
+#define ISODUO_EDIT_FORM_CASE(name, body) \
+    TEST_F(edit_form_web_shipped, name) { body; } \
+    TEST_F(edit_form_web_alternate, name) { body; } \
+    TEST_F(edit_form_material_shipped, name) { body; } \
+    TEST_F(edit_form_material_alternate, name) { body; }
+
+ISODUO_EDIT_FORM_CASE(Showcase_drawing_motion, showcaseDrawingMotion())
+ISODUO_EDIT_FORM_CASE(MX01_presentation_matrix, presentationCombinationMatrix())
+ISODUO_EDIT_FORM_CASE(PS01_presentation_settings, presentationSettingsAreAtomic())
+ISODUO_EDIT_FORM_CASE(PS_size_scaling, presentationSizeScalesExplicitAndDefaultText())
+ISODUO_EDIT_FORM_CASE(PS02_04_reflow, presentationReflowPreservesEditAndPopup())
+ISODUO_EDIT_FORM_CASE(PS_unfocused_field_anchor, unfocusedFieldPreservesVisibleCharacter())
+ISODUO_EDIT_FORM_CASE(PS03_font_reflow, fontSwitchReflowsActiveComposition())
+ISODUO_EDIT_FORM_CASE(PS05_06_reflow, presentationReflowKeepsTooltipAndModal())
+ISODUO_EDIT_FORM_CASE(PS07_scroll_anchor, ps07ListAnchorSurvivesSizeChange())
+ISODUO_EDIT_FORM_CASE(PS08_large_text, ps08LargeTextWrapsWithoutOverlap())
+ISODUO_EDIT_FORM_CASE(PV02_theme_geometry, themeSwitchPreservesShowcaseGeometry())
+ISODUO_EDIT_FORM_CASE(PV01_palette_contrast, themeVariantsHaveAccessiblePalettes())
+ISODUO_EDIT_FORM_CASE(DN01_V01_layout, compactShowcaseHasSmallerNonoverlappingLayout())
+ISODUO_EDIT_FORM_CASE(DN02_compact_targets, compactTargetsMeetMinimumHeight())
+ISODUO_EDIT_FORM_CASE(DN01_compact_field_reflows, compactDensityReflowsFields())
+ISODUO_EDIT_FORM_CASE(V04_compact_checkbox, v04CompactCheckboxAppliesDensity())
+ISODUO_EDIT_FORM_CASE(V04_justify_comparison, v04JustifyComparisonFollowsItsDropdowns())
+ISODUO_EDIT_FORM_CASE(V04_size_slider, v04SliderUpdatesGlobalTextSize())
+ISODUO_EDIT_FORM_CASE(V04_font_selection, v04FontChoiceAppliesAndReportsFallback())
+ISODUO_EDIT_FORM_CASE(V04_installed_catalog_and_fallback, v04CatalogFontCanBeSelectedAndReset())
+ISODUO_EDIT_FORM_CASE(N01_long_field_label_and_error, longFieldLabelAndErrorKeepTheirAssociation())
+ISODUO_EDIT_FORM_CASE(N03_radio_boundaries_in_each_appearance, radioBoundariesUnderTheAppearance())
+ISODUO_EDIT_FORM_CASE(N04_slider_boundaries_in_each_appearance, sliderNonDivisibleUnderTheAppearance())
+ISODUO_EDIT_FORM_CASE(N05_disabled_tabs_in_each_appearance, disabledTabsUnderTheAppearance())
+ISODUO_EDIT_FORM_CASE(X01_keyboard_journey, keyboardCompletesTheThreePageJourney())
+ISODUO_EDIT_FORM_CASE(X05_page_reset_and_rerun, resetsReproduceCasesAndPreserveOtherPages())
+ISODUO_EDIT_FORM_CASE(X04_name_conflict_has_a_field_cue, x04NameConflictIsDrawnAtField())
+ISODUO_EDIT_FORM_CASE(X04_name_read_only_at_each_size_and_scale, x04NameReadOnlySizeScale())
+ISODUO_EDIT_FORM_CASE(X04_executing_inventory_at_each_size_and_scale, x04ExecutingInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_fixed_placements_fit_each_client, x04FixedPlacementsFitEachClient())
+ISODUO_EDIT_FORM_CASE(X04_clipped_inventory_at_each_size_and_scale, x04ClippedInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_error_inventory_at_each_size_and_scale, x04ErrorInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_scrollable_text_inventory, x04ScrollableTextInventory())
+ISODUO_EDIT_FORM_CASE(Dark_focus_inventory, darkFocusInventory())
+ISODUO_EDIT_FORM_CASE(F72_nothing_drawn_before_input, focusVisibility::nothingIsDrawnBeforeAnyInput())
+ISODUO_EDIT_FORM_CASE(F72_tab_after_pointer_draws, focusVisibility::tabAfterPointerDrawsIt())
+ISODUO_EDIT_FORM_CASE(F72_keys_open_chords_do_not, focusVisibility::everyRealKeyOpensButModifierChordsDoNot())
+ISODUO_EDIT_FORM_CASE(F72_lone_Alt_and_a_menu_closing_F10_do_not_show_it, focusVisibility::aLoneAltOrAMenuClosingF10DoesNotShowTheIndicator())
+ISODUO_EDIT_FORM_CASE(F72_pointer_hides_wheel_does_not, focusVisibility::pointerHidesEverywhereButWheelDoesNot())
+ISODUO_EDIT_FORM_CASE(F72_programmatic_focus_keeps_state, focusVisibility::programmaticFocusKeepsTheCurrentState())
+ISODUO_EDIT_FORM_CASE(F72_text_field_exception, focusVisibility::editableTextAlwaysDrawsButReadOnlyFollowsTheRule())
+ISODUO_EDIT_FORM_CASE(F72_multi_line_text_field, focusVisibility::multilineTextFollowsTheTextFieldRule())
+ISODUO_EDIT_FORM_CASE(F72_system_keyboard_cues, focusVisibility::systemSettingForcesDisplayAndFollowsChanges())
+ISODUO_EDIT_FORM_CASE(F72_always_mode, focusVisibility::alwaysModeForcesDisplayAndRevertsLive())
+ISODUO_EDIT_FORM_CASE(F72_tooltip_after_click, focusVisibility::tooltipWaitsForKeyboardAfterAClick())
+ISODUO_EDIT_FORM_CASE(F72_slider_ring, focusVisibility::sliderFocusIsARingAroundTheTitleAndTheTrack())
+ISODUO_EDIT_FORM_CASE(F72_slider_thumb_after_pointer, focusVisibility::sliderThumbStaysNormalAfterPointerUse())
+ISODUO_EDIT_FORM_CASE(Dark_error_inventory, x04ErrorInventoryAtEachSizeAndScale(true))
+ISODUO_EDIT_FORM_CASE(Dark_disabled_inventory, x04DisabledInventoryAtEachSizeAndScale(true))
+ISODUO_EDIT_FORM_CASE(Dark_selected_inventory, x04SelectedInventoryAtEachSizeAndScale(true))
+ISODUO_EDIT_FORM_CASE(X04_candidate_inventory_at_each_size_and_scale, x04CandidateInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_search_read_only_at_each_size_and_scale, x04SearchReadOnlyAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_modal_inventory_at_each_size_and_scale, x04ModalInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_tooltip_at_each_size_and_scale, x04TooltipAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_normal_inventory_at_each_size_and_scale, x04NormalInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_disabled_inventory_at_each_size_and_scale, x04DisabledInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_group_conflicts_at_each_size_and_scale, x04GroupConflictsAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_selected_inventory_at_each_size_and_scale, x04SelectedInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_hidden_inventory_at_each_size_and_scale, x04HiddenInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(DL02_DL03_state_matrix, drawCommandStateMatrix())
+ISODUO_EDIT_FORM_CASE(X04_painted_text_and_semantic_baseline, visibleTextAgreesWithSemanticsOnEachPage())
+ISODUO_EDIT_FORM_CASE(X04_painted_state_and_modal_text, paintedStatesAgreeWithSemantics())
+ISODUO_EDIT_FORM_CASE(Clipped_list_bounds_paint_work, listPaintsOnlyVisibleRows())
+ISODUO_EDIT_FORM_CASE(X04_hidden_pages_and_clipped_targets, hiddenAndClippedComponentsAreNotVisibleOrAdmitted())
+ISODUO_EDIT_FORM_CASE(D01_text_survives_scale_change, d01TextSurvivesScaleChange())
+ISODUO_EDIT_FORM_CASE(D01_popup_survives_scale_change, d01PopupSurvivesScaleChange())
+ISODUO_EDIT_FORM_CASE(X02_popup_and_scroll_size_scale_matrix, popupAndScrollMatrix())
+ISODUO_EDIT_FORM_CASE(P08_repeated_removal_and_reset_storage, repeatedV03RemoveResetKeepsStorageBounded())
+ISODUO_EDIT_FORM_CASE(P08_reset_and_page_isolation, v03ResetRestoresTheTemporarySourceAndKeepsOtherPages())
+ISODUO_EDIT_FORM_CASE(P06_tooltip_layout, tooltipLayoutIsReadableAndPointerTransparent())
+ISODUO_EDIT_FORM_CASE(C11_tooltip_lifetime_and_window_focus, tooltipWindowModalAndSourceLifetime())
+ISODUO_EDIT_FORM_CASE(P05_tooltip_pointer_visit, tooltipPointerVisitCanRestartAfterEscape())
+ISODUO_EDIT_FORM_CASE(P05_tooltip_keyboard_delay_and_Escape, tooltipKeyboardDelayAndEscape())
+ISODUO_EDIT_FORM_CASE(R24_tooltip_resumes_after_focus_returns, tooltipDelayWaitsForFocusAfterRendererRecovery())
+ISODUO_EDIT_FORM_CASE(Closed_dialog_members_are_hidden, closedDialogMembersAreHiddenAndRejectInput())
+ISODUO_EDIT_FORM_CASE(P01_cancel_dialog, dialogCancelPreservesProgress())
+ISODUO_EDIT_FORM_CASE(P02_P03_modal_input_and_confirm, dialogConfinesInputAndConfirmsOnce())
+ISODUO_EDIT_FORM_CASE(P05_pointer_focus_tooltip, tooltipPointerFocusEndsOnLeave())
+ISODUO_EDIT_FORM_CASE(P04_removed_opener_and_Escape, dialogEscapeAndRemovedOpener())
+ISODUO_EDIT_FORM_CASE(P04_removed_opener_and_confirm, dialogRemovedOpenerCanConfirm())
+ISODUO_EDIT_FORM_CASE(P07_progress_display_and_source, progressDisplaysClampedValuesWithoutChangingTheModel())
+ISODUO_EDIT_FORM_CASE(L07_L08_R07_page_scopes, pagesKeepIndependentDraftsHistoryAndScroll())
+ISODUO_EDIT_FORM_CASE(L01_L02_V02_navigation_in_each_appearance, v02EmptySingleAndNavigation())
+ISODUO_EDIT_FORM_CASE(L03_L04_L05_R03_R10_V02_identities, v02IdentityFilterAndDelete())
+ISODUO_EDIT_FORM_CASE(N08_R11_V02_neighbors, v02DisabledAndFilteredNeighbors())
+ISODUO_EDIT_FORM_CASE(F08_region_confirmation_and_error_order, regionIsInTheFormConfirmationGroup())
+ISODUO_EDIT_FORM_CASE(F01_five_fields_apply_once, allFiveFieldsApplyOnce())
+ISODUO_EDIT_FORM_CASE(G11_checkbox_conflict_is_visible_and_recoverable, checkboxConflictIsVisibleAndCanUseLatest())
+ISODUO_EDIT_FORM_CASE(X04_assembled_checkbox_conflict_and_latest_action, assembledCheckboxConflictOffersLatest())
+ISODUO_EDIT_FORM_CASE(G11_option_conflicts_are_visible_and_recoverable, optionConflictsAreVisibleAndCanUseLatest())
+ISODUO_EDIT_FORM_CASE(G11_volume_conflict, volumeConflictOffersLatest())
+ISODUO_EDIT_FORM_CASE(F09_volume_confirmation, volumeIsAConfirmedFormField())
+ISODUO_EDIT_FORM_CASE(F09_checkbox_and_radio_apply_together, checkboxAndRadioAreAppliedTogether())
+ISODUO_EDIT_FORM_CASE(G11_source_updates_offer_the_latest_value, sourceUpdatesOfferTheLatestValue())
+ISODUO_EDIT_FORM_CASE(SEM02_SEM03_SEM08_showcase_tree, semanticShowcaseStatesAndIdentity())
+ISODUO_EDIT_FORM_CASE(SEM11_unnamed_diagnostic, semanticUnnamedDiagnostic())
+ISODUO_EDIT_FORM_CASE(Semantic_tree_reads_registered_components, semanticTreeReadsRegisteredComponents())
+ISODUO_EDIT_FORM_CASE(Semantic_form_operations, semanticFormOperations())
+ISODUO_EDIT_FORM_CASE(Semantic_modal_operations, semanticModalOperations())
+ISODUO_EDIT_FORM_CASE(Semantic_list_operations, semanticListOperations())
+ISODUO_EDIT_FORM_CASE(Semantic_text_and_thread, semanticTextAndThread())
+ISODUO_EDIT_FORM_CASE(Semantic_admission_priority, semanticAdmissionPriority())
+ISODUO_EDIT_FORM_CASE(Semantic_renderer_failure, semanticRendererFailure())
+ISODUO_EDIT_FORM_CASE(Semantic_notifications, semanticNotifications())
+ISODUO_EDIT_FORM_CASE(Semantic_focus_driver, semanticFocusDriver())
+ISODUO_EDIT_FORM_CASE(Semantic_subscriber_exception_boundary, semanticSubscriberExceptionBoundary())
+ISODUO_EDIT_FORM_CASE(Semantic_removal_notification, semanticRemovalNotification())
+ISODUO_EDIT_FORM_CASE(Semantic_verb_drivers, semanticVerbDrivers())
+ISODUO_EDIT_FORM_CASE(Semantic_wrong_thread_drivers, semanticWrongThreadDrivers())
+ISODUO_EDIT_FORM_CASE(Semantic_busy_and_removed_drivers, semanticBusyAndRemovedDrivers())
+ISODUO_EDIT_FORM_CASE(AC04_initial_values_apply_and_reset, initialValuesApplyAndReset())
+ISODUO_EDIT_FORM_CASE(AC05_blank_name_error_follows_blur_and_apply, blankNameErrorFollowsBlurAndApply())
+ISODUO_EDIT_FORM_CASE(AC06_apply_button_starts_once, applyButtonStartsOnce())
+ISODUO_EDIT_FORM_CASE(AC09_paste_undo_and_redo_never_touch_the_applied_result, pasteUndoRedoNeverTouchesApplied())
+ISODUO_EDIT_FORM_CASE(AC10_read_only_and_disabled_fixtures_restrict_and_recover, readOnlyAndDisabledFixturesRestrictAndRecover())
+ISODUO_EDIT_FORM_CASE(AC11_keyboard_reaches_every_entry_and_semantics_answer, keyboardReachesEveryEntryAndSemanticsAnswer())
+ISODUO_EDIT_FORM_CASE(AC12_both_appearances_give_same_results, bothAppearancesGiveSameResults())
+
+#undef ISODUO_EDIT_FORM_CASE
+
+#define ISODUO_COMPACT_EDIT_FORM_CASE(name, body) \
+    TEST_F(edit_form_web_compact, name) { body(); } \
+    TEST_F(edit_form_material_compact, name) { body(); }
+
+ISODUO_COMPACT_EDIT_FORM_CASE(DN03_F01, allFiveFieldsApplyOnce)
+ISODUO_COMPACT_EDIT_FORM_CASE(DN03_L02, v02EmptySingleAndNavigation)
+ISODUO_COMPACT_EDIT_FORM_CASE(DN03_P02, dialogConfinesInputAndConfirmsOnce)
+
+#undef ISODUO_COMPACT_EDIT_FORM_CASE

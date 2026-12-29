@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 // Error and conflict lines under a component (#92): the layout of the lines that sit below a
 // text field, a checkbox, a radio group, a dropdown and a slider when the component carries an
 // error message or a source conflict. The four non-field types share one arrange step for them;
@@ -183,6 +183,10 @@ void everyErrorAndConflictLayoutIsUnchanged() {
     check(failures.empty(), "no recorded layout changed");
 }
 }
+TEST(error_lines, every_error_and_conflict_layout_is_unchanged) {
+    everyErrorAndConflictLayoutIsUnchanged();
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--dump") == 0) {
         std::puts("// Recorded by `isoduo_error_lines_tests --dump` with the English wording from #170; see error_lines.cpp.");
@@ -199,9 +203,6 @@ int main(int argc, char** argv) {
         std::puts("}");
         return 0;
     }
-    static const test::Case cases[] = {
-        {"every_error_and_conflict_layout_is_unchanged", everyErrorAndConflictLayoutIsUnchanged},
-    };
-    test::registerHeadlessCases("error_lines", cases);
-    return test::runHeadless(argc, argv);
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

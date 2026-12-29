@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 #include "drawing_frame_checks.hpp"
 #include "isoduo/layout.hpp"
 #include "core_internal.hpp"
@@ -649,12 +649,78 @@ void rendererFailureRefusesConfiguration() {
     test::check(ui.diagnostics().size() == diagnostics, "no usage diagnostic");
 }
 
-int main(int argc, char** argv) {
-    const test::Case cases[] = {{"retained frame during draw", retainedFrameDuringDraw}, {"drawing config", drawingConfig}, {"frame mutations", frameMutations}, {"application frames", applicationFrames}, {"motion changes", motionChanges}, {"drawing text", drawingText}, {"nested clips", nestedClips}, {"invisible drawings", invisibleDrawings}, {"localized failure", localizedFailure},
-        {"callback access", callbackAccess}, {"presentation redraw", presentationRedraw}, {"retained rectangle", retainedRectangle}, {"redraw lifecycle", redrawLifecycle},
-        {"restored window requests hidden redraw", restoredWindowRequestsHiddenRedraw}, {"restored window without pending redraw", restoredWindowWithoutPendingRedraw},
-        {"invalid rectangles and height", invalidRectanglesAndHeight}, {"image semantics", imageSemantics}, {"page and dialog", pageAndDialog},
-        {"renderer failure refuses configuration", rendererFailureRefusesConfiguration}};
-    test::registerHeadlessCases("drawing_area", cases);
-    return test::runHeadless(argc, argv);
+TEST(drawing_area, retained_frame_during_draw) {
+    retainedFrameDuringDraw();
+}
+
+TEST(drawing_area, drawing_config) {
+    drawingConfig();
+}
+
+TEST(drawing_area, frame_mutations) {
+    frameMutations();
+}
+
+TEST(drawing_area, application_frames) {
+    applicationFrames();
+}
+
+TEST(drawing_area, motion_changes) {
+    motionChanges();
+}
+
+TEST(drawing_area, drawing_text) {
+    drawingText();
+}
+
+TEST(drawing_area, nested_clips) {
+    nestedClips();
+}
+
+TEST(drawing_area, invisible_drawings) {
+    invisibleDrawings();
+}
+
+TEST(drawing_area, localized_failure) {
+    localizedFailure();
+}
+
+TEST(drawing_area, callback_access) {
+    callbackAccess();
+}
+
+TEST(drawing_area, presentation_redraw) {
+    presentationRedraw();
+}
+
+TEST(drawing_area, retained_rectangle) {
+    retainedRectangle();
+}
+
+TEST(drawing_area, redraw_lifecycle) {
+    redrawLifecycle();
+}
+
+TEST(drawing_area, restored_window_requests_hidden_redraw) {
+    restoredWindowRequestsHiddenRedraw();
+}
+
+TEST(drawing_area, restored_window_without_pending_redraw) {
+    restoredWindowWithoutPendingRedraw();
+}
+
+TEST(drawing_area, invalid_rectangles_and_height) {
+    invalidRectanglesAndHeight();
+}
+
+TEST(drawing_area, image_semantics) {
+    imageSemantics();
+}
+
+TEST(drawing_area, page_and_dialog) {
+    pageAndDialog();
+}
+
+TEST(drawing_area, renderer_failure_refuses_configuration) {
+    rendererFailureRefusesConfiguration();
 }

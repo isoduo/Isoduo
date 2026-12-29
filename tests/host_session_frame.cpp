@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "fake_measure.hpp"
 #include "fake_window.hpp"
@@ -137,12 +138,18 @@ void lastTransitionHandsOffItsEndpoint() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"redraw_and_continuation_are_independent", redrawAndContinuationAreIndependent},
-        {"callbacks_can_continue_without_drawing", callbacksCanContinueWithoutDrawing},
-        {"requests_share_one_nondecreasing_sample", requestsShareOneNondecreasingSample},
-        {"last_transition_hands_off_its_endpoint", lastTransitionHandsOffItsEndpoint},
-    };
-    return test::run("host_session_frame", cases);
+TEST(host_session_frame, redraw_and_continuation_are_independent) {
+    redrawAndContinuationAreIndependent();
+}
+
+TEST(host_session_frame, callbacks_can_continue_without_drawing) {
+    callbacksCanContinueWithoutDrawing();
+}
+
+TEST(host_session_frame, requests_share_one_nondecreasing_sample) {
+    requestsShareOneNondecreasingSample();
+}
+
+TEST(host_session_frame, last_transition_hands_off_its_endpoint) {
+    lastTransitionHandsOffItsEndpoint();
 }

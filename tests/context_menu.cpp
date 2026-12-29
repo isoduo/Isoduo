@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "component_type.hpp"
 // Context menu (#85) through the public core interface: attach, open, query, keyboard, execute,
@@ -833,35 +833,102 @@ void queuedTextEventsIdentifyOriginalFields() {
 }
 }
 
-int main(int argc, char** argv) {
-    std::cout << std::unitbuf;
-    static const test::Case cases[] = {
-        {"attach modes: append, replace, off", attachModesAppendReplaceAndOff},
-        {"other components have no menu until one is attached", otherComponentsHaveNoMenuUntilOneIsAttached},
-        {"menu closes by Escape, Alt, F10 and deactivation", menuClosesByEscapeAltF10AndDeactivation},
-        {"every way of closing a menu announces menu_closed", everyWayOfClosingAnnouncesMenuClosed},
-        {"removing the component announces menu_closed", removingTheComponentAnnouncesMenuClosed},
-        {"menu cannot open or survive when the component cannot act", menuCannotOpenOrSurviveWhenTheComponentCannotAct},
-        {"list menu selects the row and hands it to the application", listMenuSelectsTheRowAndHandsItToTheApplication},
-        {"items can change while the menu is open", itemsCanChangeWhileTheMenuIsOpen},
-        {"menu panel sits beside the pointer, flips and scrolls", menuPanelSitsBesideThePointerFlipsAndScrolls},
-        {"keyboard position follows the caret and the current row", keyboardPositionFollowsTheCaretAndTheCurrentRow},
-        {"multi-line field menu hangs from the caret line", multiLineFieldMenuHangsFromTheCaretLine},
-        {"semantic tree shows menu and items while open", semanticTreeShowsMenuAndItemsWhileOpen},
-        {"semantic events announce opening, focus and closing", semanticEventsAnnounceOpeningFocusAndClosing},
-        {"rapid menu transitions reach one subscriber in order", rapidMenuTransitionsReachOneSubscriberInOrder},
-        {"queued text events retain both edits", queuedTextEventsRetainBothEdits},
-        {"queued text events identify original fields", queuedTextEventsIdentifyOriginalFields},
-        {"text field menu has the Windows edit items", textFieldMenuHasTheWindowsEditItems},
-        {"items are unavailable when they cannot act", itemsAreUnavailableWhenTheyCannotAct},
-        {"read-only field only copies and selects", readOnlyFieldOnlyCopiesAndSelects},
-        {"built-in items match their shortcuts", builtInItemsMatchTheirShortcuts},
-        {"rich field menu adds bold italic underline", richFieldMenuAddsBoldItalicUnderline},
-        {"style items match their shortcuts", styleItemsMatchTheirShortcuts},
-        {"underline shares its quick key with undo", underlineSharesItsQuickKeyWithUndo},
-        {"keyboard moves, skips lines and wraps", keyboardMovesSkipsLinesAndWraps},
-        {"quick keys run unique and cycle shared letters", quickKeysRunUniqueAndCycleSharedLetters},
-    };
-    test::registerHeadlessCases("context_menu", cases);
-    return test::runHeadless(argc, argv);
+TEST(context_menu, attach_modes_append_replace_off) {
+    attachModesAppendReplaceAndOff();
+}
+
+TEST(context_menu, other_components_have_no_menu_until_one_is_attached) {
+    otherComponentsHaveNoMenuUntilOneIsAttached();
+}
+
+TEST(context_menu, menu_closes_by_Escape_Alt_F10_and_deactivation) {
+    menuClosesByEscapeAltF10AndDeactivation();
+}
+
+TEST(context_menu, every_way_of_closing_a_menu_announces_menu_closed) {
+    everyWayOfClosingAnnouncesMenuClosed();
+}
+
+TEST(context_menu, removing_the_component_announces_menu_closed) {
+    removingTheComponentAnnouncesMenuClosed();
+}
+
+TEST(context_menu, menu_cannot_open_or_survive_when_the_component_cannot_act) {
+    menuCannotOpenOrSurviveWhenTheComponentCannotAct();
+}
+
+TEST(context_menu, list_menu_selects_the_row_and_hands_it_to_the_application) {
+    listMenuSelectsTheRowAndHandsItToTheApplication();
+}
+
+TEST(context_menu, items_can_change_while_the_menu_is_open) {
+    itemsCanChangeWhileTheMenuIsOpen();
+}
+
+TEST(context_menu, menu_panel_sits_beside_the_pointer_flips_and_scrolls) {
+    menuPanelSitsBesideThePointerFlipsAndScrolls();
+}
+
+TEST(context_menu, keyboard_position_follows_the_caret_and_the_current_row) {
+    keyboardPositionFollowsTheCaretAndTheCurrentRow();
+}
+
+TEST(context_menu, multi_line_field_menu_hangs_from_the_caret_line) {
+    multiLineFieldMenuHangsFromTheCaretLine();
+}
+
+TEST(context_menu, semantic_tree_shows_menu_and_items_while_open) {
+    semanticTreeShowsMenuAndItemsWhileOpen();
+}
+
+TEST(context_menu, semantic_events_announce_opening_focus_and_closing) {
+    semanticEventsAnnounceOpeningFocusAndClosing();
+}
+
+TEST(context_menu, rapid_menu_transitions_reach_one_subscriber_in_order) {
+    rapidMenuTransitionsReachOneSubscriberInOrder();
+}
+
+TEST(context_menu, queued_text_events_retain_both_edits) {
+    queuedTextEventsRetainBothEdits();
+}
+
+TEST(context_menu, queued_text_events_identify_original_fields) {
+    queuedTextEventsIdentifyOriginalFields();
+}
+
+TEST(context_menu, text_field_menu_has_the_Windows_edit_items) {
+    textFieldMenuHasTheWindowsEditItems();
+}
+
+TEST(context_menu, items_are_unavailable_when_they_cannot_act) {
+    itemsAreUnavailableWhenTheyCannotAct();
+}
+
+TEST(context_menu, read_only_field_only_copies_and_selects) {
+    readOnlyFieldOnlyCopiesAndSelects();
+}
+
+TEST(context_menu, built_in_items_match_their_shortcuts) {
+    builtInItemsMatchTheirShortcuts();
+}
+
+TEST(context_menu, rich_field_menu_adds_bold_italic_underline) {
+    richFieldMenuAddsBoldItalicUnderline();
+}
+
+TEST(context_menu, style_items_match_their_shortcuts) {
+    styleItemsMatchTheirShortcuts();
+}
+
+TEST(context_menu, underline_shares_its_quick_key_with_undo) {
+    underlineSharesItsQuickKeyWithUndo();
+}
+
+TEST(context_menu, keyboard_moves_skips_lines_and_wraps) {
+    keyboardMovesSkipsLinesAndWraps();
+}
+
+TEST(context_menu, quick_keys_run_unique_and_cycle_shared_letters) {
+    quickKeysRunUniqueAndCycleSharedLetters();
 }

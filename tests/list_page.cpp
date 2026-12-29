@@ -1,6 +1,7 @@
 #include "list_page.hpp"
 #include "core_internal.hpp"
 #include "check.hpp"
+#include <gtest/gtest.h>
 using namespace isoduo;
 using test::check;
 
@@ -65,15 +66,30 @@ void filteringUsesOldOrderForCursorRecovery() {
     list.focus(); list.select({"T009"}); page.handles.search.setValue(u"Template 1");
     check(!page.selection() && test::requireValue(list.describe()).candidate == OptionValue{"T010"}, "T010 is the next surviving item after filtering T009");
 }
-int main() {
-    const test::Case cases[] = {
-        {"L03 duplicate names and sorting", duplicateNamesSurviveSorting},
-        {"L05 R03 R10 deletion and reentry", deletionRecoversCursorThenReentryStartsAtFirst},
-        {"L04 filtering clears selection", filteringClearsSelectionWithoutRestoringIt},
-        {"Sample reset clears immediate search", sampleResetClearsImmediateSearch},
-        {"R09 N08 disabling selected row", disablingASelectedRowClearsIt},
-        {"L01 L02 empty single and keyboard endpoints", emptySingleAndKeyboardEndpoints},
-        {"R11 filtering uses old order", filteringUsesOldOrderForCursorRecovery},
-    };
-    return test::run("list_page", cases);
+TEST(list_page, L03_duplicate_names_and_sorting) {
+    duplicateNamesSurviveSorting();
+}
+
+TEST(list_page, L05_R03_R10_deletion_and_reentry) {
+    deletionRecoversCursorThenReentryStartsAtFirst();
+}
+
+TEST(list_page, L04_filtering_clears_selection) {
+    filteringClearsSelectionWithoutRestoringIt();
+}
+
+TEST(list_page, Sample_reset_clears_immediate_search) {
+    sampleResetClearsImmediateSearch();
+}
+
+TEST(list_page, R09_N08_disabling_selected_row) {
+    disablingASelectedRowClearsIt();
+}
+
+TEST(list_page, L01_L02_empty_single_and_keyboard_endpoints) {
+    emptySingleAndKeyboardEndpoints();
+}
+
+TEST(list_page, R11_filtering_uses_old_order) {
+    filteringUsesOldOrderForCursorRecovery();
 }

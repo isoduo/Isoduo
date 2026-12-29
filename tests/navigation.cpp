@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -174,8 +174,6 @@ void exercise() {
     check(modalUi.addNavigationList({.id="nav"}, {{{"x"},u"X",true,{first}}}, {"x"}).status == Status::invalidValue, "dialog member rejected");
 }
 
-int main(int argc, char** argv) {
-    const test::Case cases[] = {{"navigation", exercise}};
-    test::registerHeadlessCases("navigation", cases);
-    return test::runHeadless(argc, argv);
+TEST(navigation, navigation) {
+    exercise();
 }

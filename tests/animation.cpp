@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 // #75 shared animation clock and the slider thumb transition, observed through the same paint
 // entry the host uses and a fake time source. Seams: UiState::animationTime (fake clock),
 // Ui::simulateSystemMotion, Ui::animating / SemanticTree::animating.
@@ -421,29 +421,82 @@ void clockEaseOutAndRetarget() {
     clock.finishAll(); check(!clock.active("c"), "finish_all drops every track");
 }
 
-int main(int argc, char** argv) {
-    const test::Case cases[] = {
-        {"keyboard step slides the thumb", keyboardStepSlidesTheThumb},
-        {"focus dot and thumb size hold while sliding", focusDotAndThumbSizeHoldWhileTheThumbSlides},
-        {"held key turns from the displayed position", heldKeyTurnsFromTheDisplayedPosition},
-        {"Home and End slide", homeAndEndSlide},
-        {"track click slides, release keeps the slide", trackClickSlidesAndReleaseKeepsTheSlide},
-        {"drag follows the hand, release slides", dragFollowsTheHandAndReleaseSlidesToTheTick},
-        {"press then drag away follows the hand", pressThenDragAwayFollowsTheHand},
-        {"interrupted drag returns at once", interruptedDragReturnsToTheTickAtOnce},
-        {"release after the track moved starts from the drawn thumb", releaseAfterTheTrackMovedSlidesFromTheDrawnThumb},
-        {"click-drag threshold scales with dpi", theClickDragThresholdScalesWithDpi},
-        {"undo and redo keys do not touch a slider", undoAndRedoKeysDoNotTouchASlider},
-        {"other value changes land at once", otherValueChangesLandAtOnce},
-        {"motion off and system setting play nothing", motionOffAndSystemSettingPlayNothing},
-        {"presentation motion is validated", presentationMotionIsValidatedAndCompared},
-        {"switching off asks for a final frame", switchingOffAsksForAFinalFrame},
-        {"hidden window ends and prevents slides", hiddenWindowEndsAndPreventsSlides},
-        {"no time source means instant", withoutATimeSourceChangesAreInstant},
-        {"removal ends the slide", removalEndsTheSlide},
-        {"animating query agrees between entries", animatingQueryAgreesBetweenEntries},
-        {"clock ease-out and retarget", clockEaseOutAndRetarget},
-    };
-    test::registerHeadlessCases("animation", cases);
-    return test::runHeadless(argc, argv);
+TEST(animation, keyboard_step_slides_the_thumb) {
+    keyboardStepSlidesTheThumb();
+}
+
+TEST(animation, focus_dot_and_thumb_size_hold_while_sliding) {
+    focusDotAndThumbSizeHoldWhileTheThumbSlides();
+}
+
+TEST(animation, held_key_turns_from_the_displayed_position) {
+    heldKeyTurnsFromTheDisplayedPosition();
+}
+
+TEST(animation, Home_and_End_slide) {
+    homeAndEndSlide();
+}
+
+TEST(animation, track_click_slides_release_keeps_the_slide) {
+    trackClickSlidesAndReleaseKeepsTheSlide();
+}
+
+TEST(animation, drag_follows_the_hand_release_slides) {
+    dragFollowsTheHandAndReleaseSlidesToTheTick();
+}
+
+TEST(animation, press_then_drag_away_follows_the_hand) {
+    pressThenDragAwayFollowsTheHand();
+}
+
+TEST(animation, interrupted_drag_returns_at_once) {
+    interruptedDragReturnsToTheTickAtOnce();
+}
+
+TEST(animation, release_after_the_track_moved_starts_from_the_drawn_thumb) {
+    releaseAfterTheTrackMovedSlidesFromTheDrawnThumb();
+}
+
+TEST(animation, click_drag_threshold_scales_with_dpi) {
+    theClickDragThresholdScalesWithDpi();
+}
+
+TEST(animation, undo_and_redo_keys_do_not_touch_a_slider) {
+    undoAndRedoKeysDoNotTouchASlider();
+}
+
+TEST(animation, other_value_changes_land_at_once) {
+    otherValueChangesLandAtOnce();
+}
+
+TEST(animation, motion_off_and_system_setting_play_nothing) {
+    motionOffAndSystemSettingPlayNothing();
+}
+
+TEST(animation, presentation_motion_is_validated) {
+    presentationMotionIsValidatedAndCompared();
+}
+
+TEST(animation, switching_off_asks_for_a_final_frame) {
+    switchingOffAsksForAFinalFrame();
+}
+
+TEST(animation, hidden_window_ends_and_prevents_slides) {
+    hiddenWindowEndsAndPreventsSlides();
+}
+
+TEST(animation, no_time_source_means_instant) {
+    withoutATimeSourceChangesAreInstant();
+}
+
+TEST(animation, removal_ends_the_slide) {
+    removalEndsTheSlide();
+}
+
+TEST(animation, animating_query_agrees_between_entries) {
+    animatingQueryAgreesBetweenEntries();
+}
+
+TEST(animation, clock_ease_out_and_retarget) {
+    clockEaseOutAndRetarget();
 }
