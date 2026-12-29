@@ -81,45 +81,6 @@ void tabOrderSkipsLabelsAndDisabled() {
     check(detail::access(ui).focus("missing").status == Status::notFound, "Unknown focus target is reported");
 }
 
-void buttonActivatesOncePerPress() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
-    int applies = 0, resets = 0;
-    detail::access(ui).bind("apply", [&] { ++applies; return Result{}; });
-    detail::access(ui).bind("reset", [&] { ++resets; return Result{}; });
-    detail::access(ui).focus("apply");
-    detail::access(ui).keyDown(press(Key::enter));
-    detail::access(ui).keyDown({.key = Key::enter, .repeat = true});
-    detail::access(ui).keyUp(Key::enter);
-    check(applies == 1, "Enter activates on press; auto-repeat does not repeat it");
-    detail::access(ui).keyDown(press(Key::space));
-    detail::access(ui).keyDown({.key = Key::space, .repeat = true});
-    check(applies == 1, "Space arms on press");
-    detail::access(ui).keyUp(Key::space);
-    detail::access(ui).keyUp(Key::space);
-    check(applies == 2, "Space activates once on release; a stray release does nothing");
-    detail::access(ui).pointerDown("apply");
-    detail::access(ui).pointerUp("reset");
-    check(applies == 2 && resets == 0, "Pointer released outside cancels and does not activate the other button");
-    detail::access(ui).pointerDown("apply");
-    detail::access(ui).pointerUp("apply");
-    check(applies == 3, "Pointer pressed and released inside activates once");
-    detail::access(ui).keyDown(press(Key::space));
-    detail::access(ui).cancelInput();
-    detail::access(ui).keyUp(Key::space);
-    detail::access(ui).pointerDown("apply");
-    detail::access(ui).cancelInput();
-    detail::access(ui).pointerUp("apply");
-    check(applies == 3, "Window deactivation or capture loss leaves nothing armed");
-    detail::access(ui).keyDown(press(Key::space));
-    detail::access(ui).focus("reset");
-    detail::access(ui).keyUp(Key::space);
-    check(applies == 3 && resets == 0, "Moving focus drops the armed press; the release is not delivered to the new focus");
-    detail::access(ui).enable("apply", false);
-    check(detail::access(ui).pointerDown("apply").status == Status::disabled, "Disabled button refuses pointer press");
-    detail::access(ui).pointerUp("apply");
-    check(detail::access(ui).invoke("apply").status == Status::disabled && applies == 3, "Disabled button never activates");
-}
-
 KeyPress ctrl(char16_t letter, bool shift = false) { return {.shift = shift, .ctrl = true, .letter = letter}; }
 std::vector<detail::Component> twoFields() {
     auto components = formWithButtons();
@@ -2173,7 +2134,7 @@ int main() {
         {"C01 labels associate by target id", labelsAssociateByTargetId},
         {"C01 field error has one source", fieldErrorHasOneSource},
         {"AC11 tab order skips labels and disabled", tabOrderSkipsLabelsAndDisabled},
-        {"AC06 button activates once per press", buttonActivatesOncePerPress},
+        // AC06 moved to Button.buttonActivatesOncePerPress in button.cpp (discovered by CTest).
         {"AC09 typing records one history entry per input", typingRecordsOneHistoryEntryPerInput},
         {"AC08 caret moves by code point and extends with Shift", caretMovesByCodePointAndExtendsWithShift},
         {"Clipboard unavailable differs from no text", clipboardReportsUnavailableSeparatelyFromEmpty},
