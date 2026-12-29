@@ -169,7 +169,26 @@ if(ISODUO_BUILD_TESTS)
   target_include_directories(isoduo_linux_accessibility_host PRIVATE src)
   target_link_libraries(isoduo_linux_accessibility_host PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb PkgConfig::ISODUO_LINUX_DESKTOP)
   find_program(ISODUO_DBUS_RUN_SESSION dbus-run-session)
+  add_test(NAME linux_atspi_inventory COMMAND "${CMAKE_COMMAND}"
+    -P "${PROJECT_SOURCE_DIR}/tests/linux_atspi_inventory.cmake")
   if(ISODUO_DBUS_RUN_SESSION)
+    add_executable(isoduo_linux_accessibility_client tests/linux_accessibility_client.cpp)
+    isoduo_target(isoduo_linux_accessibility_client)
+    target_link_libraries(isoduo_linux_accessibility_client PRIVATE PkgConfig::ISODUO_LINUX_DESKTOP)
+    foreach(protocol IN ITEMS x11 wayland)
+      foreach(scenario IN ITEMS text menu replacement missing unavailable)
+        set(session_bus "${ISODUO_DBUS_RUN_SESSION}" --)
+        if(scenario STREQUAL "unavailable")
+          unset(session_bus)
+        endif()
+        add_test(NAME linux_atspi_${protocol}_${scenario}
+          COMMAND isoduo_linux_session ${protocol} 30 ${session_bus}
+            "$<TARGET_FILE:isoduo_linux_accessibility_client>"
+            "$<TARGET_FILE:isoduo_linux_accessibility_host>" ${protocol} ${scenario})
+        set_tests_properties(linux_atspi_${protocol}_${scenario} PROPERTIES
+          LABELS linux_atspi TIMEOUT 40 SKIP_RETURN_CODE 77)
+      endforeach()
+    endforeach()
     add_test(NAME desktop_atspi_handler_failure COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
       $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-handler-failure)
     set_tests_properties(desktop_atspi_handler_failure PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
