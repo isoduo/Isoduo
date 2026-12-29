@@ -204,6 +204,18 @@ jobs:
           name: linux-lifecycle-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
           path: build/linux-${{ matrix.compiler }}-release/linux-lifecycle.xml
           if-no-files-found: error
+      - name: Trial Linux focus, layout and shutdown
+        id: focus_layout
+        if: ${{ !cancelled() && steps.lifecycle_packages.outcome == 'success' }}
+        continue-on-error: true
+        run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxFocusLayout.cmake
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.focus_layout.outcome != 'skipped'
+        continue-on-error: true
+        with:
+          name: linux-focus-layout-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/linux-${{ matrix.compiler }}-release/linux-focus-layout.xml
+          if-no-files-found: error
       - name: Upload analysis diagnostics
         if: always()
         uses: actions/upload-artifact@v4

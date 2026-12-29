@@ -346,15 +346,26 @@ int focusReveal(DesktopConfig config) {
     checkStartup(created);
     auto& host = *created.desktop;
     auto last = buttons.back();
+    const auto* window = host.nativeWindow();
+    const auto caps = host.capabilities();
+    check(window && (!config.backend || window->backend == *config.backend) &&
+          caps.renderBackend == config.renderBackend && !caps.renderer.empty(),
+          "Focus reveal uses the requested native desktop and renderer");
+    std::cout << "Backend " << (window->backend == DesktopBackendKind::wayland ? "wayland" : "x11")
+              << "\nRenderer " << utf8FromUtf16(caps.renderer)
+              << "\nVersion " << utf8FromUtf16(caps.version) << '\n';
     bool asked = false, shown = false;
     LinuxDesktopTest::observeFrames(host, [&](const Frame& frame, const ClientGeometry& geometry) {
+        const auto* placed = frame.find(last);
         if (!std::exchange(asked, true)) {
+            check(!placed || placed->bounds.y + placed->bounds.h > geometry.height,
+                  "The last button is outside the initial viewport");
             check(bool(host.post([&] { check(bool(last.focus()), "Application code moves focus off screen"); })),
                   "Post the focus change");
             return;
         }
-        const auto* placed = frame.find(last);
-        if (placed && placed->bounds.y >= 0 && placed->bounds.y + placed->bounds.h <= geometry.height) {
+        if (placed && placed->bounds.h > 0 && placed->bounds.y >= 0 &&
+            placed->bounds.y + placed->bounds.h <= geometry.height && test::requireValue(last.describe()).focused) {
             shown = true;
             host.close();
         }
