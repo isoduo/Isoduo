@@ -10,26 +10,8 @@ get_filename_component(BUILD_DIR "${BUILD_DIR}" ABSOLUTE)
 set(report "${BUILD_DIR}/linux-lifecycle.xml")
 file(REMOVE "${report}")
 
-if(DEFINED ENV{GITHUB_ACTIONS} OR DEFINED ENV{GITHUB_SHA} OR
-    DEFINED ENV{GITHUB_RUN_ID} OR DEFINED ENV{GITHUB_RUN_ATTEMPT})
-  string(LENGTH "$ENV{GITHUB_SHA}" sha_length)
-  if(NOT sha_length EQUAL 40 OR NOT "$ENV{GITHUB_SHA}" MATCHES "^[0-9a-f]+$" OR
-      NOT "$ENV{GITHUB_RUN_ID}" MATCHES "^[1-9][0-9]*$" OR
-      NOT "$ENV{GITHUB_RUN_ATTEMPT}" MATCHES "^[1-9][0-9]*$")
-    message(FATAL_ERROR "Expected a GitHub commit, run ID and run attempt")
-  endif()
-  include("${CMAKE_CURRENT_LIST_DIR}/LinuxDesktopBuild.cmake")
-  require_linux_desktop_build("${BUILD_DIR}" "${PRESET}")
-  file(READ "${BUILD_DIR}/source-revision.txt" revision)
-  if(NOT revision STREQUAL "commit=$ENV{GITHUB_SHA}\ndirty=false\n")
-    message(FATAL_ERROR "Expected a clean build at $ENV{GITHUB_SHA}")
-  endif()
-  file(READ "${BUILD_DIR}/github-build-run.txt" run)
-  if(NOT run STREQUAL "run=$ENV{GITHUB_RUN_ID}\nattempt=$ENV{GITHUB_RUN_ATTEMPT}\n")
-    message(FATAL_ERROR "Expected a build from GitHub run $ENV{GITHUB_RUN_ID} attempt $ENV{GITHUB_RUN_ATTEMPT}")
-  endif()
-  message(STATUS "Linux lifecycle trial ${PRESET} at $ENV{GITHUB_SHA} (run $ENV{GITHUB_RUN_ID}, attempt $ENV{GITHUB_RUN_ATTEMPT})")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/LinuxDesktopBuild.cmake")
+require_linux_desktop_trial_build("${BUILD_DIR}" "${PRESET}")
 
 execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}" --no-tests=error
   -L "^linux_lifecycle$" -j1 --verbose --output-junit linux-lifecycle.xml
