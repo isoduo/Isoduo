@@ -20,7 +20,7 @@ function(check_missing tool option)
   execute_process(COMMAND ${configure} COMMAND_ERROR_IS_FATAL ANY)
   execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${dir}" -N
     OUTPUT_VARIABLE inventory COMMAND_ERROR_IS_FATAL ANY)
-  foreach(test IN ITEMS identifier_naming empty_catch exception_escape analysis_shard_fixtures
+  foreach(test IN ITEMS identifier_naming empty_catch exception_escape cpp_diagnostics analysis_shard_fixtures
       verification_verdict verification_comparison)
     if(NOT inventory MATCHES ": ${test}[\r\n]")
       message(FATAL_ERROR "Lost ${test} without ${tool}: ${inventory}")

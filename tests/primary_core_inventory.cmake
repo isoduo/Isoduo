@@ -29,8 +29,8 @@ read_names("${primary}" primary_names)
 read_names("${remaining}" remaining_names)
 
 # The primary group contains executable behavior tests. When analysis tools are
-# unavailable, these three analysis checks are represented by skip executables.
-set(analysis_checks identifier_naming empty_catch exception_escape)
+# unavailable, these analysis checks are represented by skip executables.
+set(analysis_checks identifier_naming empty_catch exception_escape cpp_diagnostics)
 set(executable_tests)
 string(JSON count LENGTH "${original}" tests)
 math(EXPR last "${count} - 1")

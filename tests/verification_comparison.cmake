@@ -55,7 +55,7 @@ file(WRITE "${report_file}" "${report}")
 foreach(preset IN ITEMS linux-clang-release-core linux-gcc-release-core linux-clang-release linux-gcc-release
     windows-cl-release-core windows-clang-cl-release-core windows-clang-cl-debug-core
     windows-clang-cl-release windows-clang-cl-debug)
-  foreach(category IN ITEMS identifier_naming empty_catch exception_escape)
+  foreach(category IN ITEMS identifier_naming empty_catch exception_escape cpp_diagnostics)
     if(preset STREQUAL "windows-clang-cl-debug" AND NOT category STREQUAL "identifier_naming")
       continue()
     endif()
@@ -123,8 +123,8 @@ expect(unaffected-windows omissions identifier_naming@windows-clang-cl-debug rea
 expect(success omissions identifier_naming@windows-clang-cl-debug outcome)
 string(JSON scans LENGTH "${result}" analyses)
 string(JSON stress ERROR_VARIABLE absent GET "${result}" omissions stress@windows-clang-cl-release)
-if(NOT scans EQUAL 25 OR NOT absent)
-  message(FATAL_ERROR "Expected exactly 25 ordinary scans and no candidate omission")
+if(NOT scans EQUAL 33 OR NOT absent)
+  message(FATAL_ERROR "Expected exactly 33 ordinary scans and no candidate omission")
 endif()
 
 # A green job for another request cannot complete this comparison.

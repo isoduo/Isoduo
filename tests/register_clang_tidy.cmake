@@ -22,7 +22,7 @@ if(ISODUO_CLANG_TIDY AND ISODUO_CLANG_QUERY)
   set(ISODUO_ANALYSIS_SHARDS "" CACHE STRING "Clang shards per category (1 to 4, empty uses environment or 4)")
   foreach(test IN ITEMS identifier_naming identifier_naming_fixtures naming_coverage_fixtures
       analysis_shard_fixtures analysis_preview_fixtures empty_catch empty_catch_fixtures
-      exception_escape exception_escape_fixtures)
+      exception_escape exception_escape_fixtures cpp_diagnostics cpp_diagnostics_fixtures)
     if(test STREQUAL "analysis_preview_fixtures" AND (NOT Git_FOUND OR NOT ISODUO_CLANG_SCAN_DEPS))
       continue()
     endif()
@@ -30,6 +30,8 @@ if(ISODUO_CLANG_TIDY AND ISODUO_CLANG_QUERY)
       "-DCLANG_TIDY=${ISODUO_CLANG_TIDY}"
       "-DCLANG_QUERY=${ISODUO_CLANG_QUERY}"
       "-DCLANG_SCAN_DEPS=${ISODUO_CLANG_SCAN_DEPS}"
+      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DCXX_MSVC_FRONTEND=${MSVC}"
       "-DANALYSIS_PREVIEW=${analysis_preview}"
       "-DISODUO_ANALYSIS_SHARDS=${ISODUO_ANALYSIS_SHARDS}"
       "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
@@ -45,6 +47,7 @@ else()
   add_test(NAME identifier_naming COMMAND isoduo_skip_identifier_naming)
   add_test(NAME empty_catch COMMAND isoduo_skip_identifier_naming)
   add_test(NAME exception_escape COMMAND isoduo_skip_identifier_naming)
-  set_tests_properties(identifier_naming empty_catch exception_escape PROPERTIES
+  add_test(NAME cpp_diagnostics COMMAND isoduo_skip_identifier_naming)
+  set_tests_properties(identifier_naming empty_catch exception_escape cpp_diagnostics PROPERTIES
     SKIP_RETURN_CODE 77 LABELS static-analysis)
 endif()
