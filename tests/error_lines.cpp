@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Error and conflict lines under a component (#92): the layout of the lines that sit below a
 // text field, a checkbox, a radio group, a dropdown and a slider when the component carries an
 // error message or a source conflict. The four non-field types share one arrange step for them;
@@ -201,5 +202,6 @@ int main(int argc, char** argv) {
     static const test::Case cases[] = {
         {"every_error_and_conflict_layout_is_unchanged", everyErrorAndConflictLayoutIsUnchanged},
     };
-    return test::run("error_lines", cases);
+    test::registerHeadlessCases("error_lines", cases);
+    return test::runHeadless(argc, argv);
 }

@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
 #include "justify.hpp"
@@ -846,7 +847,7 @@ void everySubjectStretchesEveryNonLastLineFlushInEveryCombination() {
     check(stretchedLines > 200, "The driver really exercised stretched lines");
 }
 
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {
         {"a justified label spreads Chinese evenly between characters", aJustifiedLabelSpreadsChineseEvenlyBetweenTheCharacters},
         {"the automatic method keeps English words whole and widens spaces", theAutomaticMethodKeepsEnglishWordsWholeAndWidensSpaces},
@@ -873,5 +874,6 @@ int main() {
         {"a composition on a justified line is anchored at the stretched caret", aCompositionOnAJustifiedLineIsAnchoredAtTheStretchedCaret},
         {"every subject stretches every non-last line flush in every combination", everySubjectStretchesEveryNonLastLineFlushInEveryCombination},
     };
-    return test::run("justify", cases);
+    test::registerHeadlessCases("justify", cases);
+    return test::runHeadless(argc, argv);
 }

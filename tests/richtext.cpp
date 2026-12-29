@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 // #81 rich text through the public core seams: the value type, typed editing, shortcuts, clipboard,
 // data connections and the semantic layer. Expected values are worked out by hand in each case.
@@ -918,4 +919,7 @@ const test::Case cases[] = {
 };
 }
 
-int main() { return test::run("richtext", cases); }
+int main(int argc, char** argv) {
+    test::registerHeadlessCases("richtext", cases);
+    return test::runHeadless(argc, argv);
+}

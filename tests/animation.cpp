@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // #75 shared animation clock and the slider thumb transition, observed through the same paint
 // entry the host uses and a fake time source. Seams: UiState::animationTime (fake clock),
 // Ui::simulateSystemMotion, Ui::animating / SemanticTree::animating.
@@ -420,7 +421,7 @@ void clockEaseOutAndRetarget() {
     clock.finishAll(); check(!clock.active("c"), "finish_all drops every track");
 }
 
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {
         {"keyboard step slides the thumb", keyboardStepSlidesTheThumb},
         {"focus dot and thumb size hold while sliding", focusDotAndThumbSizeHoldWhileTheThumbSlides},
@@ -443,5 +444,6 @@ int main() {
         {"animating query agrees between entries", animatingQueryAgreesBetweenEntries},
         {"clock ease-out and retarget", clockEaseOutAndRetarget},
     };
-    return test::run("animation", cases);
+    test::registerHeadlessCases("animation", cases);
+    return test::runHeadless(argc, argv);
 }

@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "drawing_frame_checks.hpp"
 #include "isoduo/layout.hpp"
 #include "core_internal.hpp"
@@ -648,11 +649,12 @@ void rendererFailureRefusesConfiguration() {
     test::check(ui.diagnostics().size() == diagnostics, "no usage diagnostic");
 }
 
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {{"retained frame during draw", retainedFrameDuringDraw}, {"drawing config", drawingConfig}, {"frame mutations", frameMutations}, {"application frames", applicationFrames}, {"motion changes", motionChanges}, {"drawing text", drawingText}, {"nested clips", nestedClips}, {"invisible drawings", invisibleDrawings}, {"localized failure", localizedFailure},
         {"callback access", callbackAccess}, {"presentation redraw", presentationRedraw}, {"retained rectangle", retainedRectangle}, {"redraw lifecycle", redrawLifecycle},
         {"restored window requests hidden redraw", restoredWindowRequestsHiddenRedraw}, {"restored window without pending redraw", restoredWindowWithoutPendingRedraw},
         {"invalid rectangles and height", invalidRectanglesAndHeight}, {"image semantics", imageSemantics}, {"page and dialog", pageAndDialog},
         {"renderer failure refuses configuration", rendererFailureRefusesConfiguration}};
-    return test::run("drawing area", cases);
+    test::registerHeadlessCases("drawing_area", cases);
+    return test::runHeadless(argc, argv);
 }

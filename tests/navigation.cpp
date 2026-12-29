@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -173,4 +174,8 @@ void exercise() {
     check(modalUi.addNavigationList({.id="nav"}, {{{"x"},u"X",true,{first}}}, {"x"}).status == Status::invalidValue, "dialog member rejected");
 }
 
-int main() { const test::Case cases[] = {{"navigation", exercise}}; return test::run("navigation", cases); }
+int main(int argc, char** argv) {
+    const test::Case cases[] = {{"navigation", exercise}};
+    test::registerHeadlessCases("navigation", cases);
+    return test::runHeadless(argc, argv);
+}

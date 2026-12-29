@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 #include "test_component.hpp"
 #include "test_probe.hpp"
@@ -829,7 +830,7 @@ void insideRequiresTheWholeRectToLieWithinTheOuterOne() {
     test::check(!test::inside({15, 0, 0, 5}, outer) && !test::inside({0, 15, 5, 0}, outer), "A zero-area rect beyond the outer one is outside");
     test::check(!test::inside({-1, 0, 4, 4}, outer) && !test::inside({0, -1, 4, 4}, outer) && !test::inside({8, 0, 4, 4}, outer) && !test::inside({0, 8, 4, 4}, outer), "A rect crossing any edge is outside");
 }
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {{"test::inside rejects a zero-area rect beyond the outer one", insideRequiresTheWholeRectToLieWithinTheOuterOne},
         {"frame input failure contracts", frameInputDistinguishesMissUsageAndInternalFailure},
         {"thumb position rounding", thumbPositionRoundsAndClamps},
@@ -868,5 +869,6 @@ int main() {
         {"an unfocused field keeps its first text across a text size change", anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange},
         {"AC04 long text keeps caret visible and reset clears offset", longTextKeepsCaretVisibleAndResetClearsOffset},
     };
-    return test::run("layout", cases);
+    test::registerHeadlessCases("layout", cases);
+    return test::runHeadless(argc, argv);
 }
