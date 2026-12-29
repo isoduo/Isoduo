@@ -81,7 +81,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cpu-reference-linux-${{ matrix.compiler }}-${{ github.run_attempt }}
-          path: build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+          path: |
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/first/comparison/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/first/before-resize/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/second/comparison/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/second/before-resize/*.png
           if-no-files-found: ignore
       - name: Keep core results and component benchmark reports
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
