@@ -155,6 +155,10 @@ jobs:
         if: ${{ !cancelled() && steps.install_packages.outcome == 'success' }}
         id: desktop_build
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release
+      - name: Run nine desktop checks without a display
+        id: display_independent
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
+        run: cmake "-DPRESET=linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxDisplayIndependent.cmake
       - name: Run the X11 event translation tests
         id: events
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -202,6 +206,7 @@ jobs:
           producer: linux-${{ matrix.compiler }}-release
           checks: |
             linux-${{ matrix.compiler }}-release ${{ steps.desktop_build.outcome }} desktop_build
+            ${{ steps.display_independent.outputs.checks }}
             linux-${{ matrix.compiler }}-release ${{ steps.events.outcome }} linux_x11_events
             linux-${{ matrix.compiler }}-release ${{ steps.window.outcome }} wayland_window
             linux-${{ matrix.compiler }}-release ${{ steps.x_clipboard.outcome }} linux_x11_clipboard_events

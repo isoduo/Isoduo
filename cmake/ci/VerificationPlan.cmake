@@ -129,6 +129,11 @@ function(verification_inventory)
   return(PROPAGATE proposed checks table)
 endfunction()
 
+function(linux_display_independent_checks out)
+  set(${out} linux_fonts linux_preferences linux_desktop_startup linux_keys x11_ime wayland_ime
+    linux_render_verify_args linux_demo_perf_report settings_startup_linux PARENT_SCOPE)
+endfunction()
+
 function(ordinary_checks)
   plan_check(text-integrity static-analysis linux-clang-release-core text)
   plan_check(line-endings static-analysis windows-cl-release-core text)
@@ -152,9 +157,10 @@ function(ordinary_checks)
     endforeach()
   endforeach()
 
+  linux_display_independent_checks(display_independent)
   foreach(preset IN ITEMS linux-clang-release linux-gcc-release)
     plan_check(static_analysis static-analysis "${preset}" linux)
-    foreach(id IN ITEMS desktop_build linux_x11_events wayland_window linux_x11_clipboard_events
+    foreach(id IN ITEMS desktop_build ${display_independent} linux_x11_events wayland_window linux_x11_clipboard_events
                         wayland_clipboard_events linux_x11_clipboard_repaint wayland_clipboard_repaint)
       plan_check("${id}" linux "${preset}" linux)
     endforeach()
