@@ -34,7 +34,7 @@ struct Process {
                GetExitCodeProcess(info.hProcess, &code);
     }
 
-    bool start(const fs::path& exe, const std::wstring& args, const fs::path& log) {
+    bool start(const fs::path& exe, const std::wstring& args, const fs::path& log, bool activateHost = false) {
         SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
         HANDLE stream = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security,
                                     CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -45,9 +45,13 @@ struct Process {
         startup.hStdOutput = startup.hStdError = stream;
         std::wstring command = L"\"" + exe.wstring() + L"\" " + args;
         bool started = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                      CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info) != FALSE;
+                                      CREATE_NO_WINDOW | (activateHost ? CREATE_SUSPENDED : 0),
+                                      nullptr, nullptr, &startup, &info) != FALSE;
         CloseHandle(stream);
-        return started;
+        if (!started || !activateHost) return started;
+        const bool granted = AllowSetForegroundWindow(info.dwProcessId) != FALSE;
+        std::cout << "Foreground permission " << (granted ? "granted" : "unavailable") << '\n';
+        return ResumeThread(info.hThread) != static_cast<DWORD>(-1);
     }
 };
 
@@ -79,7 +83,6 @@ bool prepare(const Search& target, bool settings, unsigned step) {
 }
 
 bool matches(const Search& target, bool settings, unsigned step) {
-    if (GetForegroundWindow() != target.window) return false;
     // A dialog or expanded dropdown must not also count as its base page.
     for (unsigned i = 0; i < (settings ? std::size(demo) : std::size(showcase)); ++i) {
         if (settings ? !request(target, uiaDemo::messageExpectPage, i, 0, i == step)
@@ -88,7 +91,15 @@ bool matches(const Search& target, bool settings, unsigned step) {
             return false;
         }
     }
-    return GetForegroundWindow() == target.window;
+    return true;
+}
+
+std::string state(const Process& app, const Search& target, bool settings, unsigned step) {
+    if (WaitForSingleObject(app.info.hProcess, 0) != WAIT_TIMEOUT || !owned(target)) return "host-lost";
+    if (GetForegroundWindow() != target.window) return "foreground-unavailable";
+    if (!matches(target, settings, step)) return "wrong";
+    if (GetForegroundWindow() != target.window) return "foreground-unavailable";
+    return std::to_string(step);
 }
 
 void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
@@ -101,7 +112,7 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
     Process app;
     const auto launch = std::wstring(appearance.begin(), appearance.end()) +
                         L" --axe-launcher " + std::to_wstring(GetCurrentProcessId());
-    if (!app.start(host, launch, folder / (key + ".host.log"))) {
+    if (!app.start(host, launch, folder / (key + ".host.log"), true)) {
         rows << " host=start-failed" << std::endl;
         return;
     }
@@ -115,19 +126,25 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
         return;
     }
     WaitForInputIdle(app.info.hProcess, 10000);
-    SetForegroundWindow(target.window);
     for (int i = 0; i < 40 && GetForegroundWindow() != target.window; ++i) {
         if (WaitForSingleObject(app.info.hProcess, 50) != WAIT_TIMEOUT) break;
+    }
+    if (GetForegroundWindow() != target.window &&
+        WaitForSingleObject(app.info.hProcess, 0) == WAIT_TIMEOUT && owned(target)) {
+        rows << " before=foreground-unavailable foreground="
+             << (GetForegroundWindow() ? "other" : "none") << std::endl;
+        return;
     }
     if (!prepare(target, settings, step)) {
         rows << " before=setup-failed" << std::endl;
         return;
     }
-    if (!matches(target, settings, step) || WaitForSingleObject(app.info.hProcess, 0) != WAIT_TIMEOUT) {
-        rows << (GetForegroundWindow() == target.window ? " before=wrong" : " before=foreground-unavailable") << std::endl;
+    const auto before = state(app, target, settings, step);
+    rows << " before=" << before << std::flush;
+    if (before != std::to_string(step)) {
+        rows << std::endl;
         return;
     }
-    rows << " before=" << step << std::flush;
     const auto args = L"--processid " + std::to_wstring(target.pid) +
                       L" --outputdirectory \"" + folder.wstring() + L"\" --scanid " +
                       std::wstring(key.begin(), key.end()) +
@@ -141,12 +158,12 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
             exitCode = tool.finish(60000, code) ? std::to_string(code) : "tool-failure";
         }
     }
-    bool after = WaitForSingleObject(app.info.hProcess, 0) == WAIT_TIMEOUT && matches(target, settings, step);
+    const auto after = state(app, target, settings, step);
     // End the fixture's message loop even when the close confirmation is on screen.
     DWORD hostCode = 0;
     bool stopped = WaitForSingleObject(app.info.hProcess, 0) == WAIT_TIMEOUT &&
                    PostThreadMessageW(app.info.dwThreadId, WM_QUIT, 0, 0) && app.finish(5000, hostCode);
-    rows << " after=" << (after ? std::to_string(step) : "wrong")
+    rows << " after=" << after
          << " exit=" << exitCode
          << " host=" << (stopped ? std::to_string(hostCode) : "shutdown-failed")
          << " elapsed_ms=" << (GetTickCount64() - start) << std::endl;

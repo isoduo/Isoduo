@@ -43,6 +43,10 @@ list(POP_BACK duplicate)
 list(APPEND duplicate "web-demo-general before=0 after=0 exit=0 host=0 elapsed_ms=123")
 expect("duplicate web-demo-general" ${duplicate})
 list(POP_BACK rows)
+expect("foreground unavailable material-demo-font-open" ${rows}
+  "material-demo-font-open before=foreground-unavailable foreground=other")
+expect("foreground unavailable material-demo-font-open" ${rows}
+  "material-demo-font-open before=7 after=foreground-unavailable exit=0 host=0 elapsed_ms=123")
 expect("missing material-demo-font-open" ${rows})
 expect("unexpected scan material-demo-other" ${rows} "material-demo-other before=7 after=7 exit=0 host=0 elapsed_ms=123")
 foreach(failure IN ITEMS "before=7 after=7 exit=0 host=1"
