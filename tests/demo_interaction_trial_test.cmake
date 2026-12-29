@@ -1,0 +1,115 @@
+cmake_minimum_required(VERSION 3.25)
+
+set(runner "${CMAKE_CURRENT_LIST_DIR}/../cmake/RunDemoInteractionTrial.cmake")
+set(root "${CMAKE_CURRENT_BINARY_DIR}/demo-interaction-trial-fixtures")
+set(sha 0123456789abcdef0123456789abcdef01234567)
+if(DEFINED CANCELLED_REPORT)
+  include("${CMAKE_CURRENT_LIST_DIR}/../cmake/DemoInteractionTrialInventory.cmake")
+  set(report "${CANCELLED_REPORT}")
+  set(revision "${sha}")
+  set(run_id 42)
+  set(attempt 1)
+  set(configuration windows-clang-cl-release)
+  set(ctest_exit null)
+  set(elapsed 1)
+  write_demo_interaction_evidence()
+  return()
+endif()
+
+set(names
+  alt_f4_web title_bar_web system_close_web field_pointer_web field_keyboard_web row_pointer_web row_keyboard_web
+  alt_f4_material title_bar_material system_close_material field_pointer_material field_keyboard_material
+  row_pointer_material row_keyboard_material)
+
+function(check_trial fixture expected)
+  set(build "${root}/${fixture}")
+  file(MAKE_DIRECTORY "${build}")
+  set(config Release)
+  set(revision "${sha}")
+  set(attempt 1)
+  set(tests "${names}")
+  if(fixture STREQUAL "missing")
+    list(POP_BACK tests)
+  elseif(fixture STREQUAL "duplicate")
+    list(APPEND tests alt_f4_web)
+  elseif(fixture STREQUAL "configuration")
+    set(config Debug)
+  elseif(fixture STREQUAL "stale")
+    set(revision 1123456789abcdef0123456789abcdef01234567)
+  elseif(fixture STREQUAL "rerun")
+    set(attempt 2)
+  elseif(fixture STREQUAL "absent")
+    set(tests "")
+  endif()
+
+  file(WRITE "${build}/CMakeCache.txt"
+    "CMAKE_BUILD_TYPE:STRING=${config}\nCMAKE_CXX_COMPILER:FILEPATH=C:/tools/clang-cl.exe\n")
+  file(WRITE "${build}/source-revision.txt" "commit=${revision}\ndirty=false\n")
+  set(registrations "")
+  foreach(name IN LISTS tests)
+    set(command "\"${CMAKE_COMMAND}\" -E true")
+    if(name STREQUAL "alt_f4_web" AND fixture MATCHES "^(failure|skip)$")
+      set(command "\"${CMAKE_COMMAND}\" -E false")
+    endif()
+    string(APPEND registrations
+      "add_test(demo_trial_${name} ${command})\n"
+      "set_tests_properties(demo_trial_${name} PROPERTIES LABELS demo-interaction-trial)\n")
+  endforeach()
+  if(fixture STREQUAL "skip")
+    string(APPEND registrations "set_tests_properties(demo_trial_alt_f4_web PROPERTIES SKIP_RETURN_CODE 1)\n")
+  endif()
+  file(WRITE "${build}/CTestTestfile.cmake" "${registrations}")
+  # An old report must never supply the result when the current run cannot run.
+  file(WRITE "${build}/demo-interaction.xml" "stale")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+    "GITHUB_SHA=${sha}" GITHUB_RUN_ID=42 "GITHUB_RUN_ATTEMPT=${attempt}"
+    "${CMAKE_COMMAND}" "-DBUILD_DIR=${build}" -P "${runner}"
+    RESULT_VARIABLE exit OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  if(NOT EXISTS "${build}/demo-interaction-evidence.json")
+    message(FATAL_ERROR "${fixture}: missing evidence (exit ${exit})\n${output}\n${error}")
+  endif()
+  file(READ "${build}/demo-interaction-evidence.json" evidence)
+  string(JSON errors LENGTH "${evidence}" errors)
+  if(expected STREQUAL "pass")
+    string(JSON cases LENGTH "${evidence}" results)
+    string(JSON run GET "${evidence}" runId)
+    string(JSON revision GET "${evidence}" revision)
+    string(JSON preset GET "${evidence}" preset)
+    string(JSON attempt GET "${evidence}" attempt)
+    string(JSON elapsed GET "${evidence}" elapsedSeconds)
+    if(NOT exit STREQUAL "0" OR errors OR NOT cases EQUAL 14 OR NOT run STREQUAL "42"
+       OR NOT revision STREQUAL sha OR NOT preset STREQUAL "windows-clang-cl-release"
+       OR NOT attempt STREQUAL "1" OR NOT elapsed MATCHES "^[0-9]+$")
+      message(FATAL_ERROR "${fixture}: expected 14 bound results, got ${evidence}\n${error}")
+    endif()
+  elseif(exit STREQUAL "0" OR NOT errors OR NOT evidence MATCHES "${expected}")
+    message(FATAL_ERROR "${fixture}: expected ${expected}, got ${evidence}\n${error}")
+  endif()
+endfunction()
+
+check_trial(complete pass)
+check_trial(missing "Missing case")
+check_trial(duplicate "Unexpected or duplicate case")
+check_trial(configuration "requires Windows clang-cl Release")
+check_trial(failure "Case did not pass")
+check_trial(skip "Case did not pass")
+check_trial(stale "Build revision differs")
+check_trial(rerun "Workflow reruns")
+check_trial(absent "Missing case|Missing CTest report")
+
+# Even a complete report earns no credit if CTest never returned an exit code.
+set(cancelled "${root}/cancelled.json")
+file(REMOVE "${cancelled}")
+execute_process(COMMAND "${CMAKE_COMMAND}"
+  "-DCANCELLED_REPORT=${root}/complete/demo-interaction.xml" "-Devidence=${cancelled}"
+  -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE exit ERROR_VARIABLE error)
+if(exit STREQUAL "0" OR NOT error MATCHES "CTest did not complete successfully"
+   OR NOT EXISTS "${cancelled}")
+  message(FATAL_ERROR "Cancelled trial was not rejected with evidence: ${error}")
+endif()
+file(READ "${cancelled}" evidence)
+string(JSON exit_type TYPE "${evidence}" ctestExitCode)
+string(JSON cases LENGTH "${evidence}" results)
+if(NOT exit_type STREQUAL "NULL" OR NOT cases EQUAL 14)
+  message(FATAL_ERROR "Cancelled trial did not preserve the complete report and unavailable exit code")
+endif()

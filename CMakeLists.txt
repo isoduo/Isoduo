@@ -129,6 +129,8 @@ if(ISODUO_BUILD_TESTS)
   include(tests/register_script_guard.cmake)
   register_script_guard("${PROJECT_SOURCE_DIR}/tests/script_guard.cmake")
   add_test(NAME script_guard_fixtures COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/script_guard_test.cmake")
+  add_test(NAME demo_interaction_trial_fixtures
+    COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/demo_interaction_trial_test.cmake")
   add_test(NAME source_text COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/source_text_test.cmake")
   add_executable(isoduo_serialized_contract_tests tests/serialized_contract.cpp src/diagnostics.cpp)
   isoduo_target(isoduo_serialized_contract_tests)
