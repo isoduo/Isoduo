@@ -35,7 +35,7 @@ if(NOT timing MATCHES "^appearance\tfont\tmilliseconds\tstatus\nweb\tMingLiU\t${
   message(FATAL_ERROR "Incomplete font switch report")
 endif()
 message(STATUS "Report only\n${timing}")
-file(GLOB images RELATIVE "${OUTPUT}" "${OUTPUT}/*.bmp")
+find_gallery_images("${OUTPUT}" images)
 set(hashes "")
 foreach(image IN LISTS images)
   file(SIZE "${OUTPUT}/${image}" size)
