@@ -375,6 +375,8 @@ int applicationFrames(DesktopConfig config) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto draft = test::requireValue(ui.addTextField({.id = "draft", .value = u"Unsaved edit"}));
+    check(bool(draft.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })),
+          "Connect the draft's write policy");
     auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
     auto spacer = test::requireValue(ui.addDrawingArea({.id = "spacer", .label = u"Spacer"}));
     auto page = [&] { return layout::scroll(layout::column({
@@ -482,9 +484,10 @@ int applicationFrames(DesktopConfig config) {
     });
     const bool wayland = host.nativeWindow()->backend == DesktopBackendKind::wayland;
     auto run = host.run();
+    check(run.status == Status::ok, "The frame and recovery scenario runs to completion");
     check(idle, "Ten seconds idle after the last frame request");
     check(!wayland || (compositorWaits > 0 && !shortWait), "Wayland waits for compositor release without a 16ms timer");
-    check(run.status == Status::ok && scrollFrame && calls == scrollFrame + 3 && recovery == 1, "Resume the continuation after explicit rebuild");
+    check(scrollFrame && calls == scrollFrame + 3 && recovery == 1, "Resume the continuation after explicit rebuild");
     check(ordered, "Ordered times and no submissions for callback-only frames");
     check(clipped, "Scrolling out pauses the request");
     check(resumed, "Visibility restoration runs the callback at the advanced time");

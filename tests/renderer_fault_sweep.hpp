@@ -387,6 +387,7 @@ struct Sweep {
     int failed = 0;
     template<class Action>
     void row(const char* name, const char* entryPoint, Action action) {
+        std::cout << "RUN " << name << " / " << entryPoint << std::endl;
         try {
             action();
             ++passed;
