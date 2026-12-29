@@ -25,12 +25,12 @@ protected:
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         directory = std::filesystem::temp_directory_path() /
             ("isoduo-persistence-" + std::to_string(process) + "-" + std::to_string(stamp));
-        ownsDirectory = std::filesystem::create_directory(directory);
-        ASSERT_TRUE(ownsDirectory) << directory;
+        ownsDirectory_ = std::filesystem::create_directory(directory);
+        ASSERT_TRUE(ownsDirectory_) << directory;
     }
 
     void TearDown() override {
-        if (ownsDirectory) {
+        if (ownsDirectory_) {
             std::error_code error;
             std::filesystem::remove_all(directory, error);
             EXPECT_FALSE(error) << error.message();
@@ -40,7 +40,7 @@ protected:
     std::filesystem::path directory;
 
 private:
-    bool ownsDirectory = false;
+    bool ownsDirectory_ = false;
 };
 }
 
