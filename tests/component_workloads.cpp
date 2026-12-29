@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 #ifdef ISODUO_COMPONENT_BENCHMARK
+#include "screen_workloads.hpp"
+#include <algorithm>
 #include <benchmark/benchmark.h>
 #endif
 
@@ -239,6 +241,90 @@ void repeatedUpdates(std::size_t size) {
     });
 }
 
+void screenWorkload(std::size_t size, const char* name, bool injectExtraHit) {
+    const std::string_view phase = name;
+    workload::Screen screen(size);
+    if (size > 100) {
+        screen.width = 1280;
+        screen.height = 720;
+    }
+    const auto initial = screen.arrange();
+    check(bool(initial.result) && initial.items.size() == size, "Expected one placement per component");
+    const auto* first = initial.find(screen.first);
+    check(first && first->clip.contains(first->bounds.x, first->bounds.y), "First button must start visible");
+    if (phase == "resizeLayout" || phase == "scrollLayout") {
+        const bool resize = phase == "resizeLayout";
+        if (resize) screen.width += 64;
+        else check(requireValue(initial.scrollTo(*screen.ui, screen.scroll, 1)), "Expected scroll change");
+        Frame updated;
+        measure(size, name, [&] {
+            updated = screen.arrange();
+            return updated.items.size();
+        });
+        const auto* moved = updated.find(screen.first);
+        check(bool(updated.result) && moved, "Updated frame lost its button");
+        if (resize) check(updated.items[1].bounds.w == initial.items[1].bounds.w + 64,
+                          "Resize must widen the progress track");
+        else check(moved->bounds.y == first->bounds.y - 1 && moved->bounds.w == first->bounds.w,
+                   "Scroll must shift the content without resizing it");
+    } else if (phase == "hit" || phase == "miss") {
+        const bool hit = phase == "hit";
+        const auto* target = hit ? first : initial.find(screen.last);
+        check(target != nullptr, "Expected the hit-test target to be placed");
+        const int x = target->bounds.x + target->bounds.w / 2;
+        const int y = target->bounds.y + target->bounds.h / 2;
+        check(target->clip.contains(x, y) == hit, "Expected distinct visible and clipped targets");
+        const bool inject = hit && injectExtraHit;
+        measure(size, name, [&] {
+            std::size_t completed = 0;
+            for (std::size_t index = 0; index < updateCount + static_cast<std::size_t>(inject); ++index) {
+                const auto result = initial.hit(x, y);
+                if (hit) check(requireValue(result) == first, "Hit must identify the first button");
+                else check(result.status == Status::notFound && !result.value, "Clipped point must miss");
+                ++completed;
+            }
+            return completed;
+        });
+    } else {
+        detail::RecordingCanvas canvas(screen.width, screen.height, {0, 0, 0});
+        auto& state = detail::access(*screen.ui);
+        using Type = detail::DrawCommand::Type;
+        measure(size, name, [&] {
+            for (const auto& item : initial.items) {
+                canvas.clip = item.clip;
+                auto semantics = state.describe(item.id);
+                check(semantics.has_value(), "Placed component must remain live");
+                canvas.beginGroup(item.id, false, false);
+                workload::GeometryPaint paint(screen, item, *semantics, canvas);
+                detail::componentType(item.kind).paint(paint);
+                canvas.endGroup();
+            }
+            return std::count_if(canvas.list.commands.begin(), canvas.list.commands.end(),
+                                 [](const auto& command) { return command.type == Type::beginGroup; });
+        });
+        const auto& commands = canvas.list.commands;
+        check(commands.front().type == Type::clear, "Draw list must start with a clear");
+        auto cursor = commands.begin() + 1;
+        for (const auto& item : initial.items) {
+            check(cursor != commands.end() && cursor->type == Type::beginGroup && cursor->owner == item.id,
+                  "Draw groups must follow placement order");
+            ++cursor;
+            const int expectedPrimitives = item.kind == ComponentKind::button ? 2 : 1;
+            for (int primitive = 0; primitive < expectedPrimitives; ++primitive) {
+                check(cursor != commands.end() && cursor->type == Type::clip && cursor->rect == item.clip,
+                      "Draw primitive must retain the placement clip");
+                ++cursor;
+                check(cursor != commands.end() && (cursor->type == Type::fill || cursor->type == Type::rounded),
+                      "Expected a geometry primitive");
+                ++cursor;
+            }
+            check(cursor != commands.end() && cursor->type == Type::endGroup, "Unexpected extra primitives");
+            ++cursor;
+        }
+        check(cursor == commands.end(), "Unexpected trailing draw commands");
+    }
+}
+
 template<class Work>
 void registerWorkload(const char* phase, Work work, std::size_t expected = 0) {
     benchmark::RegisterBenchmark(phase, [=](benchmark::State& state) {
@@ -276,6 +362,11 @@ void registerWorkload(const char* phase, Work work, std::size_t expected = 0) {
 
 int main(int argc, char** argv) {
 #ifdef ISODUO_COMPONENT_BENCHMARK
+    const bool injectExtraHit = argc > 1 && std::string_view(argv[1]) == "--inject-extra-hit";
+    if (injectExtraHit) {
+        std::move(argv + 2, argv + argc + 1, argv + 1);
+        --argc;
+    }
     benchmark::Initialize(&argc, argv);
     if (benchmark::ReportUnrecognizedArguments(argc, argv))
         return 1;
@@ -292,6 +383,9 @@ int main(int argc, char** argv) {
     registerWorkload("remove", lifecycle);
     registerWorkload("propagate", [](std::size_t size) { selection(size, "propagate", false, false); }, 1);
     registerWorkload("repeatedUpdates", repeatedUpdates, updateCount);
+    for (const char* phase : {"resizeLayout", "scrollLayout", "hit", "miss", "drawList"})
+        registerWorkload(phase, [phase, injectExtraHit](std::size_t size) { screenWorkload(size, phase, injectExtraHit); },
+                         std::string_view(phase) == "hit" || std::string_view(phase) == "miss" ? updateCount : 0);
     // Prime lazy runtime state before the first reported repetition. Each
     // reported iteration still constructs and checks its own fixture.
     try {

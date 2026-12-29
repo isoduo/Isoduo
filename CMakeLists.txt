@@ -112,6 +112,8 @@ if(ISODUO_BUILD_TESTS)
   enable_testing()
   include(tests/component_benchmark_targets.cmake)
   if(ISODUO_BUILD_BENCHMARKS)
+    add_test(NAME component_benchmark_compare COMMAND "${CMAKE_COMMAND}"
+      -P "${PROJECT_SOURCE_DIR}/tests/component_benchmark_compare_test.cmake")
     add_test(NAME component_benchmark_report COMMAND "${CMAKE_COMMAND}"
       "-DPLAIN=$<TARGET_FILE:isoduo_component_benchmark>"
       "-DCOUNTED=$<TARGET_FILE:isoduo_component_benchmark_allocations>"

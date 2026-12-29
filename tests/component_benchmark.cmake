@@ -22,7 +22,8 @@ endif()
 foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations)
   add_executable(${target} "${PROJECT_SOURCE_DIR}/tests/component_workloads.cpp")
   isoduo_target(${target})
-  target_link_libraries(${target} PRIVATE Isoduo::Core benchmark::benchmark)
+  target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(${target} PRIVATE Isoduo::Core isoduo_render isoduo_appearance_web benchmark::benchmark)
   target_compile_definitions(${target} PRIVATE
     ISODUO_COMPONENT_BENCHMARK
     ISODUO_WORKLOAD_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"

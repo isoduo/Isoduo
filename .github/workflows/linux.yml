@@ -83,6 +83,7 @@ jobs:
             ${{ runner.temp }}/primary-core/
             build/linux-clang-release-core/button-archive/*.xml
             build/linux-clang-release-core/component-benchmark-*.json
+            build/linux-clang-release-core/component-benchmark-comparison.txt
           if-no-files-found: error
       - name: Keep core check results
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
