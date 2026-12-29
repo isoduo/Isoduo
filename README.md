@@ -37,6 +37,8 @@ unshare --user --map-current-user --net env -u DISPLAY -u WAYLAND_DISPLAY cmake 
 `word_select` exercises the portable selection and fallback behavior. `word_select_icu`
 uses the installed system dictionary and skips when it is unavailable. To require
 that the real dictionary cases run, invoke `isoduo_word_select_tests --require-icu`.
+On Linux, the `word_select_icu_unavailable` CTest case uses a process-local fixture
+to exercise fallback with the ICU entry points unavailable.
 Linux Core builds and installed consumers need only the platform dynamic loader.
 Dictionary mode optionally loads the system ICU runtime (`libicuuc.so.60` through
 `libicuuc.so.99`, or `libicuuc.so` with unversioned exports) and its CJK break data.
