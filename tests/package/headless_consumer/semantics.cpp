@@ -25,8 +25,10 @@ void semanticQueries() {
     check(bool(created), "Create semantic test session");
     auto& session = **created.get();
     auto& ui = **session.ui().get();
+    const auto ignoreNotifications = [](std::function<void()>) { return [] {}; };
     auto box = ui.addCheckbox(component("remember", u"Remember"));
-    check(box && box.get()->connectConfirmed([](const Change<CheckboxHandle>&) { return Result{}; }),
+    check(box && box.get()->connectSource({[] { return false; }, ignoreNotifications}) &&
+          box.get()->connectConfirmed([](const Change<CheckboxHandle>&) { return Result{}; }),
           "Create writable checkbox");
     auto checkbox = session.node({"remember"});
     check(checkbox && checkbox.get()->checked == false, "Lookup preserves a successful false value");
@@ -46,7 +48,8 @@ void semanticQueries() {
 
     auto group = ui.addRadioGroup(component("direction"),
         {{{"north"}, u"North"}, {{"south"}, u"South"}});
-    check(group && group.get()->connectConfirmed([](const Change<RadioGroupHandle>&) { return Result{}; }),
+    check(group && group.get()->connectSource({[] { return std::optional<OptionValue>{}; }, ignoreNotifications}) &&
+          group.get()->connectConfirmed([](const Change<RadioGroupHandle>&) { return Result{}; }),
           "Create writable radio options");
     auto south = session.node({"direction", OptionValue{"south"}});
     check(south && south.get()->name == u"South", "Lookup option by owner ID and value");
@@ -59,7 +62,8 @@ void semanticQueries() {
     auto checked = session.node(checkbox.get()->ref);
     check(checked && checked.get()->checked == true, "Toggle updates the checkbox snapshot");
     auto field = ui.addTextField(component("text"));
-    check(field && field.get()->connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; }),
+    check(field && field.get()->connectSource({[] { return std::u16string{}; }, ignoreNotifications}) &&
+          field.get()->connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; }),
           "Create writable text field");
     auto text = session.node({"text"});
     check(text && text.get()->value.empty(), "Empty text is a successful value");
@@ -76,8 +80,9 @@ void semanticActionAdmission() {
     auto& ui = **session.ui().get();
     auto button = ui.addButton(component("save"));
     auto modalButton = ui.addButton(component("close"));
-    check(button && modalButton, "Create button targets");
-    auto dialog = ui.addDialog("dialog", {*modalButton.get()}, *modalButton.get(), *modalButton.get(), [](bool) {});
+    auto fallback = ui.addButton(component("fallback"));
+    check(button && modalButton && fallback, "Create button targets");
+    auto dialog = ui.addDialog("dialog", {*modalButton.get()}, *modalButton.get(), *fallback.get(), [](bool) {});
     auto save = session.node({"save"});
     auto close = session.node({"close"});
     check(dialog && save && close, "Resolve modal and ordinary targets");
