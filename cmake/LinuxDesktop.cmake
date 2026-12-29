@@ -58,6 +58,9 @@ if(ISODUO_BUILD_TESTS)
   endforeach()
   configure_file(tests/linux_fonts.conf.in "${font_fixture}/fonts.conf" @ONLY)
   add_test(NAME linux_fonts COMMAND isoduo_linux_font_tests)
+  add_test(NAME linux_clipboard_trial_identity COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/linux-clipboard-trial-fixture"
+    -P "${PROJECT_SOURCE_DIR}/tests/linux_clipboard_trial.cmake")
   set_tests_properties(linux_fonts PROPERTIES ENVIRONMENT "FONTCONFIG_FILE=${font_fixture}/fonts.conf")
   add_executable(isoduo_linux_preferences_tests tests/linux_preferences.cpp)
   isoduo_target(isoduo_linux_preferences_tests)
@@ -163,6 +166,18 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_clipboard_native)
   target_include_directories(isoduo_linux_clipboard_native PRIVATE src)
   target_link_libraries(isoduo_linux_clipboard_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb)
+  add_executable(isoduo_linux_clipboard_transfer tests/linux_clipboard_transfer.cpp)
+  isoduo_target(isoduo_linux_clipboard_transfer)
+  target_link_libraries(isoduo_linux_clipboard_transfer PRIVATE PkgConfig::ISODUO_LINUX_DESKTOP)
+  foreach(protocol IN ITEMS x11 wayland)
+    foreach(scenario IN ITEMS plain rich text-only large truncated)
+      set(case linux_clipboard_transfer_${protocol}_${scenario})
+      add_test(NAME ${case}
+        COMMAND isoduo_linux_session ${protocol} 30 "$<TARGET_FILE:isoduo_linux_clipboard_transfer>"
+          "$<TARGET_FILE:isoduo_linux_clipboard_native>" ${protocol} ${scenario})
+      set_tests_properties(${case} PROPERTIES LABELS linux_clipboard_transfer TIMEOUT 40 SKIP_RETURN_CODE 77)
+    endforeach()
+  endforeach()
 
   add_executable(isoduo_linux_accessibility_host tests/linux_accessibility_host.cpp)
   isoduo_target(isoduo_linux_accessibility_host)
