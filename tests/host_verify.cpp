@@ -1307,8 +1307,37 @@ void pointerActivationRules(const Appearance& appearance, Report& report) {
     // native click and WM_CHAR it would need are translated by the checks above and AC07-R01.
 }
 
-void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) {
+// The candidate runner owns a disposable desktop. Give both copy tests a
+// known non-Alpha starting value and require real text to be restored.
+constexpr auto clipboardSeed = u"Isoduo clipboard trial";
+bool beginClipboardTrial(Fixture& f, Report& report) {
+    const auto window = f.host.window();
+    SetForegroundWindow(window);
+    SetFocus(window);
+    f.host.pump();
+    detail::WindowsClipboard clipboard(window);
+    if (GetForegroundWindow() == window && GetFocus() == window && clipboard.write(clipboardSeed)) {
+        auto saved = clipboard.read();
+        if (saved && test::requireValue(saved) == clipboardSeed) return true;
+    }
+    report.record("AC08-setup", "UNAVAILABLE", "Cannot acquire foreground focus or seed clipboard");
+    ++report.failures;
+    return false;
+}
+
+bool checkClipboardTrial(Fixture& f, Report& report, detail::WindowsClipboard& clipboard) {
+    if (GetForegroundWindow() != f.host.window() || GetFocus() != f.host.window()) {
+        report.record("AC08-focus", "UNAVAILABLE", "Lost foreground focus");
+        ++report.failures;
+        return false;
+    }
+    auto restored = clipboard.read();
+    return restored && test::requireValue(restored) == clipboardSeed;
+}
+
+void pointerSelectionAndClipboard(const Appearance& appearance, Report& report, bool trial = false) {
     Fixture f(appearance);
+    if (trial && !beginClipboardTrial(f, report)) return;
     auto& ui = f.form.ui;
     detail::access(ui).setValue(f.ids.name, u"Alpha 中文");
     f.host.paint();
@@ -1342,6 +1371,7 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) 
     f.chord('Z');
     auto undone = detail::access(ui).text(f.ids.name);
     bool restored = saved.status == Status::notSupported || (saved && clipboard.write(test::requireValue(saved)));
+    if (trial) restored = checkClipboardTrial(f, report, clipboard) && restored;
     report.check("AC08-pointer-clipboard",
                  placed.anchor == 5 && placed.caret == 5 && extended.anchor == 5 && extended.caret == 8 && dragged.anchor == 0 &&
                      dragged.caret == 5 && (copied && test::requireValue(copied) == u"Alpha") && supplied && pasted == u"X Y" && undone == u"Alpha \u4e2d\u6587" && restored,
@@ -1896,8 +1926,9 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
 }
 
 // Reproduce a clipboard manager briefly holding the OS clipboard during a real key chord.
-void clipboardContention(const Appearance& appearance, Report& report) {
+void clipboardContention(const Appearance& appearance, Report& report, bool trial = false) {
     Fixture f(appearance);
+    if (trial && !beginClipboardTrial(f, report)) return;
     auto& ui = detail::access(f.form.ui);
     detail::WindowsClipboard clipboard(f.host.window());
     auto saved = clipboard.read();
@@ -1919,13 +1950,18 @@ void clipboardContention(const Appearance& appearance, Report& report) {
                 Sleep(5);
             }
             SetEvent(ready);
-            if (acquired) { Sleep(60); CloseClipboard(); }
+            if (acquired) {
+                Sleep(60);
+                if (trial) acquired = false;  // Reject a trial chord started after the hold expired.
+                CloseClipboard();
+            }
         });
         bool signaled = WaitForSingleObject(ready, 3000) == WAIT_OBJECT_0;
-        if (signaled && acquired) action();
+        const bool held = signaled && acquired;
+        if (held) action();
         holder.join();
         CloseHandle(ready);
-        return signaled && acquired;
+        return held;
     };
     bool heldCopy = heldDuring([&] { f.chord('C'); });
     auto copied = clipboard.read();
@@ -1934,6 +1970,11 @@ void clipboardContention(const Appearance& appearance, Report& report) {
     bool heldPaste = heldDuring([&] { f.chord('V'); });
     auto pasted = ui.text(f.ids.name);
     bool restored = saved.status == Status::notSupported || (saved && clipboard.write(test::requireValue(saved)));
+    if (trial) restored = checkClipboardTrial(f, report, clipboard) && restored;
+    if (trial && (!heldCopy || !heldPaste)) {
+        report.record("AC08-hold", "UNAVAILABLE", "Could not establish both clipboard holds");
+        ++report.failures;
+    }
     report.check("AC08-clipboard-contention", heldCopy && (copied && test::requireValue(copied) == u"Alpha") && supplied && heldPaste && pasted == u"X Y" && restored,
                  std::string("60ms clipboard hold: copy=") + ((copied && test::requireValue(copied) == u"Alpha") ? "ok" : "failed") + ", paste=" + (pasted == u"X Y" ? "ok" : "failed") +
                      ", fixture write=" + (supplied ? "ok" : "failed") + ", clipboard text restore=" + (saved.status == Status::notSupported ? "no text saved" : restored ? "ok" : "failed"));
@@ -4344,13 +4385,25 @@ int runX04Clipped(const std::filesystem::path& folder) {
 
 // The same AC08 scenario with fresh windows, without the unrelated layout matrix.
 int runClipboard(const std::filesystem::path& folder, int repeat) {
+    char identity[192]{};
+    const auto length = GetEnvironmentVariableA("ISODUO_CLIPBOARD_TRIAL", identity, sizeof(identity));
+    const bool trial = length != 0;
+    if (trial) {
+        char runner[32]{};
+        const auto size = GetEnvironmentVariableA("RUNNER_ENVIRONMENT", runner, sizeof(runner));
+        if (length >= sizeof(identity) || repeat != 100 || size >= sizeof(runner) || std::string_view(runner) != "github-hosted")
+            throw std::runtime_error("Clipboard trial requires an isolated hosted runner");
+    }
     std::filesystem::create_directories(folder);
     Report report(folder / "clipboard.tsv");
     for (int i = 0; i < repeat; ++i) {
         for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
             report.appearance = (appearance == &webAppearance() ? "web-" : "material-") + std::to_string(i + 1);
-            pointerSelectionAndClipboard(*appearance, report);
-            clipboardContention(*appearance, report);
+            if (trial) report.appearance = std::string(identity) + "/" + report.appearance;
+            pointerSelectionAndClipboard(*appearance, report, trial);
+            if (trial && report.failures) return 1;
+            clipboardContention(*appearance, report, trial);
+            if (trial && report.failures) return 1;
         }
     }
     std::cout << report.checks << " native clipboard checks, " << report.failures << " failures\n";
