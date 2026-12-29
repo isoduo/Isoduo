@@ -39,6 +39,10 @@ void semanticQueries() {
     check(session.findOne({}, u"Absent").status == Status::notFound, "No name match reports notFound");
     auto one = session.findOne(Role::checkbox, u"Remember");
     check(one && *one.get() == *checkbox.get(), "Single lookup preserves the semantic snapshot");
+    auto byRole = session.findOne(Role::checkbox);
+    auto byName = session.findOne({}, u"Remember");
+    check(byRole && byName && byRole.get()->ref == checkbox.get()->ref &&
+          byName.get()->ref == checkbox.get()->ref, "Either filter can resolve a single target");
     check(bool(ui.addCheckbox(component("other", u"Remember"))), "Create duplicate name");
     auto both = session.findAll({}, u"Remember");
     check(both && both.get()->size() == 2 && both.get()->at(0).ref.id == "remember" &&
@@ -159,23 +163,35 @@ void semanticIdentityAcrossLayout() {
     auto& ui = **session.ui().get();
     auto list = ui.addList(component("places"), {{{"north"}, u"North"}, {{"south"}, u"South"}});
     auto button = ui.addButton(component("save"));
-    check(list && button, "Create list and button");
+    auto labelConfig = component("places.label");
+    labelConfig.target = "places";
+    labelConfig.labelKind = LabelKind::name;
+    auto label = ui.addLabel(std::move(labelConfig));
+    std::u16string placesName = u"Places";
+    check(list && button && label && label.get()->connectSource([&] { return placesName; }),
+          "Create list, button and dynamic name label");
     FixedTextMeasure measure;
     ScrollState scroll;
     const auto listLayout = layout::component(*list.get());
     const auto buttonLayout = layout::component(*button.get());
-    auto first = arrange(layout::column({buttonLayout, listLayout}), ui, webAppearance(), measure, 640, 480, 1, scroll);
+    const auto labelLayout = layout::component(*label.get());
+    auto first = arrange(layout::column({buttonLayout, labelLayout, listLayout}),
+                         ui, webAppearance(), measure, 640, 480, 1, scroll);
     check(bool(first.result), "Arrange initial page");
     auto owner = session.node({"places"});
     auto option = session.node({"places", OptionValue{"north"}});
-    check(owner && option && option.get()->name == u"North", "Resolve list and original option");
+    check(owner && owner.get()->name == u"Places" && option && option.get()->name == u"North",
+          "Resolve list and original option");
+    placesName = u"Orte";
     check(bool(list.get()->setItems({{{"south"}, u"South"}, {{"north"}, u"Nord"}})), "Reorder and relabel options");
-    auto second = arrange(layout::column({listLayout, buttonLayout}), ui, webAppearance(), measure, 500, 450, 1, scroll);
+    auto second = arrange(layout::column({listLayout, labelLayout, buttonLayout}),
+                          ui, webAppearance(), measure, 500, 450, 1, scroll);
     check(bool(second.result), "Arrange reordered page");
     auto after = session.node(option.get()->ref);
     auto ownerAfter = session.node(owner.get()->ref);
     check(ownerAfter && ownerAfter.get()->instance == owner.get()->instance &&
-          ownerAfter.get()->bounds != owner.get()->bounds, "Component ID survives a changed layout");
+          ownerAfter.get()->bounds != owner.get()->bounds && ownerAfter.get()->name == u"Orte",
+          "Component ID survives relabeling and a changed layout");
     check(after && after.get()->instance == option.get()->instance && after.get()->name == u"Nord",
           "Option owner and value survive relabeling and layout");
     auto options = session.findAll(Role::listItem);
