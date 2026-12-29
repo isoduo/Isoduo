@@ -37,6 +37,16 @@ public:
             throw InputUnavailable("Mouse button already held");
     }
 
+    ~Trial() {
+        if (leftButtonDown_) {
+            INPUT release{};
+            release.type = INPUT_MOUSE;
+            release.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            // Release our injected press even if the foreground window changed.
+            SendInput(1, &release, sizeof(INPUT));
+        }
+    }
+
     void run(std::string_view name) {
         require(bool(demo_.nav.select({"items"})), "Could not select Items");
         settle();
@@ -54,6 +64,7 @@ private:
     Demo demo_{AboutInfo{}};
     detail::DesktopHost host_;
     HWND window_;
+    bool leftButtonDown_ = false;
 
     const Frame& frame() const { return host_.frame(); }
 
@@ -92,6 +103,9 @@ private:
         guard();
         if (SendInput(count, inputs, sizeof(INPUT)) != count)
             throw InputUnavailable("Native input was refused");
+        if (count == 1 && inputs[0].type == INPUT_MOUSE) {
+            leftButtonDown_ = inputs[0].mi.dwFlags == MOUSEEVENTF_LEFTDOWN;
+        }
         settle();
     }
 

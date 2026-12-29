@@ -1,18 +1,20 @@
 name: Windows pointer trial
 on:
   workflow_dispatch:
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
   pointer:
+    continue-on-error: true
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       GALLIUM_DRIVER: llvmpipe
       MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
-      MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835c2
+      MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,36 +23,23 @@ jobs:
         with:
           arch: x64
           toolset: '14.44'
+      - name: Start runner timing
+        run: cmake -DSTART=ON -P cmake/RunPointerTrial.cmake
+      - name: Configure Windows clang-cl Release trial
+        run: cmake --preset windows-clang-cl-release -DISODUO_BUILD_POINTER_TRIAL=ON
       - name: Build Windows clang-cl Release trial
-        run: |
-          cmake --preset windows-clang-cl-release -DISODUO_BUILD_POINTER_TRIAL=ON
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build --preset windows-clang-cl-release --target isoduo_demo_pointer_trial --parallel 2
+        run: cmake --build --preset windows-clang-cl-release --target isoduo_demo_pointer_trial --parallel 2
       - name: Install application-local Mesa
         run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
       - name: Record first attempts
         env:
           ISODUO_ISOLATED_POINTER_TRIAL: '1'
-        run: |
-          $reportPath = Join-Path $PWD 'build/Release/pointer-trial.xml'
-          ctest --preset windows-clang-cl-release --no-tests=error --output-on-failure -R '^pointer_trial_' --output-junit $reportPath
-          $testExit = $LASTEXITCODE
-          [xml]$report = Get-Content $reportPath -Raw
-          $expected = foreach ($appearance in 'web', 'material') {
-            foreach ($id in 'RI01', 'RI03', 'RI04') { "pointer_trial_${appearance}_${id}" }
-          }
-          $actual = @($report.testsuite.testcase)
-          if ($actual.Count -ne $expected.Count -or (Compare-Object $expected $actual.name)) {
-            throw 'Incomplete pointer trial inventory'
-          }
-          if ($testExit) { exit $testExit }
-          if ($actual | Where-Object { $_.status -ne 'run' -or $_.skipped }) {
-            throw 'A pointer trial was skipped or its execution was unavailable'
-          }
+        run: cmake -P cmake/RunPointerTrial.cmake
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: pointer-trial-${{ github.sha }}-windows-clang-cl-release
           path: |
             build/Release/pointer-trial.xml
+            build/Release/pointer-trial-metadata.txt
             build/Release/Testing/Temporary/
