@@ -2185,38 +2185,95 @@ void showcaseDrawingMotion() {
     auto& h = form.handles;
     check(bool(h.tabs.activate({"v03"})), "open drawing showcase");
     auto place = [&] { arrange(form.page(), form.ui, *appearance, measure, 960, 720, 1.f, form.scroll); };
-    auto tick = [&](auto elapsed) { check(bool(form.ui.simulateFrame(elapsed)), "deliver showcase frame"); place(); };
-    auto completedWidth = [&] {
-        auto content = h.chart.content();
-        for (const auto& command : test::requireValue(content).commands)
-            if (command.kind == DrawingCommandKind::fillRect) return command.rect.w;
-        return -1.f;
+    auto tick = [&](std::chrono::milliseconds elapsed) {
+        check(bool(form.ui.simulateFrame(elapsed)), "deliver showcase frame");
+        place();
+    };
+    auto indicator = [&] { return test::requireValue(h.indicator.content()); };
+    auto dotAt = [&](float x, float y, const char* expectation) {
+        const auto content = indicator();
+        // Identify the same dot by opacity, so a symmetric ring cannot hide a rotation.
+        const auto dot = std::find_if(content.commands.begin(), content.commands.end(), [](const auto& command) {
+            return command.kind == DrawingCommandKind::roundedRect && command.opacity == 45;
+        });
+        check(dot != content.commands.end(), "indicator contains the first dot");
+        check(std::abs(dot->rect.x + dot->rect.w / 2 - content.size.w / 2 - x) < 0.01f &&
+              std::abs(dot->rect.y + dot->rect.h / 2 - content.size.h / 2 - y) < 0.01f, expectation);
     };
     place();
-    const float trackWidth = test::requireValue(h.chart.content()).size.w - 84.f;
-    check(trackWidth > 0 && std::abs(completedWidth() - trackWidth / 2) < 0.01f, "initial completed bar is half full");
-    check(bool(h.progressFull.invoke()), "change chart data");
     tick(0ms);
-    tick(150ms);
-    check(std::abs(completedWidth() - trackWidth * 0.75f) < 0.01f, "chart reaches midpoint at 150 ms");
-    tick(150ms);
-    check(std::abs(completedWidth() - trackWidth) < 0.01f, "chart reaches endpoint at 300 ms");
-    auto dots = test::requireValue(h.indicator.content()).commands;
-    tick(100ms);
-    check(dots != test::requireValue(h.indicator.content()).commands, "indicator rotates");
+    dotAt(12, 0, "indicator starts on the right");
+    tick(250ms);
+    dotAt(0, 12, "indicator advances a quarter turn in 250 ms");
+    const auto paused = indicator().commands;
     check(bool(h.pauseIndicator.invoke()) && !test::requireValue(form.ui.animating()), "pause withdraws frame requests");
-    dots = test::requireValue(h.indicator.content()).commands;
-    tick(500ms);
-    check(dots == test::requireValue(h.indicator.content()).commands, "paused indicator stays still");
+    tick(375ms);
+    check(indicator().commands == paused, "paused indicator stays still");
     check(bool(h.pauseIndicator.invoke()) && test::requireValue(form.ui.animating()), "resume requests frames");
-    for (auto preference : {MotionPreference::reduce, MotionPreference::off}) {
-        check(bool(form.ui.simulateSystemMotion(preference)), "change motion preference");
-        check(bool(h.progressZero.invoke()), "empty chart");
+    tick(125ms);
+    dotAt(0, 12, "the first resumed frame retains the paused position");
+    tick(250ms);
+    dotAt(-12, 0, "the resumed indicator advances from the paused position");
+    check(bool(h.pauseIndicator.invoke()), "isolate chart frame requests");
+
+    auto barsAt = [&](float complete, float remaining, const char* expectation) {
+        const auto content = test::requireValue(h.chart.content());
+        const float trackWidth = content.size.w - 84.f;
+        std::vector<float> widths;
+        for (const auto& command : content.commands)
+            if (command.kind == DrawingCommandKind::fillRect) widths.push_back(command.rect.w);
+        check(trackWidth > 0 && widths.size() == 2, "chart contains two bars on a nonempty track");
+        check(std::abs(widths[0] - trackWidth * complete) < 0.01f &&
+              std::abs(widths[1] - trackWidth * remaining) < 0.01f, expectation);
+    };
+    struct ChartChange {
+        ButtonHandle button;
+        float start;
+        float halfway;
+        float target;
+        const char* name;
+    };
+    const ChartChange changes[] = {
+        {h.progressZero, 0.5f, 0.25f, 0.f, "0%"},
+        {h.progressFull, 0.f, 0.5f, 1.f, "100%"},
+        {h.progressHalf, 1.f, 0.75f, 0.5f, "50%"},
+    };
+    for (const auto& change : changes) {
+        const std::string context = std::string("chart to ") + change.name;
+        check(bool(change.button.invoke()) && test::requireValue(form.ui.animating()), (context + " requests a frame").c_str());
+        tick(0ms);
+        barsAt(change.start, 1.f - change.start, (context + " starts at the previous value").c_str());
+        tick(150ms);
+        barsAt(change.halfway, 1.f - change.halfway, (context + " reaches the midpoint at 150 ms").c_str());
+        check(test::requireValue(form.ui.animating()), (context + " still requests the terminal frame").c_str());
+        tick(150ms);
+        barsAt(change.target, 1.f - change.target, (context + " settles at 300 ms").c_str());
+        check(!test::requireValue(form.ui.animating()), (context + " leaves no extra frame pending").c_str());
+    }
+
+    check(bool(h.pauseIndicator.invoke()), "enable indicator before testing motion preferences");
+    const auto stationary = indicator().commands;
+    for (const auto preference : {MotionPreference::reduce, MotionPreference::off, MotionPreference::noPreference}) {
+        check(bool(form.ui.simulateSystemMotion(preference)), "change system motion preference");
+        std::string mode = preference == MotionPreference::reduce ? "reduced motion" : "system animations off";
+        if (preference == MotionPreference::noPreference) {
+            auto settings = form.ui.presentation();
+            settings.motion = Motion::off;
+            check(bool(form.ui.setPresentation(settings)), "disable motion in the app");
+            mode = "application animations off";
+        }
         place();
-        check(completedWidth() == 0 && !test::requireValue(form.ui.animating()), "empty endpoint without frames");
-        check(bool(h.progressFull.invoke()), "fill chart");
-        place();
-        check(std::abs(completedWidth() - trackWidth) < 0.01f && !test::requireValue(form.ui.animating()), "full endpoint without frames");
+        check(indicator().commands == stationary, (mode + " preserves the current indicator position").c_str());
+        for (const auto& change : changes) {
+            const std::string context = mode + ", chart to " + change.name;
+            check(bool(change.button.invoke()), (context + " accepts the button action").c_str());
+            place();
+            barsAt(change.target, 1.f - change.target, (context + " draws the endpoint before any frame callback").c_str());
+            check(!test::requireValue(form.ui.animating()), (context + " leaves no animation frame pending").c_str());
+            tick(150ms);
+            barsAt(change.target, 1.f - change.target, (context + " stays at the endpoint").c_str());
+            check(indicator().commands == stationary, (mode + " keeps the enabled indicator stationary").c_str());
+        }
     }
 }
 
