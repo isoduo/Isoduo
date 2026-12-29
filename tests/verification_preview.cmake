@@ -435,4 +435,26 @@ if(change_count)
   message(FATAL_ERROR "A forced plan must not offer an incremental change list")
 endif()
 expect_field(ON checks consumer_example@windows-clang-cl-debug-core proposed)
+
+# Main moves forward after the candidate is pinned. The draft job still
+# checks out the dispatch SHA and passes that SHA in the workflow environment.
+git(switch --quiet --detach "${tested_merge}")
+git(commit --quiet --allow-empty -m after-release-dispatch)
+git(update-ref refs/heads/main HEAD)
+git(switch --quiet --detach "${tested_merge}")
+file(WRITE "${root}/release-notes.md" "Commit: ${tested_merge}\n")
+file(REMOVE "${root}/summary.md")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+  --unset=GH_TOKEN --unset=GITHUB_TOKEN --unset=GH_ENTERPRISE_TOKEN --unset=GITHUB_ENTERPRISE_TOKEN
+  "PATH=${root}" "GH_CONFIG_DIR=${root}/gh-config" GH_HOST=offline.invalid
+  GITHUB_REPOSITORY=owner/project "GITHUB_REF=refs/heads/main" "GITHUB_SHA=${tested_merge}"
+  "GITHUB_STEP_SUMMARY=${root}/summary.md" TAG=v0.4.0 "TITLE=Isoduo 0.4.0"
+  "${CMAKE_COMMAND}" "-DNOTES_PATH=${root}/release-notes.md"
+  "-DGH_COMMAND=${CMAKE_COMMAND};-DEXPECTED_TARGET=${tested_merge};-P;${CMAKE_CURRENT_LIST_DIR}/record_draft_request.cmake;--"
+  -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/DraftRelease.cmake"
+  WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/summary.md" draft_summary)
+if(NOT draft_summary STREQUAL "Draft release for Isoduo 0.4.0: https://offline.invalid/draft\n")
+  message(FATAL_ERROR "Draft step did not report the recorded request: ${draft_summary}")
+endif()
 file(REMOVE_RECURSE "${root}")
