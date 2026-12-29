@@ -31,6 +31,8 @@ jobs:
         run: cmake --build --preset windows-clang-cl-release --target isoduo_demo_pointer_trial --parallel 2
       - name: Install application-local Mesa
         run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
+      - name: Verify pointer setup geometry
+        run: ctest --test-dir build/Release --no-tests=error --output-on-failure -R '^pointer_geometry_'
       - name: Record first attempts
         env:
           ISODUO_ISOLATED_POINTER_TRIAL: '1'
