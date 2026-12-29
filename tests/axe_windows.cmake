@@ -22,6 +22,14 @@ else()
   execute_process(COMMAND git rev-parse --verify HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
     OUTPUT_VARIABLE requested OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 endif()
+if("$ENV{ISODUO_AXE_ISOLATED_ACTIVATION}" STREQUAL "1")
+  if(NOT hosted)
+    message(FATAL_ERROR "Isolated Axe.Windows activation requires the dedicated hosted trial")
+  endif()
+  set(activation isolated)
+else()
+  set(activation shared)
+endif()
 check_axe_revision("${REVISION}" "${stamp}" "${requested}" valid)
 if(NOT valid)
   message(FATAL_ERROR "Axe.Windows requires a clean build of the requested revision")
@@ -47,7 +55,7 @@ endif()
 file(WRITE "${evidence}/exclusions.txt" "none\n")
 file(WRITE "${evidence}/request.txt"
   "revision=${REVISION}\nconfiguration=${CONFIGURATION}\nmode=trial\nattempt=${attempt}\n"
-  "${hosted}"
+  "${hosted}activation=${activation}\n"
   "Axe.Windows=2.4.2\narchive=${archive_hash}\nexecutable=${exe_hash}\nexcluded_rules=none\nv03_indicator=paused\n")
 
 string(TIMESTAMP start "%s" UTC)

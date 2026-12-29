@@ -38,6 +38,7 @@ jobs:
         run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
       - name: Run 26-state Axe.Windows trial
         env:
+          ISODUO_AXE_ISOLATED_ACTIVATION: '1'
           ISODUO_AXE_EVIDENCE: ${{ runner.temp }}/axe-${{ github.run_id }}-${{ github.run_attempt }}
         run: cmake -P cmake/RunAxeWindowsTrial.cmake
       - name: Upload trial evidence

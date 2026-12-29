@@ -593,6 +593,10 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
     option(ISODUO_TEST_DEMO_INTERACTIONS "Trial the demo on an isolated Windows desktop" OFF)
 
     add_test(NAME axe_windows_demo_states COMMAND isoduo_uia_demo_host --check-axe-states)
+    add_executable(isoduo_axe_windows_activation tests/axe_windows_activation.cpp)
+    isoduo_target(isoduo_axe_windows_activation)
+    target_link_libraries(isoduo_axe_windows_activation PRIVATE user32)
+    add_test(NAME axe_windows_activation COMMAND isoduo_axe_windows_activation)
     add_test(NAME axe_windows_workflow COMMAND "${CMAKE_COMMAND}"
       "-DWORK=${CMAKE_BINARY_DIR}/axe-workflow-fixture" -P "${PROJECT_SOURCE_DIR}/tests/axe_windows_workflow.cmake")
     add_test(NAME axe_windows_fixture COMMAND "${CMAKE_COMMAND}"
