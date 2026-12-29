@@ -400,6 +400,17 @@ int drawingAreaPixels() {
     return 0;
 }
 
+bool paintedThumbAt(const DesktopHost& host, const SliderHandle& slider, std::string_view id, double ratio) {
+    const auto* placed = host.frame().find(slider);
+    if (!placed) return false;
+    const auto track = placed->sliderTrack;
+    const int x = track.x + static_cast<int>(std::lround(track.w * ratio));
+    const auto& marks = host.paintObservations();
+    return std::any_of(marks.begin(), marks.end(), [&](const auto& mark) {
+        return mark.owner == id && focusMarks::isThumb(mark.bounds) && mark.bounds.x + mark.bounds.w / 2 == x;
+    });
+}
+
 void terminalSliderFrame() {
     using namespace std::chrono_literals;
     Fixture f(webAppearance());
@@ -420,16 +431,136 @@ void terminalSliderFrame() {
     now += 200ms;
     f.host.deliverTimerForTest();
     UpdateWindow(f.host.window());
-    const auto track = f.host.frame().find(f.form.handles.volume)->sliderTrack;
-    const int endpoint = track.x + static_cast<int>(std::lround(track.w * 0.45));
-    const auto& marks = f.host.paintObservations();
-    if (!std::any_of(marks.begin(), marks.end(), [&](const auto& mark) {
-        return mark.owner == f.ids.volume && focusMarks::isThumb(mark.bounds) &&
-               mark.bounds.x + mark.bounds.w / 2 == endpoint;
-    })) throw std::runtime_error("Terminal paint must place the thumb at the 45 tick");
+    if (!paintedThumbAt(f.host, f.form.handles.volume, f.ids.volume, 0.45))
+        throw std::runtime_error("Terminal paint must place the thumb at the 45 tick");
     if (f.host.frames() != before + 1 || test::requireValue(ui.animating()) || f.host.scheduledTimerDelay())
         throw std::runtime_error("Delayed timer must present the terminal slider frame once");
 }
+
+// Deliver only the requested timer or paint. Pumping the queue here could do both at once.
+struct SplitFrame {
+    std::unique_ptr<Ui> ui = test::createUi();
+    DrawingAreaHandle area = test::requireValue(ui->addDrawingArea({.id = "area", .label = u"Area"}));
+    SliderHandle slider = test::requireValue(ui->addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}));
+    int volume = 45;
+    Color ink{20, 40, 60};
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    std::vector<std::chrono::steady_clock::time_point> calls;
+    ScrollState scroll;
+    DesktopHost host{*ui, webAppearance(), [this] {
+        return layout::column({layout::drawingArea(area, 20), layout::component(slider)}, 0, 0);
+    }, scroll, Fixture::options(), false, true};
+
+    SplitFrame() {
+        detail::access(*ui).animationTime([this] { return now; });
+        host.hiddenSource([] { return false; });
+        host.systemAnimationSource([] { return true; });
+        host.forceScale(1.f);
+        host.clientSize(480, 240);
+        test::check(bool(slider.connectSource({[this] { return volume; }, test::ignoreNotifications})) &&
+                    bool(slider.connectImmediate([this](const Change<SliderHandle>& change) {
+                        volume = change.value;
+                        return Result{};
+                    })) && bool(slider.focus()), "Connect and focus the slider");
+        test::check(bool(area.onDraw([this](const DrawingEnvironment& env) {
+            return env.fillRect({0, 0, 10, 10}, ink);
+        })), "Draw the current color");
+        ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+        UpdateWindow(host.window());
+        test::check(host.frames() && !GetUpdateRect(host.window(), nullptr, FALSE), "Start with a painted window");
+        host.observePaint(true);
+        now += std::chrono::milliseconds(16);  // distinguish the timer sample from the initial paint
+    }
+};
+
+void delayedPaint() {
+    using namespace std::chrono_literals;
+    SplitFrame frame;
+    auto& host = frame.host;
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        return detail::access(*frame.ui).keyDown({.key = Key::right});
+    })) && bool(frame.area.requestFrame()), "Request a redraw and start a slider transition from the timer");
+    const auto before = host.frames();
+    const auto sample = frame.now;
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 1 && frame.calls.front() == sample && frame.volume == 50 &&
+                host.frames() == before && test::requireValue(frame.area.content()).pending,
+                "The timer advances the model and leaves the redraw for paint");
+
+    frame.now += 200ms;
+    frame.ink = {90, 30, 10};
+    host.forceScale(1.5f);
+    host.clientSize(400, 200);
+    UpdateWindow(host.window());
+    test::check(host.frames() == before + 1 && frame.calls.size() == 1 &&
+                paintedThumbAt(host, frame.slider, "volume", 0.45),
+                "Delayed paint uses the timer sample at the start of the transition");
+    const auto* placed = host.frame().find(frame.area);
+    const auto content = test::requireValue(frame.area.content());
+    test::check(placed && placed->bounds == Rect{0, 0, 600, 30} && content.size == DipSize{400, 20} &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink,
+                "The same paint uses the new content, client size and scale");
+
+    host.deliverTimerForTest();
+    UpdateWindow(host.window());
+    test::check(host.frames() == before + 2 && frame.calls.size() == 1 &&
+                paintedThumbAt(host, frame.slider, "volume", 0.50) && !host.scheduledTimerDelay(),
+                "The next frame lands the thumb once and leaves the host idle");
+}
+
+void redrawWithContinuation(bool cancel) {
+    using namespace std::chrono_literals;
+    SplitFrame frame;
+    auto& host = frame.host;
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        if (frame.calls.size() != 1) return Result{};
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        return frame.area.requestFrame();
+    })) && bool(frame.area.requestFrame()), "Request a callback that redraws and continues");
+    frame.ink = {80, 10, 30};
+    const auto before = host.frames();
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 1 && frame.calls.front() == frame.now && host.frames() == before &&
+                test::requireValue(frame.area.content()).pending && host.scheduledTimerDelay(),
+                "The timer leaves both a redraw and another callback outstanding");
+
+    if (cancel) {
+        test::check(bool(frame.area.cancelFrame()) && !host.scheduledTimerDelay(),
+                    "Canceling the continuation disarms its timer");
+    } else {
+        frame.now += 100ms;
+        host.deliverTimerForTest();
+        test::check(frame.calls.size() == 1 && host.frames() == before, "The overdue timer waits for the first paint");
+    }
+    UpdateWindow(host.window());
+    const auto content = test::requireValue(frame.area.content());
+    test::check(host.frames() == before + 1 && frame.calls.size() == 1 && !content.pending &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink,
+                "Paint delivers the redraw without running another callback");
+
+    if (cancel) {
+        test::check(!host.scheduledTimerDelay(), "Paint does not reschedule the canceled callback");
+        frame.now += 100ms;
+        test::check(InvalidateRect(host.window(), nullptr, FALSE) != FALSE, "Request an unrelated paint");
+        UpdateWindow(host.window());
+        test::check(host.frames() == before + 2 && frame.calls.size() == 1 && !host.scheduledTimerDelay(),
+                    "The canceled callback stays canceled on a later frame");
+        return;
+    }
+
+    test::check(host.scheduledTimerDelay(), "The continuation is still scheduled after paint");
+    frame.now += 16ms;
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 2 && frame.calls.back() == frame.now && host.frames() == before + 1 &&
+                !GetUpdateRect(host.window(), nullptr, FALSE) && !host.scheduledTimerDelay(),
+                "The continuation runs once at the new time without another paint or timer");
+}
+
 struct ProcessCpu {
     std::uint64_t ticks = 0, cycles = 0;
 
@@ -4820,6 +4951,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         std::filesystem::path evidence = "host-evidence";
         bool drawingFramesOnly = false;
+        std::wstring splitFrame;
         bool drawingRecoveryOnly = false, drawingPixels = false, dl01Only = false, trial = false, matrix = false, presentation = false, backendCheck = false, r06Only = false, ddOnly = false, contextMenuOnly = false, animationOnly = false;
         bool multilineOnly = false, verticalOnly = false, richtextOnly = false, wordSelectOnly = false, justifyOnly = false;
                 bool uiaIme = false, demoComparison = false, demoPerf = false, demoPerfFont = false;
@@ -4841,6 +4973,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (arg == L"--perf-duration-ms" && i+1<argc) perfDuration=std::stoi(argv[++i]);
             else if (arg == L"--evidence" && i + 1 < argc) evidence = argv[++i];
             else if (arg == L"--drawing-frames") drawingFramesOnly = true;
+            else if (arg == L"--split-frame" && i+1<argc) splitFrame = argv[++i];
             else if (arg == L"--drawing-recovery") drawingRecoveryOnly = true;
             else if (arg == L"--drawing-area") drawingPixels = true;
             else if (arg == L"--dl01-only" || arg == L"--render-compare") dl01Only = true;
@@ -4976,6 +5109,13 @@ int wmain(int argc, wchar_t** argv) {
         if (perf==L"idle-after-animation") return runDemoPerf(evidence,perf,perfAppearance,perfLarge,perfDelay,perfDuration,false,"perf.tsv");
         if (!perf.empty()) return runPerf(evidence,perf,perfAppearance,perfLarge,perfDelay,perfDuration);
         if (drawingFramesOnly) return drawingFrames();
+        if (!splitFrame.empty()) {
+            if (splitFrame == L"delayed_paint") delayedPaint();
+            else if (splitFrame == L"overdue_continuation") redrawWithContinuation(false);
+            else if (splitFrame == L"canceled_continuation") redrawWithContinuation(true);
+            else throw std::runtime_error("Unknown split frame case");
+            return 0;
+        }
         if (drawingRecoveryOnly) return drawingRecovery();
         if (drawingPixels) return drawingAreaPixels() || drawingTextPixels();
         if (dl01Only) { std::filesystem::create_directories(evidence); Report report(evidence / "dl01.tsv"); std::ofstream gpuTsv(evidence/"render-compare.tsv"); gpuTsv << "scenario\tappearance\tsize\tscale\trenderer\twindows_build\tconfiguration\tdifferent_fraction\tmaximum_difference\trole_mask\tfailed_role_mask\tregion_results\tregions_ok\tstatus\n"; for (const auto* appearance : {&webAppearance(), &materialAppearance()}) { report.appearance = appearance == &webAppearance() ? "web" : "material"; drawListInitial(*appearance, report, &gpuTsv, evidence); gpuDrawListSmoke(*appearance, report, evidence); if (Fixture::renderBackend==RenderBackendKind::vulkan) atlasNative(*appearance,report); } gpuTsv.flush(); bool written=bool(gpuTsv); gpuTsv.close(); std::ifstream verify(evidence/"render-compare.tsv"); std::string line; int lines=0; bool header=false; while(std::getline(verify,line)){ if(lines==0)header=line.find("scenario\tappearance\tsize\tscale\trenderer\twindows_build\tconfiguration\tdifferent_fraction\tmaximum_difference\trole_mask\tfailed_role_mask\tregion_results\tregions_ok\tstatus")!=std::string::npos; ++lines; } report.check("GC05-tsv", written && header && lines==41, "complete comparison table has 40 rows and required columns"); return report.failures ? 1 : 0; }
