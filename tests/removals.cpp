@@ -422,6 +422,44 @@ void confirmationButtonRemovalFinishesSubmission() {
           "Safe cleanup leaves the button removed and releases its callback");
 }
 
+void recreatedConfirmationButtonHasIndependentSubmission() {
+    auto ui = test::createUi();
+    const auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    const auto original = test::requireValue(ui->addButton({.id = "apply"}));
+    check(bool(field.connectSource({[] { return std::u16string(u"Original"); }, test::ignoreNotifications})),
+          "Connect the field's read source");
+
+    auto originalCapture = std::make_shared<int>(0);
+    std::weak_ptr<int> originalLifetime = originalCapture;
+    check(bool(ui->connectConfirmation(original, {field}, [originalCapture](const auto&) {
+        ++*originalCapture;
+        return ConfirmationResult{};
+    })), "Connect the original Apply");
+    originalCapture.reset();
+    check(bool(field.setValue(u"Draft")), "Edit the field before replacing Apply");
+    check(bool(original.remove()) && originalLifetime.expired(), "Removing Apply releases its callback");
+
+    const auto replacement = test::requireValue(ui->addButton({.id = "apply"}));
+    int submissions = 0;
+    auto replacementCapture = std::make_shared<int>(0);
+    std::weak_ptr<int> replacementLifetime = replacementCapture;
+    check(bool(ui->connectConfirmation(replacement, {field}, [&, replacementCapture](const auto& changes) {
+        submissions = ++*replacementCapture;
+        check(changes.size() == 1, "Submit the reused field once");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == field && change.value == u"Draft" && change.origin == u"Original",
+              "The replacement submits the surviving draft and origin");
+        return ConfirmationResult{};
+    })), "Connect the replacement Apply to the surviving field");
+    replacementCapture.reset();
+    check(original.invoke().status == Status::notFound && submissions == 0,
+          "The stale Apply handle refuses invocation");
+    check(!replacementLifetime.expired() && bool(replacement.invoke()) && submissions == 1,
+          "Only the replacement invokes its callback");
+    check(bool(replacement.remove()) && replacementLifetime.expired(),
+          "Removing the replacement releases its own callback");
+}
+
 void confirmationDissolutionPreservesSurvivingFields() {
     std::u16string model = u"Initial";
     std::function<void()> sourceChanged;
@@ -1472,6 +1510,7 @@ int main() {
         {"confirmation button removal during submission", confirmationButtonRemovalFinishesSubmission},
         {"confirmation dissolution preserves surviving fields", confirmationDissolutionPreservesSurvivingFields},
         {"confirmation groups are independent across environments", confirmationGroupsAreIndependentAcrossEnvironments},
+        {"recreated confirmation button has independent submission", recreatedConfirmationButtonHasIndependentSubmission},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},
         {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},

@@ -268,11 +268,8 @@ void detail::UiState::commitRemovals() {
             PageModule::removeMember(writeInstance(member->second.first), member->second.second, id);
             pageMembers_.erase(member);
         }
-        if (const auto* members = confirmationGroups_.members(id)) {
-            for (const auto& member : *members)
-                withConnection(member.id, [](auto& connection) { connection.confirmationMember = false; });
-            confirmationGroups_.removeButton(id);
-        }
+        for (const auto& member : confirmationGroups_.removeButton(id))
+            withConnection(member.id, [](auto& connection) { connection.confirmationMember = false; });
         if (const auto button = confirmationGroups_.removeField(id))
             actions_.erase(*button);
         if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
@@ -1027,12 +1024,11 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         const auto id = std::visit([](const auto& handle) { return handle.id_; }, field);
         ordered.push_back({id, std::move(field)});
     }
-    confirmationGroups_.add(button.id_, std::move(ordered));
-    for (const auto& member : *confirmationGroups_.members(button.id_))
+    for (const auto& member : confirmationGroups_.add(button.id_, button, std::move(ordered)))
         withConnection(member.id, [](auto& connection) { connection.confirmationMember = true; });
-    bind(button.id_, [this, buttonId = button.id_, submit = std::move(submit)] {
+    bind(button.id_, [this, button, submit = std::move(submit)] {
         std::vector<ConfirmField> remaining;
-        if (const auto* members = confirmationGroups_.members(buttonId)) {
+        if (const auto* members = confirmationGroups_.membersFor(button.id_, button)) {
             remaining.reserve(members->size());
             for (const auto& member : *members) {
                 if (removalPending(member.id)) continue;

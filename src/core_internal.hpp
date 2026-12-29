@@ -433,9 +433,7 @@ public:
     void semanticFrame(const Frame& frame);
     std::string semanticPage(std::string_view id) const;
     bool confirmationGroupContains(std::string_view button, std::string_view field) const {
-        const auto* members = confirmationGroups_.members(button);
-        return members && std::any_of(members->begin(), members->end(),
-            [&](const auto& member) { return member.id == field; });
+        return confirmationGroups_.contains(button, field);
     }
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     // Current display text: field content, or label text (bound provider wins over static value).
