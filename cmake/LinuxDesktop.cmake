@@ -169,6 +169,9 @@ if(ISODUO_BUILD_TESTS)
   target_include_directories(isoduo_linux_accessibility_host PRIVATE src)
   target_link_libraries(isoduo_linux_accessibility_host PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb PkgConfig::ISODUO_LINUX_DESKTOP)
   find_program(ISODUO_DBUS_RUN_SESSION dbus-run-session)
+  if(ISODUO_LINUX_SANITIZERS AND NOT ISODUO_DBUS_RUN_SESSION)
+    message(FATAL_ERROR "Linux sanitizer coverage requires dbus-run-session for AT-SPI")
+  endif()
   if(ISODUO_DBUS_RUN_SESSION)
     add_test(NAME desktop_atspi_handler_failure COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
       $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-handler-failure)
@@ -181,6 +184,10 @@ if(ISODUO_BUILD_TESTS)
       add_test(NAME desktop_atspi_destroyed_in_${entry} COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
         $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-destroyed-in-callback ${entry})
       set_tests_properties(desktop_atspi_destroyed_in_${entry} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+      if(ISODUO_LINUX_SANITIZERS)
+        set_tests_properties(desktop_atspi_destroyed_in_${entry} PROPERTIES
+          LABELS linux_sanitizers ENVIRONMENT "${isoduo_sanitizer_environment}")
+      endif()
     endforeach()
   endif()
   # Opens a native window: run it in a GNOME Wayland or Xfce Xorg session.

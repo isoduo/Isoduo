@@ -43,6 +43,27 @@ Dictionary mode optionally loads the system ICU runtime (`libicuuc.so.60` throug
 Ubuntu 26.04 provides these through `libicu78`. Core needs no ICU development
 package, and can build and run offline with or without the runtime.
 
+## Linux sanitizer checks
+
+Use Linux Clang with its sanitizer runtimes, LLVM's symbolizer, the native
+desktop development dependencies below, and `dbus-run-session`. The
+sanitizer job runs the primary headless suite and three AT-SPI callback
+lifetime cases. The AT-SPI cases use private D-Bus sessions and require no
+display. Three isolated probes require fatal, symbolized diagnostics from
+ASan, UBSan and LSan.
+
+From the revision named in the CI report, run:
+
+```sh
+cmake --preset linux-clang-sanitizers
+cmake --build build/linux-clang-sanitizers
+ctest --test-dir build/linux-clang-sanitizers --no-tests=error --output-on-failure -L '^linux_sanitizers$'
+```
+
+CI retains the original symbolized results, per-case timings and reproduction
+commands in the sanitizer report artifact. A required case that is absent or
+skipped fails the reporting step.
+
 ## Linux native desktop build
 
 Install CMake, Ninja, Clang or GCC with C++20 support, pkg-config, and development

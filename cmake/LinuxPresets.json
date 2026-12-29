@@ -30,6 +30,13 @@
       }
     },
     {
+      "name": "linux-clang-sanitizers",
+      "inherits": "linux-clang-debug",
+      "cacheVariables": {
+        "ISODUO_LINUX_SANITIZERS": "ON"
+      }
+    },
+    {
       "name": "linux-clang-debug-core",
       "inherits": "linux-clang-debug",
       "cacheVariables": {

@@ -59,6 +59,8 @@ function(expect_rejection expected)
 endfunction()
 
 expect_rejection("selection did not resolve" "-DCASE=Button.missing")
+expect_rejection("Required CTest case missing from selection: Button.fixture"
+  "-DCASE=legacy" "-DREQUIRED_CASES=Button.fixture")
 file(APPEND "${work}/CTestTestfile.cmake"
   "add_test(skipped \"${CMAKE_COMMAND}\" -E false)\n"
   "set_tests_properties(skipped PROPERTIES SKIP_RETURN_CODE 1)\n")

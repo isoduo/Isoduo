@@ -7,6 +7,9 @@ if(LIFECYCLE_TRIAL)
 endif()
 
 set(packages clang-tidy clang-tools)
+if(SANITIZERS)
+  list(APPEND packages llvm libclang-rt-dev dbus)
+endif()
 if(DESKTOP)
   list(APPEND packages
     pkg-config libegl-dev libx11-dev libx11-xcb-dev libxcb1-dev

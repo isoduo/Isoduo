@@ -107,6 +107,41 @@ jobs:
             ${{ matrix.compiler == 'gcc' && format('linux-gcc-release-core {0} core', steps.gcc.outcome) || '' }}
             linux-${{ matrix.compiler }}-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_contract
 
+  sanitizers:
+    name: Linux Clang sanitizers
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install sanitizer and desktop dependencies
+        run: cmake -DDESKTOP=ON -DSANITIZERS=ON -P cmake/ci/InstallLinuxPackages.cmake
+      - name: Configure ASan, UBSan and LSan
+        run: cmake --preset linux-clang-sanitizers
+      - name: Build instrumented tests
+        run: cmake --build build/linux-clang-sanitizers --parallel 2
+      - name: Run sanitizer probes, headless tests and AT-SPI lifetime cases
+        id: sanitizer_tests
+        run: >-
+          cmake -DBUILD_DIR=build/linux-clang-sanitizers
+          -DCONFIGURATION=linux-clang-sanitizers -DGROUP=sanitizers
+          "-DREPORT_DIR=${{ runner.temp }}/linux-sanitizers" "-DLABEL=^linux_sanitizers$"
+          "-DREQUIRED_CASES=core_regressions;sanitizer_probe_address;sanitizer_probe_undefined;sanitizer_probe_leak;desktop_atspi_destroyed_in_introspect;desktop_atspi_destroyed_in_flush;desktop_atspi_destroyed_in_event"
+          -P cmake/ci/RunCTestReport.cmake
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.sanitizer_tests.outcome != 'skipped'
+        with:
+          name: linux-sanitizers-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-sanitizers/
+          if-no-files-found: error
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: linux-clang-sanitizers
+          checks: |
+            linux-clang-sanitizers ${{ steps.sanitizer_tests.outcome }} sanitizers
+
   analysis:
     name: Static analysis / linux-${{ matrix.compiler }}-release-core
     runs-on: ubuntu-24.04
