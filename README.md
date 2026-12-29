@@ -243,6 +243,12 @@ title.connectSource([&] { return u"Templates"; });                      // text 
 clock.connectSource({[&] { return now_text(); }, subscribe_to_clock});  // a notification repaints
 ```
 
+If the source reconnects during the successful selection read that prepares `ListHandle::select()` or
+`ListHandle::setItems()`, the pending operation returns `Status::busy`. It leaves the items and candidate as
+the nested calls left them and skips the write callback. The application can start a separate operation after
+the call returns to use the new source. If the write callback has already started, it finishes once and the
+operation reports its result under the usual failure and removal rules.
+
 Every handle kind (`TextFieldHandle`, `ButtonHandle`, ..., `DialogHandle`, `TooltipHandle`, `ContextMenuHandle`) compares with `==` against handles of its own kind: two handles are equal when they control the same thing now. Two default-constructed handles are equal and differ from every real one; a button removed and created again under the same id gives a different handle (the old one keeps answering `notFound`); the same id in another `Ui` is a different handle; a context menu attached again to a recreated target is the same handle, since the old handle controls the new attachment. Comparing handles of two kinds (`TextFieldHandle == CheckboxHandle`) does not compile, and `ComponentHandle` and `ConfirmField` compare through their alternatives. Handles have no hash.
 
 Application code can permanently remove a label, text field, button, checkbox, radio group, slider, progress display,
