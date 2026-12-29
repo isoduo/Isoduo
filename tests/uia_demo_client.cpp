@@ -3,6 +3,9 @@
 #include "vertical_expectations.hpp"
 #include <windows.h>
 #include <UIAutomation.h>
+#include <oleacc.h>
+#include <wrl/client.h>
+#include <stdexcept>
 #include <string>
 #include <atomic>
 #include <iostream>
@@ -61,19 +64,262 @@ bool menuItemIs(IUIAutomationElement* element, CONTROLTYPEID type, const wchar_t
 }
 bool select(IUIAutomation* uia, IUIAutomationElement* root, const wchar_t* id) { return SUCCEEDED(selectId(uia, root, id)); }
 bool invoke(IUIAutomation* uia, IUIAutomationElement* root, const wchar_t* id) { return SUCCEEDED(invokeId(uia, root, id)); }
-bool closeModal(IUIAutomation* uia, IUIAutomationElement* root, const wchar_t* id) {
-    auto e = findId(uia, root, id); IUIAutomationWindowPattern* p = nullptr; BOOL modal = FALSE; CONTROLTYPEID type = 0;
-    bool ok = e && SUCCEEDED(e->get_CurrentControlType(&type)) && type == UIA_WindowControlTypeId && SUCCEEDED(e->GetCurrentPatternAs(UIA_WindowPatternId, IID_PPV_ARGS(&p))) && p && SUCCEEDED(p->get_CurrentIsModal(&modal)) && modal && SUCCEEDED(p->Close());
-    if (p) p->Release(); if (e) e->Release();
-    auto closed = findId(uia, root, id); ok = ok && !closed; if (closed) closed->Release(); return ok;
+namespace {
+using Microsoft::WRL::ComPtr;
+using Element = ComPtr<IUIAutomationElement>;
+
+bool rowCommands(IUIAutomationElement* edit, IUIAutomationElement* remove) {
+    return menuItemIs(edit, UIA_MenuItemControlTypeId, L"Edit", L"E", L"Enter", true) &&
+           menuItemIs(remove, UIA_MenuItemControlTypeId, L"Delete", L"D", L"Del", true);
 }
+
+bool searchCommands(IUIAutomationElement* copy, IUIAutomationElement* all) {
+    return menuItemIs(copy, UIA_MenuItemControlTypeId, L"Copy", L"C", L"Ctrl+C", false) &&
+           menuItemIs(all, UIA_MenuItemControlTypeId, L"Select All", L"A", L"Ctrl+A", true);
+}
+
+bool absent(IUIAutomation* uia, IUIAutomationElement* root, const wchar_t* id) {
+    HRESULT query = E_FAIL;
+    Element remaining;
+    remaining.Attach(findId(uia, root, id, &query));
+    return query == S_OK && !remaining;
+}
+
+bool modalWindow(IUIAutomationElement* dialog, ComPtr<IUIAutomationWindowPattern>& window) {
+    BOOL modal = FALSE;
+    CONTROLTYPEID type = 0;
+    return dialog && SUCCEEDED(dialog->get_CurrentControlType(&type)) && type == UIA_WindowControlTypeId &&
+           SUCCEEDED(dialog->GetCurrentPatternAs(UIA_WindowPatternId, IID_PPV_ARGS(&window))) &&
+           window && SUCCEEDED(window->get_CurrentIsModal(&modal)) && modal;
+}
+
+bool closeModal(IUIAutomation* uia, IUIAutomationElement* root, const wchar_t* id) {
+    Element dialog;
+    dialog.Attach(findId(uia, root, id));
+    ComPtr<IUIAutomationWindowPattern> window;
+    if (!modalWindow(dialog.Get(), window) || FAILED(window->Close())) return false;
+    return absent(uia, root, id);
+}
+
+void require(bool condition, const char* failure) {
+    if (!condition) throw std::runtime_error(failure);
+}
+
+struct Unavailable : std::runtime_error { using std::runtime_error::runtime_error; };
+
+struct DemoTrial {
+    Search child;
+    IUIAutomation* uia;
+    IUIAutomationElement* root;
+
+    bool ownsWindow() const {
+        DWORD pid = 0;
+        return GetWindowThreadProcessId(child.window, &pid) && pid == child.pid;
+    }
+
+    void send(UINT message, WPARAM key, LPARAM data) const {
+        DWORD_PTR result = 0;
+        require(ownsWindow() && SendMessageTimeoutW(child.window, message, key, data,
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 3000, &result), "demo message delivery failed");
+    }
+
+    Element element(const wchar_t* id, IUIAutomationElement* parent = nullptr) const {
+        Element result;
+        result.Attach(findId(uia, parent ? parent : root, id));
+        if (!result) std::wcerr << L"Missing " << id << L'\n';
+        require(result.Get(), "required UIA element unavailable");
+        return result;
+    }
+
+    void checkForeground() const {
+        require(ownsWindow(), "lost demo window");
+        if (GetForegroundWindow() != child.window) throw Unavailable("demo lost the foreground");
+    }
+
+    void tap(WPARAM key) const {
+        checkForeground();
+        send(WM_KEYDOWN, key, 1);
+        send(WM_KEYUP, key, 0xc0000001);
+    }
+
+    Element openMenu(IUIAutomationElement* target, const wchar_t* id, bool pointer) const {
+        if (pointer) {
+            RECT box{};
+            require(SUCCEEDED(target->get_CurrentBoundingRectangle(&box)) && !IsRectEmpty(&box),
+                    "missing pointer target");
+            POINT point{(box.left + box.right) / 2, (box.top + box.bottom) / 2};
+            RECT client{};
+            checkForeground();
+            require(ScreenToClient(child.window, &point) && GetClientRect(child.window, &client) &&
+                    PtInRect(&client, point), "target outside demo");
+            const LPARAM at = MAKELPARAM(point.x, point.y);
+            send(WM_RBUTTONDOWN, MK_RBUTTON, at);
+            send(WM_RBUTTONUP, 0, at);
+        } else {
+            require(SUCCEEDED(target->SetFocus()), "focus keyboard target");
+            tap(VK_APPS);
+        }
+        checkForeground();
+        auto menu = element(id);
+        CONTROLTYPEID type = 0;
+        require(SUCCEEDED(menu->get_CurrentControlType(&type)) && type == UIA_MenuControlTypeId,
+                "wrong menu type");
+        return menu;
+    }
+
+    void returnedFocus(IUIAutomationElement* target, const wchar_t* menu) const {
+        checkForeground();
+        BOOL focused = FALSE;
+        require(absent(uia, root, menu) && SUCCEEDED(target->get_CurrentHasKeyboardFocus(&focused)) &&
+                focused, "menu dismissal did not return focus to the target");
+    }
+
+    void fieldMenu(bool pointer) const {
+        auto search = element(L"items.search");
+        ComPtr<IUIAutomationValuePattern> value;
+        require(SUCCEEDED(search->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) &&
+                value && SUCCEEDED(setTextValue(value.Get(), L"sample")) && SUCCEEDED(search->SetFocus()),
+                "prepare search text");
+        tap(VK_END);
+        if (pointer) require(SUCCEEDED(element(L"app.nav")->SetFocus()), "move focus off search");
+        auto menu = openMenu(search.Get(), L"items.search/menu", pointer);
+        auto copy = element(L"isoduo.copy", menu.Get());
+        auto all = element(L"isoduo.select_all", menu.Get());
+        require(searchCommands(copy.Get(), all.Get()), "wrong search commands");
+        require(invokeId(uia, menu.Get(), L"isoduo.select_all") == S_OK, "Select All failed");
+        returnedFocus(search.Get(), L"items.search/menu");
+        ComPtr<IUIAutomationTextPattern> text;
+        ComPtr<IUIAutomationTextRangeArray> ranges;
+        ComPtr<IUIAutomationTextRange> selection;
+        int count = 0;
+        require(SUCCEEDED(search->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&text))) && text &&
+                SUCCEEDED(text->GetSelection(&ranges)) && ranges && SUCCEEDED(ranges->get_Length(&count)) &&
+                count == 1 && SUCCEEDED(ranges->GetElement(0, &selection)) && selection,
+                "expected one selection in search");
+        BSTR selected = nullptr;
+        const bool matches = SUCCEEDED(selection->GetText(-1, &selected)) && selected &&
+                             std::wstring_view(selected) == L"sample";
+        SysFreeString(selected);
+        require(matches, "Select All did not select the search text");
+    }
+
+    void rowMenu(bool pointer) const {
+        auto list = element(L"items.list");
+        require(select(uia, list.Get(), pointer ? L"T001" : L"T002"), "select starting row");
+        auto target = pointer ? element(L"T003", list.Get()) : list;
+        auto menu = openMenu(target.Get(), L"items.list/menu", pointer);
+        auto edit = element(L"items.edit", menu.Get());
+        auto remove = element(L"items.delete", menu.Get());
+        require(rowCommands(edit.Get(), remove.Get()), "wrong row commands");
+        // The page also has an items.edit button. Invoke only the child of this menu.
+        require(invokeId(uia, menu.Get(), L"items.edit") == S_OK, "Edit failed");
+        auto name = element(L"items.dialog.name");
+        ComPtr<IUIAutomationValuePattern> value;
+        BSTR actual = nullptr;
+        const bool matches = SUCCEEDED(name->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) &&
+                             value && SUCCEEDED(value->get_CurrentValue(&actual)) && actual &&
+                             std::wstring_view(actual) == (pointer ? L"Template 03" : L"Template 02");
+        SysFreeString(actual);
+        require(matches, "Edit opened the wrong row");
+        require(closeModal(uia, root, L"items.dialog"), "cancel Edit");
+        returnedFocus(list.Get(), L"items.list/menu");
+    }
+
+    void run(std::wstring_view route) const {
+        const bool field = route == L"field_pointer" || route == L"field_keyboard";
+        const bool row = route == L"row_pointer" || route == L"row_keyboard";
+        if (field || row) {
+            require(ownsWindow(), "demo closed before navigation");
+            SetForegroundWindow(child.window);
+            for (int i = 0; i < 40 && GetForegroundWindow() != child.window; ++i) Sleep(50);
+            checkForeground();
+            require(select(uia, element(L"app.nav").Get(), L"items"), "open Items");
+            if (field) fieldMenu(route == L"field_pointer");
+            else rowMenu(route == L"row_pointer");
+            require(ownsWindow() && PostMessageW(child.window, WM_CLOSE, 0, 0), "close clean demo");
+        } else {
+            dirtyClose(route);
+        }
+    }
+
+    void requestClose(std::wstring_view route) const {
+        if (route == L"alt_f4") {
+            send(WM_SYSKEYDOWN, VK_F4, (1L << 29) | 1);
+        } else if (route == L"system_close") {
+            send(WM_SYSCOMMAND, SC_CLOSE, 0);
+        } else {
+            require(route == L"title_bar" && ownsWindow(), "invalid close route or window");
+            ComPtr<IAccessible> bar;
+            if (FAILED(AccessibleObjectFromWindow(child.window, OBJID_TITLEBAR, IID_PPV_ARGS(&bar))) || !bar)
+                throw Unavailable("no accessible title bar");
+            VARIANT button{};
+            button.vt = VT_I4;
+            button.lVal = 5; // CHILDID for Close in the standard title bar
+            const HRESULT action = bar->accDoDefaultAction(button);
+            if (action == E_NOTIMPL || action == S_FALSE) throw Unavailable("no title-bar Close action");
+            require(action == S_OK, "title-bar Close failed");
+        }
+        Element prompt;
+        for (int i = 0; i < 50 && !prompt && ownsWindow(); ++i) {
+            prompt.Attach(findId(uia, root, L"app.close_dialog"));
+            if (!prompt) Sleep(50);
+        }
+        ComPtr<IUIAutomationWindowPattern> modal;
+        require(modalWindow(prompt.Get(), modal), "dirty close did not open the modal save prompt");
+        BSTR name = nullptr;
+        const bool expected = SUCCEEDED(prompt->get_CurrentName(&name)) && name &&
+                              std::wstring_view(name) == L"Save changes?";
+        SysFreeString(name);
+        require(expected, "wrong save prompt");
+    }
+
+    void dirtyClose(std::wstring_view route) const {
+        auto notices = element(L"general.notices");
+        ComPtr<IUIAutomationTogglePattern> toggle;
+        ToggleState before{}, edited{}, after{};
+        require(SUCCEEDED(notices->GetCurrentPatternAs(UIA_TogglePatternId, IID_PPV_ARGS(&toggle))) &&
+                toggle && SUCCEEDED(toggle->get_CurrentToggleState(&before)) && SUCCEEDED(toggle->Toggle()) &&
+                SUCCEEDED(toggle->get_CurrentToggleState(&edited)) && edited != before, "edit notices");
+        requestClose(route);
+        require(invokeId(uia, root, L"app.close_dialog.cancel") == S_OK, "Cancel invocation failed");
+        require(ownsWindow(), "Cancel closed the original demo window");
+        HRESULT promptQuery = E_FAIL;
+        Element remaining;
+        remaining.Attach(findId(uia, root, L"app.close_dialog", &promptQuery));
+        require(promptQuery == S_OK, "Cancel prompt query failed");
+        require(!remaining, "Cancel left the save prompt open");
+        require(SUCCEEDED(toggle->get_CurrentToggleState(&after)), "Cancel edited value query failed");
+        require(after == edited, "Cancel lost the edit");
+        requestClose(route);
+        require(invoke(uia, root, L"app.close_dialog.discard"), "discard changes");
+        // The disposable demo host fails on any save. Never send a cleanup close after discard.
+    }
+};
+}
+
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3 || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    const bool trial = argc == 4;
+    if (trial && !SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        std::cerr << "UNAVAILABLE per-monitor DPI awareness\n";
+        return 77;
+    }
+    if ((argc != 3 && !trial) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
     std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" " + argv[2]; STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 1; CloseHandle(pi.hThread);
     Search s{pi.dwProcessId}; for (int i = 0; i < 100 && !s.window; ++i) { EnumWindows(findWindow, reinterpret_cast<LPARAM>(&s)); Sleep(100); }
     IUIAutomation* uia = nullptr; IUIAutomationElement* root = nullptr; bool ok = s.window && SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) && SUCCEEDED(uia->ElementFromHandle(s.window, &root)) && root;
-    if (ok) {
+    bool unavailable = false;
+    if (ok && trial) {
+        try {
+            DemoTrial{s, uia, root}.run(argv[3]);
+        } catch (const Unavailable& e) {
+            std::cerr << "UNAVAILABLE " << e.what() << '\n';
+            unavailable = true;
+        } catch (const std::exception& e) {
+            std::cerr << "FAIL " << e.what() << '\n';
+            ok = false;
+        }
+    } else if (ok) {
         auto layoutEvents = new TextEvent(); layoutEvents->expected = UIA_LayoutInvalidatedEventId;
         auto layoutSubscribed = uia->AddAutomationEventHandler(UIA_LayoutInvalidatedEventId, root, TreeScope_Element, nullptr, layoutEvents);
         RECT outer{}; GetWindowRect(s.window, &outer); SetWindowPos(s.window, nullptr, 0, 0, outer.right - outer.left + 40, outer.bottom - outer.top + 40, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -342,14 +588,12 @@ int wmain(int argc, wchar_t** argv) {
             auto openedSubscribed = uia->AddAutomationEventHandler(UIA_MenuOpenedEventId, root, TreeScope_Subtree, nullptr, openedEvent);
             auto closedSubscribed = uia->AddAutomationEventHandler(UIA_MenuClosedEventId, root, TreeScope_Subtree, nullptr, closedEvent);
             auto focusSubscribed = uia->AddFocusChangedEventHandler(nullptr, focusEvent);
-            const std::wstring editName = L"Edit", deleteName = L"Delete";
             bool opened = SendMessageW(s.window, uiaDemo::messageContextMenu, 0, 0) == 0 && SUCCEEDED(openedSubscribed) && WaitForSingleObject(openedEvent->received, 3000) == WAIT_OBJECT_0;
             auto menu = findId(uia, root, L"items.list/menu"); CONTROLTYPEID menuType = 0;
             bool isMenu = menu && SUCCEEDED(menu->get_CurrentControlType(&menuType)) && menuType == UIA_MenuControlTypeId;
             auto editItem = menu ? findId(uia, menu, L"items.edit") : nullptr;
             auto deleteItem = menu ? findId(uia, menu, L"items.delete") : nullptr;
-            bool itemsOk = menuItemIs(editItem, UIA_MenuItemControlTypeId, editName.c_str(), L"E", L"Enter", true) &&
-                menuItemIs(deleteItem, UIA_MenuItemControlTypeId, deleteName.c_str(), L"D", L"Del", true);
+            bool itemsOk = rowCommands(editItem, deleteItem);
             // Focus moves to an item when the keyboard highlights it.
             focusEvent->wanted = L"items.edit";
             bool focusedEvent = SendMessageW(s.window, uiaDemo::messageContextMenu, 3, 0) == 0 && SUCCEEDED(focusSubscribed) && WaitForSingleObject(focusEvent->received, 3000) == WAIT_OBJECT_0;
@@ -376,8 +620,7 @@ int wmain(int argc, wchar_t** argv) {
             bool fieldOpen = fieldStatus == 0 && fieldMenu && secondOpenedEvent;
             auto copyItem = fieldMenu ? findId(uia, fieldMenu, L"isoduo.copy") : nullptr;
             auto selectAllItem = fieldMenu ? findId(uia, fieldMenu, L"isoduo.select_all") : nullptr;
-            bool fieldItems = menuItemIs(copyItem, UIA_MenuItemControlTypeId, L"Copy", L"C", L"Ctrl+C", false) &&
-                menuItemIs(selectAllItem, UIA_MenuItemControlTypeId, L"Select All", L"A", L"Ctrl+A", true);
+            bool fieldItems = searchCommands(copyItem, selectAllItem);
             VARIANT separatorType; VariantInit(&separatorType); separatorType.vt = VT_I4; separatorType.lVal = UIA_SeparatorControlTypeId;
             IUIAutomationCondition* separatorCondition = nullptr; IUIAutomationElementArray* separators = nullptr; int separatorCount = 0;
             bool lines = fieldMenu && SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, separatorType, &separatorCondition)) &&
@@ -461,6 +704,19 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "UA05: " << (discard ? "PASS" : "FAIL") << '\n'; ok &= discard;
         if (selection) selection->Release(); if (nav) nav->Release();
     }
-    if (root) root->Release(); if (uia) uia->Release(); if (s.window) PostMessageW(s.window, WM_CLOSE, 0, 0);
-    if (WaitForSingleObject(pi.hProcess, 5000) == WAIT_TIMEOUT) { TerminateProcess(pi.hProcess, 1); ok = false; } DWORD exitCode = 1; if (!GetExitCodeProcess(pi.hProcess, &exitCode) || exitCode != 0) ok = false; CloseHandle(pi.hProcess); CoUninitialize(); return ok ? 0 : 1;
+    if (root) root->Release();
+    if (uia) uia->Release();
+    if (!trial && s.window) PostMessageW(s.window, WM_CLOSE, 0, 0);
+    if (WaitForSingleObject(pi.hProcess, unavailable || !ok ? 0 : 5000) != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 5000);
+        ok = false;
+    }
+    DWORD exitCode = 1;
+    if (!GetExitCodeProcess(pi.hProcess, &exitCode) || exitCode != 0) ok = false;
+    CloseHandle(pi.hProcess);
+    CoUninitialize();
+    if (unavailable) return 77;
+    if (trial) std::wcout << argv[2] << L" " << argv[3] << (ok ? L" PASS" : L" FAIL") << L" host=" << exitCode << L'\n';
+    return ok ? 0 : 1;
 }

@@ -186,6 +186,40 @@ The advisory Windows default settings workflow runs on PRs, pushes to main and t
 
 Before promotion, require 20 consecutive first-attempt passes on fresh hosted profiles for the intended preset. Record controlled failures separately for a wrong save location, a failed save and an incorrect reload. Investigate any unexpected failure before restarting the stability count. Check placement for changes affecting Windows settings, full verification and conservative fallback with the verification planner and verdict. Require evidence for the current revision and configuration and reject missing, skipped, cancelled or stale results before allowing a required result to pass. This opt-in preparation leaves the current verification inventory and APPDATA checklist in force.
 
+### Windows demo interaction trial (#172)
+
+Use a fresh Windows clang-cl Release build on an isolated interactive desktop.
+Keep these opt-in cases separate from the UIA reliability trial and ordinary
+verification. Each case launches its own demo host with in-memory settings.
+The host fails on any save. No case sends global input or operates Explorer.
+
+```powershell
+cmake --preset windows-clang-cl-release -DISODUO_TEST_DEMO_INTERACTIONS=ON
+cmake --build --preset windows-clang-cl-release --target isoduo_uia_demo_client isoduo_uia_demo_host
+ctest --preset windows-clang-cl-release -L '^demo-interaction-trial$' --no-tests=error --output-on-failure --output-junit demo-interactions.xml
+```
+
+Require these seven `demo_trial_<route>_<appearance>` results in each of
+`web` and `material`. Keep the matched UA01–UA07, UA12 and UIA18 results
+above. Reuse `settings_close_host` for file bytes and reopen behavior.
+
+| Routes | Repeat covered by a matching result |
+| --- | --- |
+| `title_bar`, `alt_f4`, `system_close` | Invoke the title-bar Close button through Windows accessibility, deliver the Alt+F4 system key message or deliver the Close system command. Each must show “Save changes?” twice. Cancel keeps the edited checkbox value. Don't Save exits zero without saving. |
+| `field_pointer`, `field_keyboard` | Open Search by right-button messages or the Menu key. Check disabled Copy and enabled Select All with English labels and shortcuts. Invoke Select All, read back exactly `sample` as the selection and verify focus returns to Search. |
+| `row_pointer`, `row_keyboard` | Right-click T003 after selecting T001, or use the Menu key on T002. Check enabled Edit and Delete with English labels and shortcuts. Edit must open Template 03 or Template 02 respectively. Cancel returns focus to the list. |
+
+Record the SHA, configuration, all 14 first-attempt outcomes and elapsed
+runner minutes including setup. Exit 77 reports an unavailable capability.
+Missing, skipped, failed, cancelled or stale cases earn no credit. Require
+20 consecutive complete first-attempt hosted passes before considering
+promotion. Investigate each failure and retain the first result. Hosted cost
+and stability are pending. No checklist step changes yet.
+
+Keep CR05 for physical input and actual taskbar Close in an isolated shell.
+The system command alone cannot establish Explorer delivery. Keep CR09-real
+for actual IME composition and Narrator trials for speech and usability.
+
 ## Presentation and diagnostics
 
 Use both appearances for visual matrices. Windows desktop rows use Render
