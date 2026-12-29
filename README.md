@@ -912,6 +912,16 @@ reports medians, observed ranges, and deltas. The raw reports retain individual
 durations and standard deviations. A slowdown is flagged when the ranges do
 not overlap and the median increase exceeds their combined widths.
 
+To compare independently saved reports, run
+`cmake -DBASELINE=<saved-json> -DCANDIDATE=<new-json> -P tests/compare_component_benchmark_reports.cmake`.
+Pass `-DOUTPUT=<scratch-path>` to retain the comparison. An enabled CI build
+accepts a trusted directory of baseline screen reports through
+`ISODUO_BENCHMARK_BASELINE_DIR`. With no supplied baseline, its artifact
+records that absence alongside the same-run calibration. Saved inputs are
+checked for clean source identity, build, host, configuration, instrumentation,
+workload, completed operations and sampling compatibility. Comparable pairs
+report both revisions, sample ranges and median deltas.
+
 For cross-revision comparisons, use clean builds with the same platform,
 runner class, compiler version, configuration, workload, timing unit,
 iteration count, and instrumentation mode. Collect repeated same-revision

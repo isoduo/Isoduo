@@ -19,6 +19,14 @@ if(MSVC)
   target_compile_definitions(benchmark PRIVATE "$<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>")
 endif()
 
+# Record build inputs that can affect timing comparability.
+foreach(config Debug Release RelWithDebInfo MinSizeRel)
+  string(TOUPPER "${config}" upper)
+  string(SHA256 signature
+    "screen-v1|${CMAKE_SYSTEM_NAME}|${CMAKE_SYSTEM_PROCESSOR}|${CMAKE_SIZEOF_VOID_P}|${CMAKE_CXX_COMPILER_TARGET}|${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}|${CMAKE_CXX_FLAGS}|${CMAKE_CXX_FLAGS_${upper}}|${CMAKE_INTERPROCEDURAL_OPTIMIZATION}|${CMAKE_INTERPROCEDURAL_OPTIMIZATION_${upper}}|${CMAKE_MSVC_RUNTIME_LIBRARY}")
+  string(APPEND signatures "$<$<CONFIG:${config}>:${signature}>")
+endforeach()
+
 foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations)
   add_executable(${target} "${PROJECT_SOURCE_DIR}/tests/component_workloads.cpp")
   isoduo_target(${target})
@@ -27,6 +35,7 @@ foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations
   target_compile_definitions(${target} PRIVATE
     ISODUO_COMPONENT_BENCHMARK
     ISODUO_WORKLOAD_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+    ISODUO_WORKLOAD_BUILD_SIGNATURE="${signatures}"
     ISODUO_WORKLOAD_CONFIG="$<CONFIG>"
     ISODUO_WORKLOAD_REVISION="${revision}"
     ISODUO_WORKLOAD_DIRTY="${dirty}")

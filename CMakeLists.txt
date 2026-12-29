@@ -23,6 +23,7 @@ option(ISODUO_BUILD_DESKTOP "Build the native desktop host" ON)
 option(ISODUO_BUILD_TESTS "Build behavior tests" ON)
 option(ISODUO_BUILD_TESTING "Build the optional application testing module" OFF)
 option(ISODUO_BUILD_BENCHMARKS "Build headless component benchmarks" OFF)
+set(ISODUO_BENCHMARK_BASELINE_DIR "" CACHE PATH "Directory of saved comparable component benchmark JSON reports")
 include(cmake/ci/CompilerCache.cmake)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/ThirdPartyManifest.cmake)
@@ -118,6 +119,7 @@ if(ISODUO_BUILD_TESTS)
       "-DPLAIN=$<TARGET_FILE:isoduo_component_benchmark>"
       "-DCOUNTED=$<TARGET_FILE:isoduo_component_benchmark_allocations>"
       "-DCONFIG=$<CONFIG>" "-DREVISION=${revision}"
+      "-DBASELINE_DIR=${ISODUO_BENCHMARK_BASELINE_DIR}"
       "-DARCHIVE=${PROJECT_SOURCE_DIR}/third_party/benchmark.tar.gz"
       -P "${PROJECT_SOURCE_DIR}/tests/component_benchmark_report.cmake")
   endif()
