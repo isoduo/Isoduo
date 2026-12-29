@@ -2,6 +2,7 @@
 #include "desktop_paint.hpp"
 #include "font_files.hpp"
 #include "lodepng.h"
+#include "public_operation.hpp"
 #include <array>
 #include <fstream>
 
@@ -20,7 +21,11 @@ Query<detail::Image> renderScene(Ui& ui, const layout::Node& root,
         auto rejected = state.rejectUsage("TestingSession CPU scene", u"Invalid CPU scene dimensions, scale or font");
         return {rejected.status, std::move(rejected.message), {}};
     }
-    if (!std::filesystem::is_regular_file(config.font))
+    std::error_code error;
+    const bool regularFont = std::filesystem::is_regular_file(config.font, error);
+    if (error && error != std::errc::no_such_file_or_directory)
+        return {Status::failed, u"CPU scene font could not be checked", {}};
+    if (!regularFont)
         return {Status::notFound, u"CPU scene font is unavailable", {}};
 
     const std::u16string family = u"Reference";
@@ -47,8 +52,11 @@ Query<detail::Image> renderScene(Ui& ui, const layout::Node& root,
 }
 
 Query<detail::Image> readPng(const std::filesystem::path& path) {
-    if (!std::filesystem::exists(path)) return {Status::notFound, u"Reference PNG is missing", {}};
-    const auto bytes = std::filesystem::file_size(path);
+    std::error_code error;
+    const auto bytes = std::filesystem::file_size(path, error);
+    if (error == std::errc::no_such_file_or_directory)
+        return {Status::notFound, u"Reference PNG is missing", {}};
+    if (error) return {Status::failed, u"Reference PNG could not be checked", {}};
     if (bytes > maxEncodedBytes) return {Status::failed, u"Reference PNG is too large", {}};
     std::ifstream input(path, std::ios::binary);
     std::vector<unsigned char> encoded(static_cast<std::size_t>(bytes));
@@ -109,40 +117,44 @@ std::pair<detail::Image, std::size_t> difference(const detail::Image& expected, 
 
 Query<CpuPngComparison> TestingSession::compareCpuPng(
     const layout::Node& root, const Appearance& appearance, const CpuSceneConfig& config,
-    const std::filesystem::path& reference, const std::filesystem::path& differences) const noexcept try {
+    const std::filesystem::path& reference, const std::filesystem::path& differences) const noexcept {
     auto environment = ui();
     if (!environment) return {environment.status, std::move(environment.message), {}};
-    auto expected = readPng(reference);
-    if (!expected) return {expected.status, std::move(expected.message), {}};
-    auto actual = renderScene(**environment.get(), root, appearance, config);
-    if (!actual) return {actual.status, std::move(actual.message), {}};
-    const auto& before = *expected.get();
-    const auto& after = *actual.get();
-    const bool sameDimensions = before.width == after.width && before.height == after.height;
-    if (sameDimensions && before.pixels == after.pixels)
-        return {Status::ok, {}, CpuPngComparison{true, true, 0}};
-    const auto [diff, changed] = difference(before, after);
-    if (!std::filesystem::create_directory(differences) ||
-        !writePng(differences / "expected.png", before) ||
-        !writePng(differences / "actual.png", after) ||
-        !writePng(differences / "difference.png", diff))
-        return {Status::failed, u"Could not write CPU PNG difference images", {}};
-    return {Status::ok, {}, CpuPngComparison{false, sameDimensions, changed}};
-} catch (...) {
-    return {Status::failed, {}, {}};
+    auto& ownerUi = **environment.get();
+    return detail::publicOperation(&detail::access(ownerUi), [&]() -> Query<CpuPngComparison> {
+        auto expected = readPng(reference);
+        if (!expected) return {expected.status, std::move(expected.message), {}};
+        auto actual = renderScene(ownerUi, root, appearance, config);
+        if (!actual) return {actual.status, std::move(actual.message), {}};
+        const auto& before = *expected.get();
+        const auto& after = *actual.get();
+        const bool sameDimensions = before.width == after.width && before.height == after.height;
+        if (sameDimensions && before.pixels == after.pixels)
+            return {Status::ok, {}, CpuPngComparison{true, true, 0}};
+        const auto [diff, changed] = difference(before, after);
+        std::error_code error;
+        if (!std::filesystem::create_directory(differences, error) ||
+            !writePng(differences / "expected.png", before) ||
+            !writePng(differences / "actual.png", after) ||
+            !writePng(differences / "difference.png", diff))
+            return {Status::failed, u"Could not write CPU PNG difference images", {}};
+        return {Status::ok, {}, CpuPngComparison{false, sameDimensions, changed}};
+    });
 }
 
 Result TestingSession::writeCpuPngCandidate(
     const layout::Node& root, const Appearance& appearance, const CpuSceneConfig& config,
-    const std::filesystem::path& destination) const noexcept try {
+    const std::filesystem::path& destination) const noexcept {
     auto environment = ui();
     if (!environment) return {environment.status, std::move(environment.message)};
-    auto image = renderScene(**environment.get(), root, appearance, config);
-    if (!image) return {image.status, std::move(image.message)};
-    if (!std::filesystem::create_directory(destination) || !writePng(destination / "candidate.png", *image.get()))
-        return {Status::failed, u"Could not write CPU PNG candidate"};
-    return {};
-} catch (...) {
-    return {Status::failed, {}};
+    auto& ownerUi = **environment.get();
+    return detail::publicOperation(&detail::access(ownerUi), [&]() -> Result {
+        auto image = renderScene(ownerUi, root, appearance, config);
+        if (!image) return {image.status, std::move(image.message)};
+        std::error_code error;
+        if (!std::filesystem::create_directory(destination, error) || !writePng(destination / "candidate.png", *image.get()))
+            return {Status::failed, u"Could not write CPU PNG candidate"};
+        return {};
+    });
 }
 }
