@@ -21,16 +21,21 @@ struct Allocations {
 }
 
 #ifndef ISODUO_WORKLOAD_NO_ALLOCATIONS
-void* operator new(std::size_t bytes) {
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
     if (void* memory = std::malloc(bytes ? bytes : 1)) {
         ++allocations.calls;
         allocations.bytes += bytes;
         return memory;
     }
+    return nullptr;
+}
+void* operator new(std::size_t bytes) {
+    if (auto* memory = ::operator new(bytes, std::nothrow)) return memory;
     throw std::bad_alloc{};
 }
 void operator delete(void* memory) noexcept { std::free(memory); }
 void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
+void operator delete(void* memory, const std::nothrow_t&) noexcept { ::operator delete(memory); }
 #endif
 
 namespace {

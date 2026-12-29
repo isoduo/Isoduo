@@ -43,11 +43,11 @@ std::u16string familyKey(FcPattern* pattern) {
 }
 
 std::u16string displayName(FcPattern* pattern, const std::u16string& key) {
-    auto languages = FcGetDefaultLangs();
+    const std::unique_ptr<FcStrSet, decltype(&FcStrSetDestroy)> languages(FcGetDefaultLangs(), FcStrSetDestroy);
     for (int i = 0; ; ++i) {
         auto lang = stringOf(pattern, FC_FAMILYLANG, i);
         if (lang.empty()) break;
-        if (languages && FcStrSetMember(languages, reinterpret_cast<const FcChar8*>(lang.data())))
+        if (languages && FcStrSetMember(languages.get(), reinterpret_cast<const FcChar8*>(lang.data())))
             return detail::utf16FromUtf8(stringOf(pattern, FC_FAMILY, i));
     }
     return key;
