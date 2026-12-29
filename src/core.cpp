@@ -627,7 +627,7 @@ void detail::UiState::refreshTooltips() {
     }
     if (changed && invalidate_) invalidate_();
 }
-detail::HostClaim::HostClaim(Ui& ui) : state_(&access(ui)) {
+detail::HostClaim::HostClaim(Ui& ui) : state_(&access(ui)), lifetime_(state_->lifetime_) {
     if (state_->hostClaimed_.test_and_set(std::memory_order_acquire)) state_ = nullptr;
 }
 detail::HostClaim::~HostClaim() {
@@ -641,7 +641,7 @@ detail::HostClaim::~HostClaim() {
     }
 }
 void detail::HostClaim::release() {
-    if (!state_) return;
+    if (!state_ || lifetime_.expired()) return;
     state_->resetHost();
     state_->hostClaimed_.clear(std::memory_order_release);
     state_ = nullptr;

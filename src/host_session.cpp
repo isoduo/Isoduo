@@ -238,18 +238,18 @@ void HostSession::editIme(ImeEdit edit) {
     invalidate();
 }
 
-void HostSession::pointer(const PointerInput& input) {
+void HostSession::pointer(const PointerInput& input, const PointerFilter* filter) {
     if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
     // The commit writes the field, which is application code: it can close the host.
     if (!claimed()) return;
     const Id focusBefore = hostInput().focused();
-    const bool needsNoReveal = routePointer(input);
+    const bool needsNoReveal = routePointer(input, filter);
     afterInput(focusBefore);
     // Revealing the pressed component would move its option before the release and redirect the click.
     if (needsNoReveal) dropReveal();
 }
 
-bool HostSession::routePointer(const PointerInput& input) {
+bool HostSession::routePointer(const PointerInput& input, const PointerFilter* filter) {
     auto state = hostInput();
     arrangeIfNeeded();
     if (ui_.stopReason()) return false;
@@ -267,6 +267,7 @@ bool HostSession::routePointer(const PointerInput& input) {
     }
     if (input.action == PointerAction::release && !std::exchange(leftPressed_, false)) return false;
     if (state.menuOpen()) {
+        if (filter) { cancelPointer(); return false; }
         if (input.touch && input.action == PointerAction::move) return false;
         if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
         return false;
@@ -322,6 +323,7 @@ bool HostSession::routePointer(const PointerInput& input) {
             if (!goesOn()) return pressNoReveal;
             hitTest();
         }
+        if (filter && !(*filter)(hit, option)) { cancelPointer(); return false; }
         if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
         pressNoReveal = pressNeedsNoReveal(hit->kind, option);
@@ -348,6 +350,7 @@ bool HostSession::routePointer(const PointerInput& input) {
         }
         return pressNoReveal;
     } else if (input.action == PointerAction::release) {
+        if (filter && !(*filter)(hit, option)) { cancelPointer(); return false; }
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
         if (const Id held = sliderDrag_; !held.empty()) {
             state.sliderPointer(held, input.x);

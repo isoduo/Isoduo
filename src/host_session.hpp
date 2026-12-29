@@ -106,7 +106,8 @@ public:
     void invalidate();
     // A press, move or release of the left or right button. A press or right click on a list row leaves
     // the scroll alone.
-    void pointer(const PointerInput& input);
+    using PointerFilter = std::function<bool(const Placement*, std::optional<std::size_t>)>;
+    void pointer(const PointerInput& input, const PointerFilter* filter = nullptr);
     void wheel(const WheelInput& input);
     // The pointer left the window. A held drag keeps its hover.
     void pointerLeft();
@@ -192,7 +193,7 @@ private:
     void arrangeIfNeeded();
     // Acts on one pointer event. True when it pressed or right clicked something already visible: an option of a component,
     // or a list (pressNeedsNoReveal).
-    bool routePointer(const PointerInput& input);
+    bool routePointer(const PointerInput& input, const PointerFilter* filter);
     void dragText(int x, int y, std::uint64_t now);
     void clearDrag();
     void capture();
