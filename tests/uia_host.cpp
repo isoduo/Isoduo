@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "axe_windows_host.hpp"
 #include "desktop_host.hpp"
 #include "edit_form.hpp"
 #include "core_internal.hpp"
@@ -30,6 +31,7 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_GETOBJECT && static_cast<LONG>(l) == UiaRootObjectId) ++rootRequests;
     if (msg == WM_APP + 80) {
         switch (w) {
+        case 76: return static_cast<LRESULT>(activeForm->handles.pauseIndicator.invoke().status);
         case 75: return static_cast<LRESULT>(activeForm->handles.chart.enable(l != 0).status);
         case 2: return static_cast<LRESULT>(activeForm->handles.tabs.activate({"v03"}).status);
         case 3: return static_cast<LRESULT>(activeForm->handles.dialogTemporary.remove().status);
@@ -206,6 +208,7 @@ int wmain(int argc, wchar_t** argv) {
             }).detach();
         }
         const int result = host.run();
+        returnAxeForeground(host.window(), argc, argv);
         return host.rendererFailed() ? static_cast<int>(isoduo::Status::rendererFailed) : result;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

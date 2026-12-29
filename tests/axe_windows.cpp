@@ -1,7 +1,6 @@
 // Drive only the two UIA test hosts. No desktop-wide scan or simulated input.
 #include "uia_demo_messages.hpp"
 #include "uia_client_helpers.hpp"
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -71,8 +70,10 @@ bool prepare(const Search& target, bool settings, unsigned step) {
     case 0: return true;
     case 1: return action(34) && action(29); // reveal and open Region
     case 2: return action(6);
-    case 3: return action(2);
-    case 4: return action(2) && action(7);
+    // Pause the continuously repainting indicator via its own button before
+    // walking the V03 tree. Keep the indicator and its UIA node in the scan.
+    case 3: return action(2) && action(76);
+    case 4: return action(2) && action(76) && action(7);
     default: return false;
     }
 }
@@ -97,7 +98,9 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
     std::cout << "Scanning " << key << std::endl;
     rows << key;
     Process app;
-    if (!app.start(host, std::wstring(appearance.begin(), appearance.end()), folder / (key + ".host.log"))) {
+    const auto launch = std::wstring(appearance.begin(), appearance.end()) +
+                        L" --axe-launcher " + std::to_wstring(GetCurrentProcessId());
+    if (!app.start(host, launch, folder / (key + ".host.log"))) {
         rows << " host=start-failed" << std::endl;
         return;
     }
@@ -110,6 +113,7 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
         rows << " host=window-missing" << std::endl;
         return;
     }
+    WaitForInputIdle(app.info.hProcess, 10000);
     SetForegroundWindow(target.window);
     for (int i = 0; i < 40 && GetForegroundWindow() != target.window; ++i) {
         if (WaitForSingleObject(app.info.hProcess, 50) != WAIT_TIMEOUT) break;
@@ -123,22 +127,26 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
         return;
     }
     rows << " before=" << step << std::flush;
-    Process tool;
     const auto args = L"--processid " + std::to_wstring(target.pid) +
-                      L" --scanrootwindowhandle " + std::to_wstring(reinterpret_cast<std::uintptr_t>(target.window)) +
-                      L" --outputdirectory \"" +
-                      folder.wstring() + L"\" --scanid " + std::wstring(key.begin(), key.end()) +
+                      L" --outputdirectory \"" + folder.wstring() + L"\" --scanid " +
+                      std::wstring(key.begin(), key.end()) +
                       L" --alwayssavetestfile --verbosity verbose";
-    DWORD code = 0;
-    bool ran = tool.start(axe, args, folder / (key + ".log")) &&
-               tool.finish(60000, code);
+    std::string exitCode = "start-failed";
+    {
+        // End a timed-out scanner before tearing down its UIA provider.
+        Process tool;
+        if (tool.start(axe, args, folder / (key + ".log"))) {
+            DWORD code = 0;
+            exitCode = tool.finish(60000, code) ? std::to_string(code) : "tool-failure";
+        }
+    }
     bool after = WaitForSingleObject(app.info.hProcess, 0) == WAIT_TIMEOUT && matches(target, settings, step);
     // End the fixture's message loop even when the close confirmation is on screen.
     DWORD hostCode = 0;
     bool stopped = WaitForSingleObject(app.info.hProcess, 0) == WAIT_TIMEOUT &&
                    PostThreadMessageW(app.info.dwThreadId, WM_QUIT, 0, 0) && app.finish(5000, hostCode);
     rows << " after=" << (after ? std::to_string(step) : "wrong")
-         << " exit=" << (ran ? std::to_string(code) : "tool-failure")
+         << " exit=" << exitCode
          << " host=" << (stopped ? std::to_string(hostCode) : "shutdown-failed") << std::endl;
 }
 }

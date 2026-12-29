@@ -1,4 +1,5 @@
 ﻿#include "check.hpp"
+#include "axe_windows_host.hpp"
 #include "uia_demo_messages.hpp"
 #include "desktop_host.hpp"
 #include "core_internal.hpp"
@@ -99,6 +100,7 @@ int wmain(int argc, wchar_t** argv) {
         active = &demo; originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(host.window(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(testProc)));
         ShowWindow(host.window(), SW_SHOWNOACTIVATE); UpdateWindow(host.window());
         auto result = host.run();
+        returnAxeForeground(host.window(), argc, argv);
         return saves == 0 ? result : 1;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -36,7 +36,7 @@ endif()
 file(WRITE "${evidence}/exclusions.txt" "none\n")
 file(WRITE "${evidence}/request.txt"
   "revision=${REVISION}\nconfiguration=${CONFIGURATION}\nmode=trial\nattempt=${attempt}\n"
-  "Axe.Windows=2.4.2\narchive=${archive_hash}\nexecutable=${exe_hash}\nexcluded_rules=none\n")
+  "Axe.Windows=2.4.2\narchive=${archive_hash}\nexecutable=${exe_hash}\nexcluded_rules=none\nv03_indicator=paused\n")
 
 execute_process(COMMAND "${DRIVER}" "${SHOWCASE}" "${DEMO}" "${axe}" "${evidence}"
   RESULT_VARIABLE result)

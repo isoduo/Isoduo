@@ -33,6 +33,10 @@ The numeric probes are zero-based in the order below for both Web and Material.
 | Showcase | v01, region, v02, v03, dialog |
 | Settings demo | general, items, appearance, about, items-dialog, delete-dialog, close-dialog, font-open |
 
+For V03 and its dialog the launcher pauses the activity indicator through
+its button so the UIA tree can be read without continuous repainting. The
+indicator remains in the scan. Retain the active-animation checks separately.
+
 Retain each attempt separately under `axe/<attempt>/evidence` in the build
 tree. `request.txt` records the full revision, configuration, attempt and
 tool hashes. `scans.txt` records each appearance, host, state, both probes
