@@ -1,6 +1,7 @@
 #pragma once
 #include "isoduo/core.hpp"
 #include "isoduo/appearance.hpp"
+#include <source_location>
 
 namespace isoduo {
 struct NodeRef { std::string id; std::optional<OptionValue> item = {}; bool operator==(const NodeRef&) const = default; };
@@ -100,7 +101,10 @@ public:
     void dispatchEvents();
 private:
     friend class Ui;
+    friend class TestingSession;
     friend class detail::UiState;
+    Result performImpl(const NodeRef& ref, Verb verb, Argument argument,
+                       std::optional<std::uint64_t> instance, std::source_location where);
     explicit SemanticTree(detail::UiState& state) : state_(&state) {}
     detail::UiState* state_;
 };

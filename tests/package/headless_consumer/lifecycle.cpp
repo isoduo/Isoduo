@@ -49,8 +49,10 @@ void independentSessions() {
     auto firstUi = (*first.get())->ui();
     auto secondUi = (*second.get())->ui();
     check(firstUi && secondUi, "Access both headless environments");
-    auto firstButton = (*firstUi.get())->addButton({.id = "button"});
-    auto secondButton = (*secondUi.get())->addButton({.id = "button"});
+    isoduo::ComponentConfig buttonConfig;
+    buttonConfig.id = "button";
+    auto firstButton = (*firstUi.get())->addButton(buttonConfig);
+    auto secondButton = (*secondUi.get())->addButton(std::move(buttonConfig));
     check(firstButton && secondButton, "Independent environments accept the same component ID");
     first.value.reset();
     check(bool(secondButton.get()->describe()), "Destroying one session must leave the other usable");
@@ -78,18 +80,21 @@ void stoppedUi() {
     check(bool(application), "Create UI for stopped-session case");
     auto& ui = **application.get();
     auto borrowed = TestingSession::borrow(ui);
-    auto text = ui.addTextField({.id = "text"});
+    isoduo::ComponentConfig textConfig;
+    textConfig.id = "text";
+    auto text = ui.addTextField(std::move(textConfig));
     check(borrowed && text, "Borrow running UI and add source field");
-    check(bool(text.get()->connectSource({
-        [&] {
-            if (failRead) throw std::runtime_error("source failed");
-            return std::u16string(u"ready");
-        },
-        [&](std::function<void()> callback) {
-            changed = std::move(callback);
-            return [] {};
-        }
-    })) && changed, "Install a public source and capture its notification");
+    isoduo::Source<std::u16string> source;
+    source.read = [&] {
+        if (failRead) throw std::runtime_error("source failed");
+        return std::u16string(u"ready");
+    };
+    source.subscribe = [&](std::function<void()> callback) -> std::function<void()> {
+        changed = std::move(callback);
+        return [] {};
+    };
+    check(bool(text.get()->connectSource(std::move(source))) && changed,
+          "Install a public source and capture its notification");
     failRead = true;
     changed();
     check(bool(ui.stopReason()), "The failed source read must stop the environment");

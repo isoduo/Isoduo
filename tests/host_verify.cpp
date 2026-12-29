@@ -512,6 +512,74 @@ void delayedPaint() {
                 "The next frame lands the thumb once and leaves the host idle");
 }
 
+void restoredPaint(std::wstring_view scenario) {
+    using namespace std::chrono_literals;
+    bool covered = false;
+    SplitFrame frame;
+    auto& host = frame.host;
+    const HWND window = host.window();
+    const bool occlusion = scenario == L"restore_from_occlusion";
+    host.hiddenSource([window] { return !IsWindowVisible(window) || IsIconic(window); });
+    host.coveredSource([&covered] { return covered; });
+    const auto before = host.frames();
+    const auto initialTime = frame.now;
+    frame.ink = {90, 30, 10};
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        if (frame.calls.size() != 1) return Result{};
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        auto continuation = frame.area.requestFrame();
+        if (!continuation) return continuation;
+        return detail::access(*frame.ui).keyDown({.key = Key::right});
+    })) && bool(frame.area.requestFrame()), "Request initial callback");
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 1 && frame.calls.front() == initialTime &&
+                host.frames() == before && frame.volume == 50,
+                "Timer dispatches the callback before painting");
+
+    if (occlusion) {
+        covered = true;
+        host.deliverTimerForTest();
+        test::check(host.scheduledTimerDelay() == 250, "Occluded host polls visibility");
+    } else {
+        ShowWindow(window, scenario == L"restore_from_hide" ? SW_HIDE : SW_SHOWMINNOACTIVE);
+    }
+    test::check(host.frames() == before && frame.calls.size() == 1 &&
+                !test::requireValue(frame.ui->animating()),
+                "Pause lands the transition without painting or replaying the callback");
+
+    frame.now += 16ms;
+    if (occlusion) {
+        covered = false;
+        host.deliverTimerForTest();
+    } else {
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+    }
+    test::check(host.frames() == before && frame.calls.size() == 1 &&
+                IsWindowVisible(window) && !IsIconic(window), "Restore before paint");
+    test::check(bool(detail::access(*frame.ui).keyDown({.key = Key::right})) &&
+                frame.volume == 55 && test::requireValue(frame.ui->animating()),
+                "Start a transition after restoration to distinguish the frame samples");
+
+    frame.now += 200ms;
+    UpdateWindow(window);
+    const auto content = test::requireValue(frame.area.content());
+    test::check(host.frames() == before + 1 && content.commands.size() == 1 &&
+                content.commands.front().color == frame.ink,
+                "First paint delivers the pending redraw");
+    test::check(paintedThumbAt(host, frame.slider, "volume", 0.55),
+                "First paint after restoration lands the slider at 55");
+    test::check(frame.calls.size() == 2 && frame.calls.back() == frame.now,
+                "Continuation runs once with the restored frame time");
+    const auto finished = host.frames();
+    frame.now += 16ms;
+    host.deliverTimerForTest();
+    UpdateWindow(window);
+    test::check(frame.calls.size() == 2 && host.frames() == finished && !host.scheduledTimerDelay(),
+                "Completed work leaves the host idle");
+}
+
 void redrawWithContinuation(bool cancel) {
     using namespace std::chrono_literals;
     SplitFrame frame;
@@ -5167,6 +5235,8 @@ int wmain(int argc, wchar_t** argv) {
         if (drawingFramesOnly) return drawingFrames();
         if (!splitFrame.empty()) {
             if (splitFrame == L"delayed_paint") delayedPaint();
+            else if (splitFrame == L"restore_from_hide" || splitFrame == L"restore_from_minimize" ||
+                     splitFrame == L"restore_from_occlusion") restoredPaint(splitFrame);
             else if (splitFrame == L"overdue_continuation") redrawWithContinuation(false);
             else if (splitFrame == L"canceled_continuation") redrawWithContinuation(true);
             else throw std::runtime_error("Unknown split frame case");

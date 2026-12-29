@@ -18,6 +18,12 @@ int unavailable(const char* why) {
     return 77;
 }
 
+int directWriteUnavailable(const char* operation, HRESULT result) {
+    std::cerr << "PR03 UNAVAILABLE " << operation << " HRESULT=0x"
+              << std::hex << static_cast<unsigned long>(result) << '\n';
+    return 77;
+}
+
 bool hosted() {
     wchar_t actions[16]{}, runner[32]{};
     return GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 16) == 4 &&
@@ -33,15 +39,28 @@ ComPtr<IDWriteFactory3> isolatedFactory() {
     return factory;
 }
 
-bool registered(const std::filesystem::path& path) {
-    auto factory = isolatedFactory();
+int verifyRegistration(const std::filesystem::path& path) {
+    ComPtr<IDWriteFactory3> factory;
+    const auto factoryResult = DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory3),
+        reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+    if (FAILED(factoryResult)) return directWriteUnavailable("DWriteCreateFactory", factoryResult);
     ComPtr<IDWriteFontSet> set;
+    const auto setResult = factory->GetSystemFontSet(&set);
+    if (FAILED(setResult)) return directWriteUnavailable("GetSystemFontSet", setResult);
     ComPtr<IDWriteFontFaceReference> face;
+    const auto faceResult = factory->CreateFontFaceReference(path.c_str(), nullptr, 0, DWRITE_FONT_SIMULATIONS_NONE, &face);
+    if (FAILED(faceResult)) return directWriteUnavailable("CreateFontFaceReference", faceResult);
     UINT32 index = 0;
     BOOL exists = FALSE;
-    return factory && SUCCEEDED(factory->GetSystemFontSet(&set)) &&
-           SUCCEEDED(factory->CreateFontFaceReference(path.c_str(), nullptr, 0, DWRITE_FONT_SIMULATIONS_NONE, &face)) &&
-           SUCCEEDED(set->FindFontFaceReference(face.Get(), &index, &exists)) && exists;
+    const auto findResult = set->FindFontFaceReference(face.Get(), &index, &exists);
+    if (FAILED(findResult)) return directWriteUnavailable("FindFontFaceReference", findResult);
+    if (!exists) {
+        std::cerr << "PR03 UNAVAILABLE registered face missing from DirectWrite system font set ("
+                  << set->GetFontCount() << " faces) after HKCU registration and AddFontResourceExW\n";
+        return 77;
+    }
+    return 0;
 }
 
 struct Registration {
@@ -93,7 +112,7 @@ int wmain(int argc, wchar_t** argv) {
     font.loaded = AddFontResourceExW(font.path.c_str(), 0, nullptr) > 0;
     if (!font.loaded) return unavailable("Windows rejected fixture");
     SendMessageTimeoutW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr);
-    if (!registered(font.path)) return unavailable("DirectWrite did not expose the registered user file");
+    if (const auto registration = verifyRegistration(font.path); registration != 0) return registration;
 
     const auto catalog = isoduo::systemFontCatalog();
     if (!catalog || !*catalog.get()) {

@@ -1,3 +1,9 @@
+function(find_gallery_images output result)
+  cmake_path(ABSOLUTE_PATH output NORMALIZE)
+  file(GLOB images RELATIVE "${output}" "${output}/*.bmp")
+  set("${result}" "${images}" PARENT_SCOPE)
+endfunction()
+
 function(check_manifest manifest)
   file(READ "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/expected.tsv" expected)
   if(NOT manifest STREQUAL expected)
