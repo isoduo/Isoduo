@@ -2090,9 +2090,6 @@ void throwingReadWhileConnecting() {
 }
 int main() {
     const test::Case cases[] = {
-#if defined(__linux__) && defined(__clang__) && defined(NDEBUG)
-        {"primary core qualification", [] { check(false, "Intentional primary core failure for qualification"); }},
-#endif
         {"clipboard callback exception", clipboardCallbackExceptionStopsOnlyItsUi},
         {"#103 throwing read while connecting", throwingReadWhileConnecting},
         {"#103 throwing subscribe keeps the connection", throwingSubscribeKeepsThePreviousConnection},

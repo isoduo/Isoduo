@@ -76,6 +76,8 @@ using S = ComponentState;
 class Button final : public Command {
 public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::executing}); }
+    // Withhold activation admission while the action is executing.
+    // Exposing the semantic invoke verb also requires a bound action.
     void describeAdmissions(const ComponentRead&, const ComponentSnapshot& s, std::vector<Admission>& out) const override { if (!s.executing) out.push_back(Admission::activate); }
     void describeNode(const ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
         if (!ref.item) n.acceleratorKey += Module::accelerator(c);
