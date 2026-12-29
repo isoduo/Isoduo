@@ -18,6 +18,30 @@ env:
   PREVIEW_FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
 
 jobs:
+  thread-sanitizer:
+    name: Linux ThreadSanitizer trial
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure ThreadSanitizer
+        run: cmake --preset linux-clang-tsan
+      - name: Build instrumented workloads
+        run: cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests --parallel 2
+      - name: Run ThreadSanitizer workloads
+        run: ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
+      - name: Upload ThreadSanitizer report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-clang-tsan-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/linux-clang-tsan/tsan.xml
+            build/linux-clang-tsan/Testing/Temporary/LastTest.log
+            build/linux-clang-tsan/source-revision.txt
   build:
     name: Linux ${{ matrix.compiler }}
     runs-on: ubuntu-24.04

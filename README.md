@@ -1000,3 +1000,25 @@ Confirm a suspected slowdown on comparable reruns before enabling a timing
 gate. Timing classifications remain advisory. The workload reports measure
 application operations. CI feedback-time targets measure how soon contributors
 receive test results.
+
+### Linux ThreadSanitizer trial
+
+Use the separate `linux-clang-tsan` preset for headless concurrency checks.
+
+```sh
+cmake --preset linux-clang-tsan
+cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests
+ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
+```
+
+The controls exercise the same two-thread workload with and without atomic
+synchronization. Both must pass before the framework cases run. The framework
+cases cover competing host claims and enforcement of UI-thread ownership.
+Runner memory-layout errors in the controls are reported separately from
+the expected race. The CI artifact includes per-case timing, report output
+and the build revision. Use those timings to evaluate the cost on the same
+runner before making the trial a required check.
+
+The preset covers headless tests. Native desktop posting, graphics drivers,
+and third-party libraries that were built without instrumentation are outside
+its coverage. Keep UI operations on their owning thread.
