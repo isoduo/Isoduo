@@ -32,6 +32,7 @@ file(WRITE "${work}/CTestTestfile.cmake"
   "add_test(Button.fixture \"${CMAKE_COMMAND}\" -P \"${work}/once.cmake\")\n")
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${work}"
   "-DREPORT_DIR=${work}/results" "-DCASE=Button.fixture"
+  "-DCTEST_ENVIRONMENT=ISODUO_REPORT_FIXTURE=instrumented;ISODUO_REPORT_SYMBOLIZER=/path with spaces"
   -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake"
   RESULT_VARIABLE result)
 if(result EQUAL 0 OR NOT EXISTS "${work}/results/first.xml"
@@ -45,7 +46,7 @@ if(NOT first MATCHES "status=\"fail\"" OR NOT retry MATCHES "status=\"run\""
     OR NOT first MATCHES "Expected activation count 1, actual 0"
     OR first MATCHES "name=\"legacy\"" OR retry MATCHES "name=\"legacy\""
     OR NOT failure_summary MATCHES "Expected activation count 1, actual 0"
-    OR NOT failure_summary MATCHES "Reproduce:")
+    OR NOT failure_summary MATCHES "Reproduce: `cmake -E env 'ISODUO_REPORT_FIXTURE=instrumented' 'ISODUO_REPORT_SYMBOLIZER=/path with spaces' ctest")
   message(FATAL_ERROR "Expected one selected failure and a passing diagnostic retry")
 endif()
 

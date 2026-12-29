@@ -33,6 +33,8 @@ jobs:
         run: cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests --parallel 2
       - name: Run ThreadSanitizer workloads
         run: ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
+      - name: Verify ThreadSanitizer case results
+        run: cmake -DREPORT=build/linux-clang-tsan/tsan.xml -P cmake/ci/VerifyThreadSanitizerCases.cmake
       - name: Upload ThreadSanitizer report
         if: always()
         uses: actions/upload-artifact@v4

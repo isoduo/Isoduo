@@ -268,6 +268,10 @@ if(ISODUO_BUILD_TESTS)
     target_compile_definitions(isoduo_animation_tests PRIVATE ISODUO_TESTING_TIMELINE)
   endif()
   if(ISODUO_THREAD_SANITIZER)
+    set_tests_properties(core_regressions PROPERTIES TIMEOUT 60
+      ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1:exitcode=66"
+      FIXTURES_REQUIRED tsan_runtime)
+    set_property(TEST core_regressions APPEND PROPERTY LABELS thread_sanitizer)
     set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
       "${PROJECT_SOURCE_DIR}/tests/thread_sanitizer_cases.cmake")
   endif()
