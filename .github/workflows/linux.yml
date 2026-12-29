@@ -240,6 +240,29 @@ jobs:
           name: linux-clipboard-transfer-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: build/linux-${{ matrix.compiler }}-release/linux-clipboard-transfer.xml
           if-no-files-found: error
+      - name: Check AT-SPI report validation
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
+        id: atspi_inventory
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^linux_atspi_inventory$'
+      - name: Install AT-SPI trial services
+        if: ${{ !cancelled() && steps.lifecycle_packages.outcome == 'success' }}
+        id: atspi_packages
+        continue-on-error: true
+        run: cmake -DATSPI_TRIAL=ON -P cmake/ci/InstallLinuxPackages.cmake
+      - name: Trial native X11 and Wayland AT-SPI events
+        if: ${{ !cancelled() && steps.atspi_packages.outcome == 'success' && steps.atspi_inventory.outcome == 'success' }}
+        id: atspi
+        continue-on-error: true
+        run: cmake "-DPRESET=linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxAtSpi.cmake
+      - uses: actions/upload-artifact@v4
+        if: always() && (steps.atspi.outcome == 'success' || steps.atspi.outcome == 'failure')
+        continue-on-error: true
+        with:
+          name: linux-atspi-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/linux-${{ matrix.compiler }}-release/linux-atspi.xml
+            build/linux-${{ matrix.compiler }}-release/linux-atspi-context.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always() && steps.lifecycle.outcome != 'skipped'
         continue-on-error: true
@@ -270,6 +293,8 @@ jobs:
             linux-${{ matrix.compiler }}-release ${{ steps.events.outcome }} linux_x11_events
             linux-${{ matrix.compiler }}-release ${{ steps.window.outcome }} wayland_window
             linux-${{ matrix.compiler }}-release ${{ steps.lifecycle.outcome }} linux_lifecycle
+            linux-${{ matrix.compiler }}-release ${{ steps.atspi_inventory.outcome }} linux_atspi_inventory
+            linux-${{ matrix.compiler }}-release ${{ steps.atspi.outcome }} linux_atspi
             linux-${{ matrix.compiler }}-release ${{ steps.x_clipboard.outcome }} linux_x11_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.wl_clipboard.outcome }} wayland_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.repaint.outcome }} linux_x11_clipboard_repaint wayland_clipboard_repaint

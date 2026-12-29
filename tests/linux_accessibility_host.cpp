@@ -479,7 +479,7 @@ int runTextFixture(bool headless) {
     return 0;
 }
 
-int runFixture(std::string mode) {
+int runFixture(std::string mode, std::string_view protocol = {}) {
     const bool enabled = mode != "disabled";
     const bool injectFailure = mode == "renderer-failure";
     const std::string prefix = enabled ? "fixture." : "private.";
@@ -628,6 +628,13 @@ int runFixture(std::string mode) {
     }, scroll, config, injectFailure ? &hooks : nullptr);
     if (!created.desktop) return 2;
     host = created.desktop.get();
+    if (!protocol.empty()) {
+        const auto expected = protocol == "x11" ? DesktopBackendKind::x11 : DesktopBackendKind::wayland;
+        if (!host->nativeWindow() || host->nativeWindow()->backend != expected) {
+            std::cerr << "Unexpected accessibility fixture backend\n";
+            return 7;
+        }
+    }
     if (host->setTitle(u"Invalid\nTitle").status != Status::invalidValue) return 3;
     Status status{};
     std::thread worker([&] { status = host->setTitle(u"Wrong thread").status; });
@@ -652,7 +659,7 @@ int main(int argc, char** argv) {
     if (mode == "atspi-destroyed-in-callback") return runAtSpiDestroyedInCallback(argc > 2 ? argv[2] : "");
     if (mode == "text-boundaries" || mode == "text-boundaries-headless")
         return runTextFixture(mode == "text-boundaries-headless");
-    if (mode != "dual") return runFixture(mode);
+    if (mode != "dual") return runFixture(mode, argc > 2 ? argv[2] : "");
     // Each host runs on its own UI thread, with both windows alive in one process.
     std::jthread disabled([] {
         if (const int status = runFixture("disabled")) std::exit(status);
