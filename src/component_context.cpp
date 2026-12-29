@@ -470,8 +470,8 @@ Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
     auto previous = std::exchange(disconnect, std::move(subscription.front()));
     install();
     // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
-    if (previous && !ui_.callApplication(Stop{"replaceSource: unsubscribe"}, std::array<bool*, 0>{}, previous))
-        return {Status::failed, u"Unsubscription failed"};
+    if (auto canceled = unsubscribe(std::move(previous), "replaceSource: unsubscribe"); !canceled)
+        return canceled;
     return ui_.stopped() ? Result{Status::failed, {}} : Result{};
 }
 struct ComponentWrite::OperationHold::Scope {

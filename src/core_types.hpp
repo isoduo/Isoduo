@@ -66,17 +66,6 @@ public:
 private:
     std::shared_ptr<std::function<T()>> read_;
 };
-// The data source a state has installed. Reading it is open to a read layer; subscribing is not: a read layer sees the
-// state as const. Made from the application's Source before anything is installed, so installing it cannot fail.
-template <class T> class InstalledSource {
-public:
-    InstalledSource() = default;
-    explicit InstalledSource(Source<T> source) : read(std::move(source.read)), subscribe_(std::move(source.subscribe)) {}
-    std::function<void()> subscribe(std::function<void()> changed) { return subscribe_(std::move(changed)); }
-    InstalledRead<T> read;
-private:
-    decltype(Source<T>::subscribe) subscribe_;
-};
 // What the generic popup code (closing, layout, painting, semantic bounds) uses of a component whose type opens a popup
 // (ComponentType::popup). It refers into the component's instance state.
 struct PopupParts {

@@ -724,6 +724,15 @@ desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The
 appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
 `public_api_failure` runs its allocation fault cases in Debug and Release.
 
+## Verify read connections
+
+`field_connection` exercises early and stale notifications, semantic capture, nested replacement, in-flight reads
+and writes, and cleanup through public handles. It covers both label connection forms, progress and all field kinds.
+`list_page` checks the focus candidate and the next keyboard action after reconnection. `removals`,
+`public_api_failure` and `subscription_termination` cover removal and failure cleanup.
+`public_core_contract` compiles and runs the core consumer. `component_registry` compiles the ownership checks,
+and `include_boundary` checks the component modules' include paths.
+
 ## Rerun the button test
 
 The AC06 button case runs under GoogleTest and GoogleMock. Other component cases

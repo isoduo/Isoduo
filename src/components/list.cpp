@@ -82,8 +82,8 @@ template <> struct TypeModule<ListHandle> {
                 return result;
             }};
     }
-    // A selection by key, pointer, menu row or semantic request: it reports no usage diagnostic. `value` is copied: the
-    // write may change the items and the cursor it came from.
+    // Runs the declared selection through the component's action channel. Copy the value because application callbacks
+    // may replace the items or move the candidate.
     static Result selectByUser(ComponentWrite& c, OptionValue value) {
         return c.perform(select(value));
     }
