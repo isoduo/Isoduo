@@ -764,8 +764,10 @@ the PR verdict and release process unchanged.
 The [verification plan and job inventory](cmake/ci/Feedback.md) describe
 the six groups, the installed package handoff and how to measure each run.
 
-The `identifier_naming`, `empty_catch` and `exception_escape` CTests run up to
-four parallel shards each. Set the Actions repository variable or local environment
+The `identifier_naming`, `empty_catch`, `exception_escape` and
+`cpp_diagnostics` CTests run up to four parallel shards each. See the
+[C++ diagnostic policy](cmake/ci/CppDiagnostics.md) for the enabled rules and
+fixtures. Set the Actions repository variable or local environment
 variable `ISODUO_ANALYSIS_SHARDS` to 1 through 4 to change the limit. Use 1 for a
 serial comparison. An explicit CMake cache value takes precedence. Each shard
 uses the configuration's compile database. The catch-site inventory still checks

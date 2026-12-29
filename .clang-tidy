@@ -1,5 +1,5 @@
-Checks: '-*,readability-identifier-naming,bugprone-empty-catch,bugprone-exception-escape'
-WarningsAsErrors: 'readability-identifier-naming,bugprone-empty-catch,bugprone-exception-escape'
+Checks: '-*,readability-identifier-naming,bugprone-empty-catch,bugprone-exception-escape,bugprone-undefined-memory-manipulation,cppcoreguidelines-slicing'
+WarningsAsErrors: 'readability-identifier-naming,bugprone-empty-catch,bugprone-exception-escape,bugprone-undefined-memory-manipulation,cppcoreguidelines-slicing'
 CheckOptions:
   bugprone-empty-catch.IgnoreCatchWithKeywords: ''
   readability-identifier-naming.ClassCase: CamelCase
