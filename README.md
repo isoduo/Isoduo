@@ -875,3 +875,26 @@ actions and queries.
    ```
 
 4. Review `THIRD_PARTY_NOTICES.txt`, rebuild and run the full tests and installed-package verification. Commit the vendored files, manifest, source descriptions and regenerated notices together. CI-only tools and example-only dependencies do not belong in the shipped notices.
+
+### Headless component benchmarks
+
+Configure a Release core build with `-DISODUO_BUILD_BENCHMARKS=ON` and build
+`isoduo_component_benchmark` and `isoduo_component_benchmark_allocations`.
+Both executables use the same headless workloads. The allocation variant counts
+scalar C++ `new` calls and requested bytes on the workload thread. It excludes
+aligned allocations and allocations made directly through the C allocator.
+
+Run each executable with `--benchmark_min_time=1x --benchmark_repetitions=5`
+and `--benchmark_out_format=json --benchmark_out=<scratch-path>`, using a different
+output file for each executable. Keep both JSON files outside the checkout.
+Reports include source revision and dirty state from configuration, compiler,
+configuration, instrumentation mode, workload, tree size and per-repetition
+results. Reconfigure after switching revisions. Compare matching benchmark
+names and configurations using `real_time`. That manually timed interval covers
+the workload operation and its in-loop assertions. An unreported warmup primes
+the runtime, and per-iteration setup and teardown stay outside the interval.
+
+Run CTest with `-R '^component_benchmark_report$'` in the enabled build to
+validate both variants. The check gates completed operations and repeatable
+allocation counts, and writes both JSON reports to the build directory. The
+Linux Clang core job keeps those reports as artifacts. Timing is advisory.

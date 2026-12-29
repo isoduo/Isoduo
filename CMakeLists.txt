@@ -22,6 +22,7 @@ configure_file(cmake/version.hpp.in "${PROJECT_BINARY_DIR}/generated/include/iso
 option(ISODUO_BUILD_DESKTOP "Build the native desktop host" ON)
 option(ISODUO_BUILD_TESTS "Build behavior tests" ON)
 option(ISODUO_BUILD_TESTING "Build the optional application testing module" OFF)
+option(ISODUO_BUILD_BENCHMARKS "Build headless component benchmarks" OFF)
 include(cmake/ci/CompilerCache.cmake)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/ThirdPartyManifest.cmake)
@@ -57,6 +58,11 @@ if(ISODUO_BUILD_TESTING)
   isoduo_target(isoduo_testing)
   target_link_libraries(isoduo_testing PUBLIC Isoduo::Core)
   add_library(Isoduo::Testing ALIAS isoduo_testing)
+endif()
+if(ISODUO_BUILD_BENCHMARKS)
+  block()
+    include(tests/component_benchmark.cmake)
+  endblock()
 endif()
 add_library(isoduo_appearance_web STATIC src/appearance_web.cpp)
 isoduo_target(isoduo_appearance_web)
@@ -104,6 +110,15 @@ target_include_directories(isoduo_settings_demo PUBLIC "${PROJECT_SOURCE_DIR}/ex
 target_link_libraries(isoduo_settings_demo PUBLIC isoduo_core)
 if(ISODUO_BUILD_TESTS)
   enable_testing()
+  include(tests/component_benchmark_targets.cmake)
+  if(ISODUO_BUILD_BENCHMARKS)
+    add_test(NAME component_benchmark_report COMMAND "${CMAKE_COMMAND}"
+      "-DPLAIN=$<TARGET_FILE:isoduo_component_benchmark>"
+      "-DCOUNTED=$<TARGET_FILE:isoduo_component_benchmark_allocations>"
+      "-DCONFIG=$<CONFIG>" "-DREVISION=${revision}"
+      "-DARCHIVE=${PROJECT_SOURCE_DIR}/third_party/benchmark.tar.gz"
+      -P "${PROJECT_SOURCE_DIR}/tests/component_benchmark_report.cmake")
+  endif()
   block()
     include(tests/googletest.cmake)
   endblock()

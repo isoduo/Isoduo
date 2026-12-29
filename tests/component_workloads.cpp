@@ -8,15 +8,19 @@
 #include <new>
 #include <string_view>
 #include <vector>
+#ifdef ISODUO_COMPONENT_BENCHMARK
+#include <benchmark/benchmark.h>
+#endif
 
 namespace {
 struct Allocations {
     std::size_t calls = 0;
     std::size_t bytes = 0;
 };
-thread_local Allocations allocations;
+[[maybe_unused]] thread_local Allocations allocations;
 }
 
+#ifndef ISODUO_WORKLOAD_NO_ALLOCATIONS
 void* operator new(std::size_t bytes) {
     if (void* memory = std::malloc(bytes ? bytes : 1)) {
         ++allocations.calls;
@@ -27,22 +31,47 @@ void* operator new(std::size_t bytes) {
 }
 void operator delete(void* memory) noexcept { std::free(memory); }
 void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
+#endif
 
 namespace {
 using namespace isoduo;
 using test::check;
 using test::requireValue;
 
+#ifdef ISODUO_COMPONENT_BENCHMARK
+struct Sample {
+    std::string_view phase;
+    std::size_t completed = 0;
+    Allocations allocated;
+    double seconds = 0;
+};
+Sample* activeSample = nullptr;
+bool failed = false;
+#endif
+
 template<class Work>
 void measure(std::size_t size, const char* phase, Work work) {
+#ifdef ISODUO_COMPONENT_BENCHMARK
+    if (activeSample->phase != phase) {
+        work();
+        return;
+    }
+#endif
     using Clock = std::chrono::steady_clock;
     const auto before = allocations;
     const auto start = Clock::now();
     const auto completed = work();
     const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
     const auto after = allocations;
+#ifdef ISODUO_COMPONENT_BENCHMARK
+    (void)size;
+    activeSample->completed = static_cast<std::size_t>(completed);
+    activeSample->allocated = {after.calls - before.calls, after.bytes - before.bytes};
+    activeSample->seconds = std::chrono::duration<double>(duration).count();
+#else
     std::cout << size << ',' << phase << ',' << completed << ',' << after.calls - before.calls << ','
               << after.bytes - before.bytes << ',' << duration.count() << std::endl;
+#endif
 }
 
 void selection(std::size_t size, const char* phase, bool nested, bool subscribed) {
@@ -131,6 +160,10 @@ void lifecycle(std::size_t size) {
         return children.size();
     });
     check(children == ids, "Root nodes must retain declaration order");
+#ifdef ISODUO_COMPONENT_BENCHMARK
+    if (activeSample->phase == "create")
+        return;
+#endif
 
     // Populate lazy semantic identities once so hit rates share the same starting state.
     measure(size, "prepareLookups", [&] {
@@ -185,9 +218,98 @@ void lifecycle(std::size_t size) {
     for (const auto& button : buttons)
         check(button.describe().status == Status::notFound, "Removed handle still live");
 }
+
+#ifdef ISODUO_COMPONENT_BENCHMARK
+constexpr std::size_t updateCount = 32;
+
+void repeatedUpdates(std::size_t size) {
+    const auto ui = test::createUi();
+    const auto button = requireValue(ui->addButton({.id = "changing", .label = u"Changing"}));
+    for (std::size_t index = 1; index < size; ++index)
+        requireValue(ui->addButton({.id = "b" + std::to_string(index), .label = u"Run"}));
+    measure(size, "repeatedUpdates", [&] {
+        std::size_t completed = 0;
+        for (std::size_t index = 0; index < updateCount; ++index) {
+            const bool enabled = index % 2 != 0;
+            check(bool(button.enable(enabled)), "Button update failed");
+            check(requireValue(button.describe()).enabled == enabled, "Button update did not propagate");
+            ++completed;
+        }
+        return completed;
+    });
+}
+
+template<class Work>
+void registerWorkload(const char* phase, Work work, std::size_t expected = 0) {
+    benchmark::RegisterBenchmark(phase, [=](benchmark::State& state) {
+        const auto size = static_cast<std::size_t>(state.range(0));
+        Allocations total;
+        try {
+            for (auto iteration : state) {
+                (void)iteration;
+                test::checks = 0;
+                Sample sample{.phase = phase, .allocated = {}};
+                activeSample = &sample;
+                work(size);
+                activeSample = nullptr;
+                check(sample.completed == (expected ? expected : size), "Unexpected completed operation count");
+                check(sample.seconds > 0, "Invalid sample duration");
+                total.calls += sample.allocated.calls;
+                total.bytes += sample.allocated.bytes;
+                state.SetIterationTime(sample.seconds);
+            }
+            state.counters["completed"] = benchmark::Counter(
+                static_cast<double>(expected ? expected : size), benchmark::Counter::kDefaults);
+            state.counters["allocations"] = benchmark::Counter(
+                static_cast<double>(total.calls), benchmark::Counter::kAvgIterations);
+            state.counters["requested_bytes"] = benchmark::Counter(
+                static_cast<double>(total.bytes), benchmark::Counter::kAvgIterations);
+        } catch (const std::exception& error) {
+            activeSample = nullptr;
+            failed = true;
+            state.SkipWithError(error.what());
+        }
+    })->Arg(100)->Arg(1000)->Arg(10000)->UseManualTime()->Unit(benchmark::kNanosecond);
+}
+#endif
 }
 
 int main(int argc, char** argv) {
+#ifdef ISODUO_COMPONENT_BENCHMARK
+    benchmark::Initialize(&argc, argv);
+    if (benchmark::ReportUnrecognizedArguments(argc, argv))
+        return 1;
+    benchmark::AddCustomContext("revision", ISODUO_WORKLOAD_REVISION);
+    benchmark::AddCustomContext("source_dirty", ISODUO_WORKLOAD_DIRTY);
+    benchmark::AddCustomContext("compiler", ISODUO_WORKLOAD_COMPILER);
+    benchmark::AddCustomContext("configuration", ISODUO_WORKLOAD_CONFIG);
+#ifdef ISODUO_WORKLOAD_NO_ALLOCATIONS
+    benchmark::AddCustomContext("allocation_instrumentation", "off");
+#else
+    benchmark::AddCustomContext("allocation_instrumentation", "scalar_new");
+#endif
+    registerWorkload("create", lifecycle);
+    registerWorkload("remove", lifecycle);
+    registerWorkload("propagate", [](std::size_t size) { selection(size, "propagate", false, false); }, 1);
+    registerWorkload("repeatedUpdates", repeatedUpdates, updateCount);
+    // Prime lazy runtime state before the first reported repetition. Each
+    // reported iteration still constructs and checks its own fixture.
+    try {
+        Sample warmup{.phase = {}, .allocated = {}};
+        activeSample = &warmup;
+        lifecycle(100);
+        selection(100, "propagate", false, false);
+        repeatedUpdates(100);
+        activeSample = nullptr;
+    } catch (const std::exception& error) {
+        std::cerr << "Workload warmup failed: " << error.what() << '\n';
+        benchmark::Shutdown();
+        return 1;
+    }
+    const auto matched = benchmark::RunSpecifiedBenchmarks();
+    benchmark::Shutdown();
+    return failed || matched == 0 ? 1 : 0;
+#else
     try {
         std::cout << "compiler=" ISODUO_WORKLOAD_COMPILER " config=" ISODUO_WORKLOAD_CONFIG "\n"
                      "components,phase,completed,allocations,bytes,ns\n";
@@ -206,4 +328,5 @@ int main(int argc, char** argv) {
         std::cerr << error.what() << '\n';
     }
     return 1;
+#endif
 }
