@@ -45,7 +45,7 @@ jobs:
         id: install_packages
         run: cmake -P cmake/ci/InstallLinuxPackages.cmake
       - name: Configure core
-        run: cmake --preset linux-${{ matrix.compiler }}-release-core
+        run: cmake --preset linux-${{ matrix.compiler }}-release-core -DISODUO_BUILD_BENCHMARKS=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }}
       - name: Build ${{ matrix.compiler == 'clang' && 'Clang' || 'GCC' }} core
         id: core_build
         run: cmake --build --preset linux-${{ matrix.compiler }}-release-core
@@ -65,7 +65,7 @@ jobs:
         id: package
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
         run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
-      - name: Keep primary results and the isolated button failure and rerun
+      - name: Keep core results and component benchmark reports
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
@@ -73,6 +73,7 @@ jobs:
           path: |
             ${{ runner.temp }}/primary-core.xml
             build/linux-clang-release-core/button-archive/*.xml
+            build/linux-clang-release-core/component-benchmark-*.json
           if-no-files-found: error
       - name: Report compiler cache hit rate
         id: compiler_cache

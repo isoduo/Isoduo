@@ -62,6 +62,13 @@ Source: https://github.com/KhronosGroup/Vulkan-Headers/tree/6802bb4733b63ed5efd3
   [LICENSE](https://github.com/google/googletest/blob/52eb8108c5bdec04579160ae17225d66034bd723/LICENSE).
   Only test builds use this archive. No test framework ships in the installed package.
 
+- Google Benchmark 1.9.4 at commit `eddb0241389718a23a42db6af5f0164b6e0139af`
+  from https://codeload.github.com/google/benchmark/tar.gz/eddb0241389718a23a42db6af5f0164b6e0139af
+  has SHA256 `5580831930bafe41ecb74f2af47d9adcec25d5bb02c30228d37b7032e0aa6122`.
+  [benchmark.tar.gz](benchmark.tar.gz) retains the upstream Apache 2.0
+  [LICENSE](https://github.com/google/benchmark/blob/eddb0241389718a23a42db6af5f0164b6e0139af/LICENSE).
+  The archive is used only by the optional benchmark executables.
+
 # CI-only tools
 
 - mesa-dist-win 26.2.5 MSVC, used only for Windows llvmpipe CI, not distributed with Isoduo:

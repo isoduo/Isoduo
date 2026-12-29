@@ -1,0 +1,10 @@
+function(verify_component_benchmark_digest archive)
+  file(SHA256 "${archive}" digest)
+  if(NOT digest STREQUAL "5580831930bafe41ecb74f2af47d9adcec25d5bb02c30228d37b7032e0aa6122")
+    message(FATAL_ERROR "benchmark.tar.gz source checksum mismatch: got ${digest}")
+  endif()
+endfunction()
+
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED ARCHIVE)
+  verify_component_benchmark_digest("${ARCHIVE}")
+endif()

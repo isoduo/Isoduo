@@ -1,0 +1,33 @@
+set(commit eddb0241389718a23a42db6af5f0164b6e0139af)
+set(archive "${PROJECT_SOURCE_DIR}/third_party/benchmark.tar.gz")
+include("${CMAKE_CURRENT_LIST_DIR}/component_benchmark_digest.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}")
+verify_component_benchmark_digest("${archive}")
+
+set(sources "${PROJECT_BINARY_DIR}/sources")
+file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${sources}")
+set(BENCHMARK_ENABLE_TESTING OFF)
+set(BENCHMARK_ENABLE_INSTALL OFF)
+set(BENCHMARK_ENABLE_GTEST_TESTS OFF)
+set(BENCHMARK_DOWNLOAD_DEPENDENCIES OFF)
+set(BENCHMARK_ENABLE_LIBPFM OFF)
+set(BENCHMARK_ENABLE_WERROR OFF)
+set(BENCHMARK_ENABLE_ASSEMBLY_TESTS OFF)
+set(BUILD_SHARED_LIBS OFF)
+add_subdirectory("${sources}/benchmark-${commit}" "${PROJECT_BINARY_DIR}/google-benchmark" EXCLUDE_FROM_ALL)
+if(MSVC)
+  target_compile_definitions(benchmark PRIVATE "$<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>")
+endif()
+
+foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations)
+  add_executable(${target} "${PROJECT_SOURCE_DIR}/tests/component_workloads.cpp")
+  isoduo_target(${target})
+  target_link_libraries(${target} PRIVATE Isoduo::Core benchmark::benchmark)
+  target_compile_definitions(${target} PRIVATE
+    ISODUO_COMPONENT_BENCHMARK
+    ISODUO_WORKLOAD_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+    ISODUO_WORKLOAD_CONFIG="$<CONFIG>"
+    ISODUO_WORKLOAD_REVISION="${revision}"
+    ISODUO_WORKLOAD_DIRTY="${dirty}")
+endforeach()
+target_compile_definitions(isoduo_component_benchmark PRIVATE ISODUO_WORKLOAD_NO_ALLOCATIONS)
