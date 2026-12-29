@@ -1,5 +1,7 @@
 #include "linux_session_process.hpp"
+#include <X11/Xlib.h>
 #include <filesystem>
+#include <memory>
 
 namespace {
 using namespace session;
@@ -48,6 +50,14 @@ void exercise(const std::string& probe, const std::string& backend, const std::s
     activate("Isoduo Clipboard Source", source);
     shortcut("g");
     expect(source, "clipboard-source", "Copy accepted");
+    if (x11) {
+        const std::unique_ptr<Display, decltype(&XCloseDisplay)> display(XOpenDisplay(nullptr), XCloseDisplay);
+        if (!display) throw std::runtime_error("Cannot open the isolated X11 display");
+        const auto clipboard = XInternAtom(display.get(), "CLIPBOARD", False);
+        await("Source did not publish the X11 clipboard", [&] {
+            return XGetSelectionOwner(display.get(), clipboard) != None;
+        });
+    }
     const auto target = start({probe, "target", backend, scenario}, "clipboard-target");
     activate("Isoduo Clipboard Target", target);
     shortcut("a");

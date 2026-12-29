@@ -17,8 +17,9 @@ int main(int argc, char** argv) {
     const std::string_view scenario = automated ? argv[3] : "";
     if (automated && (mode != "source" && mode != "target")) return 2;
     if (automated && std::string_view(argv[2]) != "x11" && std::string_view(argv[2]) != "wayland") return 2;
-    const bool plain = mode == "plain" || scenario == "plain" || (mode == "target" && scenario == "text-only");
     const bool large = automated ? scenario == "large" || scenario == "truncated" : mode == "large";
+    const bool plain = mode == "plain" || scenario == "plain" || (automated && large) ||
+                       (mode == "target" && scenario == "text-only");
     const bool source = automated ? mode == "source" : large || mode == "source" || mode == "readonly";
     RichText expected{u"\u7e41\u9ad4\u4e2d\u6587 Isoduo", {}};
     if (automated && large) {
@@ -34,7 +35,8 @@ int main(int argc, char** argv) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     ComponentConfig config{.id = "clipboard", .label = u"Clipboard", .value = u"replace me"};
-    config.multiline = config.rich = !plain;
+    config.rich = !plain;
+    config.multiline = !plain || large;
     config.visibleLines = 4;
     config.maxLength = 120000;
     auto field = ui.addTextField(config).value.value();
