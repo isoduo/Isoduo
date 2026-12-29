@@ -10,6 +10,7 @@
 #include "component_calls.hpp"
 #include "component_context.hpp"
 #include "core_types.hpp"
+#include "confirmation_groups.hpp"
 #include "field_connection.hpp"
 #include "layout_measure.hpp"
 #include "public_operation.hpp"
@@ -432,9 +433,9 @@ public:
     void semanticFrame(const Frame& frame);
     std::string semanticPage(std::string_view id) const;
     bool confirmationGroupContains(std::string_view button, std::string_view field) const {
-        auto group = confirmationMembers_.find(button);
-        return group != confirmationMembers_.end() &&
-            std::find(group->second.begin(), group->second.end(), field) != group->second.end();
+        const auto* members = confirmationGroups_.members(button);
+        return members && std::any_of(members->begin(), members->end(),
+            [&](const auto& member) { return member.id == field; });
     }
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     // Current display text: field content, or label text (bound provider wins over static value).
@@ -861,7 +862,7 @@ private:
     // its place among the components. Returns the component's id.
     Id addInstance(Component component);
     void releaseInstanceState(const Id& id);
-    std::map<Id, std::vector<Id>, std::less<>> confirmationMembers_;
+    ConfirmationGroups confirmationGroups_;
     std::vector<Id> pendingRemovals_;
     Id retiring_;
     bool removalPending(std::string_view id) const;

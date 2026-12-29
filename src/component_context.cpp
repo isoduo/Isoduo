@@ -33,7 +33,7 @@ Result ComponentRead::focusable() const {
 Result ComponentRead::invocable() const { return ui_.invocable(id_); }
 std::weak_ptr<void> ComponentRead::lifetime() const { return ui_.componentLifetime(id_); }
 bool ComponentRead::hasAction() const { return ui_.hasAction(id_); }
-bool ComponentRead::inConfirmationGroup() const { return ui_.confirmationMembers_.contains(id_); }
+bool ComponentRead::inConfirmationGroup() const { return ui_.confirmationGroups_.owns(id_); }
 bool ComponentRead::referencedByDialog() const {
     const auto& id = id_;
     return ui_.dialogMember(id) || std::any_of(ui_.dialogs_.begin(), ui_.dialogs_.end(), [&](const auto& entry) {
