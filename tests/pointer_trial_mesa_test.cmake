@@ -15,4 +15,3 @@ foreach(workflow pointer-trial uia render)
   set(expectedUrl "${url}")
   set(expectedHash "${hash}")
 endforeach()
-

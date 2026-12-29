@@ -29,4 +29,3 @@ foreach(outcome skipped failure error)
   check_inventory("${outcome}" "${invalid}" FALSE)
 endforeach()
 file(REMOVE "${report}")
-
