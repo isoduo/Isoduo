@@ -131,7 +131,7 @@ endfunction()
 
 function(linux_display_independent_checks out)
   set(${out} linux_fonts linux_preferences linux_desktop_startup linux_keys x11_ime wayland_ime
-    linux_render_verify_args linux_demo_perf_report settings_startup_linux PARENT_SCOPE)
+    linux_render_verify_args linux_demo_perf_report settings_startup_linux host_session_frame PARENT_SCOPE)
 endfunction()
 
 function(ordinary_checks)

@@ -182,7 +182,7 @@ jobs:
         if: ${{ !cancelled() && steps.install_packages.outcome == 'success' }}
         id: desktop_build
         run: cmake --workflow --preset linux-${{ matrix.compiler }}-release
-      - name: Run nine desktop checks without a display
+      - name: Run desktop checks without a display
         id: display_independent
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
         run: cmake "-DPRESET=linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxDisplayIndependent.cmake

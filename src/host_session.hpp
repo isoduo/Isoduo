@@ -124,6 +124,16 @@ public:
 
     // Makes the window's time the UI's tooltip and animation clock. Releasing the claim removes it.
     void startClocks();
+    enum class FrameDisposition { complete, draw, paused, stopped, busy };
+    struct PreparedFrame {
+        FrameDisposition disposition = FrameDisposition::complete;
+        bool scheduleFrame = false;
+        std::optional<Clock::time_point> time = std::nullopt;
+    };
+    // Prepares one frame at a native frame opportunity. Redraw indicates an outstanding native paint.
+    // At a draw handoff, reuse the returned sample when generating the draw list.
+    // The caller uses scheduleFrame to rearm native pacing.
+    PreparedFrame prepareFrame(bool redraw = false, bool hidden = false);
     // The next time the host has to act; empty when only a native event can bring more work. A hidden window
     // draws no frames, but its tooltip delays still expire. A covered window with a frame request is looked at
     // again after a while. A host that also needs the time it asked at passes it as now.
@@ -164,6 +174,14 @@ public:
     void editIme(ImeEdit edit);
 
 private:
+    struct FramePreparation {
+        PreparedFrame prepare(HostSession& host, bool redraw, bool hidden);
+        bool active = false;
+        bool redrawPending = false;
+        bool transitionPending = false;
+    };
+    FramePreparation preparation_;
+
     Frame buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal);
     // The UI environment behind the claim: everything the session asks of it goes through this panel.
     HostInput hostInput() const { return claim_.state(); }
