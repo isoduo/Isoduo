@@ -1290,6 +1290,82 @@ template <class Kind> void sourceReadsAndRepaints() {
     check(first.cancelled == 1 && second.cancelled == 1, "Each subscription ends once");
 }
 
+void labelNotificationRequiresCurrentInstallation() {
+    int repaints = 0;
+    int reads = 0;
+    int cancellations = 0;
+    int earlyRepaints = 0;
+    int cancellationRepaints = 0;
+    const auto ui = test::createUi();
+    const auto label = ShownLabel::add(*ui);
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    std::vector<std::function<void()>> notifications;
+    const auto source = [&](std::u16string text) -> Source<std::u16string> {
+        return {[&, text] { ++reads; return text; }, [&](std::function<void()> notify) {
+            const int before = repaints;
+            notify();
+            earlyRepaints += repaints - before;
+            notifications.push_back(notify);
+            return [&, notify] {
+                ++cancellations;
+                const int beforeCancel = repaints;
+                notify();
+                cancellationRepaints += repaints - beforeCancel;
+            };
+        }};
+    };
+    check(bool(label.connectSource(source(u"A"))), "Install A");
+    check(earlyRepaints == 0 && reads == 0, "A notification before installation does no work");
+    check(bool(label.connectSource(source(u"B"))), "Install B");
+    check(bool(label.connectSource(source(u"A"))), "Install A again");
+    check(earlyRepaints == 0 && cancellationRepaints == 0, "Notifications during subscription and cancellation do no work");
+    check(repaints == 3 && reads == 0 && cancellations == 2, "Only the installations ask for repaint");
+    notifications[0]();
+    notifications[1]();
+    check(repaints == 3 && reads == 0, "Earlier installations cannot notify");
+    notifications[2]();
+    check(repaints == 4 && reads == 0, "The current notification requests repaint without reading");
+    check(test::requireValue(label.describe()).value == u"A" && reads == 1, "The latest source reads on demand");
+    reads = 0;
+    const auto trigger = test::requireValue(ui->addButton({.id = "remove", .label = u"Remove"}));
+    check(bool(trigger.bind([&] {
+        check(bool(label.remove()), "Accept label removal");
+        const int before = repaints;
+        notifications[2]();
+        check(repaints == before && reads == 0 && cancellations == 2, "Pending removal ignores notifications before cancellation");
+        return Result{};
+    })), "Connect removal action");
+    check(bool(trigger.invoke()), "Finish label removal");
+    check(cancellations == 3, "Removal cancels the latest subscription once");
+    ShownLabel::add(*ui);
+    const int afterRemoval = repaints;
+    notifications[2]();
+    check(repaints == afterRemoval && reads == 0, "A notification cannot reach a reused label ID");
+}
+
+void stoppedLabelConnectionEndsAtTeardown() {
+    int repaints = 0;
+    int cancellations = 0;
+    std::function<void()> notification;
+    auto ui = test::createUi();
+    const auto label = ShownLabel::add(*ui);
+    check(bool(label.connectSource({
+        []() -> std::u16string { throw std::runtime_error("label read failed"); },
+        [&](std::function<void()> changed) {
+            notification = std::move(changed);
+            return [&] { ++cancellations; notification(); };
+        }
+    })), "Subscribe to an on-demand reader");
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    check(label.describe().status == Status::failed && ui->stopReason(), "A throwing read stops the UI");
+    const int afterStop = repaints;
+    notification();
+    check(repaints == afterStop && cancellations == 0, "A stopped label ignores notifications");
+    ui.reset();
+    notification();
+    check(repaints == afterStop && cancellations == 1, "Teardown cancels a stopped label's subscription once");
+}
+
 void labelSwitchesBetweenReaderAndSubscription() {
     NestingSource<std::u16string> model{u"subscribed"};
     int reads = 0, repaints = 0;
@@ -1714,6 +1790,8 @@ int main() {
         {"#344 connecting a progress bar asks for a repaint", connectingAsksForARepaint<ShownProgress>},
         {"label: source reads and repaints", sourceReadsAndRepaints<ShownLabel>},
         {"label: switching between reader and subscription", labelSwitchesBetweenReaderAndSubscription},
+        {"label: notifications require the current installation", labelNotificationRequiresCurrentInstallation},
+        {"label: subscription cleanup after stop", stoppedLabelConnectionEndsAtTeardown},
         {"progress: source reads and repaints", sourceReadsAndRepaints<ShownProgress>},
         {"checkbox: source reads and repaints", sourceReadsAndRepaints<Checkbox>},
         {"text: source reads and repaints", sourceReadsAndRepaints<PlainText>},

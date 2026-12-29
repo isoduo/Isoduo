@@ -838,7 +838,8 @@ private:
     }
     std::list<std::function<void()>> deferredDisconnects_;
     std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
-                                             void (UiState::*changed)(const Id&) = nullptr);
+                                             void (UiState::*changed)(const Id&) = nullptr,
+                                             std::function<bool()> current = {});
     std::uint64_t nextRequest_ = 0;
     FrameClock::time_point frameTime_{};
     bool dispatchingFrames_ = false;
