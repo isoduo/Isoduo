@@ -52,15 +52,24 @@ jobs:
       - name: Run primary core tests
         id: primary
         if: matrix.compiler == 'clang'
-        run: ctest --preset linux-clang-release-core -L '^primary_core$' --output-junit "${{ runner.temp }}/primary-core.xml"
+        run: >-
+          cmake -DBUILD_DIR=build/linux-clang-release-core -DPRESET=linux-clang-release-core
+          -DGROUP=primary-core "-DREPORT_DIR=${{ runner.temp }}/primary-core"
+          "-DLABEL=^primary_core$" -P cmake/ci/RunCTestReport.cmake
       - name: Run remaining Clang core checks
         id: remaining
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
-        run: ctest --preset linux-clang-release-core -LE '^(primary_core|static-analysis|package-consumer)$'
+        run: >-
+          cmake -DBUILD_DIR=build/linux-clang-release-core -DPRESET=linux-clang-release-core
+          -DGROUP=remaining-core "-DREPORT_DIR=${{ runner.temp }}/remaining-core"
+          "-DEXCLUDE_LABEL=^(primary_core|static-analysis|package-consumer)$" -P cmake/ci/RunCTestReport.cmake
       - name: Run GCC core tests and project checks
         id: gcc
         if: ${{ !cancelled() && matrix.compiler == 'gcc' && steps.core_build.outcome == 'success' }}
-        run: ctest --preset linux-gcc-release-core -LE '^(static-analysis|package-consumer)$'
+        run: >-
+          cmake -DBUILD_DIR=build/linux-gcc-release-core -DPRESET=linux-gcc-release-core
+          -DGROUP=core "-DREPORT_DIR=${{ runner.temp }}/remaining-core"
+          "-DEXCLUDE_LABEL=^(static-analysis|package-consumer)$" -P cmake/ci/RunCTestReport.cmake
       - name: Test package and consumers
         id: package
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
@@ -71,8 +80,15 @@ jobs:
         with:
           name: primary-core-${{ github.sha }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/primary-core.xml
+            ${{ runner.temp }}/primary-core/
             build/linux-clang-release-core/button-archive/*.xml
+          if-no-files-found: error
+      - name: Keep core check results
+        if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-checks-linux-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/remaining-core/
           if-no-files-found: error
       - name: Report compiler cache hit rate
         id: compiler_cache
