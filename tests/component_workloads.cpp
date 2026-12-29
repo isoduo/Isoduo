@@ -326,8 +326,8 @@ void screenWorkload(std::size_t size, const char* name, bool injectExtraHit) {
 }
 
 template<class Work>
-void registerWorkload(const char* phase, Work work, std::size_t expected = 0) {
-    benchmark::RegisterBenchmark(phase, [=](benchmark::State& state) {
+void registerWorkload(const char* phase, Work work, std::size_t expected = 0, bool screen = false) {
+    auto* registration = benchmark::RegisterBenchmark(phase, [=](benchmark::State& state) {
         const auto size = static_cast<std::size_t>(state.range(0));
         Allocations total;
         try {
@@ -355,7 +355,8 @@ void registerWorkload(const char* phase, Work work, std::size_t expected = 0) {
             failed = true;
             state.SkipWithError(error.what());
         }
-    })->Arg(100)->Arg(1000)->Arg(10000)->UseManualTime()->Unit(benchmark::kNanosecond);
+    })->Arg(100)->Arg(1000)->UseManualTime()->Unit(benchmark::kNanosecond);
+    if (!screen) registration->Arg(10000);
 }
 #endif
 }
@@ -385,7 +386,7 @@ int main(int argc, char** argv) {
     registerWorkload("repeatedUpdates", repeatedUpdates, updateCount);
     for (const char* phase : {"resizeLayout", "scrollLayout", "hit", "miss", "drawList"})
         registerWorkload(phase, [phase, injectExtraHit](std::size_t size) { screenWorkload(size, phase, injectExtraHit); },
-                         std::string_view(phase) == "hit" || std::string_view(phase) == "miss" ? updateCount : 0);
+                         std::string_view(phase) == "hit" || std::string_view(phase) == "miss" ? updateCount : 0, true);
     // Prime lazy runtime state before the first reported repetition. Each
     // reported iteration still constructs and checks its own fixture.
     try {

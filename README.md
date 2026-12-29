@@ -894,8 +894,8 @@ names and configurations using `real_time`. That manually timed interval covers
 the workload operation and its in-loop assertions. An unreported warmup primes
 the runtime, and per-iteration setup and teardown stay outside the interval.
 
-The screen workloads use 320 x 240 and 1280 x 720 viewports with 100,
-1,000, and 10,000 components. They cover arrangement after scrolling or
+The screen workloads use 320 x 240 and 1280 x 720 viewports with 100 and
+1,000 components. Existing lifecycle workloads also cover 10,000 components. They cover arrangement after scrolling or
 resizing, successful hits, clipped misses, and draw-list geometry.
 The scroll case changes a viewport offset through the frame input interface
 before running the current layout implementation. The draw case measures
@@ -906,7 +906,7 @@ build. Completed operations and repeatable allocation counts are required.
 A control executes an extra hit query and must fail the work-count check.
 
 The Linux Clang core job retains the raw reports and a comparison table. For
-each workload and instrumentation mode, the first three repetitions establish
+each screen workload and instrumentation mode, the first three repetitions establish
 a same-run baseline and the last three provide a second sample. The table
 reports medians, observed ranges, and deltas. The raw reports retain individual
 durations and standard deviations. A slowdown is flagged when the ranges do
