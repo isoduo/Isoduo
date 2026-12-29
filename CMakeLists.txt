@@ -139,6 +139,16 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_perf_tests)
   target_include_directories(isoduo_perf_tests PRIVATE src)
   add_primary_core_test(perf_instrumentation isoduo_perf_tests)
+  add_executable(isoduo_component_workloads tests/component_workloads.cpp)
+  isoduo_target(isoduo_component_workloads)
+  target_link_libraries(isoduo_component_workloads PRIVATE Isoduo::Core)
+  target_compile_definitions(isoduo_component_workloads PRIVATE
+    ISODUO_WORKLOAD_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+    ISODUO_WORKLOAD_CONFIG="$<CONFIG>")
+  add_primary_core_test(component_workloads isoduo_component_workloads 100)
+  add_test(NAME component_workload_report COMMAND "${CMAKE_COMMAND}"
+    "-DWORKLOAD=$<TARGET_FILE:isoduo_component_workloads>" "-DCONFIG=$<CONFIG>"
+    -P "${PROJECT_SOURCE_DIR}/tests/component_workload_report.cmake")
   add_executable(isoduo_tick_wait_tests tests/tick_wait.cpp)
   isoduo_target(isoduo_tick_wait_tests)
   add_primary_core_test(tick_wait isoduo_tick_wait_tests)
