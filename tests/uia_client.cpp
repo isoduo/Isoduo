@@ -516,8 +516,51 @@ static bool providerErrorCase(const wchar_t* host) {
     return failed && stopped;
 }
 
+template<class Find, class Delay>
+static auto findTooltip(bool opened, Find find, Delay delay) {
+    // The open event is mandatory. One lookup still supplies the failure diagnostic.
+    if (!opened) return find();
+
+    decltype(find()) tip = nullptr;
+    for (int attempt = 0; attempt < 30 && !tip; ++attempt) {
+        tip = find();
+        if (!tip) delay(100);
+    }
+    return tip;
+}
+
+static bool tooltipLookupTest() {
+    const auto check = [](const char* description, bool opened, int foundOn,
+                          int expectedLookups, int expectedDelays, bool expectedFound) {
+        int element = 0;
+        int lookups = 0;
+        int delays = 0;
+        bool delayMatches = true;
+        const auto tip = findTooltip(opened, [&]() -> int* {
+            return ++lookups == foundOn ? &element : nullptr;
+        }, [&](unsigned milliseconds) {
+            ++delays;
+            delayMatches &= milliseconds == 100;
+        });
+        const bool pass = tip == (expectedFound ? &element : nullptr) &&
+                          lookups == expectedLookups && delays == expectedDelays && delayMatches;
+        std::cout << description << ": " << (pass ? "PASS" : "FAIL")
+                  << " (lookups=" << lookups << ", delays=" << delays
+                  << ", found=" << bool(tip) << ")\n";
+        return pass;
+    };
+    bool pass = check("Missing open event and element", false, 0, 1, 0, false);
+    pass &= check("Missing open event with diagnostic element", false, 1, 1, 0, true);
+    pass &= check("Open event with all lookups missing", true, 0, 30, 30, false);
+    pass &= check("Open event with element on last attempt", true, 30, 30, 29, true);
+    return pass;
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::cout << std::unitbuf;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--test-tooltip-lookup") {
+        return tooltipLookupTest() ? 0 : 1;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (argc == 3 && std::wstring(argv[1]) == L"--ime-probe") {
         if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
@@ -968,8 +1011,9 @@ int wmain(int argc, wchar_t** argv) {
         auto tipSource = findId(automation, root, L"form.title.pages.v03.half");
         auto focusTip = tipSource ? tipSource->SetFocus() : E_FAIL;
         bool tipEvent = tipSetup == 0 && SUCCEEDED(focusTip) && SUCCEEDED(tipSubscribed) && WaitForSingleObject(tipEvents->received, 3000) == WAIT_OBJECT_0;
-        IUIAutomationElement* tip = nullptr;
-        for (int attempt = 0; attempt < 30 && !tip; ++attempt) { tip = findId(automation, root, L"form.title.pages.v03.half.tip"); if (!tip) Sleep(100); }
+        auto tip = findTooltip(tipEvent, [&] {
+            return findId(automation, root, L"form.title.pages.v03.half.tip");
+        }, [](DWORD milliseconds) { Sleep(milliseconds); });
         CONTROLTYPEID tipType = 0; BSTR tipName = nullptr;
         bool tooltip = tipEvent && tip && SUCCEEDED(tip->get_CurrentControlType(&tipType)) && tipType == UIA_ToolTipControlTypeId && SUCCEEDED(tip->get_CurrentName(&tipName)) && tipName && std::wstring(tipName) == L"Adjusts demo progress without starting any background work.";
         if (!tooltip) std::cout << "tip setup=" << tipSetup << " event=" << tipEvent << " element=" << bool(tip) << " type=" << tipType << " subscribed=" << std::hex << tipSubscribed << std::dec << '\n';
