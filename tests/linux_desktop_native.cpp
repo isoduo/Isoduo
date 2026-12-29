@@ -4,6 +4,7 @@
 #include "client_geometry.hpp"
 #include "desktop_paint.hpp"
 #include "renderer.hpp"
+#include "renderer_failure_checks.hpp"
 #include "check.hpp"
 #include "stop_checks.hpp"
 #include "core_internal.hpp"
@@ -370,9 +371,15 @@ int focusReveal(DesktopConfig config) {
     return 0;
 }
 
-void applicationFrames(DesktopConfig config) {
+int applicationFrames(DesktopConfig config) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
+    auto draft = test::requireValue(ui.addTextField({.id = "draft", .value = u"Saved value"}));
+    check(bool(draft.connectSource({[] { return std::u16string(u"Saved value"); }, test::ignoreNotifications})),
+          "Connect the draft's saved value");
+    check(bool(draft.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; })),
+          "Connect the draft's write policy");
+    check(bool(draft.setValue(u"Unsaved edit")), "Create an unsaved edit before opening the desktop");
     auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
     auto spacer = test::requireValue(ui.addDrawingArea({.id = "spacer", .label = u"Spacer"}));
     auto page = [&] { return layout::scroll(layout::column({
@@ -383,13 +390,32 @@ void applicationFrames(DesktopConfig config) {
     int calls = 0, presents = 0, recovery = 0;
     config.onRendererFailed = [&](Desktop& host, const RendererFailure&) {
         check(calls == 1 && !test::requireValue(ui.animating()), "Failed presentation pauses the continuation");
+        check(presents == 0, "The failed first frame is not presented");
+        check(rendererFailurePreservesDraft(draft, u"Unsaved edit"), "Renderer failure makes the draft read-only");
+        hooks.failRebuildOnce = true;
+        check(host.rebuildRenderer().status == Status::failed && host.rendererFailed(),
+              "A controlled rebuild failure leaves the renderer failed");
+        check(rendererFailurePreservesDraft(draft, u"Unsaved edit"), "Failed rebuild leaves the draft read-only");
         check(area.cancelFrame() && area.requestFrame(), "Accept cancellation and requests during failure");
         check(bool(host.rebuildRenderer()), "Rebuild after the callback already ran");
+        check(draft.draft().value == u"Unsaved edit" && bool(draft.setValue(u"Recovered edit")),
+              "Successful rebuild preserves the draft and restores editing");
         ++recovery;
     };
     auto opened = LinuxDesktopTest::create(ui, webAppearance(), page, scroll, config, &hooks);
+    if (config.renderBackend == RenderBackendKind::vulkan && opened.failure &&
+        (opened.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         opened.failure->kind == StartupFailureKind::contextVersion)) {
+        std::cerr << utf8FromUtf16(opened.failure->message) << '\n';
+        return 77;
+    }
     checkStartup(opened);
     auto& host = *opened.desktop;
+    check(host.nativeWindow() && (!config.backend || host.nativeWindow()->backend == *config.backend),
+          "The native window uses the requested desktop backend");
+    const auto caps = host.capabilities();
+    check(caps.renderBackend == config.renderBackend && !caps.renderer.empty(), "The desktop uses the requested renderer");
+    std::cout << "Renderer " << utf8FromUtf16(caps.renderer) << " / " << utf8FromUtf16(caps.version) << '\n';
     check(ui.simulateFrame({}).status == Status::notSupported, "Desktop owns frame time");
     using namespace std::chrono_literals;
     std::chrono::steady_clock::time_point now{};
@@ -461,12 +487,14 @@ void applicationFrames(DesktopConfig config) {
     });
     const bool wayland = host.nativeWindow()->backend == DesktopBackendKind::wayland;
     auto run = host.run();
+    check(run.status == Status::ok, "The frame and recovery scenario runs to completion");
     check(idle, "Ten seconds idle after the last frame request");
     check(!wayland || (compositorWaits > 0 && !shortWait), "Wayland waits for compositor release without a 16ms timer");
-    check(run.status == Status::ok && scrollFrame && calls == scrollFrame + 3 && recovery == 1, "Resume the continuation after explicit rebuild");
+    check(scrollFrame && calls == scrollFrame + 3 && recovery == 1, "Resume the continuation after explicit rebuild");
     check(ordered, "Ordered times and no submissions for callback-only frames");
     check(clipped, "Scrolling out pauses the request");
     check(resumed, "Visibility restoration runs the callback at the advanced time");
+    return 0;
 }
 void checkFaults(DesktopConfig config) {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -680,7 +708,7 @@ int main(int argc, char** argv) {
     if (argc != 3 && !rendererCase) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
                      "<faults|close|program|wrapper|low-version|locale|configured-locale|retained-item-painting"
-                     "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
+                     "|{fault-sweep|first-acquire-retry|frames|ui-stop|page-exception|post-exception|close-exception"
                      "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error"
                      "|layout-retained|layout-initially-invalid|focus-reveal} --render-backend {opengl|vulkan}>\n";
         return 2;
@@ -700,6 +728,19 @@ int main(int argc, char** argv) {
             config.renderBackend = test::rendererFaultSweep::renderBackend(argv[4]);
             if (mode == "fault-sweep") return test::rendererFaultSweep::run(config);
             if (!config.backend && !std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return 77;
+            if (mode == "first-acquire-retry") {
+                check(config.renderBackend == RenderBackendKind::vulkan, "First acquisition retry requires Vulkan");
+                for (const auto result : {VK_TIMEOUT, VK_NOT_READY}) {
+                    std::cout << "First acquire retry: " << (result == VK_TIMEOUT ? "timeout" : "not ready") << std::endl;
+                    using namespace test::rendererFaultSweep;
+                    paints(config, [result](auto& hooks) { hooks.acquireResultAtFrame = {1, result}; },
+                        [](const auto&, const auto&, const auto& hooks) {
+                            check(hooks.acquireResultAtFrame.frame == 0 && hooks.vulkanDrawAttempts > 1,
+                                  "The first acquisition defers and a later draw presents");
+                        }, PaintInjection::beforeRun);
+                }
+                return 0;
+            }
             if (mode == "ui-stop") return uiStop(config, StopScenario::command);
             if (mode == "page-exception") return uiStop(config, StopScenario::page);
             if (mode == "post-exception") return uiStop(config, StopScenario::post);
@@ -713,8 +754,7 @@ int main(int argc, char** argv) {
             if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
                 return uiStop(config, StopScenario::openGLDebug);
             check(mode == "frames", "Unknown renderer verification mode");
-            applicationFrames(config);
-            return 0;
+            return applicationFrames(config);
         }
         if (mode == "retained-item-painting") retainedItemPainting();
         else if (mode == "locale") concurrentX11Locale(config);

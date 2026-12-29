@@ -137,6 +137,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     bool focused = false, attached = false, dirty = true, closing = false, running = false;
     bool reportingStop = false;
     bool hidden = false;
+    bool hasPresentedFrame = false;
     std::uint64_t retryAt = 0;
     bool painting = false;
     struct WorkScope {
@@ -167,7 +168,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     void updateIme(const std::optional<ImeState>& state, bool externalChange) override {
         window->updateIme(state, externalChange);
     }
-    void stopTimers() override { retryAt = 0; } // the pending X11 frame retry
+    void stopTimers() override { retryAt = 0; }
     void discardFrame() override { window->discardFrame(); }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
@@ -356,6 +357,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         hostSession.syncIme(focused && !closing && !recovery.failed(), externalChange);
     }
     void paint() {
+        const bool retryingFirstFrame = retryAt && pacesFrames();
         retryAt = 0;
         auto& state = access(ui);
         UiState::HostFrame clock(state);
@@ -391,7 +393,9 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             }
             const auto& canvas = *recording;
             if (closing || ui.stopReason()) return;
-            window->requestFrame();
+            // A first-buffer retry can already have a callback queued for
+            // the commit that attaches the buffer.
+            if (!retryingFirstFrame || window->prepareFrame()) window->requestFrame();
             if (measureFrame) {
                 const auto beforeDelay = PerfClock::now();
                 if (paintDelay.count()) std::this_thread::sleep_for(paintDelay);
@@ -406,13 +410,21 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             } else {
                 recovery.renderer()->draw(canvas.list, width, height);
             }
+            hasPresentedFrame = true;
             if (!ui.stopReason() && observeFrame) observeFrame(hostSession.frame(), hostSession.geometry());
             if (!ui.stopReason() && observePaint) observePaint(hostSession.frame(), canvas.list);
         } catch (const DeferredFrame&) {
             if (ui.stopReason()) return;
             dirty = true;
-            window->deferFrame();
-            if (config.backend == DesktopBackendKind::x11) retryAt = nowMs() + 16;
+            if (pacesFrames() && !hasPresentedFrame) {
+                // Wayland cannot pace an unmapped surface. Keep the callback
+                // pending for the first buffer commit and retry the dirty frame
+                // after yielding to the event loop.
+                retryAt = nowMs() + 16;
+            } else {
+                window->deferFrame();
+                if (!pacesFrames()) retryAt = nowMs() + 16;
+            }
         } catch (const FrameError& error) {
             if (ui.stopReason()) return;
             recovery.fail(error);
@@ -537,7 +549,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     }
     bool frameReady() {
         if (hidden || recovery.failed() || nowMs() < retryAt) return false;
-        return (dirty || hostSession.animationDue()) && window->prepareFrame();
+        return (dirty || hostSession.animationDue()) && ((retryAt && pacesFrames()) || window->prepareFrame());
     }
     int delay() {
         if (recovery.failed()) return -1;
