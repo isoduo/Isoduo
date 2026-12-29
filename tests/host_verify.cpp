@@ -2,6 +2,7 @@
 #include "drawing_frame_checks.hpp"
 #include "real_input_profiles.hpp"
 #include "presentation_matrix.hpp"
+#include "pr03/primary.hpp"
 #include "render_role_checks.hpp"
 #include "settings_demo.hpp"
 #include "core_internal.hpp"
@@ -4460,7 +4461,7 @@ void checkUserFonts(Report& report) {
                     PresentationSettings settings;
                     settings.fontFamily = family;
                     const auto resolved = test::requireValue(catalog.resolve(settings));
-                    report.check("PR03", catalog.contains(family) && resolved.requestedAvailable && resolved.primary == family,
+                    report.check("PR03", test::primaryFamily(family, catalog.contains(family), resolved),
                                  narrow(family) + " | " + narrow(path.native()));
                 }
             } catch (const std::exception& error) {
@@ -4577,6 +4578,7 @@ int trialScreenshots(const std::filesystem::path& folder, Report* report) {
             settings.density = compact ? Density::compact : Density::standard;
             settings.textSize = size;
             if (!f.form.ui.setPresentation(settings) || !f.form.handles.tabs.activate({"v01"})) return 1;
+            if (f.form.ui.presentation() != settings) return 1;
             f.form.scroll.offset = 0;
             auto file = name + "-" + (dark ? "dark" : "light") + "-" + (compact ? "compact" : "standard") + "-" + std::to_string(size) + ".bmp";
             f.host.render(960, 720, 1.f, folder / file);
@@ -4817,10 +4819,11 @@ LONG WINAPI reportCrash(EXCEPTION_POINTERS* info) {
 int wmain(int argc, wchar_t** argv) {
     std::cout << std::unitbuf;
     SetUnhandledExceptionFilter(reportCrash);
+    bool trial = false;
     try {
         std::filesystem::path evidence = "host-evidence";
         bool drawingFramesOnly = false;
-        bool drawingRecoveryOnly = false, drawingPixels = false, dl01Only = false, trial = false, matrix = false, presentation = false, backendCheck = false, r06Only = false, ddOnly = false, contextMenuOnly = false, animationOnly = false;
+        bool drawingRecoveryOnly = false, drawingPixels = false, dl01Only = false, matrix = false, presentation = false, backendCheck = false, r06Only = false, ddOnly = false, contextMenuOnly = false, animationOnly = false;
         bool multilineOnly = false, verticalOnly = false, richtextOnly = false, wordSelectOnly = false, justifyOnly = false;
                 bool uiaIme = false, demoComparison = false, demoPerf = false, demoPerfFont = false;
         bool ime = false, clipboardOnly = false, dpi = false, x02Only = false, x04Only = false, x04ClippedOnly = false, x04ExecutingOnly = false, x04DisabledOnly = false, x04SelectionOnly = false, hoverOnly = false, focusOnly = false;
@@ -4983,7 +4986,7 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Invalid verification options");
         return ime ? runIme(evidence) : hoverOnly ? runHover(evidence) : focusOnly ? runFocus(evidence) : dpi ? runDpi(evidence) : clipboardOnly ? runClipboard(evidence, repeat) : x02Only ? runX02(evidence) : x04Only ? runX04(evidence) : x04ClippedOnly ? runX04Clipped(evidence) : x04ExecutingOnly ? runX04Executing(evidence) : x04DisabledOnly ? runX04Disabled(evidence) : x04SelectionOnly ? runX04Selection(evidence) : run(evidence);
     } catch (const detail::StartupError& e) {
-        if (Fixture::renderBackend==RenderBackendKind::vulkan && (e.failure.kind==StartupFailureKind::renderBackendUnavailable ||
+        if ((trial || Fixture::renderBackend==RenderBackendKind::vulkan) && (e.failure.kind==StartupFailureKind::renderBackendUnavailable ||
             e.failure.kind==StartupFailureKind::contextVersion)) return 77;
         std::cerr << "Renderer startup failed\n"; return 1;
     } catch (const std::exception& e) {

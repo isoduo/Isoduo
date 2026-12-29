@@ -475,6 +475,17 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
   endif()
   if(ISODUO_BUILD_TESTS)
     # Native verification: real window, real message translation/dispatch, offscreen evidence.
+    add_executable(isoduo_font_oracle tests/pr03/oracle.cpp)
+    isoduo_target(isoduo_font_oracle)
+    add_test(NAME host_pr03_oracle COMMAND isoduo_font_oracle)
+    add_test(NAME host_pr04_manifest COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/pr04/contract.cmake")
+    # Registration is an explicit trial on disposable CI profiles only.
+    add_executable(isoduo_user_font_trial tests/pr03/disposable_profile.cpp)
+    isoduo_target(isoduo_user_font_trial)
+    target_compile_definitions(isoduo_user_font_trial PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+    target_link_libraries(isoduo_user_font_trial PRIVATE isoduo_desktop dwrite shell32 ole32 advapi32 gdi32 user32)
+    configure_file("${harfbuzz_SOURCE}/test/subset/data/fonts/Ubuntu-Regular.ttf"
+      "${CMAKE_BINARY_DIR}/pr03/Ubuntu-Regular.ttf" COPYONLY)
     add_executable(isoduo_host_verify tests/host_verify.cpp)
     isoduo_target(isoduo_host_verify)
     target_include_directories(isoduo_host_verify PRIVATE src examples/settings_demo)

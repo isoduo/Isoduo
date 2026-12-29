@@ -146,6 +146,25 @@ jobs:
         id: static
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --timeout 900 -L '^static-analysis$' -E '^identifier_naming'
+      - name: Capture PR04 V01 gallery (trial)
+        id: gallery
+        if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}"
+          "-DOUTPUT=build/Release/pr04-${{ github.run_attempt }}" -P tests/pr04/capture.cmake
+      - name: Save PR04 gallery for owner review
+        if: ${{ !cancelled() && steps.gallery.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr04-windows-clang-cl-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/Release/pr04-${{ github.run_attempt }}/
+          if-no-files-found: error
+      - name: Check PR03 on the disposable runner profile (trial)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.environment == 'github-hosted' }}
+        continue-on-error: true
+        run: cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}" -P tests/pr03/trial.cmake
       - name: Upload render evidence and CTest logs
         if: always()
         uses: actions/upload-artifact@v4

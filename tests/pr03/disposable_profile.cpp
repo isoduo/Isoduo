@@ -1,0 +1,112 @@
+// Runs only as the last desktop action on a fresh GitHub-hosted Windows VM.
+#include "primary.hpp"
+#include <windows.h>
+#include <dwrite_3.h>
+#include <shlobj.h>
+#include <wrl/client.h>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+
+namespace {
+using Microsoft::WRL::ComPtr;
+constexpr wchar_t valueName[] = L"Ubuntu (TrueType)";
+constexpr wchar_t fontKey[] = LR"(Software\Microsoft\Windows NT\CurrentVersion\Fonts)";
+
+int unavailable(const char* why) {
+    std::cerr << "PR03 UNAVAILABLE " << why << '\n';
+    return 77;
+}
+
+bool hosted() {
+    wchar_t actions[16]{}, runner[32]{};
+    return GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 16) == 4 &&
+           std::wstring_view(actions) == L"true" &&
+           GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", runner, 32) == 13 &&
+           std::wstring_view(runner) == L"github-hosted";
+}
+
+ComPtr<IDWriteFactory3> isolatedFactory() {
+    ComPtr<IDWriteFactory3> factory;
+    DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory3),
+                        reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+    return factory;
+}
+
+bool registered(const std::filesystem::path& path) {
+    auto factory = isolatedFactory();
+    ComPtr<IDWriteFontSet> set;
+    ComPtr<IDWriteFontFaceReference> face;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    return factory && SUCCEEDED(factory->GetSystemFontSet(&set)) &&
+           SUCCEEDED(factory->CreateFontFaceReference(path.c_str(), nullptr, 0, DWRITE_FONT_SIMULATIONS_NONE, &face)) &&
+           SUCCEEDED(set->FindFontFaceReference(face.Get(), &index, &exists)) && exists;
+}
+
+struct Registration {
+    std::filesystem::path path;
+    HKEY key = nullptr;
+    bool copied = false, written = false, loaded = false;
+
+    ~Registration() {
+        if (loaded) RemoveFontResourceExW(path.c_str(), 0, nullptr);
+        if (written) RegDeleteValueW(key, valueName);
+        if (key) RegCloseKey(key);
+        if (copied) DeleteFileW(path.c_str());
+    }
+};
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 3 || std::wstring_view(argv[1]) != L"--disposable-profile" || !hosted())
+        return unavailable("requires an isolated GitHub-hosted profile");
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(argv[2], error)) return unavailable("Ubuntu fixture missing");
+    {
+        auto factory = isolatedFactory();
+        ComPtr<IDWriteFontCollection> collection;
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        if (!factory || FAILED(factory->GetSystemFontCollection(&collection, TRUE)) ||
+            FAILED(collection->FindFamilyName(L"Ubuntu", &index, &exists)) || exists)
+            return unavailable("cannot establish a clean profile without Ubuntu");
+    }
+
+    PWSTR raw = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)))
+        return unavailable("profile directory missing");
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> local(raw, CoTaskMemFree);
+    Registration font;
+    font.path = std::filesystem::path(raw) / L"Microsoft/Windows/Fonts/Isoduo-Ubuntu-Regular.ttf";
+    font.path.make_preferred();
+    std::filesystem::create_directories(font.path.parent_path(), error);
+    if (error || RegCreateKeyExW(HKEY_CURRENT_USER, fontKey, 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE,
+                                 nullptr, &font.key, nullptr) != ERROR_SUCCESS ||
+        RegQueryValueExW(font.key, valueName, nullptr, nullptr, nullptr, nullptr) != ERROR_FILE_NOT_FOUND)
+        return unavailable("per-user font registration unavailable or occupied");
+    font.copied = CopyFileW(argv[2], font.path.c_str(), TRUE) != FALSE;
+    if (!font.copied) return unavailable("cannot stage fixture in profile");
+    font.written = RegSetValueExW(font.key, valueName, 0, REG_SZ, reinterpret_cast<const BYTE*>(font.path.c_str()),
+                                  static_cast<DWORD>((font.path.native().size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+    if (!font.written) return unavailable("cannot register fixture in HKCU");
+    font.loaded = AddFontResourceExW(font.path.c_str(), 0, nullptr) > 0;
+    if (!font.loaded) return unavailable("Windows rejected fixture");
+    SendMessageTimeoutW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr);
+    if (!registered(font.path)) return unavailable("DirectWrite did not expose the registered user file");
+
+    const auto catalog = isoduo::systemFontCatalog();
+    if (!catalog || !*catalog.get()) {
+        std::cerr << "PR03 FAIL catalog query\n";
+        return 1;
+    }
+    isoduo::PresentationSettings settings;
+    settings.fontFamily = u"Ubuntu";
+    const auto& families = **catalog.get();
+    const auto resolved = families.resolve(settings);
+    if (!resolved || !test::primaryFamily(u"Ubuntu", families.contains(u"Ubuntu"), *resolved.get())) {
+        std::cerr << "PR03 FAIL registered Ubuntu absent from catalog or primary resolution\n";
+        return 1;
+    }
+    std::cout << "PR03 PASS registered Ubuntu listed and resolved as primary\n";
+}

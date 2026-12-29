@@ -1,0 +1,17 @@
+appearance	variant	density	text_size	file
+web	light	standard	16	web-light-standard-16.bmp
+web	light	standard	28	web-light-standard-28.bmp
+web	light	compact	16	web-light-compact-16.bmp
+web	light	compact	28	web-light-compact-28.bmp
+web	dark	standard	16	web-dark-standard-16.bmp
+web	dark	standard	28	web-dark-standard-28.bmp
+web	dark	compact	16	web-dark-compact-16.bmp
+web	dark	compact	28	web-dark-compact-28.bmp
+material	light	standard	16	material-light-standard-16.bmp
+material	light	standard	28	material-light-standard-28.bmp
+material	light	compact	16	material-light-compact-16.bmp
+material	light	compact	28	material-light-compact-28.bmp
+material	dark	standard	16	material-dark-standard-16.bmp
+material	dark	standard	28	material-dark-standard-28.bmp
+material	dark	compact	16	material-dark-compact-16.bmp
+material	dark	compact	28	material-dark-compact-28.bmp
