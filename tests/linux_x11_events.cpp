@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The XEvent translation of the X11 window (#326). Each case queues events with XPutBackEvent and reads them back
 // through LinuxWindow::poll(). It rewrites the root window's resources, so it needs a server of its own
 // (tests/xvfb_session.cmake).
@@ -450,28 +451,91 @@ void eventsForOtherWindowsAreIgnored() {
 }
 }
 
-int main() {
+// Legacy case: keys report modifiers and text
+TEST(LinuxX11Events, keysReportModifiersAndText) {
+    keysReportModifiersAndText();
+}
+
+// Legacy case: held keys repeat until released
+TEST(LinuxX11Events, heldKeysRepeatUntilReleased) {
+    heldKeysRepeatUntilReleased();
+}
+
+// Legacy case: detectable auto repeat keeps every release
+TEST(LinuxX11Events, detectableRepeatKeepsEveryRelease) {
+    detectableRepeatKeepsEveryRelease();
+}
+
+// Legacy case: compatible auto repeat drops the paired release
+TEST(LinuxX11Events, compatibleRepeatDropsThePairedRelease) {
+    compatibleRepeatDropsThePairedRelease();
+}
+
+// Legacy case: focus changes are reported and forget keys
+TEST(LinuxX11Events, focusChangesAreReportedAndForgetKeys) {
+    focusChangesAreReportedAndForgetKeys();
+}
+
+// Legacy case: the first keymap after focus is adopted
+TEST(LinuxX11Events, theFirstKeymapAfterFocusIsAdopted) {
+    theFirstKeymapAfterFocusIsAdopted();
+}
+
+// Legacy case: buttons report press and release
+TEST(LinuxX11Events, buttonsReportPressAndRelease) {
+    buttonsReportPressAndRelease();
+}
+
+// Legacy case: wheel buttons scroll by the scaled step
+TEST(LinuxX11Events, wheelButtonsScrollByTheScaledStep) {
+    wheelButtonsScrollByTheScaledStep();
+}
+
+// Legacy case: the pointer moves and leaves
+TEST(LinuxX11Events, thePointerMovesAndLeaves) {
+    thePointerMovesAndLeaves();
+}
+
+// Legacy case: only the delete protocol requests close
+TEST(LinuxX11Events, onlyTheDeleteProtocolRequestsClose) {
+    onlyTheDeleteProtocolRequestsClose();
+}
+
+// Legacy case: configure and expose ask for a redraw
+TEST(LinuxX11Events, configureAndExposeAskForRedraw) {
+    configureAndExposeAskForRedraw();
+}
+
+// Legacy case: destruction forgets the native window
+TEST(LinuxX11Events, destructionForgetsTheNativeWindow) {
+    destructionForgetsTheNativeWindow();
+}
+
+// Legacy case: mapping reports visibility and reads the size
+TEST(LinuxX11Events, mappingReportsVisibilityAndReadsTheSize) {
+    mappingReportsVisibilityAndReadsTheSize();
+}
+
+// Legacy case: only full obscuring hides
+TEST(LinuxX11Events, onlyFullObscuringHides) {
+    onlyFullObscuringHides();
+}
+
+// Legacy case: resource changes rescale
+TEST(LinuxX11Events, resourceChangesRescale) {
+    resourceChangesRescale();
+}
+
+// Legacy case: events for other windows are ignored
+TEST(LinuxX11Events, eventsForOtherWindowsAreIgnored) {
+    eventsForOtherWindowsAreIgnored();
+}
+
+int main(int argc, char** argv) {
     if (!std::getenv("ISODUO_ISOLATED_X11")) {
         std::cout << "Run through CTest (tests/xvfb_session.cmake): this test rewrites the X server's resources\n";
         return 1;
     }
-    const test::Case cases[] = {
-        {"keys report modifiers and text", keysReportModifiersAndText},
-        {"held keys repeat until released", heldKeysRepeatUntilReleased},
-        {"detectable auto repeat keeps every release", detectableRepeatKeepsEveryRelease},
-        {"compatible auto repeat drops the paired release", compatibleRepeatDropsThePairedRelease},
-        {"focus changes are reported and forget keys", focusChangesAreReportedAndForgetKeys},
-        {"the first keymap after focus is adopted", theFirstKeymapAfterFocusIsAdopted},
-        {"buttons report press and release", buttonsReportPressAndRelease},
-        {"wheel buttons scroll by the scaled step", wheelButtonsScrollByTheScaledStep},
-        {"the pointer moves and leaves", thePointerMovesAndLeaves},
-        {"only the delete protocol requests close", onlyTheDeleteProtocolRequestsClose},
-        {"configure and expose ask for a redraw", configureAndExposeAskForRedraw},
-        {"destruction forgets the native window", destructionForgetsTheNativeWindow},
-        {"mapping reports visibility and reads the size", mappingReportsVisibilityAndReadsTheSize},
-        {"only full obscuring hides", onlyFullObscuringHides},
-        {"resource changes rescale", resourceChangesRescale},
-        {"events for other windows are ignored", eventsForOtherWindowsAreIgnored},
-    };
-    return test::run("linux_x11_events", cases);
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

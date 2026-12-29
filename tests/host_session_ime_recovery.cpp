@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Input method and renderer recovery as every desktop host gets them: a HostSession on a fake window. The real-window
 // tests keep only the translation of native messages into these calls; the real input method sessions in
 // tests/host_verify.cpp (--ime, --dpi) still drive the same scenarios through the platform.
@@ -366,20 +367,52 @@ void presentationDuringARendererFailureIsKeptAndUsedAfterTheRebuild() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"field_the_page_does_not_lay_out_gets_no_target", fieldThePageDoesNotLayOutGetsNoTarget},
-        {"empty_preedit_cancels_and_keeps_the_history", emptyPreeditCancelsAndKeepsTheHistory},
-        {"press_on_another_field_commits_once_then_moves_focus", pressOnAnotherFieldCommitsOnceThenMovesFocus},
-        {"press_in_the_composing_field_commits_once_then_places_the_caret",
-         pressInTheComposingFieldCommitsOnceThenPlacesTheCaret},
-        {"press_on_a_tab_commits_once_then_switches_page", pressOnATabCommitsOnceThenSwitchesPage},
-        {"commit_that_closes_the_host_ends_the_press", commitThatClosesTheHostEndsThePress},
-        {"composing_target_follows_its_caret", composingTargetFollowsItsCaret},
-        {"renderer_failure_keeps_open_overlays", rendererFailureKeepsOpenOverlays},
-        {"renderer_failure_freezes_a_pending_tooltip_delay", rendererFailureFreezesAPendingTooltipDelay},
-        {"presentation_during_a_renderer_failure_is_kept_and_used_after_the_rebuild",
-         presentationDuringARendererFailureIsKeptAndUsedAfterTheRebuild},
-    };
-    return test::run("host_session_ime_recovery", cases);
+// Legacy case: field_the_page_does_not_lay_out_gets_no_target
+TEST(HostSessionImeRecovery, fieldThePageDoesNotLayOutGetsNoTarget) {
+    fieldThePageDoesNotLayOutGetsNoTarget();
+}
+
+// Legacy case: empty_preedit_cancels_and_keeps_the_history
+TEST(HostSessionImeRecovery, emptyPreeditCancelsAndKeepsTheHistory) {
+    emptyPreeditCancelsAndKeepsTheHistory();
+}
+
+// Legacy case: press_on_another_field_commits_once_then_moves_focus
+TEST(HostSessionImeRecovery, pressOnAnotherFieldCommitsOnceThenMovesFocus) {
+    pressOnAnotherFieldCommitsOnceThenMovesFocus();
+}
+
+// Legacy case: press_in_the_composing_field_commits_once_then_places_the_caret
+TEST(HostSessionImeRecovery, pressInTheComposingFieldCommitsOnceThenPlacesTheCaret) {
+    pressInTheComposingFieldCommitsOnceThenPlacesTheCaret();
+}
+
+// Legacy case: press_on_a_tab_commits_once_then_switches_page
+TEST(HostSessionImeRecovery, pressOnATabCommitsOnceThenSwitchesPage) {
+    pressOnATabCommitsOnceThenSwitchesPage();
+}
+
+// Legacy case: commit_that_closes_the_host_ends_the_press
+TEST(HostSessionImeRecovery, commitThatClosesTheHostEndsThePress) {
+    commitThatClosesTheHostEndsThePress();
+}
+
+// Legacy case: composing_target_follows_its_caret
+TEST(HostSessionImeRecovery, composingTargetFollowsItsCaret) {
+    composingTargetFollowsItsCaret();
+}
+
+// Legacy case: renderer_failure_keeps_open_overlays
+TEST(HostSessionImeRecovery, rendererFailureKeepsOpenOverlays) {
+    rendererFailureKeepsOpenOverlays();
+}
+
+// Legacy case: renderer_failure_freezes_a_pending_tooltip_delay
+TEST(HostSessionImeRecovery, rendererFailureFreezesAPendingTooltipDelay) {
+    rendererFailureFreezesAPendingTooltipDelay();
+}
+
+// Legacy case: presentation_during_a_renderer_failure_is_kept_and_used_after_the_rebuild
+TEST(HostSessionImeRecovery, presentationDuringARendererFailureIsKeptAndUsedAfterTheRebuild) {
+    presentationDuringARendererFailureIsKeptAndUsedAfterTheRebuild();
 }

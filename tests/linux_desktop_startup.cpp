@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "isoduo/desktop.hpp"
 #include "check.hpp"
 #include <cstdlib>
@@ -46,6 +47,16 @@ void bothDisplayVariables() {
 }
 }
 
+// Legacy case: Unavailable native displays report structured failures
+TEST(LinuxDesktopStartup, noDisplay) {
+    noDisplay();
+}
+
+// Legacy case: The login session chooses the backend unless explicitly overridden
+TEST(LinuxDesktopStartup, bothDisplayVariables) {
+    bothDisplayVariables();
+}
+
 int main(int argc, char** argv) {
     // The other desktop is live in a private session. A fallback would now
     // succeed, unlike the fixture in which both displays are unavailable.
@@ -63,9 +74,6 @@ int main(int argc, char** argv) {
         }
     }
     if (argc != 1) return 2;
-    const test::Case cases[] = {
-        {"Unavailable native displays report structured failures", noDisplay},
-        {"The login session chooses the backend unless explicitly overridden", bothDisplayVariables},
-    };
-    return test::run("Linux desktop startup", cases);
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

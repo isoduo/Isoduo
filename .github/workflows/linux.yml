@@ -193,7 +193,7 @@ jobs:
       - name: Run the Wayland window listener tests
         id: window
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
-        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_window$'
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_window[.]'
       - name: Run the X11 clipboard event tests
         id: x_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -201,7 +201,7 @@ jobs:
       - name: Run the Wayland clipboard event tests
         id: wl_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
-        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_clipboard_events$'
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_clipboard_events[.]'
       - name: Run the clipboard repaint tests
         id: repaint
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}

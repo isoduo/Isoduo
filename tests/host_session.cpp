@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "check.hpp"
 #include "core_internal.hpp"
 #include "desktop_paint.hpp"
@@ -1432,77 +1433,352 @@ void sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing() {
         check(removeAtEachReadOfAHostFrame(shown, Remover::captureReader) >= 4, "Each capture reads the source");
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"arrange_updates_the_frame", arrangeUpdatesTheFrame},
-        {"rejected_layout_keeps_the_frame", rejectedLayoutKeepsTheFrame},
-        {"throwing_page_stops_the_ui", throwingPageStopsTheUi},
-        {"layout_is_needed_after_a_change", layoutIsNeededAfterAChange},
-        {"arrange_page_leaves_the_frame", arrangePageLeavesTheFrame},
-        {"arrange_page_takes_another_scroll_state", arrangePageTakesAnotherScrollState},
-        {"click_runs_the_button", clickRunsTheButton},
-        {"text_drag_selects", textDragSelects},
-        {"text_drag_scrolls_on_the_hosts_clock", textDragScrollsOnTheHostsClock},
-        {"slider_drag_follows_the_pointer", sliderDragFollowsThePointer},
-        {"slider_release_targets_the_slider_that_started_the_drag", sliderReleaseTargetsTheSliderThatStartedTheDrag},
-        {"touch_neither_hovers_nor_highlights", touchNeitherHoversNorHighlights},
-        {"move_with_the_button_up_drags_nothing", moveWithTheButtonUpDragsNothing},
-        {"scrollbar_drag_scrolls_the_page", scrollbarDragScrollsThePage},
-        {"wheel_scrolls_the_page", wheelScrollsThePage},
-        {"right_click_and_click_run_a_menu_row", rightClickAndClickRunAMenuRow},
-        {"press_outside_the_menu_only_closes_it", pressOutsideTheMenuOnlyClosesIt},
-        {"cancel_pointer_abandons_the_press", cancelPointerAbandonsThePress},
-        {"leave_keeps_hover_only_during_a_drag", leaveKeepsHoverOnlyDuringADrag},
-        {"held_presses_capture_the_pointer", heldPressesCaptureThePointer},
-        {"press_on_a_list_row_drops_the_pending_reveal", pressOnAListRowDropsThePendingReveal},
-        {"press_on_an_option_of_a_cut_off_radio_group_selects_it", pressOnAnOptionOfACutOffRadioGroupSelectsIt},
-        {"press_on_a_cut_off_groups_label_still_reveals_it", pressOnACutOffGroupsLabelStillRevealsIt},
-        {"tab_to_a_cut_off_radio_group_scrolls_it_into_view", tabToACutOffRadioGroupScrollsItIntoView},
-        {"right_click_on_an_option_of_a_cut_off_radio_group_drops_the_reveal", rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal},
-        {"press_on_an_option_of_a_cut_off_navigation_list_selects_it", pressOnAnOptionOfACutOffNavigationListSelectsIt},
-        {"press_on_a_tab_below_a_title_selects_it", pressOnATabBelowATitleSelectsIt},
-        {"text_drag_start_survives_the_reveal_of_a_multiline_field", textDragStartSurvivesTheRevealOfAMultilineField},
-        {"reveal_scrolls_the_target_into_view_once", revealScrollsTheTargetIntoViewOnce},
-        {"reveal_asked_for_during_layout_waits_for_the_next_one", revealAskedForDuringLayoutWaitsForTheNextOne},
-        {"layout_keeps_its_own_copy_of_the_target", layoutKeepsItsOwnCopyOfTheTarget},
-        {"focus_moved_by_input_is_scrolled_into_view", focusMovedByInputIsScrolledIntoView},
-        {"tab_to_an_off_screen_field_scrolls_it_into_view", tabToAnOffScreenFieldScrollsItIntoView},
-        {"input_that_keeps_focus_keeps_the_scroll", inputThatKeepsFocusKeepsTheScroll},
-        {"row_cursor_key_scrolls_its_row_into_view", rowCursorKeyScrollsItsRowIntoView},
-        {"key_that_closes_the_host_ends_the_key_event", keyThatClosesTheHostEndsTheKeyEvent},
-        {"page_that_closes_the_host_ends_the_wheel_and_the_drag", pageThatClosesTheHostEndsTheWheelAndTheDrag},
-        {"press_scrolls_the_pressed_component_into_view", pressScrollsThePressedComponentIntoView},
-        {"focus_moved_by_a_click_handler_is_scrolled_into_view", focusMovedByAClickHandlerIsScrolledIntoView},
-        {"focus_moved_by_code_is_scrolled_into_view_once", focusMovedByCodeIsScrolledIntoViewOnce},
-        {"focus_revealed_by_input_is_not_followed_again", focusRevealedByInputIsNotFollowedAgain},
-        {"pointer_acts_on_a_current_frame", pointerActsOnACurrentFrame},
-        {"tooltip_appears_at_the_reported_time", tooltipAppearsAtTheReportedTime},
-        {"hidden_window_keeps_tooltip_times_only", hiddenWindowKeepsTooltipTimesOnly},
-        {"transition_advances_frame_by_frame", transitionAdvancesFrameByFrame},
-        {"paced_window_gets_no_frame_time", pacedWindowGetsNoFrameTime},
-        {"application_frame_request_is_scheduled", applicationFrameRequestIsScheduled},
-        {"stopped_animations_schedule_nothing", stoppedAnimationsScheduleNothing},
-        {"ime_target_follows_focus", imeTargetFollowsFocus},
-        {"ime_edits_reach_the_target", imeEditsReachTheTarget},
-        {"ime_edit_for_an_earlier_target_is_dropped", imeEditForAnEarlierTargetIsDropped},
-        {"ime_deletes_around_the_selection_in_utf8_bytes", imeDeletesAroundTheSelectionInUtf8Bytes},
-        {"finishing_commits_the_composition", finishingCommitsTheComposition},
-        {"canceling_discards_the_composition", cancelingDiscardsTheComposition},
-        {"press_finishes_the_composition", pressFinishesTheComposition},
-        {"losing_the_target_cancels_the_composition", losingTheTargetCancelsTheComposition},
-        {"menu_or_missing_placement_leaves_no_target", menuOrMissingPlacementLeavesNoTarget},
-        {"inactive_window_has_no_target", inactiveWindowHasNoTarget},
-        {"composition_dropped_by_the_ui_starts_a_new_target", compositionDroppedByTheUiStartsANewTarget},
-        {"covered_window_is_looked_at_again", coveredWindowIsLookedAtAgain},
-        {"fired_timer_counts_as_reached", firedTimerCountsAsReached},
-        {"transition_frames_are_told_apart_from_requests", transitionFramesAreToldApartFromRequests},
-        {"renderer_failure_cancels_the_composition", rendererFailureCancelsTheComposition},
-        {"renderer_failure_leaves_an_idle_input_method_alone", rendererFailureLeavesAnIdleInputMethodAlone},
-        {"renderer_failure_abandons_the_drag", rendererFailureAbandonsTheDrag},
-        {"renderer_failure_lands_animations", rendererFailureLandsAnimations},
-        {"renderer_failure_stops_timers_and_drops_the_frame", rendererFailureStopsTimersAndDropsTheFrame},
-        {"#337 a source removes a component while arranging or painting", sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing},
-        {"#337 a source removes a component during a semantic capture", sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing},
-    };
-    return test::run("host_session", cases);
+// Legacy case: arrange_updates_the_frame
+TEST(HostSession, arrangeUpdatesTheFrame) {
+    arrangeUpdatesTheFrame();
+}
+
+// Legacy case: rejected_layout_keeps_the_frame
+TEST(HostSession, rejectedLayoutKeepsTheFrame) {
+    rejectedLayoutKeepsTheFrame();
+}
+
+// Legacy case: throwing_page_stops_the_ui
+TEST(HostSession, throwingPageStopsTheUi) {
+    throwingPageStopsTheUi();
+}
+
+// Legacy case: layout_is_needed_after_a_change
+TEST(HostSession, layoutIsNeededAfterAChange) {
+    layoutIsNeededAfterAChange();
+}
+
+// Legacy case: arrange_page_leaves_the_frame
+TEST(HostSession, arrangePageLeavesTheFrame) {
+    arrangePageLeavesTheFrame();
+}
+
+// Legacy case: arrange_page_takes_another_scroll_state
+TEST(HostSession, arrangePageTakesAnotherScrollState) {
+    arrangePageTakesAnotherScrollState();
+}
+
+// Legacy case: click_runs_the_button
+TEST(HostSession, clickRunsTheButton) {
+    clickRunsTheButton();
+}
+
+// Legacy case: text_drag_selects
+TEST(HostSession, textDragSelects) {
+    textDragSelects();
+}
+
+// Legacy case: text_drag_scrolls_on_the_hosts_clock
+TEST(HostSession, textDragScrollsOnTheHostsClock) {
+    textDragScrollsOnTheHostsClock();
+}
+
+// Legacy case: slider_drag_follows_the_pointer
+TEST(HostSession, sliderDragFollowsThePointer) {
+    sliderDragFollowsThePointer();
+}
+
+// Legacy case: slider_release_targets_the_slider_that_started_the_drag
+TEST(HostSession, sliderReleaseTargetsTheSliderThatStartedTheDrag) {
+    sliderReleaseTargetsTheSliderThatStartedTheDrag();
+}
+
+// Legacy case: touch_neither_hovers_nor_highlights
+TEST(HostSession, touchNeitherHoversNorHighlights) {
+    touchNeitherHoversNorHighlights();
+}
+
+// Legacy case: move_with_the_button_up_drags_nothing
+TEST(HostSession, moveWithTheButtonUpDragsNothing) {
+    moveWithTheButtonUpDragsNothing();
+}
+
+// Legacy case: scrollbar_drag_scrolls_the_page
+TEST(HostSession, scrollbarDragScrollsThePage) {
+    scrollbarDragScrollsThePage();
+}
+
+// Legacy case: wheel_scrolls_the_page
+TEST(HostSession, wheelScrollsThePage) {
+    wheelScrollsThePage();
+}
+
+// Legacy case: right_click_and_click_run_a_menu_row
+TEST(HostSession, rightClickAndClickRunAMenuRow) {
+    rightClickAndClickRunAMenuRow();
+}
+
+// Legacy case: press_outside_the_menu_only_closes_it
+TEST(HostSession, pressOutsideTheMenuOnlyClosesIt) {
+    pressOutsideTheMenuOnlyClosesIt();
+}
+
+// Legacy case: cancel_pointer_abandons_the_press
+TEST(HostSession, cancelPointerAbandonsThePress) {
+    cancelPointerAbandonsThePress();
+}
+
+// Legacy case: leave_keeps_hover_only_during_a_drag
+TEST(HostSession, leaveKeepsHoverOnlyDuringADrag) {
+    leaveKeepsHoverOnlyDuringADrag();
+}
+
+// Legacy case: held_presses_capture_the_pointer
+TEST(HostSession, heldPressesCaptureThePointer) {
+    heldPressesCaptureThePointer();
+}
+
+// Legacy case: press_on_a_list_row_drops_the_pending_reveal
+TEST(HostSession, pressOnAListRowDropsThePendingReveal) {
+    pressOnAListRowDropsThePendingReveal();
+}
+
+// Legacy case: press_on_an_option_of_a_cut_off_radio_group_selects_it
+TEST(HostSession, pressOnAnOptionOfACutOffRadioGroupSelectsIt) {
+    pressOnAnOptionOfACutOffRadioGroupSelectsIt();
+}
+
+// Legacy case: press_on_a_cut_off_groups_label_still_reveals_it
+TEST(HostSession, pressOnACutOffGroupsLabelStillRevealsIt) {
+    pressOnACutOffGroupsLabelStillRevealsIt();
+}
+
+// Legacy case: tab_to_a_cut_off_radio_group_scrolls_it_into_view
+TEST(HostSession, tabToACutOffRadioGroupScrollsItIntoView) {
+    tabToACutOffRadioGroupScrollsItIntoView();
+}
+
+// Legacy case: right_click_on_an_option_of_a_cut_off_radio_group_drops_the_reveal
+TEST(HostSession, rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal) {
+    rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal();
+}
+
+// Legacy case: press_on_an_option_of_a_cut_off_navigation_list_selects_it
+TEST(HostSession, pressOnAnOptionOfACutOffNavigationListSelectsIt) {
+    pressOnAnOptionOfACutOffNavigationListSelectsIt();
+}
+
+// Legacy case: press_on_a_tab_below_a_title_selects_it
+TEST(HostSession, pressOnATabBelowATitleSelectsIt) {
+    pressOnATabBelowATitleSelectsIt();
+}
+
+// Legacy case: text_drag_start_survives_the_reveal_of_a_multiline_field
+TEST(HostSession, textDragStartSurvivesTheRevealOfAMultilineField) {
+    textDragStartSurvivesTheRevealOfAMultilineField();
+}
+
+// Legacy case: reveal_scrolls_the_target_into_view_once
+TEST(HostSession, revealScrollsTheTargetIntoViewOnce) {
+    revealScrollsTheTargetIntoViewOnce();
+}
+
+// Legacy case: reveal_asked_for_during_layout_waits_for_the_next_one
+TEST(HostSession, revealAskedForDuringLayoutWaitsForTheNextOne) {
+    revealAskedForDuringLayoutWaitsForTheNextOne();
+}
+
+// Legacy case: layout_keeps_its_own_copy_of_the_target
+TEST(HostSession, layoutKeepsItsOwnCopyOfTheTarget) {
+    layoutKeepsItsOwnCopyOfTheTarget();
+}
+
+// Legacy case: focus_moved_by_input_is_scrolled_into_view
+TEST(HostSession, focusMovedByInputIsScrolledIntoView) {
+    focusMovedByInputIsScrolledIntoView();
+}
+
+// Legacy case: tab_to_an_off_screen_field_scrolls_it_into_view
+TEST(HostSession, tabToAnOffScreenFieldScrollsItIntoView) {
+    tabToAnOffScreenFieldScrollsItIntoView();
+}
+
+// Legacy case: input_that_keeps_focus_keeps_the_scroll
+TEST(HostSession, inputThatKeepsFocusKeepsTheScroll) {
+    inputThatKeepsFocusKeepsTheScroll();
+}
+
+// Legacy case: row_cursor_key_scrolls_its_row_into_view
+TEST(HostSession, rowCursorKeyScrollsItsRowIntoView) {
+    rowCursorKeyScrollsItsRowIntoView();
+}
+
+// Legacy case: key_that_closes_the_host_ends_the_key_event
+TEST(HostSession, keyThatClosesTheHostEndsTheKeyEvent) {
+    keyThatClosesTheHostEndsTheKeyEvent();
+}
+
+// Legacy case: page_that_closes_the_host_ends_the_wheel_and_the_drag
+TEST(HostSession, pageThatClosesTheHostEndsTheWheelAndTheDrag) {
+    pageThatClosesTheHostEndsTheWheelAndTheDrag();
+}
+
+// Legacy case: press_scrolls_the_pressed_component_into_view
+TEST(HostSession, pressScrollsThePressedComponentIntoView) {
+    pressScrollsThePressedComponentIntoView();
+}
+
+// Legacy case: focus_moved_by_a_click_handler_is_scrolled_into_view
+TEST(HostSession, focusMovedByAClickHandlerIsScrolledIntoView) {
+    focusMovedByAClickHandlerIsScrolledIntoView();
+}
+
+// Legacy case: focus_moved_by_code_is_scrolled_into_view_once
+TEST(HostSession, focusMovedByCodeIsScrolledIntoViewOnce) {
+    focusMovedByCodeIsScrolledIntoViewOnce();
+}
+
+// Legacy case: focus_revealed_by_input_is_not_followed_again
+TEST(HostSession, focusRevealedByInputIsNotFollowedAgain) {
+    focusRevealedByInputIsNotFollowedAgain();
+}
+
+// Legacy case: pointer_acts_on_a_current_frame
+TEST(HostSession, pointerActsOnACurrentFrame) {
+    pointerActsOnACurrentFrame();
+}
+
+// Legacy case: tooltip_appears_at_the_reported_time
+TEST(HostSession, tooltipAppearsAtTheReportedTime) {
+    tooltipAppearsAtTheReportedTime();
+}
+
+// Legacy case: hidden_window_keeps_tooltip_times_only
+TEST(HostSession, hiddenWindowKeepsTooltipTimesOnly) {
+    hiddenWindowKeepsTooltipTimesOnly();
+}
+
+// Legacy case: transition_advances_frame_by_frame
+TEST(HostSession, transitionAdvancesFrameByFrame) {
+    transitionAdvancesFrameByFrame();
+}
+
+// Legacy case: paced_window_gets_no_frame_time
+TEST(HostSession, pacedWindowGetsNoFrameTime) {
+    pacedWindowGetsNoFrameTime();
+}
+
+// Legacy case: application_frame_request_is_scheduled
+TEST(HostSession, applicationFrameRequestIsScheduled) {
+    applicationFrameRequestIsScheduled();
+}
+
+// Legacy case: stopped_animations_schedule_nothing
+TEST(HostSession, stoppedAnimationsScheduleNothing) {
+    stoppedAnimationsScheduleNothing();
+}
+
+// Legacy case: ime_target_follows_focus
+TEST(HostSession, imeTargetFollowsFocus) {
+    imeTargetFollowsFocus();
+}
+
+// Legacy case: ime_edits_reach_the_target
+TEST(HostSession, imeEditsReachTheTarget) {
+    imeEditsReachTheTarget();
+}
+
+// Legacy case: ime_edit_for_an_earlier_target_is_dropped
+TEST(HostSession, imeEditForAnEarlierTargetIsDropped) {
+    imeEditForAnEarlierTargetIsDropped();
+}
+
+// Legacy case: ime_deletes_around_the_selection_in_utf8_bytes
+TEST(HostSession, imeDeletesAroundTheSelectionInUtf8Bytes) {
+    imeDeletesAroundTheSelectionInUtf8Bytes();
+}
+
+// Legacy case: finishing_commits_the_composition
+TEST(HostSession, finishingCommitsTheComposition) {
+    finishingCommitsTheComposition();
+}
+
+// Legacy case: canceling_discards_the_composition
+TEST(HostSession, cancelingDiscardsTheComposition) {
+    cancelingDiscardsTheComposition();
+}
+
+// Legacy case: press_finishes_the_composition
+TEST(HostSession, pressFinishesTheComposition) {
+    pressFinishesTheComposition();
+}
+
+// Legacy case: losing_the_target_cancels_the_composition
+TEST(HostSession, losingTheTargetCancelsTheComposition) {
+    losingTheTargetCancelsTheComposition();
+}
+
+// Legacy case: menu_or_missing_placement_leaves_no_target
+TEST(HostSession, menuOrMissingPlacementLeavesNoTarget) {
+    menuOrMissingPlacementLeavesNoTarget();
+}
+
+// Legacy case: inactive_window_has_no_target
+TEST(HostSession, inactiveWindowHasNoTarget) {
+    inactiveWindowHasNoTarget();
+}
+
+// Legacy case: composition_dropped_by_the_ui_starts_a_new_target
+TEST(HostSession, compositionDroppedByTheUiStartsANewTarget) {
+    compositionDroppedByTheUiStartsANewTarget();
+}
+
+// Legacy case: covered_window_is_looked_at_again
+TEST(HostSession, coveredWindowIsLookedAtAgain) {
+    coveredWindowIsLookedAtAgain();
+}
+
+// Legacy case: fired_timer_counts_as_reached
+TEST(HostSession, firedTimerCountsAsReached) {
+    firedTimerCountsAsReached();
+}
+
+// Legacy case: transition_frames_are_told_apart_from_requests
+TEST(HostSession, transitionFramesAreToldApartFromRequests) {
+    transitionFramesAreToldApartFromRequests();
+}
+
+// Legacy case: renderer_failure_cancels_the_composition
+TEST(HostSession, rendererFailureCancelsTheComposition) {
+    rendererFailureCancelsTheComposition();
+}
+
+// Legacy case: renderer_failure_leaves_an_idle_input_method_alone
+TEST(HostSession, rendererFailureLeavesAnIdleInputMethodAlone) {
+    rendererFailureLeavesAnIdleInputMethodAlone();
+}
+
+// Legacy case: renderer_failure_abandons_the_drag
+TEST(HostSession, rendererFailureAbandonsTheDrag) {
+    rendererFailureAbandonsTheDrag();
+}
+
+// Legacy case: renderer_failure_lands_animations
+TEST(HostSession, rendererFailureLandsAnimations) {
+    rendererFailureLandsAnimations();
+}
+
+// Legacy case: renderer_failure_stops_timers_and_drops_the_frame
+TEST(HostSession, rendererFailureStopsTimersAndDropsTheFrame) {
+    rendererFailureStopsTimersAndDropsTheFrame();
+}
+
+// Legacy case: #337 a source removes a component while arranging or painting
+TEST(HostSession, sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing) {
+    sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing();
+}
+
+// Legacy case: #337 a source removes a component during a semantic capture
+TEST(HostSession, sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing) {
+    sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing();
+}
+
+int main(int argc, char** argv) {
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

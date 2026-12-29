@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // What the Win32 host does with a native message after the application's own code, run for that message, closed the host
 // (#311). The window is gone and the claim on the Ui is released, so the rest of the message may touch neither.
 #include "desktop_host.hpp"
@@ -212,26 +213,62 @@ void focusThatClosesTheHostFromThePage() {
 }
 }
 
-int main() {
-    std::cout << std::unitbuf;  // a crash in a case must not lose the report of the ones before it
-    const test::Case cases[] = {
-        {"a move that closes the host requests no redraw", moveThatClosesTheHostRequestsNoRedraw},
-        {"a press that closes the host while finishing the composition", pressThatClosesTheHostWhileFinishingTheComposition},
-        {"a focus gain closed by the capture before it", [] { focusGainThatClosesTheHost(Capture::before); }},
-        {"a focus gain closed by the capture after it", [] { focusGainThatClosesTheHost(Capture::after); }},
-        {"a focus gain closed by the capture before the host's read of the edit session",
-         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(2, Capture::before); }},
-        {"a focus gain closed by the capture after the host's read of the edit session",
-         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(2, Capture::after); }},
-        {"a focus gain closed by the capture before the session's read of the edit session",
-         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(3, Capture::before); }},
-        {"a focus gain closed by the capture after the session's read of the edit session",
-         [] { focusGainThatClosesTheHostWhileSyncingTheInputMethod(3, Capture::after); }},
-        {"a focus gain closed by the page", focusThatClosesTheHostFromThePage},
-        {"a focus loss closed by the capture before the log's read",
-         [] { focusLossThatClosesTheHost(1, Capture::before); }},
-        {"a focus loss closed by the capture before it", [] { focusLossThatClosesTheHost(2, Capture::before); }},
-        {"a focus loss closed by the capture after it", [] { focusLossThatClosesTheHost(2, Capture::after); }},
-    };
-    return test::run("desktop_closed_host", cases);
+// Legacy case: a move that closes the host requests no redraw
+TEST(DesktopClosedHost, moveThatClosesTheHostRequestsNoRedraw) {
+    moveThatClosesTheHostRequestsNoRedraw();
+}
+
+// Legacy case: a press that closes the host while finishing the composition
+TEST(DesktopClosedHost, pressThatClosesTheHostWhileFinishingTheComposition) {
+    pressThatClosesTheHostWhileFinishingTheComposition();
+}
+
+// Legacy case: a focus gain closed by the capture before it
+TEST(DesktopClosedHost, aFocusGainClosedByTheCaptureBeforeIt) {
+    focusGainThatClosesTheHost(Capture::before);
+}
+
+// Legacy case: a focus gain closed by the capture after it
+TEST(DesktopClosedHost, aFocusGainClosedByTheCaptureAfterIt) {
+    focusGainThatClosesTheHost(Capture::after);
+}
+
+// Legacy case: a focus gain closed by the capture before the host's read of the edit session
+TEST(DesktopClosedHost, aFocusGainClosedByTheCaptureBeforeTheHostSReadOfTheEditSession) {
+    focusGainThatClosesTheHostWhileSyncingTheInputMethod(2, Capture::before);
+}
+
+// Legacy case: a focus gain closed by the capture after the host's read of the edit session
+TEST(DesktopClosedHost, aFocusGainClosedByTheCaptureAfterTheHostSReadOfTheEditSession) {
+    focusGainThatClosesTheHostWhileSyncingTheInputMethod(2, Capture::after);
+}
+
+// Legacy case: a focus gain closed by the capture before the session's read of the edit session
+TEST(DesktopClosedHost, aFocusGainClosedByTheCaptureBeforeTheSessionSReadOfTheEditSession) {
+    focusGainThatClosesTheHostWhileSyncingTheInputMethod(3, Capture::before);
+}
+
+// Legacy case: a focus gain closed by the capture after the session's read of the edit session
+TEST(DesktopClosedHost, aFocusGainClosedByTheCaptureAfterTheSessionSReadOfTheEditSession) {
+    focusGainThatClosesTheHostWhileSyncingTheInputMethod(3, Capture::after);
+}
+
+// Legacy case: a focus gain closed by the page
+TEST(DesktopClosedHost, focusThatClosesTheHostFromThePage) {
+    focusThatClosesTheHostFromThePage();
+}
+
+// Legacy case: a focus loss closed by the capture before the log's read
+TEST(DesktopClosedHost, aFocusLossClosedByTheCaptureBeforeTheLogSRead) {
+    focusLossThatClosesTheHost(1, Capture::before);
+}
+
+// Legacy case: a focus loss closed by the capture before it
+TEST(DesktopClosedHost, aFocusLossClosedByTheCaptureBeforeIt) {
+    focusLossThatClosesTheHost(2, Capture::before);
+}
+
+// Legacy case: a focus loss closed by the capture after it
+TEST(DesktopClosedHost, aFocusLossClosedByTheCaptureAfterIt) {
+    focusLossThatClosesTheHost(2, Capture::after);
 }

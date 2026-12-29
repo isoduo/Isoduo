@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // WaylandIme against text-input-v3 events a test sends by hand (no compositor), and the same events behind a
 // HostSession. The fixtures are tests/wayland_text_input_fixture.hpp and tests/ime_host_fixture.hpp.
 #include "check.hpp"
@@ -394,34 +395,117 @@ void batchAfterLeaveIsDropped() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"normal_composition_is_delivered", normalCompositionIsDelivered},
-        {"same_field_keeps_delivering", sameFieldKeepsDelivering},
-        {"batch_from_before_enable_is_dropped", batchFromBeforeEnableIsDropped},
-        {"late_commit_at_the_enable_serial_is_dropped", lateCommitAtTheEnableSerialIsDropped},
-        {"late_commit_after_direct_retarget_is_dropped", lateCommitAfterDirectRetargetIsDropped},
-        {"late_commit_of_another_text_is_dropped", lateCommitOfAnotherTextIsDropped},
-        {"late_batch_with_preedit_clear_is_dropped", lateBatchWithPreeditClearIsDropped},
-        {"preedit_clear_before_the_late_commit_does_not_let_it_through",
-         preeditClearBeforeTheLateCommitDoesNotLetItThrough},
-        {"late_batch_with_delete_surrounding_is_dropped", lateBatchWithDeleteSurroundingIsDropped},
-        {"shared_done_delivers_only_the_new_fields_input", sharedDoneDeliversOnlyTheNewFieldsInput},
-        {"new_field_input_is_delivered_after_the_late_commit", newFieldInputIsDeliveredAfterTheLateCommit},
-        {"first_direct_commit_in_the_new_field_is_delivered_without_a_late_commit",
-         firstDirectCommitInTheNewFieldIsDeliveredWithoutALateCommit},
-        {"commit_is_delivered_when_the_old_field_composed_nothing", commitIsDeliveredWhenTheOldFieldComposedNothing},
-        {"commit_after_reenter_is_delivered", commitAfterReenterIsDelivered},
-        {"late_commit_does_not_write_into_the_next_field", lateCommitDoesNotWriteIntoTheNextField},
-        {"the_next_field_shows_a_direct_commit_that_spells_the_old_preedit",
-         theNextFieldShowsADirectCommitThatSpellsTheOldPreedit},
-        {"late_delete_does_not_touch_the_next_field", lateDeleteDoesNotTouchTheNextField},
-        {"commit_without_focus_move_writes_once", commitWithoutFocusMoveWritesOnce},
-        {"composition_starts_updates_and_commits", compositionStartsUpdatesAndCommits},
-        {"emptied_preedit_cancels", emptiedPreeditCancels},
-        {"preedit_caret_is_converted_to_utf16", preeditCaretIsConvertedToUtf16},
-        {"surrounding_text_is_deleted_with_the_commit", surroundingTextIsDeletedWithTheCommit},
-        {"batch_after_leave_is_dropped", batchAfterLeaveIsDropped},
-    };
-    return test::run("wayland_ime", cases);
+// Legacy case: normal_composition_is_delivered
+TEST(WaylandIme, normalCompositionIsDelivered) {
+    normalCompositionIsDelivered();
+}
+
+// Legacy case: same_field_keeps_delivering
+TEST(WaylandIme, sameFieldKeepsDelivering) {
+    sameFieldKeepsDelivering();
+}
+
+// Legacy case: batch_from_before_enable_is_dropped
+TEST(WaylandIme, batchFromBeforeEnableIsDropped) {
+    batchFromBeforeEnableIsDropped();
+}
+
+// Legacy case: late_commit_at_the_enable_serial_is_dropped
+TEST(WaylandIme, lateCommitAtTheEnableSerialIsDropped) {
+    lateCommitAtTheEnableSerialIsDropped();
+}
+
+// Legacy case: late_commit_after_direct_retarget_is_dropped
+TEST(WaylandIme, lateCommitAfterDirectRetargetIsDropped) {
+    lateCommitAfterDirectRetargetIsDropped();
+}
+
+// Legacy case: late_commit_of_another_text_is_dropped
+TEST(WaylandIme, lateCommitOfAnotherTextIsDropped) {
+    lateCommitOfAnotherTextIsDropped();
+}
+
+// Legacy case: late_batch_with_preedit_clear_is_dropped
+TEST(WaylandIme, lateBatchWithPreeditClearIsDropped) {
+    lateBatchWithPreeditClearIsDropped();
+}
+
+// Legacy case: preedit_clear_before_the_late_commit_does_not_let_it_through
+TEST(WaylandIme, preeditClearBeforeTheLateCommitDoesNotLetItThrough) {
+    preeditClearBeforeTheLateCommitDoesNotLetItThrough();
+}
+
+// Legacy case: late_batch_with_delete_surrounding_is_dropped
+TEST(WaylandIme, lateBatchWithDeleteSurroundingIsDropped) {
+    lateBatchWithDeleteSurroundingIsDropped();
+}
+
+// Legacy case: shared_done_delivers_only_the_new_fields_input
+TEST(WaylandIme, sharedDoneDeliversOnlyTheNewFieldsInput) {
+    sharedDoneDeliversOnlyTheNewFieldsInput();
+}
+
+// Legacy case: new_field_input_is_delivered_after_the_late_commit
+TEST(WaylandIme, newFieldInputIsDeliveredAfterTheLateCommit) {
+    newFieldInputIsDeliveredAfterTheLateCommit();
+}
+
+// Legacy case: first_direct_commit_in_the_new_field_is_delivered_without_a_late_commit
+TEST(WaylandIme, firstDirectCommitInTheNewFieldIsDeliveredWithoutALateCommit) {
+    firstDirectCommitInTheNewFieldIsDeliveredWithoutALateCommit();
+}
+
+// Legacy case: commit_is_delivered_when_the_old_field_composed_nothing
+TEST(WaylandIme, commitIsDeliveredWhenTheOldFieldComposedNothing) {
+    commitIsDeliveredWhenTheOldFieldComposedNothing();
+}
+
+// Legacy case: commit_after_reenter_is_delivered
+TEST(WaylandIme, commitAfterReenterIsDelivered) {
+    commitAfterReenterIsDelivered();
+}
+
+// Legacy case: late_commit_does_not_write_into_the_next_field
+TEST(WaylandIme, lateCommitDoesNotWriteIntoTheNextField) {
+    lateCommitDoesNotWriteIntoTheNextField();
+}
+
+// Legacy case: the_next_field_shows_a_direct_commit_that_spells_the_old_preedit
+TEST(WaylandIme, theNextFieldShowsADirectCommitThatSpellsTheOldPreedit) {
+    theNextFieldShowsADirectCommitThatSpellsTheOldPreedit();
+}
+
+// Legacy case: late_delete_does_not_touch_the_next_field
+TEST(WaylandIme, lateDeleteDoesNotTouchTheNextField) {
+    lateDeleteDoesNotTouchTheNextField();
+}
+
+// Legacy case: commit_without_focus_move_writes_once
+TEST(WaylandIme, commitWithoutFocusMoveWritesOnce) {
+    commitWithoutFocusMoveWritesOnce();
+}
+
+// Legacy case: composition_starts_updates_and_commits
+TEST(WaylandIme, compositionStartsUpdatesAndCommits) {
+    compositionStartsUpdatesAndCommits();
+}
+
+// Legacy case: emptied_preedit_cancels
+TEST(WaylandIme, emptiedPreeditCancels) {
+    emptiedPreeditCancels();
+}
+
+// Legacy case: preedit_caret_is_converted_to_utf16
+TEST(WaylandIme, preeditCaretIsConvertedToUtf16) {
+    preeditCaretIsConvertedToUtf16();
+}
+
+// Legacy case: surrounding_text_is_deleted_with_the_commit
+TEST(WaylandIme, surroundingTextIsDeletedWithTheCommit) {
+    surroundingTextIsDeletedWithTheCommit();
+}
+
+// Legacy case: batch_after_leave_is_dropped
+TEST(WaylandIme, batchAfterLeaveIsDropped) {
+    batchAfterLeaveIsDropped();
 }

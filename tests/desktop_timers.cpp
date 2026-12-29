@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Window timers while the window never runs out of painting. A drawing area that asks for the
 // next frame and a redraw from every frame callback keeps a WM_PAINT pending, and Windows hands out WM_TIMER only
 // after it. Every wait here goes through the real message queue: no case sends a timer message or asks the host to
@@ -452,6 +453,81 @@ void retryStopped() { presentRetry(false); }
 void retryAnimating() { presentRetry(true); }
 }
 
+// Legacy case: tooltip_falls_due_when_stopped
+TEST(DesktopTimers, tooltipStopped) {
+    tooltipStopped();
+}
+
+// Legacy case: tooltip_falls_due_while_animating
+TEST(DesktopTimers, tooltipAnimating) {
+    tooltipAnimating();
+}
+
+// Legacy case: drag_scrolls_when_stopped
+TEST(DesktopTimers, dragStopped) {
+    dragStopped();
+}
+
+// Legacy case: drag_scrolls_while_animating
+TEST(DesktopTimers, dragAnimating) {
+    dragAnimating();
+}
+
+// Legacy case: playback_and_input
+TEST(DesktopTimers, playbackAndInput) {
+    playbackAndInput();
+}
+
+// Legacy case: run_delivers_due_timers
+TEST(DesktopTimers, runDeliversDueTimers) {
+    runDeliversDueTimers();
+}
+
+// Legacy case: run_keeps_wm_quit
+TEST(DesktopTimers, runKeepsQuit) {
+    runKeepsQuit();
+}
+
+// Legacy case: timer_may_close_the_host
+TEST(DesktopTimers, timerMayCloseTheHost) {
+    timerMayCloseTheHost();
+}
+
+// Legacy case: timer_may_post_quit
+TEST(DesktopTimers, timerMayPostQuit) {
+    timerMayPostQuit();
+}
+
+// Legacy case: redraw_reaches_the_window_below
+TEST(DesktopTimers, redrawReachesTheWindowBelow) {
+    redrawReachesTheWindowBelow();
+}
+
+// Legacy case: both_windows_animate
+TEST(DesktopTimers, bothWindowsAnimate) {
+    bothWindowsAnimate();
+}
+
+// Legacy case: run_paints_the_window_below
+TEST(DesktopTimers, runPaintsTheWindowBelow) {
+    runPaintsTheWindowBelow();
+}
+
+// Legacy case: stop_from_the_window_below_ends_the_pump
+TEST(DesktopTimers, stopFromTheWindowBelowEndsThePump) {
+    stopFromTheWindowBelowEndsThePump();
+}
+
+// Legacy case: deferred_frame_retries_when_stopped
+TEST(DesktopDeferredFrames, retryStopped) {
+    retryStopped();
+}
+
+// Legacy case: deferred_frame_retries_while_animating
+TEST(DesktopDeferredFrames, retryAnimating) {
+    retryAnimating();
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 1;
     backend = std::strcmp(argv[1], "vulkan") == 0 ? RenderBackendKind::vulkan : RenderBackendKind::openGL;
@@ -467,27 +543,11 @@ int main(int argc, char** argv) {
         }
     });
     const auto hook = SetWindowsHookExW(WH_GETMESSAGE, filterQueue, nullptr, GetCurrentThreadId());
-    const test::Case cases[] = {
-        {"tooltip_falls_due_when_stopped", tooltipStopped},
-        {"tooltip_falls_due_while_animating", tooltipAnimating},
-        {"drag_scrolls_when_stopped", dragStopped},
-        {"drag_scrolls_while_animating", dragAnimating},
-        {"playback_and_input", playbackAndInput},
-        {"run_delivers_due_timers", runDeliversDueTimers},
-        {"run_keeps_wm_quit", runKeepsQuit},
-        {"timer_may_close_the_host", timerMayCloseTheHost},
-        {"timer_may_post_quit", timerMayPostQuit},
-        {"redraw_reaches_the_window_below", redrawReachesTheWindowBelow},
-        {"both_windows_animate", bothWindowsAnimate},
-        {"run_paints_the_window_below", runPaintsTheWindowBelow},
-        {"stop_from_the_window_below_ends_the_pump", stopFromTheWindowBelowEndsThePump},
-    };
-    const test::Case deferredFrameCases[] = {
-        {"deferred_frame_retries_when_stopped", retryStopped},
-        {"deferred_frame_retries_while_animating", retryAnimating},
-    };
-    int result = hook ? test::run("desktop_timers", cases) : 1;
-    if (hook && backend == RenderBackendKind::vulkan) result |= test::run("desktop_timers deferred frames", deferredFrameCases);
+    testing::InitGoogleTest(&argc, argv);
+    if (backend != RenderBackendKind::vulkan) {
+        GTEST_FLAG_SET(filter, "DesktopTimers.*");
+    }
+    const int result = hook ? RUN_ALL_TESTS() : 1;
     if (hook) UnhookWindowsHookEx(hook);
     {
         std::lock_guard lock(mutex);

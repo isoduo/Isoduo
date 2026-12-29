@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "check.hpp"
 #include <barrier>
@@ -141,8 +142,27 @@ static void simultaneousClaims() {
     check(exclusive, "Every simultaneous claim leaves exactly one working host");
 }
 
-int main() {
-    const test::Case cases[] = {{"exclusive host", exclusiveHost}, {"renderer recovery", rendererFailureEndsWithHost},
-        {"input and window state", inputAndWindowStateEndWithHost}, {"partial attachment", partialAttachmentRollsBack}, {"simultaneous claims", simultaneousClaims}};
-    return test::run("host claim", cases);
+// Legacy case: exclusive host
+TEST(HostClaim, exclusiveHost) {
+    exclusiveHost();
+}
+
+// Legacy case: renderer recovery
+TEST(HostClaim, rendererFailureEndsWithHost) {
+    rendererFailureEndsWithHost();
+}
+
+// Legacy case: input and window state
+TEST(HostClaim, inputAndWindowStateEndWithHost) {
+    inputAndWindowStateEndWithHost();
+}
+
+// Legacy case: partial attachment
+TEST(HostClaim, partialAttachmentRollsBack) {
+    partialAttachmentRollsBack();
+}
+
+// Legacy case: simultaneous claims
+TEST(HostClaim, simultaneousClaims) {
+    simultaneousClaims();
 }
