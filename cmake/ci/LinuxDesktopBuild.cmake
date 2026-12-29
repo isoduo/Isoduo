@@ -1,0 +1,15 @@
+function(require_linux_desktop_build build preset)
+  if(preset STREQUAL "linux-clang-release")
+    set(compiler Clang)
+  elseif(preset STREQUAL "linux-gcc-release")
+    set(compiler GNU)
+  else()
+    message(FATAL_ERROR "Expected a Linux Release desktop preset")
+  endif()
+
+  file(STRINGS "${build}/package-identity-Release.txt" identity)
+  if(NOT identity MATCHES "(^|;)platform=Linux-" OR NOT "compiler=${compiler}" IN_LIST identity
+      OR NOT "configuration=Release" IN_LIST identity OR NOT "desktop=ON" IN_LIST identity)
+    message(FATAL_ERROR "Wrong build for ${preset}")
+  endif()
+endfunction()
