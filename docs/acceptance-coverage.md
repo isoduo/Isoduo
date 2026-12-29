@@ -65,10 +65,22 @@ Release builds and complete first-attempt results unless the row says otherwise.
 
 ## Linux without a display
 
-All nine checks are **registered but outside the Linux desktop selection**.
-For each, require a named CTest pass in **both** Clang and GCC Release desktop
-builds, with test fixtures enabled. Check for nine distinct results per compiler.
-A core run cannot fill these slots.
+At the inventory revision the desktop jobs omitted all nine checks. The
+[display-independent runner](../cmake/ci/TestLinuxDisplayIndependent.cmake)
+now uses the existing Clang and GCC Release desktop builds. After building,
+run `cmake -DPRESET=linux-clang-release -P cmake/ci/TestLinuxDisplayIndependent.cmake`
+and repeat with `linux-gcc-release`. It checks the configured inventory, clears
+display and session connections, isolates settings and temp files, and requires
+nine distinct JUnit passes per compiler. The registered font fixture still
+supplies the test catalog.
+
+These ordinary checks run during full execution, including PR comparisons
+and conservative fallback. Match each named result to the request and preset.
+Budget two extra CTest invocations per desktop job (inventory and execution)
+and one negative fixture suite per Linux core job. No extra build or runner
+is scheduled. Use the two desktop step durations and fixture times for
+incremental cost once hosted results exist. Keep all repeats open pending
+matching evidence and review.
 
 | Check | Expected fixture result | Repeat eligible for retirement | Remaining work |
 | --- | --- | --- | --- |

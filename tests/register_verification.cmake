@@ -10,4 +10,8 @@ else()
 endif()
 add_test(NAME verification_verdict COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/verification_verdict.cmake")
 add_test(NAME verification_comparison COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/verification_comparison.cmake")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ISODUO_BUILD_DESKTOP)
+  add_test(NAME linux_display_independent COMMAND "${CMAKE_COMMAND}"
+    -P "${CMAKE_CURRENT_LIST_DIR}/linux_display_independent.cmake")
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/register_clang_tidy.cmake")
