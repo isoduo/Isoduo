@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
 #include "isoduo/layout.hpp"
@@ -77,14 +78,12 @@ void invalidTooltipCreation() {
 }
 }
 
-int main() {
-    const test::Case usageCases[] = {
-        {"1-1 duplicate component creation", duplicateCreation},
-        {"duplicate opaque component ID", duplicateOpaqueId},
-        {"1-2 invalid dialog creation", invalidDialogCreation},
-        {"1-2 invalid tooltip creation", invalidTooltipCreation},
-    };
-    if (test::run("usage diagnostics", usageCases)) return 1;
+namespace {
+TEST(sem01, duplicateCreation) { duplicateCreation(); }
+TEST(sem01, duplicateOpaqueId) { duplicateOpaqueId(); }
+TEST(sem01, invalidDialogCreation) { invalidDialogCreation(); }
+TEST(sem01, invalidTooltipCreation) { invalidTooltipCreation(); }
+TEST(sem01, semanticContract) {
     {
         auto probeOwner = test::createUi(); auto& probe = *probeOwner;
         auto unnamed = probe.addButton({.id = "probe.unnamed"}).value.value();
@@ -142,4 +141,5 @@ int main() {
     check(bool(button.invoke()) && pending == Status::invalidValue);
     auto replacement = ui.addButton({.id = "form.title.pages.v03.temporary"});
     check(bool(replacement) && button.describe().status == Status::notFound);
+}
 }

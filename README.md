@@ -720,8 +720,10 @@ appearance and font resolution. The CTests inject allocation failures and throwi
 
 ## Rerun the button test
 
-The AC06 button case runs under GoogleTest and GoogleMock. Other component cases
-still run together as `components`. Both belong to the CTest `primary_core` label.
+Component, registry, handle, removal, snapshot, option, semantic, field
+connection and application callback cases are individually discoverable under
+the CTest `primary_core` label, alongside the AC06 GoogleMock button pilot.
+The [case crosswalk](tests/component_case_inventory.tsv) maps the legacy names.
 After building a core preset, select the button alone or run the archive check
 from a committed Release checkout. Substitute the corresponding Windows or GCC
 preset as needed.
@@ -745,7 +747,7 @@ and parallelism at both revisions. Prebuild Core and both appearances. Time
 building `isoduo_components_tests` before migration and both
 `isoduo_components_tests` and `isoduo_button_tests` after it, including the
 first GoogleMock build. Compare repeated CTest runs of `^components$` before
-and `^(components|Button[.]buttonActivatesOncePerPress)$` after. Keep timing
+and `^(components[.]|Button[.]buttonActivatesOncePerPress$)` after. Keep timing
 records outside the repository.
 
 ## Continuous integration

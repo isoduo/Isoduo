@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "component_type.hpp"
 // C01-C03 behavior through the public core interface only; no window, GPU or font backend.
@@ -2101,109 +2102,105 @@ void throwingReadWhileConnecting() {
             expect(bool(notifyA), "The old subscription remains live when the initial read fails before replacement");
     }
 }
-int main() {
-    const test::Case cases[] = {
-        {"clipboard callback exception", clipboardCallbackExceptionStopsOnlyItsUi},
-        {"#103 throwing read while connecting", throwingReadWhileConnecting},
-        {"#103 throwing subscribe keeps the connection", throwingSubscribeKeepsThePreviousConnection},
-        {"#103 synchronous notification during subscribe", synchronousNotificationDuringSubscribeIsSafe},
-        {"X04 registered component state applicability", componentTypeReportsStateApplicability},
-        {"Text field operations after a renderer failure", textFieldOperationsAfterARendererFailure},
-        {"G07 revalidate after focus callback", pointerDispatchRechecksARemovedFocusTarget},
-        {"G07 removal releases confirmation connection", removingConfirmationButtonReleasesItsFields},
-        {"Confirmation membership controls text editing", confirmationMembershipControlsTextEditing},
-        {"G07 bounded removal storage", repeatedRemovalReclaimsComponentStorage},
-        {"General page membership", pageAcceptsNewMembersOfDifferentTypes},
-        {"G07 deferred removal and stale identity", removalWaitsForActionAndStaleHandleStaysInvalid},
-        {"C08 C09 list page admission", listMembersObeyPageScope},
-        {"G07 page changes do not recurse", tabChangeNotificationsDoNotRecurse},
-        {"page change callback replacing itself", pageChangeCallbackReplacingItself},
-        {"page change callback clearing itself", pageChangeCallbackClearingItself},
-        {"#342 button action replacing itself", buttonActionReplacingItself},
-        {"#342 change callback replacing itself", changeCallbackReplacingItself},
-        {"#342 change callback clearing itself", changeCallbackClearingItself},
-        {"#342 action and change callback keep their state", actionAndChangeCallbackKeepTheirState},
-        {"C09 disabled and modal admission", tabsRespectModalAndDisabledPointerTargets},
-        {"G11 cross-page rejection", crossPageConfirmationRevealsFirstErrorAndMarksOtherPages},
-        {"C09 manual tabs and hidden admission", tabsRequireExplicitActivationAndGuardHiddenPages},
-        {"L03 list selection survives reorder", listSelectionUsesStableIdentity},
-        {"C08 list focus and keyboard", listFocusAndKeyboardUseEnabledItems},
-        {"R11 list neighbor follows old identity order", listRecoversCursorWhenDataChanges},
-        {"G07 list write cannot reenter", listWriteCannotReenterItself},
-        {"#99 list selection hands a change record", listUserSelectionHandsAChangeRecord},
-        {"#99 list items dropping the selection", listItemsThatDropTheSelectionHandAnEmptyChange},
-        {"#99 list items disabling the selection", listItemsThatDisableTheSelectionHandAnEmptyChange},
-        {"#99 list reselection writes nothing",listSelectingTheSelectedItemWritesNothing},
-        {"#99 list rejection keeps the selection", listRejectedWriteKeepsTheSelection},
-        {"#99 list write requires a source", listWriteRequiresASourceFirst},
-        {"#99 label source repaints", labelSourceNotificationRepaintsTheNewText},
-        {"#99 label source replaced and validated", labelSourceIsReplacedAndRejectsIncompleteSources},
-        {"#99 label source ends with the Ui", labelSourceNotificationsEndWithTheUi},
-        {"#99 label read function",labelReadFunctionIsReadOnDemandAndReplaced},
-        {"C06 candidate and draft are separate", dropdownCandidateIsNotADraftUntilConfirmed},
-        {"F07 dropdown exit and option identity", dropdownLeavingAndReplacedOptionsAreSafe},
-        {"G07 dropdown changes do not recurse", dropdownOptionChangesDoNotRecurseIntoNotifications},
-        {"G07 dropdown programmatic edits repaint", dropdownProgrammaticEditsRequestAFrame},
-        {"G11 edits during numeric submission", sliderGroupPreservesEditsDuringSubmission},
-        {"C12 progress source lifecycle", progressSourceIsReadOnlyAndDisconnects},
-        {"G10 numeric source and conflict lifecycle", sliderSourceConflictAndInvalidUpdates},
-        {"N04 non-divisible steps and keys", sliderNonDivisibleRangeAndKeyboard},
-        {"N04 invalid slider ranges", sliderRejectsInvalidRanges},
-        {"slider source connection preconditions", sliderSourceConnectionPreconditionsPreserveTheExistingConnection},
-        {"slider request and application rejection have distinct diagnostics", sliderRequestAndApplicationRejectionHaveDistinctDiagnostics},
-        {"C07 numeric draft and confirmation", sliderConnectedDraftIsConfirmedAsANumber},
-        {"Semantic field writes request a frame", semanticFieldWritesRequestAFrameWithoutSourceNotifications},
-        {"G04 selection operations reflect write admission", unconnectedSelectionComponentsDoNotAdvertiseWrites},
-        {"G10 standalone typed confirmations", standaloneBooleanAndOptionConfirmation},
-        {"G11 radio conflict and latest", radioSourceConflictCanBeResolved},
-        {"G11 mixed rejection", mixedRejectionMarksEachFieldAndFocusesFirst},
-        {"N03 all disabled options", radioAllDisabledRemainsEmptyAndTabCanLeave},
-        {"G11 mixed confirmation batch", mixedConfirmationSubmitsOneBatch},
-        {"C05 empty selection and disabled options", radioCanStartEmptyAndSkipDisabledOptions},
-        {"C04 keyboard and disabled semantics", checkboxInputAndDisabledStateAgree},
-        {"C04 key press on an unwired checkbox", keyPressOnAnUnwiredCheckboxReportsNoUsageError},
-        {"C04 connected checkbox toggles", checkboxTogglesAConnectedBoolean},
-        {"Standalone confirmation shares command guard", confirmedFieldRespectsSharedCommandGuard},
-        {"Public text operations obey restrictions", publicTextOperationsObeyRestrictions},
-        {"Handle queries report expiry", handleQueriesReportExpiry},
-        {"Configuration requires UI thread", configurationRequiresUiThread},
-        {"Worker reads are rejected before component lookup", workerReadsAreRejectedBeforeComponentLookup},
-        {"G11 confirmation action cannot be replaced", groupActionCannotBeReplaced},
-        {"G10 unconnected text rejects edits", unconnectedTextRejectsEdits},
-        {"G10 standalone confirmed connection", ungroupedConfirmedConnectionWritesOnlyOnConfirm},
-        {"G10 source notifications request a repaint", sourceNotificationsRequestARepaint},
-        {"G10 cancel clears rejection without writing", cancellingARejectedDraftClearsItsErrorWithoutWriting},
-        {"G10 explicit immediate write retains rejected draft", explicitImmediateWriteKeepsARejectedDraft},
-        {"G11 a fresh draft starts at the current source", editingAgainAfterMatchingTheSourceUsesTheNewOrigin},
-        {"G11 source updates preserve composition", sourceUpdateDuringCompositionKeepsPreedit},
-        {"G10 connected text requires explicit write timing", connectedTextRequiresExplicitWriteTiming},
-        {"G11 confirmation blocks reentry but preserves new edits", confirmationBlocksReentryButPreservesNewEdits},
-        {"G11 rejected group retains drafts and focuses first error", rejectedGroupKeepsDraftsAndFocusesFirstError},
-        {"G11 confirmation submits draft and origin and keeps history", confirmationSubmitsDraftAndOriginAndKeepsHistory},
-        {"a reset restarts the draft from the source", resettingToTheSourceRestartsTheDraftFromIt},
-        {"G11 source conflicts preserve drafts until cancel", sourceConflictKeepsDraftUntilCancelled},
-        {"G10 source updates follow component lifetime", sourceUpdatesFollowTheComponentLifetime},
-        {"G10 typed handles expire with their component tree", handlesExpireWithTheirComponentTree},
-        {"C01 labels associate by target id", labelsAssociateByTargetId},
-        {"C01 field error has one source", fieldErrorHasOneSource},
-        {"AC11 tab order skips labels and disabled", tabOrderSkipsLabelsAndDisabled},
-        // AC06 moved to Button.buttonActivatesOncePerPress in button.cpp (discovered by CTest).
-        {"AC09 typing records one history entry per input", typingRecordsOneHistoryEntryPerInput},
-        {"AC08 caret moves by code point and extends with Shift", caretMovesByCodePointAndExtendsWithShift},
-        {"Clipboard unavailable differs from no text", clipboardReportsUnavailableSeparatelyFromEmpty},
-        {"AC09 paste turns each line break into one space", pasteTurnsEachLineBreakIntoOneSpace},
-        {"AC10 read-only allows viewing and copying only", readOnlyAllowsViewingAndCopyingOnly},
-        {"AC10 disabled field refuses every entry and keeps data", disabledFieldRefusesEveryEntryAndKeepsData},
-        {"AC14 composition commits once and never applies", compositionCommitsOnceAndNeverApplies},
-        {"E01 composition page switch by pointer", compositionPageSwitchPointer},
-        {"G07 focus notifications queue instead of recursing", focusNotificationsQueueInsteadOfRecursing},
-        {"AC10 keyboard editing obeys the same admission", keyboardEditingObeysTheSameAdmission},
-        {"AC08 over-limit edit is rejected whole", overLimitEditIsRejectedWhole},
-        {"invalid text input preserves the selection and redo", invalidTextInputPreservesTheSelectionAndRedo},
-        {"invalid typed text edits preserve selection and redo", invalidTypedTextEditsPreserveSelectionAndRedo},
-        {"standalone preedit replaces a reverse selection", standaloneEditSessionPreeditReplacesAReverseSelection},
-        {"public validation and paste normalization agree", publicValidationAndPasteNormalizationAgree},
-        {"AC11 owner hears focus moves and semantics list actions", ownerHearsFocusMovesAndSemanticsListActions},
-    };
-    return test::run("components", cases);
+namespace {
+TEST(components, clipboardCallbackExceptionStopsOnlyItsUi) { clipboardCallbackExceptionStopsOnlyItsUi(); }
+TEST(components, throwingReadWhileConnecting) { throwingReadWhileConnecting(); }
+TEST(components, throwingSubscribeKeepsThePreviousConnection) { throwingSubscribeKeepsThePreviousConnection(); }
+TEST(components, synchronousNotificationDuringSubscribeIsSafe) { synchronousNotificationDuringSubscribeIsSafe(); }
+TEST(components, componentTypeReportsStateApplicability) { componentTypeReportsStateApplicability(); }
+TEST(components, textFieldOperationsAfterARendererFailure) { textFieldOperationsAfterARendererFailure(); }
+TEST(components, pointerDispatchRechecksARemovedFocusTarget) { pointerDispatchRechecksARemovedFocusTarget(); }
+TEST(components, removingConfirmationButtonReleasesItsFields) { removingConfirmationButtonReleasesItsFields(); }
+TEST(components, repeatedRemovalReclaimsComponentStorage) { repeatedRemovalReclaimsComponentStorage(); }
+TEST(components, pageAcceptsNewMembersOfDifferentTypes) { pageAcceptsNewMembersOfDifferentTypes(); }
+TEST(components, removalWaitsForActionAndStaleHandleStaysInvalid) { removalWaitsForActionAndStaleHandleStaysInvalid(); }
+TEST(components, listMembersObeyPageScope) { listMembersObeyPageScope(); }
+TEST(components, tabChangeNotificationsDoNotRecurse) { tabChangeNotificationsDoNotRecurse(); }
+TEST(components, pageChangeCallbackReplacingItself) { pageChangeCallbackReplacingItself(); }
+TEST(components, pageChangeCallbackClearingItself) { pageChangeCallbackClearingItself(); }
+TEST(components, buttonActionReplacingItself) { buttonActionReplacingItself(); }
+TEST(components, changeCallbackReplacingItself) { changeCallbackReplacingItself(); }
+TEST(components, changeCallbackClearingItself) { changeCallbackClearingItself(); }
+TEST(components, actionAndChangeCallbackKeepTheirState) { actionAndChangeCallbackKeepTheirState(); }
+TEST(components, tabsRespectModalAndDisabledPointerTargets) { tabsRespectModalAndDisabledPointerTargets(); }
+TEST(components, crossPageConfirmationRevealsFirstErrorAndMarksOtherPages) { crossPageConfirmationRevealsFirstErrorAndMarksOtherPages(); }
+TEST(components, tabsRequireExplicitActivationAndGuardHiddenPages) { tabsRequireExplicitActivationAndGuardHiddenPages(); }
+TEST(components, listSelectionUsesStableIdentity) { listSelectionUsesStableIdentity(); }
+TEST(components, listFocusAndKeyboardUseEnabledItems) { listFocusAndKeyboardUseEnabledItems(); }
+TEST(components, listRecoversCursorWhenDataChanges) { listRecoversCursorWhenDataChanges(); }
+TEST(components, listWriteCannotReenterItself) { listWriteCannotReenterItself(); }
+TEST(components, listUserSelectionHandsAChangeRecord) { listUserSelectionHandsAChangeRecord(); }
+TEST(components, listItemsThatDropTheSelectionHandAnEmptyChange) { listItemsThatDropTheSelectionHandAnEmptyChange(); }
+TEST(components, listItemsThatDisableTheSelectionHandAnEmptyChange) { listItemsThatDisableTheSelectionHandAnEmptyChange(); }
+TEST(components, listSelectingTheSelectedItemWritesNothing) { listSelectingTheSelectedItemWritesNothing(); }
+TEST(components, listRejectedWriteKeepsTheSelection) { listRejectedWriteKeepsTheSelection(); }
+TEST(components, listWriteRequiresASourceFirst) { listWriteRequiresASourceFirst(); }
+TEST(components, labelSourceNotificationRepaintsTheNewText) { labelSourceNotificationRepaintsTheNewText(); }
+TEST(components, labelSourceIsReplacedAndRejectsIncompleteSources) { labelSourceIsReplacedAndRejectsIncompleteSources(); }
+TEST(components, labelSourceNotificationsEndWithTheUi) { labelSourceNotificationsEndWithTheUi(); }
+TEST(components, labelReadFunctionIsReadOnDemandAndReplaced) { labelReadFunctionIsReadOnDemandAndReplaced(); }
+TEST(components, dropdownCandidateIsNotADraftUntilConfirmed) { dropdownCandidateIsNotADraftUntilConfirmed(); }
+TEST(components, dropdownLeavingAndReplacedOptionsAreSafe) { dropdownLeavingAndReplacedOptionsAreSafe(); }
+TEST(components, dropdownOptionChangesDoNotRecurseIntoNotifications) { dropdownOptionChangesDoNotRecurseIntoNotifications(); }
+TEST(components, dropdownProgrammaticEditsRequestAFrame) { dropdownProgrammaticEditsRequestAFrame(); }
+TEST(components, sliderGroupPreservesEditsDuringSubmission) { sliderGroupPreservesEditsDuringSubmission(); }
+TEST(components, progressSourceIsReadOnlyAndDisconnects) { progressSourceIsReadOnlyAndDisconnects(); }
+TEST(components, sliderSourceConflictAndInvalidUpdates) { sliderSourceConflictAndInvalidUpdates(); }
+TEST(components, sliderNonDivisibleRangeAndKeyboard) { sliderNonDivisibleRangeAndKeyboard(); }
+TEST(components, sliderRejectsInvalidRanges) { sliderRejectsInvalidRanges(); }
+TEST(components, sliderSourceConnectionPreconditionsPreserveTheExistingConnection) { sliderSourceConnectionPreconditionsPreserveTheExistingConnection(); }
+TEST(components, sliderRequestAndApplicationRejectionHaveDistinctDiagnostics) { sliderRequestAndApplicationRejectionHaveDistinctDiagnostics(); }
+TEST(components, sliderConnectedDraftIsConfirmedAsANumber) { sliderConnectedDraftIsConfirmedAsANumber(); }
+TEST(components, semanticFieldWritesRequestAFrameWithoutSourceNotifications) { semanticFieldWritesRequestAFrameWithoutSourceNotifications(); }
+TEST(components, unconnectedSelectionComponentsDoNotAdvertiseWrites) { unconnectedSelectionComponentsDoNotAdvertiseWrites(); }
+TEST(components, standaloneBooleanAndOptionConfirmation) { standaloneBooleanAndOptionConfirmation(); }
+TEST(components, radioSourceConflictCanBeResolved) { radioSourceConflictCanBeResolved(); }
+TEST(components, mixedRejectionMarksEachFieldAndFocusesFirst) { mixedRejectionMarksEachFieldAndFocusesFirst(); }
+TEST(components, radioAllDisabledRemainsEmptyAndTabCanLeave) { radioAllDisabledRemainsEmptyAndTabCanLeave(); }
+TEST(components, mixedConfirmationSubmitsOneBatch) { mixedConfirmationSubmitsOneBatch(); }
+TEST(components, radioCanStartEmptyAndSkipDisabledOptions) { radioCanStartEmptyAndSkipDisabledOptions(); }
+TEST(components, checkboxInputAndDisabledStateAgree) { checkboxInputAndDisabledStateAgree(); }
+TEST(components, keyPressOnAnUnwiredCheckboxReportsNoUsageError) { keyPressOnAnUnwiredCheckboxReportsNoUsageError(); }
+TEST(components, checkboxTogglesAConnectedBoolean) { checkboxTogglesAConnectedBoolean(); }
+TEST(components, confirmedFieldRespectsSharedCommandGuard) { confirmedFieldRespectsSharedCommandGuard(); }
+TEST(components, publicTextOperationsObeyRestrictions) { publicTextOperationsObeyRestrictions(); }
+TEST(components, handleQueriesReportExpiry) { handleQueriesReportExpiry(); }
+TEST(components, configurationRequiresUiThread) { configurationRequiresUiThread(); }
+TEST(components, workerReadsAreRejectedBeforeComponentLookup) { workerReadsAreRejectedBeforeComponentLookup(); }
+TEST(components, groupActionCannotBeReplaced) { groupActionCannotBeReplaced(); }
+TEST(components, unconnectedTextRejectsEdits) { unconnectedTextRejectsEdits(); }
+TEST(components, ungroupedConfirmedConnectionWritesOnlyOnConfirm) { ungroupedConfirmedConnectionWritesOnlyOnConfirm(); }
+TEST(components, sourceNotificationsRequestARepaint) { sourceNotificationsRequestARepaint(); }
+TEST(components, cancellingARejectedDraftClearsItsErrorWithoutWriting) { cancellingARejectedDraftClearsItsErrorWithoutWriting(); }
+TEST(components, explicitImmediateWriteKeepsARejectedDraft) { explicitImmediateWriteKeepsARejectedDraft(); }
+TEST(components, editingAgainAfterMatchingTheSourceUsesTheNewOrigin) { editingAgainAfterMatchingTheSourceUsesTheNewOrigin(); }
+TEST(components, sourceUpdateDuringCompositionKeepsPreedit) { sourceUpdateDuringCompositionKeepsPreedit(); }
+TEST(components, connectedTextRequiresExplicitWriteTiming) { connectedTextRequiresExplicitWriteTiming(); }
+TEST(components, confirmationBlocksReentryButPreservesNewEdits) { confirmationBlocksReentryButPreservesNewEdits(); }
+TEST(components, rejectedGroupKeepsDraftsAndFocusesFirstError) { rejectedGroupKeepsDraftsAndFocusesFirstError(); }
+TEST(components, confirmationSubmitsDraftAndOriginAndKeepsHistory) { confirmationSubmitsDraftAndOriginAndKeepsHistory(); }
+TEST(components, resettingToTheSourceRestartsTheDraftFromIt) { resettingToTheSourceRestartsTheDraftFromIt(); }
+TEST(components, sourceConflictKeepsDraftUntilCancelled) { sourceConflictKeepsDraftUntilCancelled(); }
+TEST(components, sourceUpdatesFollowTheComponentLifetime) { sourceUpdatesFollowTheComponentLifetime(); }
+TEST(components, handlesExpireWithTheirComponentTree) { handlesExpireWithTheirComponentTree(); }
+TEST(components, labelsAssociateByTargetId) { labelsAssociateByTargetId(); }
+TEST(components, fieldErrorHasOneSource) { fieldErrorHasOneSource(); }
+TEST(components, tabOrderSkipsLabelsAndDisabled) { tabOrderSkipsLabelsAndDisabled(); }
+TEST(components, typingRecordsOneHistoryEntryPerInput) { typingRecordsOneHistoryEntryPerInput(); }
+TEST(components, caretMovesByCodePointAndExtendsWithShift) { caretMovesByCodePointAndExtendsWithShift(); }
+TEST(components, clipboardReportsUnavailableSeparatelyFromEmpty) { clipboardReportsUnavailableSeparatelyFromEmpty(); }
+TEST(components, pasteTurnsEachLineBreakIntoOneSpace) { pasteTurnsEachLineBreakIntoOneSpace(); }
+TEST(components, readOnlyAllowsViewingAndCopyingOnly) { readOnlyAllowsViewingAndCopyingOnly(); }
+TEST(components, disabledFieldRefusesEveryEntryAndKeepsData) { disabledFieldRefusesEveryEntryAndKeepsData(); }
+TEST(components, compositionCommitsOnceAndNeverApplies) { compositionCommitsOnceAndNeverApplies(); }
+TEST(components, compositionPageSwitchPointer) { compositionPageSwitchPointer(); }
+TEST(components, focusNotificationsQueueInsteadOfRecursing) { focusNotificationsQueueInsteadOfRecursing(); }
+TEST(components, keyboardEditingObeysTheSameAdmission) { keyboardEditingObeysTheSameAdmission(); }
+TEST(components, overLimitEditIsRejectedWhole) { overLimitEditIsRejectedWhole(); }
+TEST(components, invalidTextInputPreservesTheSelectionAndRedo) { invalidTextInputPreservesTheSelectionAndRedo(); }
+TEST(components, invalidTypedTextEditsPreserveSelectionAndRedo) { invalidTypedTextEditsPreserveSelectionAndRedo(); }
+TEST(components, standaloneEditSessionPreeditReplacesAReverseSelection) { standaloneEditSessionPreeditReplacesAReverseSelection(); }
+TEST(components, publicValidationAndPasteNormalizationAgree) { publicValidationAndPasteNormalizationAgree(); }
+TEST(components, ownerHearsFocusMovesAndSemanticsListActions) { ownerHearsFocusMovesAndSemanticsListActions(); }
+TEST(components, confirmationMembershipControlsTextEditing) { confirmationMembershipControlsTextEditing(); }
 }
