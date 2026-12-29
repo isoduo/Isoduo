@@ -4,6 +4,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/../presentation_build.cmake")
 if(NOT OUTPUT)
   message(FATAL_ERROR "Supply a fresh OUTPUT directory")
 endif()
+# GLOB's RELATIVE base must use the same absolute directory as its matches.
+cmake_path(ABSOLUTE_PATH OUTPUT NORMALIZE)
 set(host "${BUILD}/isoduo_host_verify.exe")
 file(SHA256 "${host}" binary)
 set(metadata "${source}${identity}host_sha256=${binary}\n")
