@@ -20,7 +20,6 @@ jobs:
       MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
       MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
       GALLIUM_DRIVER: llvmpipe
-      ISODUO_AXE_EVIDENCE: ${{ runner.temp }}/axe-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,6 +42,8 @@ jobs:
       - name: Install verified application-local Mesa
         run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
       - name: Run 26-state Axe.Windows trial
+        env:
+          ISODUO_AXE_EVIDENCE: ${{ runner.temp }}/axe-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           if (Test-Path -LiteralPath $env:ISODUO_AXE_EVIDENCE) {
             throw 'Axe.Windows evidence directory already exists'
@@ -66,5 +67,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: axe-windows-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
-          path: ${{ env.ISODUO_AXE_EVIDENCE }}
+          path: ${{ runner.temp }}/axe-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
