@@ -22,6 +22,8 @@ endforeach()
 # Cases added after the fixed legacy crosswalk.
 list(APPEND expected
   components.confirmationMembershipControlsTextEditing
+  components.plainConfirmationTextEditingParity
+  components.richConfirmationTextEditingParity
   field_connection.groupAcceptsSubmittedTextWhileNewerEditsSurvive
   field_connection.notificationRequiresCurrentInstallation_ShownProgress
   field_connection.notificationDisplacedDuringSemanticCapture
