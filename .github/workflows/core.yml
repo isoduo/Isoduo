@@ -218,7 +218,7 @@ jobs:
       - name: Run MSVC core tests and project checks
         id: tests
         run: >-
-          cmake -DBUILD_DIR=build/Release-core -DPRESET=windows-cl-release-core
+          cmake -DBUILD_DIR=build/windows-cl-release-core -DPRESET=windows-cl-release-core
           -DGROUP=core "-DREPORT_DIR=${{ runner.temp }}/core-checks"
           "-DEXCLUDE_LABEL=^(static-analysis|package-consumer)$" -P cmake/ci/RunCTestReport.cmake
       - name: Keep core check results
