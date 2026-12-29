@@ -101,6 +101,8 @@ if(ISODUO_BUILD_TESTS)
     include(tests/googletest.cmake)
   endblock()
   include(tests/register_primary_core.cmake)
+  add_test(NAME ctest_report COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+    -P "${PROJECT_SOURCE_DIR}/tests/ctest_report.cmake")
   if(NOT ISODUO_BUILD_DESKTOP)
     add_test(NAME primary_core_inventory COMMAND "${CMAKE_COMMAND}"
       "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DGENERATOR=${CMAKE_GENERATOR}"

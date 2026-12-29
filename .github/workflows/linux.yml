@@ -52,7 +52,7 @@ jobs:
       - name: Run primary core tests
         id: primary
         if: matrix.compiler == 'clang'
-        run: ctest --preset linux-clang-release-core -L '^primary_core$' --output-junit "${{ runner.temp }}/primary-core.xml"
+        run: cmake -DBUILD_DIR=build/linux-clang-release-core -DCONFIGURATION=linux-clang-release-core "-DREPORT_DIR=${{ runner.temp }}/primary-core" "-DLABEL=^primary_core$" -P cmake/ci/RunCTestReport.cmake
       - name: Run remaining Clang core checks
         id: remaining
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
@@ -71,7 +71,7 @@ jobs:
         with:
           name: primary-core-${{ github.sha }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/primary-core.xml
+            ${{ runner.temp }}/primary-core/
             build/linux-clang-release-core/button-archive/*.xml
           if-no-files-found: error
       - name: Report compiler cache hit rate
