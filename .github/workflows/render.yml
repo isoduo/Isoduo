@@ -153,8 +153,15 @@ jobs:
         run: >-
           cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}"
           "-DOUTPUT=build/Release/pr04-${{ github.run_attempt }}" -P tests/pr04/capture.cmake
-      - name: Save PR04 gallery for owner review
+      - name: Verify PR04 gallery using workflow-relative paths
+        id: gallery_verify
         if: ${{ !cancelled() && steps.gallery.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}"
+          "-DOUTPUT=build/Release/pr04-${{ github.run_attempt }}" -DVERIFY_ONLY=ON -P tests/pr04/capture.cmake
+      - name: Save PR04 gallery for owner review
+        if: ${{ !cancelled() && steps.gallery_verify.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
