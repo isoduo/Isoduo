@@ -193,7 +193,7 @@ revision(input)
 expect(pull_request "${prose}" "${input}" full unclassified-change "")
 
 file(WRITE "${root}/${guide}" "Changed prose\n")
-file(WRITE "${root}/unclassified.md" "Unknown path\n")
+file(CONFIGURE OUTPUT "${root}/unclassified.md" CONTENT "Unknown path\n" NEWLINE_STYLE CRLF)
 git(add "${guide}" unclassified.md)
 git(commit --quiet -m mixed)
 revision(mixed)
@@ -218,7 +218,17 @@ git(commit --quiet -m invalid-utf8)
 revision(invalid_text)
 expect(pull_request "${broken}" "${invalid_text}" prose recognized-prose "not valid UTF-8")
 
-file(WRITE "${root}/.git/info/attributes" "* -text\n")
+file(WRITE "${root}/.git/info/attributes" "* text eol=lf\n${guide} -text\n")
+# Recompute the clean-filter hash even when Git could reuse cached file metadata.
+execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse :unclassified.md
+  WORKING_DIRECTORY "${root}" OUTPUT_VARIABLE indexed
+  OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${GIT_EXECUTABLE}" hash-object --path=unclassified.md unclassified.md
+  WORKING_DIRECTORY "${root}" OUTPUT_VARIABLE normalized
+  OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+if(NOT normalized STREQUAL indexed)
+  message(FATAL_ERROR "The mixed-endings attributes changed the clean content of unclassified.md: ${normalized} != ${indexed}")
+endif()
 file(WRITE "${root}/${guide}" "Mixed\r\nendings\n")
 git(add "${guide}")
 git(commit --quiet -m broken-endings)

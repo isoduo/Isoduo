@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+﻿cmake_minimum_required(VERSION 3.25)
 set(prefix "${BUILD_DIR}/package-prefix")
 set(work "${BUILD_DIR}/package-contract")
 file(REMOVE_RECURSE "${work}")
