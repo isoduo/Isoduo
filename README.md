@@ -898,3 +898,24 @@ Run CTest with `-R '^component_benchmark_report$'` in the enabled build to
 validate both variants. The check gates completed operations and repeatable
 allocation counts, and writes both JSON reports to the build directory. The
 Linux Clang core job keeps those reports as artifacts. Timing is advisory.
+### Linux ThreadSanitizer trial
+
+Use the separate `linux-clang-tsan` preset for headless concurrency checks.
+
+```sh
+cmake --preset linux-clang-tsan
+cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests
+ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
+```
+
+The controls exercise the same two-thread workload with and without atomic
+synchronization. Both must pass before the framework cases run. The framework
+cases cover competing host claims and enforcement of UI-thread ownership.
+Runner memory-layout errors in the controls are reported separately from
+the expected race. The CI artifact includes per-case timing, report output
+and the build revision. Use those timings to evaluate the cost on the same
+runner before making the trial a required check.
+
+The preset covers headless tests. Native desktop posting, graphics drivers,
+and third-party libraries that were built without instrumentation are outside
+its coverage. Keep UI operations on their owning thread.

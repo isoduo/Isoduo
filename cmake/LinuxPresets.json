@@ -37,6 +37,14 @@
       }
     },
     {
+      "name": "linux-clang-tsan",
+      "inherits": "linux-clang-debug-core",
+      "cacheVariables": {
+        "ISODUO_THREAD_SANITIZER": "ON",
+        "ISODUO_INSTALL": "OFF"
+      }
+    },
+    {
       "name": "linux-clang-release",
       "inherits": "linux-clang",
       "cacheVariables": {
