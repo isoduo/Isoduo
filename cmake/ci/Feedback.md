@@ -276,3 +276,31 @@ work. The tool intervals cover local restore or download and verification.
 Each interval reports seconds and runner minutes, excluding Actions cache
 transfer. Use the corresponding Actions step and whole-job durations for
 transport and overall cost. Do not add overlapping intervals to job usage.
+
+## LLVM core coverage
+
+The Linux LLVM core coverage job configures Clang Release with
+`ISODUO_LLVM_COVERAGE=ON` and `ISODUO_INSTALL=OFF`. It runs the existing
+`primary_core` cases and collects each process's profile in a fresh run
+directory. The artifact includes the measured base and head, configuration,
+JUnit results, the Git diff, LCOV data and LLVM's line, function and branch
+totals. The product scope is tracked C and C++ sources and headers under
+`src/` and `include/isoduo/` that have LLVM source maps in that build.
+
+Changed-line coverage divides covered added or edited executable lines by all
+added or edited executable lines in the measured diff. Zero applicable lines
+produce `not_applicable`. A changed product file without an LLVM source map
+produces `unavailable`. A stale build, a run that produces no profiles or a
+failed test run fails collection.
+
+The repository variable `ISODUO_COVERAGE_STAGE` controls rollout.
+
+| Stage | Result |
+| --- | --- |
+| `baseline` (default) | Retain measurements so reviewers can establish the core baseline. |
+| `advisory` | Show the 90% verdict in review reports once baseline results have been reviewed. |
+| `enforce` | Require at least 90% on applicable changed executable lines. Unavailable changed-line evidence fails the gate. |
+
+Switch stages after reviewing representative changes in the measured
+configuration. Review changes to desktop-specific sources with their platform
+checks and extend the measured configuration before enforcing on those files.

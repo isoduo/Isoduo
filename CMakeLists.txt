@@ -869,3 +869,10 @@ if(ISODUO_BUILD_TESTS)
     "-DREPORTER=${PROJECT_SOURCE_DIR}/cmake/ci/ChangedCoverage.cmake"
     -P "${PROJECT_SOURCE_DIR}/cmake/ci/TestChangedCoverage.cmake")
 endif()
+if(ISODUO_LLVM_COVERAGE)
+  add_test(NAME llvm_coverage_driver COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_DIR=${CMAKE_CURRENT_BINARY_DIR}/coverage-driver-fixture"
+    "-DMODULE_DIR=${PROJECT_SOURCE_DIR}/cmake/ci"
+    "-DCLANG=${CMAKE_CXX_COMPILER}"
+    -P "${PROJECT_SOURCE_DIR}/cmake/ci/TestLLVMCoverageDriver.cmake")
+endif()

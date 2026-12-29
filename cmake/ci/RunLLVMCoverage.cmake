@@ -15,6 +15,9 @@ function(source_git out)
   set(${out} "${value}" PARENT_SCOPE)
 endfunction()
 source_git(head rev-parse HEAD)
+if(BASE MATCHES "^0+$")
+  set(BASE "${head}")
+endif()
 source_git(base rev-parse --verify "${BASE}^{commit}")
 source_git(dirty status --porcelain)
 if(dirty)
@@ -24,6 +27,13 @@ file(READ "${BUILD_DIR}/source-revision.txt" stamp)
 if(NOT stamp STREQUAL "commit=${head}\ndirty=false\n")
   message(FATAL_ERROR "Coverage unavailable: stale build for ${head}")
 endif()
+if("$ENV{GITHUB_ACTIONS}" STREQUAL "true")
+  file(READ "${BUILD_DIR}/github-build-run.txt" build_run)
+  if(NOT head STREQUAL "$ENV{GITHUB_SHA}" OR
+     NOT build_run STREQUAL "run=$ENV{GITHUB_RUN_ID}\nattempt=$ENV{GITHUB_RUN_ATTEMPT}\n")
+    message(FATAL_ERROR "Coverage unavailable: stale hosted build")
+  endif()
+endif()
 load_cache("${BUILD_DIR}" READ_WITH_PREFIX build_ ISODUO_LLVM_COVERAGE
   CMAKE_BUILD_TYPE CMAKE_CXX_COMPILER)
 if(NOT build_ISODUO_LLVM_COVERAGE)
@@ -31,7 +41,7 @@ if(NOT build_ISODUO_LLVM_COVERAGE)
 endif()
 execute_process(COMMAND "${build_CMAKE_CXX_COMPILER}" --version
   OUTPUT_VARIABLE compiler COMMAND_ERROR_IS_FATAL ANY)
-string(REGEX MATCH "clang version ([0-9]+)" version "${compiler}")
+string(REGEX MATCH "clang version ([0-9]+)[^ \r\n]*" version "${compiler}")
 if(NOT version)
   message(FATAL_ERROR "Cannot determine Clang version")
 endif()
@@ -43,7 +53,8 @@ string(RANDOM LENGTH 24 ALPHABET 0123456789abcdef token)
 set(run "${REPORT_DIR}/${token}")
 file(MAKE_DIRECTORY "${run}/raw")
 message(STATUS "Coverage evidence: ${run}")
-file(WRITE "${run}/summary.md" "Base: ${base}\nHead: ${head}\nConfiguration: Linux Clang ${major} ${build_CMAKE_BUILD_TYPE}, primary_core\n")
+file(WRITE "${run}/summary.md"
+  "Base: ${base}\n\nHead: ${head}\n\nConfiguration: Linux ${version}, ${build_CMAKE_BUILD_TYPE}, primary_core\n\n")
 set(ctest "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}" -L "^primary_core$" --no-tests=error)
 execute_process(COMMAND ${ctest} --show-only=json-v1 OUTPUT_VARIABLE inventory COMMAND_ERROR_IS_FATAL ANY)
 string(JSON count LENGTH "${inventory}" tests)
@@ -81,11 +92,16 @@ execute_process(COMMAND "${cov}" export -format=lcov "-instr-profile=${run}/cove
 execute_process(COMMAND "${cov}" report "-instr-profile=${run}/coverage.profdata"
   -check-binary-ids ${object_args} ${tracked} OUTPUT_FILE "${run}/coverage.txt" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SOURCE_DIR}" -c core.quotePath=false
-  diff --no-ext-diff --no-textconv --no-color --find-renames --unified=0 "${base}" "${head}" -- src include/isoduo
+  diff --no-ext-diff --no-textconv --no-color --find-renames --unified=0
+  --output-indicator-new=> "${base}" "${head}" -- src include/isoduo
   OUTPUT_FILE "${run}/diff" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${SOURCE_DIR}" "-DSTAGE=${STAGE}"
   "-DPATCH=${run}/diff" "-DLCOV=${run}/coverage.info" "-DREPORT=${run}/summary.md"
   -P "${CMAKE_CURRENT_LIST_DIR}/ChangedCoverage.cmake" RESULT_VARIABLE policy)
+if(NOT "$ENV{GITHUB_STEP_SUMMARY}" STREQUAL "")
+  file(READ "${run}/summary.md" summary)
+  file(APPEND "$ENV{GITHUB_STEP_SUMMARY}" "${summary}\n")
+endif()
 if(NOT tests EQUAL 0 OR NOT policy EQUAL 0)
   message(FATAL_ERROR "Coverage cases or policy failed. Evidence: ${run}")
 endif()

@@ -266,13 +266,18 @@ jobs:
         run: cmake --preset linux-clang-release-core -DISODUO_LLVM_COVERAGE=ON -DISODUO_INSTALL=OFF
       - name: Build instrumented Clang core
         run: cmake --build --preset linux-clang-release-core
+      - name: Exercise coverage collection and policy
+        run: ctest --preset linux-clang-release-core --no-tests=error -R '^(llvm_coverage_driver|changed_coverage_policy)$' --output-on-failure
       - name: Measure coverage
+        env:
+          COVERAGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          COVERAGE_STAGE: ${{ vars.ISODUO_COVERAGE_STAGE || 'baseline' }}
         run: >-
           cmake "-DSOURCE_DIR=${{ github.workspace }}"
           "-DBUILD_DIR=${{ github.workspace }}/build/linux-clang-release-core"
           "-DREPORT_DIR=${{ runner.temp }}/llvm-coverage"
-          "-DBASE=${{ github.event.pull_request.base.sha || github.event.before || github.sha }}"
-          "-DSTAGE=${{ vars.ISODUO_COVERAGE_STAGE || 'baseline' }}"
+          "-DBASE=$COVERAGE_BASE"
+          "-DSTAGE=$COVERAGE_STAGE"
           -DPARALLEL=2 -P cmake/ci/RunLLVMCoverage.cmake
       - name: Keep coverage evidence
         if: always()

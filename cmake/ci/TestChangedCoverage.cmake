@@ -43,6 +43,7 @@ file(WRITE "${FIXTURE_DIR}/diff" "+++ b/src/new.cpp\n@@ -3,0 +4 @@\n+// comment\
 expect(enforce "not_applicable" 0)
 file(WRITE "${FIXTURE_DIR}/diff" "+++ b/src/unmeasured.cpp\n@@ -0,0 +1 @@\n+unmeasured()\n")
 expect(enforce "unavailable" 1)
+expect(advisory "unavailable" 0)
 
 file(WRITE "${FIXTURE_DIR}/diff" "+++ b/src/new.cpp\n@@ -1,0 +1,10 @@\n")
 file(WRITE "${FIXTURE_DIR}/coverage.info" "SF:${FIXTURE_DIR}/src/new.cpp\n")
