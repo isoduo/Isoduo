@@ -1,6 +1,6 @@
-#include <cstdlib>
 #include <limits>
 #include <string_view>
+#include <thread>
 
 int main(int argc, char** argv)
 {
@@ -19,9 +19,12 @@ int main(int argc, char** argv)
         return observed == 0 ? 3 : 0;
     }
     if (detector == "leak") {
-        auto* value = new int(42);
-        volatile int observed = *value;
-        return observed == 42 ? 0 : 3;
+        // Exit the allocating thread so its stack and registers cannot keep the allocation reachable.
+        std::thread([] {
+            volatile int* value = new int(42);
+            *value = 43;
+        }).join();
+        return 0;
     }
     return 2;
 }

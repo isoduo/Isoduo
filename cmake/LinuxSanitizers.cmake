@@ -17,9 +17,11 @@ set(isoduo_sanitizer_environment
   "LSAN_OPTIONS=exitcode=1")
 
 function(isoduo_register_sanitizer_probes)
+  find_package(Threads REQUIRED)
   add_executable(isoduo_linux_sanitizer_probe tests/linux_sanitizer_probe.cpp)
   target_compile_features(isoduo_linux_sanitizer_probe PRIVATE cxx_std_20)
   target_compile_options(isoduo_linux_sanitizer_probe PRIVATE -O0)
+  target_link_libraries(isoduo_linux_sanitizer_probe PRIVATE Threads::Threads)
   set(address_pattern "AddressSanitizer: heap-buffer-overflow")
   set(undefined_pattern "runtime error: signed integer overflow")
   set(leak_pattern "LeakSanitizer: detected memory leaks")

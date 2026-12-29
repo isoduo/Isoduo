@@ -42,12 +42,11 @@ std::u16string familyKey(FcPattern* pattern) {
     return detail::utf16FromUtf8(stringOf(pattern, FC_FAMILY));
 }
 
-std::u16string displayName(FcPattern* pattern, const std::u16string& key) {
-    const std::unique_ptr<FcStrSet, decltype(&FcStrSetDestroy)> languages(FcGetDefaultLangs(), FcStrSetDestroy);
+std::u16string displayName(FcPattern* pattern, const std::u16string& key, FcStrSet* languages) {
     for (int i = 0; ; ++i) {
         auto lang = stringOf(pattern, FC_FAMILYLANG, i);
         if (lang.empty()) break;
-        if (languages && FcStrSetMember(languages.get(), reinterpret_cast<const FcChar8*>(lang.data())))
+        if (languages && FcStrSetMember(languages, reinterpret_cast<const FcChar8*>(lang.data())))
             return detail::utf16FromUtf8(stringOf(pattern, FC_FAMILY, i));
     }
     return key;
@@ -90,7 +89,11 @@ FontSet orderedFonts(FcConfig* config, const char* name) {
     if (!request) return {nullptr, FcFontSetDestroy};
     FcPatternAddBool(request.get(), FC_SCALABLE, FcTrue);
     FcConfigSubstitute(config, request.get(), FcMatchPattern);
+#if FC_VERSION >= 21700
+    FcConfigSetDefaultSubstitute(config, request.get());
+#else
     FcDefaultSubstitute(request.get());
+#endif
     FcResult result;
     return {FcFontSort(config, request.get(), FcFalse, nullptr, &result), FcFontSetDestroy};
 }
@@ -102,6 +105,12 @@ const FontSnapshot& snapshot() {
         if (!config) return out;
         auto all = FcConfigGetFonts(config.get(), FcSetSystem);
         if (!all) return out;
+#if FC_VERSION >= 21700
+        auto* defaultLanguages = FcConfigGetDefaultLangs(config.get());
+#else
+        auto* defaultLanguages = FcGetDefaultLangs();
+#endif
+        const std::unique_ptr<FcStrSet, decltype(&FcStrSetDestroy)> languages(defaultLanguages, FcStrSetDestroy);
         out.error = 0;
         for (int i = 0; i < all->nfont; ++i) {
             auto pattern = all->fonts[i];
@@ -118,7 +127,7 @@ const FontSnapshot& snapshot() {
                 1000 * std::abs(width - FC_WIDTH_NORMAL) + (italic ? 10000 : 0);
             if (family.faces[0].prefer(regularScore, file)) {
                 family.faces[0] = {file, regularScore};
-                family.display = selectable(pattern) ? displayName(pattern, key) : std::u16string{};
+                family.display = selectable(pattern) ? displayName(pattern, key, languages.get()) : std::u16string{};
             }
 
             const bool bold = weight >= FC_WEIGHT_DEMIBOLD;
