@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.25)
 set(prefix "${BUILD_DIR}/package-prefix")
 set(work "${BUILD_DIR}/package-contract")
 file(REMOVE_RECURSE "${work}")
@@ -149,3 +149,11 @@ foreach(std IN ITEMS 17 23)
   endif()
 endforeach()
 
+# Temporary #158 qualification failure after the real package checks.
+if(CMAKE_HOST_WIN32 AND BUILD_TYPE STREQUAL "Debug" AND DESKTOP STREQUAL "OFF" AND
+   "$ENV{GITHUB_ACTIONS}" STREQUAL "true" AND "$ENV{GITHUB_WORKFLOW}" STREQUAL "Core" AND
+   "$ENV{PREVIEW_FULL}" STREQUAL "true" AND
+   ("$ENV{GITHUB_EVENT_NAME}" STREQUAL "pull_request" OR
+    "$ENV{GITHUB_EVENT_NAME}" STREQUAL "workflow_dispatch"))
+  message(FATAL_ERROR "Intentional #158 qualification failure: Windows Debug core package_contract")
+endif()
