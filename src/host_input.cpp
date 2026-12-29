@@ -50,6 +50,7 @@ void HostInput::tooltipClock(std::function<std::uint64_t()> clock) { ui_.tooltip
 std::optional<std::uint64_t> HostInput::tooltipDeadline() const { return ui_.tooltipDeadline(); }
 void HostInput::refreshTooltips() { ui_.refreshTooltips(); }
 bool HostInput::animationRunning() const { return ui_.animationRunning(); }
+void HostInput::setWindowHidden(bool hidden) { ui_.setWindowHidden(hidden); }
 void HostInput::withFrameTime(std::chrono::steady_clock::time_point time, const std::function<void(std::chrono::steady_clock::time_point)>& prepare) {
     const UiState::HostFrame sample(ui_, time);
     prepare(sample.time());

@@ -416,9 +416,8 @@ void terminalSliderFrame() {
     using namespace std::chrono_literals;
     Fixture f(webAppearance());
     auto& ui = f.form.ui;
-    auto& state = detail::access(ui);
     auto now = std::chrono::steady_clock::now();
-    state.animationTime([&] { return now; });
+    f.host.clockSource([&] { return now; });
     f.host.hiddenSource([] { return false; });
     f.host.systemAnimationSource([] { return true; });
     f.form.handles.volume.focus();
@@ -453,7 +452,7 @@ struct SplitFrame {
     }, scroll, Fixture::options(), false, true};
 
     SplitFrame() {
-        detail::access(*ui).animationTime([this] { return now; });
+        host.clockSource([this] { return now; });
         host.hiddenSource([] { return false; });
         host.systemAnimationSource([] { return true; });
         host.forceScale(1.f);
@@ -510,6 +509,102 @@ void delayedPaint() {
     test::check(host.frames() == before + 2 && frame.calls.size() == 1 &&
                 paintedThumbAt(host, frame.slider, "volume", 0.50) && !host.scheduledTimerDelay(),
                 "The next frame lands the thumb once and leaves the host idle");
+}
+
+void nestedPaint() {
+    SplitFrame frame;
+    auto& host = frame.host;
+    auto window = host.window();
+    const auto before = host.frames();
+    const auto paints = host.paintMessages();
+    bool deferredNestedPaint = false;
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        UpdateWindow(window);
+        deferredNestedPaint = host.paintMessages() == paints + 1 && host.frames() == before;
+        return Result{};
+    })) && bool(frame.area.requestFrame()), "Request a callback that delivers nested paint");
+    frame.ink = {80, 10, 30};
+    host.deliverTimerForTest();
+    test::check(deferredNestedPaint, "Nested WM_PAINT is delivered without presenting during the callback");
+    UpdateWindow(window);
+    const auto content = test::requireValue(frame.area.content());
+    test::check(frame.calls.size() == 1 && host.frames() == before + 1 &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink,
+                "The outer frame presents the redraw once");
+    test::check(!GetUpdateRect(window, nullptr, FALSE) && !host.scheduledTimerDelay(),
+                "The handoff leaves no duplicate paint or timer");
+}
+
+void paintFirst() {
+    SplitFrame frame;
+    auto& host = frame.host;
+    const auto before = host.frames();
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        return frame.area.requestRedraw();
+    })) && bool(frame.area.requestFrame()), "Queue a callback before the first paint opportunity");
+    frame.ink = {80, 10, 30};
+    test::check(InvalidateRect(host.window(), nullptr, FALSE) != FALSE, "Request paint without delivering the timer");
+    UpdateWindow(host.window());
+    const auto content = test::requireValue(frame.area.content());
+    test::check(frame.calls.size() == 1 && frame.calls.front() == frame.now && host.frames() == before + 1 &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink &&
+                !host.scheduledTimerDelay(), "Paint starts a new frame, delivers its redraw and leaves the timer idle");
+}
+
+void frameStop(bool paintFirst) {
+    SplitFrame frame;
+    auto& host = frame.host;
+    const auto before = host.frames();
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) -> Result {
+        frame.calls.push_back(info.time);
+        frame.area.requestRedraw();
+        frame.area.requestFrame();
+        throw std::runtime_error("Stop during native frame preparation");
+    })) && bool(frame.area.requestFrame()), "Queue a callback that stops the UI");
+    if (paintFirst) {
+        InvalidateRect(host.window(), nullptr, FALSE);
+        UpdateWindow(host.window());
+    } else {
+        host.deliverTimerForTest();
+    }
+    test::check(frame.calls.size() == 1 && frame.ui->stopReason() && !host.window() &&
+                host.frames() == before && !host.scheduledTimerDelay(),
+                "The native stop path closes the window without presenting or scheduling the continuation");
+}
+
+void independentFrames() {
+    using namespace std::chrono_literals;
+    SplitFrame first;
+    SplitFrame second;
+    UpdateWindow(first.host.window());
+    const auto firstBefore = first.host.frames(), secondBefore = second.host.frames();
+    const auto initialTime = first.now;
+    test::check(bool(first.area.onFrame([&](const FrameInfo& info) {
+        first.calls.push_back(info.time);
+        auto redraw = first.area.requestRedraw();
+        if (!redraw) return redraw;
+        return detail::access(*first.ui).keyDown({.key = Key::right});
+    })) && bool(first.area.requestFrame()), "Queue a callback and transition in the first window");
+    first.host.deliverTimerForTest();
+    first.now += 200ms;
+    second.now += 500ms;
+    test::check(bool(second.area.onFrame([&](const FrameInfo& info) {
+        second.calls.push_back(info.time);
+        return second.area.requestRedraw();
+    })) && bool(second.area.requestFrame()), "Queue a redraw in the second window");
+    InvalidateRect(second.host.window(), nullptr, FALSE);
+    UpdateWindow(second.host.window());
+    test::check(first.host.frames() == firstBefore && second.host.frames() == secondBefore + 1 &&
+                second.calls.size() == 1 && second.calls.front() == second.now,
+                "The second window draws while the first awaits paint");
+    UpdateWindow(first.host.window());
+    test::check(first.host.frames() == firstBefore + 1 && first.calls.size() == 1 &&
+                first.calls.front() == initialTime && paintedThumbAt(first.host, first.slider, "volume", 0.45),
+                "The first window draws once at the held sample");
 }
 
 void restoredPaint(std::wstring_view scenario) {
@@ -700,7 +795,7 @@ int drawingFrames() {
     host.hiddenSource([&] { return hidden || IsIconic(host.window()); });
     host.coveredSource([&] { return covered; });
     auto now = std::chrono::steady_clock::now();
-    detail::access(ui).animationTime([&] { return now; });
+    host.clockSource([&] { return now; });
     host.pump();
     host.paint();
     std::vector<std::chrono::steady_clock::time_point> calls;
@@ -5235,6 +5330,11 @@ int wmain(int argc, wchar_t** argv) {
         if (drawingFramesOnly) return drawingFrames();
         if (!splitFrame.empty()) {
             if (splitFrame == L"delayed_paint") delayedPaint();
+            else if (splitFrame == L"nested_paint") nestedPaint();
+            else if (splitFrame == L"paint_first") paintFirst();
+            else if (splitFrame == L"timer_frame_stop") frameStop(false);
+            else if (splitFrame == L"paint_frame_stop") frameStop(true);
+            else if (splitFrame == L"independent_frames") independentFrames();
             else if (splitFrame == L"restore_from_hide" || splitFrame == L"restore_from_minimize" ||
                      splitFrame == L"restore_from_occlusion") restoredPaint(splitFrame);
             else if (splitFrame == L"overdue_continuation") redrawWithContinuation(false);

@@ -5,6 +5,17 @@ HostSession::PreparedFrame HostSession::prepareFrame(bool redraw, bool hidden, F
     return preparation_.prepare(*this, redraw, hidden, opportunity);
 }
 
+void HostSession::setFrameHidden(bool hidden) {
+    preparation_.windowHidden = hidden;
+    if (hidden) {
+        preparation_.discardDeferredFrame();
+        preparation_.interruptedByPause = preparation_.active;
+        nextFrameAt_ = {};
+    }
+    hostInput().setWindowHidden(hidden);
+    if (!hidden && preparation_.redrawPending && claimed() && !ui_.stopReason()) window_.requestRedraw();
+}
+
 HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& host, bool redraw, bool hidden, FrameOpportunity opportunity) {
     redrawPending |= redraw;
     if (active) return {FrameDisposition::busy};
@@ -13,6 +24,7 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
         ~Scope() { active = false; }
     } scope{active};
     active = true;
+    interruptedByPause = false;
 
     const auto stopped = [&] { return !host.claimed() || bool(host.ui_.stopReason()); };
     const auto discard = [&] {
@@ -27,8 +39,9 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
     auto state = host.hostInput();
     const auto paused = [&] {
         const auto client = host.window_.geometry();
-        return hidden || host.window_.covered() || state.rendererFailed() ||
-               client.width <= 0 || client.height <= 0;
+        const bool unavailable = opportunity != FrameOpportunity::verificationPaint &&
+                                 (hidden || windowHidden || host.window_.covered());
+        return unavailable || interruptedByPause || state.rendererFailed() || client.width <= 0 || client.height <= 0;
     };
     PreparedFrame result;
     const auto interrupted = [&] {
@@ -46,6 +59,7 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
 
     const bool resuming = deferredTime.has_value();
     const auto sample = resuming ? *deferredTime : host.window_.now();
+    if (!resuming && opportunity != FrameOpportunity::singlePass) host.paceFrame(sample);
     state.withFrameTime(sample, [&](Clock::time_point time) {
         if (!resuming) {
             // A transition that moved in the last frame still needs its endpoint drawn.

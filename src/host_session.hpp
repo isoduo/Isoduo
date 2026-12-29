@@ -130,13 +130,18 @@ public:
         bool scheduleFrame = false;
         std::optional<Clock::time_point> time = std::nullopt;
     };
-    enum class FrameOpportunity { singlePass, dispatch, paint };
+    enum class FrameOpportunity { singlePass, dispatch, paint, verificationPaint };
     // Dispatch may leave one frame awaiting paint. Paint resumes it at the original sample.
     // Redraw indicates an outstanding native paint.
     // At a draw handoff, reuse the returned sample when generating the draw list.
     // The caller uses scheduleFrame to rearm native pacing.
+    // An explicit verification paint can exercise rendering on a hidden test window.
+    // The UI still considers that window hidden when admitting frame callbacks.
     PreparedFrame prepareFrame(bool redraw = false, bool hidden = false,
                                FrameOpportunity opportunity = FrameOpportunity::singlePass);
+    // Native visibility can change during application code or between dispatch and paint.
+    void setFrameHidden(bool hidden);
+    bool preparingFrame() const { return preparation_.active; }
     // The next time the host has to act; empty when only a native event can bring more work. A hidden window
     // draws no frames, but its tooltip delays still expire. A covered window with a frame request is looked at
     // again after a while. A host that also needs the time it asked at passes it as now.
@@ -184,6 +189,8 @@ private:
         bool active = false;
         bool redrawPending = false;
         bool transitionPending = false;
+        bool windowHidden = false;
+        bool interruptedByPause = false;
     };
     FramePreparation preparation_;
 
@@ -193,6 +200,7 @@ private:
     // False once the host has let go of the UI, which application code run by an event can make it do.
     bool claimed() const { return claim_.status() == Status::ok; }
     bool wantsFrame() const;
+    void paceFrame(Clock::time_point now);
     // Input and IME may already have arranged the state that is about to be used.
     void arrangeIfNeeded();
     // Acts on one pointer event. True when it pressed or right clicked something already visible: an option of a component,

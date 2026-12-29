@@ -407,7 +407,7 @@ void HostSession::runDueTimers(Clock::time_point reached) {
 bool HostSession::wantsFrame() const {
     if (ui_.stopReason() || !claimed()) return false;
     const auto state = hostInput();
-    return transitionPending_ || state.animationRunning() || state.framesReady();
+    return transitionPending_ || preparation_.transitionPending || state.animationRunning() || state.framesReady();
 }
 
 bool HostSession::animationDue(Clock::time_point reached) const {
@@ -416,11 +416,15 @@ bool HostSession::animationDue(Clock::time_point reached) const {
 
 bool HostSession::transitionFramePending() const { return transitionPending_ || hostInput().animationRunning(); }
 
+void HostSession::paceFrame(Clock::time_point now) {
+    nextFrameAt_ = Clock::time_point(wholeMilliseconds(now)) + frameInterval;
+}
+
 bool HostSession::beginAnimationFrame() {
     const bool running = hostInput().animationRunning();
     const bool transition = transitionPending_ || running;
     transitionPending_ = running;
-    nextFrameAt_ = Clock::time_point(wholeMilliseconds(window_.now())) + frameInterval;
+    paceFrame(window_.now());
     if (transition) invalidateLayout();
     return transition;
 }
@@ -434,6 +438,7 @@ void HostSession::stopAnimations() {
 
 void HostSession::rendererFailed() {
     preparation_.discardDeferredFrame();
+    preparation_.interruptedByPause = preparation_.active;
     cancelComposition(); // an input method that is not composing is left alone
     stopAnimations();
     stopDragScroll();
