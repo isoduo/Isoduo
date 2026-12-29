@@ -19,4 +19,6 @@ add_test(NAME candidate_uia_inventory COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CUR
 if(WIN32)
   add_test(NAME candidate_uia_admission COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/uia_stress_admission.cmake")
 endif()
+
+add_test(NAME clipboard_candidate_fixtures COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/clipboard_candidate.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/register_clang_tidy.cmake")
