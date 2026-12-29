@@ -140,6 +140,23 @@ real-input runs and scans still need isolated desktop automation.
 | `settings_close_host` and UA04–UA05 | A dirty window prompts and Cancel keeps it open. Record the result for each entry point. | Repeating injected close handling | CR05 needs the title-bar X, Alt+F4 and taskbar Close in a real shell until each is covered. |
 | `context_menu`, `host_native` and demo UA12 | Field and Items menus expose the expected labels, focus and commands. Disabled actions refuse invocation and dismissal removes the menu. | Repeating menu state, invocation and event checks | Try both menus with mouse, keyboard and Narrator for actual speech and usability. |
 | `pointer_routing`, `host_session_pointer` and `host_session_scrolling` | The fixture places the caret at offset 6 on line three. Dragging moves the page offset to 300. A dialog blocks the page thumb but allows its own scrollbar. | Repeating synthetic clicks, drags and overlap | Run RI01 to place a marker on line two, RI03 for steady travel to the end and RI04 for a blocked page drag at 660 px. The demo margin prevents true overlap. Only the routing fixture forces it. |
+
+The manually dispatched **Windows pointer trial** configures Windows clang-cl Release with
+`ISODUO_BUILD_POINTER_TRIAL=ON`. Its dedicated runner executes all six combinations of
+Web and Material with RI01, RI03 and RI04. RI01 checks the complete note after inserting
+`#` after “second”. RI03 samples four equally spaced drag positions from the bottom
+and checks that the offset decreases at every step and ends at the original top.
+RI04 opens the note color dropdown at a 660-pixel outer window width, dismisses the
+dropdown, and checks that the dialog blocks movement of the page thumb.
+
+Use 20 consecutive complete first-attempt runs of all six cases as the stability criterion
+before considering promotion. Retain the CTest results by SHA and configuration, include
+job duration for runner cost, and investigate every unavailable result or failure before
+starting another consecutive series. Foreground loss or input refusal is reported as
+unavailable, and an incomplete run cannot count toward stability. Ordinary PR, full and
+fallback verification still use the existing deterministic checks. Hosted selection and
+controlled-failure evidence are pending. Keep the overlap fixture, the existing author
+checks, the real Bopomofo session and physical multi-monitor verification.
 | `multiline` and host composition tests | Enter stays with the IME during composition. Wrapping alone must add no newline. | Repeating the separate synthetic Enter and wrap checks | RI02 needs a real wrapped Bopomofo commit and a value comparison. |
 | AXE01, private showcase scans | Verify `v01`, `region`, `v02`, `v03`, `dialog` for each appearance. | Repeating those 10 scans once proven | Run the isolated showcase scans until covered. |
 | AX01, private demo scans | Verify `general`, `items`, `appearance`, `about`, `items-dialog`, `delete-dialog`, `close-dialog`, `font-open` for each appearance. | Repeating those 16 scans once proven | Run the isolated demo scans until covered. |
