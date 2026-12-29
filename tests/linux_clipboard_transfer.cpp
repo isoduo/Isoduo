@@ -46,8 +46,8 @@ void exercise(const std::string& probe, const std::string& backend, const std::s
 
     const auto source = start({probe, "source", backend, scenario}, "clipboard-source");
     activate("Isoduo Clipboard Source", source);
-    shortcut("a");
-    shortcut("c");
+    shortcut("g");
+    expect(source, "clipboard-source", "Copy accepted");
     const auto target = start({probe, "target", backend, scenario}, "clipboard-target");
     activate("Isoduo Clipboard Target", target);
     shortcut("a");

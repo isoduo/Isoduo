@@ -20,7 +20,15 @@ int main(int argc, char** argv) {
     const bool plain = mode == "plain" || scenario == "plain" || (mode == "target" && scenario == "text-only");
     const bool large = automated ? scenario == "large" || scenario == "truncated" : mode == "large";
     const bool source = automated ? mode == "source" : large || mode == "source" || mode == "readonly";
-    RichText expected{large ? std::u16string(24000, u'\u6f22') + u" end" : u"\u7e41\u9ad4\u4e2d\u6587 Isoduo", {}};
+    RichText expected{u"\u7e41\u9ad4\u4e2d\u6587 Isoduo", {}};
+    if (automated && large) {
+        expected.text.clear();
+        for (int line = 0; line < 240; ++line) {
+            expected.text.append(100, u'\u6f22');
+            expected.text.push_back(u'\n');
+        }
+        expected.text.append(u"end");
+    }
     if (!large && !plain)
         expected.spans = {{.start = 0, .length = 4, .bold = true, .color = "teal"}};
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -46,6 +54,17 @@ int main(int argc, char** argv) {
     }
     if (mode == "readonly") check(bool(field.readOnly(true)), "read-only field");
     check(bool(field.focus()), "initial focus");
+    std::optional<ButtonHandle> copy;
+    if (automated && source) {
+        copy = test::requireValue(ui.addButton({.id = "copy", .label = u"Copy payload"}));
+        check(bool(copy->bind([&] {
+            check(bool(field.select(0, static_cast<unsigned>(initial.text.size()))), "Select the entire payload");
+            check(bool(field.copy()), "Copy to the native clipboard");
+            std::cout << "Copy accepted" << std::endl;
+            return Result{};
+        })), "Connect copy action");
+        check(bool(ui.addShortcut({.letter = u'G', .ctrl = true}, *copy)), "Bind copy action");
+    }
     const auto readValue = [&] {
         return plain ? RichText{test::requireValue(field.draft()), {}} : test::requireValue(field.richValue());
     };
@@ -85,7 +104,10 @@ int main(int argc, char** argv) {
         if (event.code == "clipboard.transfer_failed")
             std::cout << event.code << ": " << event.nativeMessage << std::endl;
     };
-    auto created = Desktop::create(ui, webAppearance(), [&] { return layout::column({layout::component(field)}); }, scroll, desktop);
+    auto created = Desktop::create(ui, webAppearance(), [&] {
+        if (copy) return layout::column({layout::component(field), layout::component(*copy)});
+        return layout::column({layout::component(field)});
+    }, scroll, desktop);
     if (!created.desktop) {
         if (created.failure) std::cerr << utf8FromUtf16(created.failure->message) << '\n';
         return 1;
