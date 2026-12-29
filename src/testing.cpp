@@ -30,4 +30,40 @@ Query<Ui*> TestingSession::ui() const noexcept {
     if (ui_->stopReason()) return {Status::failed, {}, {}};
     return {Status::ok, {}, ui_};
 }
+
+Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) noexcept {
+    auto target = ui();
+    if (!target) return {target.status, std::move(target.message)};
+    auto& state = detail::access(**target.get());
+    return detail::publicOperation(&state, [&] { return state.advanceFrameTime(advance); });
+}
+
+Result TestingSession::runFrame() noexcept {
+    auto target = ui();
+    if (!target) return {target.status, std::move(target.message)};
+    return (*target.get())->simulateFrame({});
+}
+
+Result TestingSession::runUntilIdle(std::size_t maxFrames,
+                                    std::chrono::steady_clock::duration frameInterval) noexcept {
+    auto target = ui();
+    if (!target) return {target.status, std::move(target.message)};
+    auto& state = detail::access(**target.get());
+    return detail::publicOperation(&state, [&]() -> Result {
+        using Clock = std::chrono::steady_clock;
+        if (frameInterval <= Clock::duration::zero())
+            return {Status::invalidValue, u"Frame interval must be positive"};
+        if (auto result = state.advanceFrameTime({}); !result) return result;
+        for (std::size_t frames = 0; ; ++frames) {
+            auto pending = state.animating();
+            if (!pending) return {pending.status, std::move(pending.message)};
+            if (!*pending.get()) return {};
+            if (frames == maxFrames) return {Status::busy, u"Frame limit reached with runnable work remaining"};
+            if (frames != 0) {
+                if (auto result = state.advanceFrameTime(frameInterval); !result) return result;
+            }
+            if (auto result = state.dispatchFrames(); !result) return result;
+        }
+    });
+}
 }

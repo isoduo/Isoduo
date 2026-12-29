@@ -863,6 +863,20 @@ returns `Status::notFound`, and access from another thread returns
 `Status::wrongThread`. Use the existing public handles and semantic tree for
 actions and queries.
 
+For timing tests, call `session->advanceTime(0ms)` to enable the virtual
+timeline before starting a transition. Advance it by a nonnegative duration
+without delivering callbacks. Request a callback with
+`DrawingAreaHandle::requestFrame()` and deliver it with `session->runFrame()`.
+Equal frame times are valid, and a callback that requests another frame runs
+again only on a subsequent frame. Use the usual layout and drawing entry
+points to observe pending redraws.
+
+`session->runUntilIdle(maxFrames, frameInterval)` starts at the current time
+and advances by the positive interval between frames. If runnable work remains
+after the frame budget, it returns `Status::busy` with a frame limit diagnostic.
+Requests for areas outside the current layout wait until those areas are
+visible. A UI with a desktop host continues to use the host's timeline.
+
 ## Updating third-party dependencies
 
 1. Replace the relevant vendored archive or Khronos header under `third_party/`, retaining the exact upstream bytes. Review the new source and license files, including any added or changed license obligations.
