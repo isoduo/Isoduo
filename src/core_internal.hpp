@@ -198,24 +198,31 @@ public:
     // The executor for a live component: validate, semantic capture, validate again, apply.
     template <class Validate, class Apply>
     Result runOperation(const Id& id, CallChannel channel, Operation<Validate, Apply> operation) {
+        const auto* component = find(id);
+        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        return runOperation(identityOf(*component), channel, std::move(operation));
+    }
+    template <class Validate, class Apply>
+    Result runOperation(const ComponentIdentity& identity, CallChannel channel, Operation<Validate, Apply> operation) {
+        const auto& id = identity.id_;
         OperationScope scope(this, true);
         const UsageError usage{*this, operation.name, id, channel};
-        if (auto result = scope.beginValidated(id, [&] { return validateStep(id, operation.validate, usage); }); !result) return result;
-        return applyStep(id, operation.apply);
+        if (auto result = scope.beginValidated(id, [&] { return validateStep(identity, operation.validate, usage); }); !result) return result;
+        return applyStep(identity, operation.apply);
     }
     // The one place a step meets its argument. The component context is made here, after the operation scope began, from the
     // component as it is now; a component that is gone answers as a removed one does.
     template <class Validate>
-    Result validateStep(const Id& id, Validate& validate, const UsageError& usage) {
-        const Component* component = find(id);
+    Result validateStep(const ComponentIdentity& identity, Validate& validate, const UsageError& usage) {
+        const Component* component = sameInstance(identity) ? find(identity.id_) : nullptr;
         if (!component) return {Status::notFound, std::u16string(componentGone)};
         // A step of the foundation's own handles (context menus, dialogs, tooltips) takes the UI itself; a component's takes the layer.
         if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) return validate(*this, usage);
         else return validate(ComponentRead(*this, *component), usage);
     }
     template <class Apply>
-    Result applyStep(const Id& id, Apply& apply) {
-        Component* component = find(id);
+    Result applyStep(const ComponentIdentity& identity, Apply& apply) {
+        Component* component = sameInstance(identity) ? find(identity.id_) : nullptr;
         if (!component) return {Status::notFound, std::u16string(componentGone)};
         if constexpr (std::is_invocable_v<Apply&, UiState&>) return apply(*this);
         else {
@@ -836,6 +843,11 @@ private:
         const auto name = operation.name;
         return detail::publicBoundary(this, [&] { return runOperation(id, CallChannel::semantic, std::move(operation)); }, name);
     }
+    template <class Validate, class Apply>
+    Result performDeclared(const ComponentIdentity& identity, Operation<Validate, Apply> operation) {
+        const auto name = operation.name;
+        return detail::publicBoundary(this, [&] { return runOperation(identity, CallChannel::semantic, std::move(operation)); }, name);
+    }
     std::list<std::function<void()>> deferredDisconnects_;
     std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
                                              void (UiState::*changed)(const Id&) = nullptr);
@@ -856,6 +868,15 @@ private:
         const auto entry = instances_.find(id);
         if (entry == instances_.end()) throw std::logic_error("Component has no instance record");
         return entry->second.lifetime;
+    }
+    ComponentIdentity identityOf(const Component& component) const {
+        return ComponentIdentity(component.id, componentLifetime(component.id));
+    }
+    bool sameInstance(const ComponentIdentity& identity) const {
+        if (identity.lifetime_.expired()) return false;
+        const auto entry = instances_.find(identity.id_);
+        return entry != instances_.end() && !identity.lifetime_.owner_before(entry->second.lifetime) &&
+               !entry->second.lifetime.owner_before(identity.lifetime_);
     }
     // The one registration of a component created at run time: its record, with the state its type keeps, and
     // its place among the components. Returns the component's id.

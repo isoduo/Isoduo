@@ -1089,6 +1089,47 @@ public:
     void paint(detail::ComponentPaint&) const override {}
 };
 constexpr auto feedKind = static_cast<ComponentKind>(102);
+static_assert(!std::is_constructible_v<detail::ComponentIdentity, Id>);
+static_assert(!std::is_convertible_v<detail::ComponentLookup, detail::ComponentIdentity>);
+static_assert(!std::is_constructible_v<detail::ComponentWrite, detail::ComponentRead>);
+void staleComponentContextCannotRetarget() {
+    auto ui = test::createUi();
+    auto other = test::createUi();
+    auto& state = detail::access(*ui);
+    auto original = test::requireValue(ui->addButton({.id = "target", .label = u"Original"}));
+    auto independent = test::requireValue(other->addButton({.id = "target", .label = u"Independent"}));
+    detail::ComponentWrite context(state, *state.find("target"));
+    test::requireValue(ui->addButton({.id = "unrelated"}));
+    const auto before = context.describe();
+    check(before && before->name == u"Original", "Unrelated insertion preserves the context");
+    auto trigger = test::requireValue(ui->addButton({.id = "trigger"}));
+    trigger.bind([&] {
+        check(bool(original.remove()), "Request removal during a callback");
+        check(context.component().label == u"Original", "Pending removal preserves the original record");
+        check(context.available().status == Status::notFound, "Pending removal rejects new work");
+        return Result{};
+    });
+    const auto name = test::requireValue(ui->addLabel({.id = "name", .target = "target", .labelKind = LabelKind::name}));
+    ButtonHandle replacement;
+    bool replaceDuringRead = false;
+    check(bool(name.connectSource({[&] {
+        if (std::exchange(replaceDuringRead, false)) {
+            check(bool(trigger.invoke()), "The nested operation commits removal");
+            replacement = test::requireValue(ui->addButton({.id = "target", .label = u"Replacement"}));
+        }
+        return std::u16string(u"Replacement name");
+    }, test::ignoreNotifications})), "Connect the name label");
+    const auto subscription = test::requireValue(ui->semantics().subscribe([](const SemanticEvent&) {}));
+    replaceDuringRead = true;
+    context.enable(false);
+    check(test::requireValue(ui->semantics().get({"target"})).name == u"Replacement name",
+          "A fresh semantic lookup finds the replacement");
+    check(context.lifetime().expired() && !context.describe(), "The old context cannot read the replacement");
+    check(test::requireValue(replacement.describe()).enabled, "Resuming after semantic capture cannot disable the replacement");
+    context.enable(false);
+    check(test::requireValue(replacement.describe()).enabled, "The old context cannot change the replacement");
+    check(test::requireValue(independent.describe()).enabled, "Equal identifiers in another UI remain independent");
+}
 void registeredTypeStateEndsWithItsComponent() {
     Feed feed;
     FeedType type(feed);
@@ -1477,6 +1518,7 @@ int main() {
         {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},
         {"#104 retained frame removal", retainedFramesRejectRemovedScrollRegions},
         {"registered type state ends with its component", registeredTypeStateEndsWithItsComponent},
+        {"stale component context cannot retarget", staleComponentContextCannotRetarget},
         {"destroying the UI ends registered type subscriptions", destroyingTheUiEndsRegisteredTypeSubscriptions},
         {"failed unsubscribe at removal stops the UI", failedUnsubscribeAtRemovalStopsTheUi},
         {"#330 a pending component refuses owner writes", pendingTargetRefusesOwnerWrites},
