@@ -191,7 +191,7 @@ Result DrawingEnvironment::clip(DipRect rect, const std::function<Result(const D
         // All copies of the environment write to the active block, including a captured outer environment.
         DrawingCommand block{DrawingCommandKind::clip, rect, {}};
         commands->swap(block.children);
-        auto result = detail::UiState::callApplication(detail::Contain{}, std::array<bool*, 0>{},
+        auto result = state_->callApplication(detail::Contain{}, std::array<bool*, 0>{},
                                                        [&] { return draw(*this); });
         commands->swap(block.children);
         if (!result) {

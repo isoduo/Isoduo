@@ -50,10 +50,6 @@ Result ComponentRead::focusable() const {
     if (const auto* current = ui_.find(id())) return ui_.focusable(*current);
     return {Status::notFound, std::u16string(componentGone)};
 }
-Result ComponentRead::invocable() const {
-    if (!hasInstance()) return missingComponent();
-    return ui_.invocable(id());
-}
 std::weak_ptr<void> ComponentRead::lifetime() const { return hasInstance() ? identity_->lifetime_ : std::weak_ptr<void>{}; }
 bool ComponentRead::hasAction() const {
     if (!hasInstance()) return false;

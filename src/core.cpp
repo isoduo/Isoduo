@@ -1408,15 +1408,48 @@ Result detail::UiState::invoke(std::string_view id) {
     OperationScope operation(this, true);
     if (auto access = operation.beginForComponent(id); !access) return access;
     if (auto result = invocable(id); !result) return result;
-    auto it = actions_.find(id);
-    const auto kind = it->second.failureKind;
+    auto action = actions_.find(id)->second;
     executing_ = id;
+    return executeBoundAction(std::move(action));
+}
+
+Result detail::UiState::invokeSemanticButton(const NodeSnapshot& snapshot) {
+    const auto& id = snapshot.ref.id;
+    if (const auto instance = semanticInstances_.find(id);
+        instance == semanticInstances_.end() || instance->second != snapshot.instance)
+        return {Status::notFound, {}};
+    return publicBoundary(this, [&] {
+        return runButtonInvocation(ComponentIdentity(id, componentLifetime(id)), CallChannel::semantic);
+    }, "ButtonHandle::invoke");
+}
+
+Result detail::UiState::runButtonInvocation(const ComponentIdentity& identity, CallChannel channel) {
+    return runOperation(identity, channel, Operation{"ButtonHandle::invoke",
+        [&](UiState& ui, const UsageError&) {
+            return ui.withComponentRead(identity, "ButtonHandle::invoke admission", [&](const Component& component) {
+                return ui.invocable(component.id);
+            });
+        },
+        [&](UiState& ui) -> Result {
+            std::optional<BoundAction> action;
+            if (auto ready = ui.withComponentWrite(identity, "ButtonHandle::invoke preparation", [&](Component& component) -> Result {
+                if (auto admitted = ui.invocable(component.id); !admitted) return admitted;
+                action.emplace(ui.actions_.find(component.id)->second);
+                ui.executing_ = component.id;
+                return {};
+            }); !ready) return ready;
+            // A command may rebind or retire its own button. Only its owned callable and result cross this boundary.
+            return ui.executeBoundAction(std::move(*action));
+        }});
+}
+
+Result detail::UiState::executeBoundAction(BoundAction action) {
     struct Reset {
         Id& executing;
         ~Reset() { executing.clear(); }
     } reset{executing_};
-    auto result = callApplication(Stop{"invoke: action", kind}, std::array{&invoking_},
-                                  retainApplication(it->second.callback));
+    auto result = callApplication(Stop{"invoke: action", action.failureKind}, std::array{&invoking_},
+                                  retainApplication(std::move(action.callback)));
     if (!result) return {Status::failed, u"Action failed and the UI stopped"};
     return std::move(*result);
 }

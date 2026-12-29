@@ -62,6 +62,7 @@ class ComponentIdentity {
     friend class UiState;
     friend class ComponentRead;
     friend class ComponentWrite;
+    friend struct ComponentCalls;
     ComponentIdentity(Id id, std::weak_ptr<void> lifetime)
         : id_(std::move(id)), lifetime_(std::move(lifetime)) {}
     Id id_;
@@ -156,7 +157,6 @@ public:
     Result available(bool ignoreRendererFailure = false) const;
     Result configurationAccess(bool readOnly = false) const;
     Result focusable() const;
-    Result invocable() const;
     // ---- Facts about the component's place in the UI.
     bool hasAction() const;
     bool inConfirmationGroup() const;   // this button owns a confirmation group
