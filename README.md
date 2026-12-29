@@ -718,6 +718,36 @@ desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The
 appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
 `public_api_failure` runs its allocation fault cases in Debug and Release.
 
+## Rerun the button test
+
+The AC06 button case runs under GoogleTest and GoogleMock. Other component cases
+still run together as `components`. Both belong to the CTest `primary_core` label.
+After building a core preset, select the button alone or run the archive check
+from a committed Release checkout. Substitute the corresponding Windows or GCC
+preset as needed.
+
+```sh
+ctest --preset linux-clang-release-core -R '^Button[.]buttonActivatesOncePerPress$' --no-tests=error --output-junit button.xml
+ctest --preset linux-clang-release-core -R '^button_archive$' --no-tests=error --verbose
+```
+
+`button_archive` uses `git archive HEAD` in a separate build directory. It
+checks the [pinned archive](third_party/SOURCES.md#test-only-sources), then
+builds, installs and runs a consumer with `ISODUO_BUILD_TESTS=OFF` and the
+archive removed. With tests enabled again, it deliberately expects two
+activations in the extracted test, checks that the first result fails the CI
+verdict, and reruns the original case. Linux Clang CI retains the primary
+JUnit report and both fixture reports (`negative.xml` and `rerun.xml`).
+Unpacked sources need neither Git nor downloads to build and run the pilot.
+
+To compare migration costs, use the same compiler, configuration, cache policy
+and parallelism at both revisions. Prebuild Core and both appearances. Time
+building `isoduo_components_tests` before migration and both
+`isoduo_components_tests` and `isoduo_button_tests` after it, including the
+first GoogleMock build. Compare repeated CTest runs of `^components$` before
+and `^(components|Button[.]buttonActivatesOncePerPress)$` after. Keep timing
+records outside the repository.
+
 ## Continuous integration
 
 Core starts Linux, Render, Windows builds and static analysis in parallel for

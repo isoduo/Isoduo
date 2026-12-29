@@ -14,13 +14,15 @@ file(ARCHIVE_EXTRACT INPUT "${googletest_archive}" DESTINATION "${sources}" PATT
   "${root}/googlemock/include/*" "${root}/googlemock/src/*")
 set(gtest "${sources}/${root}/googletest")
 set(gmock "${sources}/${root}/googlemock")
-find_package(Threads REQUIRED)
 add_library(isoduo_gmock_main STATIC "${gtest}/src/gtest-all.cc"
   "${gmock}/src/gmock-all.cc" "${gmock}/src/gmock_main.cc")
 isoduo_target(isoduo_gmock_main)
 target_include_directories(isoduo_gmock_main SYSTEM
   PUBLIC "${gtest}/include" "${gmock}/include" PRIVATE "${gtest}" "${gmock}")
-target_link_libraries(isoduo_gmock_main PUBLIC Threads::Threads)
+if(UNIX)
+  find_package(Threads REQUIRED)
+  target_link_libraries(isoduo_gmock_main PUBLIC Threads::Threads)
+endif()
 
 include(GoogleTest)
 add_executable(isoduo_button_tests tests/button.cpp)
