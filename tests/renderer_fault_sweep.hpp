@@ -365,15 +365,21 @@ inline void paints(DesktopConfig config, const Inject& inject, const VerifyPaint
         inject(fixture.hooks);
     Result posted{Status::failed, {}}, closed{Status::failed, {}};
     Result warmup{Status::ok, {}};
+    int warmupPaints = 1;
+#ifndef _WIN32
+    // A Wayland compositor can configure the tiled size after the first
+    // buffer maps. Complete that paint before targeting a current swapchain.
+    if (desktop.nativeWindow()->backend == DesktopBackendKind::wayland) warmupPaints = 2;
+#endif
     observePaint(desktop, [&] {
         ++painted;
-        if (when == PaintInjection::afterFirstPaint && painted == 1) {
-            inject(fixture.hooks);
-            warmup = fixture.label.setWritingMode(WritingMode::vertical);
+        if (when == PaintInjection::afterFirstPaint && painted <= warmupPaints) {
+            if (painted == warmupPaints) inject(fixture.hooks);
+            warmup = fixture.label.setWritingMode(painted == 1 ? WritingMode::vertical : WritingMode::horizontal);
             if (!warmup) desktop.close();
             return;
         }
-        const int finalPaint = when == PaintInjection::afterFirstPaint ? 2 : 1;
+        const int finalPaint = when == PaintInjection::afterFirstPaint ? warmupPaints + 1 : 1;
         if (painted == finalPaint) closeAfterPostedWork(desktop, posted, closed);
     });
     const auto result = runDesktop(desktop);
@@ -387,6 +393,7 @@ struct Sweep {
     int failed = 0;
     template<class Action>
     void row(const char* name, const char* entryPoint, Action action) {
+        std::cout << "RUN " << name << " / " << entryPoint << std::endl;
         try {
             action();
             ++passed;
@@ -774,7 +781,10 @@ inline int run(DesktopConfig config) {
 #ifdef _WIN32
         config.backend = DesktopBackendKind::windows;
 #else
-        config.backend = baseline.desktop->nativeWindow()->backend;
+        const auto* window = baseline.desktop->nativeWindow();
+        check(window && (!config.backend || window->backend == *config.backend),
+              "Desktop uses the requested native window backend");
+        config.backend = window->backend;
 #endif
         check(capabilities.renderBackend == config.renderBackend, "Desktop uses the requested backend");
         std::cout << utf8FromUtf16(capabilities.renderer) << " / " << utf8FromUtf16(capabilities.vendor) << " / "
