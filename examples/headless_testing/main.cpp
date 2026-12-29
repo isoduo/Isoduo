@@ -19,6 +19,12 @@ int main() {
     if (!ui) return fail("Owned UI unavailable");
     auto button = composePage(**ui.get());
     if (!button) return fail("Headless page composition failed");
+    bool saved = false;
+    if (!button.get()->bind([&]() -> isoduo::Result { saved = true; return {}; }))
+        return fail("Could not bind the save action");
+    auto target = (*session.get())->findOne(isoduo::Role::button, u"Save");
+    if (!target || !(*session.get())->perform(*target.get(), isoduo::Verb::invoke) || !saved)
+        return fail("Semantic invocation did not save");
     session.value.reset();
     if (button.get()->describe().status != isoduo::Status::notFound)
         return fail("Owned UI survived session destruction");

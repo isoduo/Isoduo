@@ -30,4 +30,54 @@ Query<Ui*> TestingSession::ui() const noexcept {
     if (ui_->stopReason()) return {Status::failed, {}, {}};
     return {Status::ok, {}, ui_};
 }
+
+Query<NodeSnapshot> TestingSession::node(const NodeRef& ref) const {
+    auto current = ui();
+    if (!current) return {current.status, std::move(current.message), {}};
+    return (*current.get())->semantics().get(ref);
+}
+
+Query<std::vector<NodeSnapshot>> TestingSession::findAll(
+    std::optional<Role> role, std::optional<std::u16string_view> name) const {
+    auto current = ui();
+    if (!current) return {current.status, std::move(current.message), {}};
+    return detail::publicOperation(nullptr, [&]() -> Query<std::vector<NodeSnapshot>> {
+        auto& tree = (*current.get())->semantics();
+        std::vector<NodeSnapshot> matches;
+        auto visit = [&](auto&& self, const NodeRef& parent) -> Result {
+            auto children = tree.children(parent);
+            if (!children) return {children.status, std::move(children.message)};
+            for (const auto& ref : *children.get()) {
+                auto snapshot = tree.get(ref);
+                if (!snapshot) return {snapshot.status, std::move(snapshot.message)};
+                if ((!role || snapshot.get()->role == *role) &&
+                    (!name || snapshot.get()->name == *name))
+                    matches.push_back(std::move(*snapshot.get()));
+                if (!ref.item) {
+                    if (auto result = self(self, ref); !result) return result;
+                }
+            }
+            return {};
+        };
+        if (auto result = visit(visit, {}); !result)
+            return {result.status, std::move(result.message), {}};
+        return {Status::ok, {}, std::move(matches)};
+    });
+}
+
+Query<NodeSnapshot> TestingSession::findOne(
+    std::optional<Role> role, std::optional<std::u16string_view> name) const {
+    auto matches = findAll(role, name);
+    if (!matches) return {matches.status, std::move(matches.message), {}};
+    if (matches.get()->empty()) return {Status::notFound, {}, {}};
+    if (matches.get()->size() != 1) return {Status::invalidValue, u"Multiple semantic nodes match", {}};
+    return {Status::ok, {}, std::move(matches.get()->front())};
+}
+
+Result TestingSession::perform(const NodeSnapshot& target, Verb verb, Argument argument) const {
+    auto current = ui();
+    if (!current) return {current.status, std::move(current.message)};
+    return (*current.get())->semantics().performImpl(
+        target.ref, verb, std::move(argument), target.instance, std::source_location::current());
+}
 }

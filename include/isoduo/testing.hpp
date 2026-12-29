@@ -1,5 +1,5 @@
 #pragma once
-#include <isoduo/core.hpp>
+#include <isoduo/semantics.hpp>
 #include <thread>
 
 namespace isoduo {
@@ -18,6 +18,17 @@ public:
 
     // Reports wrongThread, notFound for an expired borrow, or failed for a stopped UI.
     [[nodiscard]] Query<Ui*> ui() const noexcept;
+
+    [[nodiscard]] Query<NodeSnapshot> node(const NodeRef& ref) const;
+    // Exact semantic name and role filters, combined when both are supplied.
+    // Visits all nodes in depth-first semantic child order, including hidden nodes.
+    [[nodiscard]] Query<std::vector<NodeSnapshot>> findAll(
+        std::optional<Role> role = {}, std::optional<std::u16string_view> name = {}) const;
+    // Reports notFound for zero matches and invalidValue for multiple matches.
+    [[nodiscard]] Query<NodeSnapshot> findOne(
+        std::optional<Role> role = {}, std::optional<std::u16string_view> name = {}) const;
+    // Use a snapshot obtained from this UI. Removed or replaced instances report notFound.
+    [[nodiscard]] Result perform(const NodeSnapshot& target, Verb verb, Argument argument = {}) const;
 
 private:
     TestingSession(Ui& ui, std::weak_ptr<void> lifetime) noexcept;
