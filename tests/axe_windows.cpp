@@ -96,6 +96,7 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
     std::string key = appearance + (settings ? "-demo-" : "-showcase-") +
                       (settings ? demo[step] : showcase[step]);
     std::cout << "Scanning " << key << std::endl;
+    const auto start = GetTickCount64();
     rows << key;
     Process app;
     const auto launch = std::wstring(appearance.begin(), appearance.end()) +
@@ -147,7 +148,8 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
                    PostThreadMessageW(app.info.dwThreadId, WM_QUIT, 0, 0) && app.finish(5000, hostCode);
     rows << " after=" << (after ? std::to_string(step) : "wrong")
          << " exit=" << exitCode
-         << " host=" << (stopped ? std::to_string(hostCode) : "shutdown-failed") << std::endl;
+         << " host=" << (stopped ? std::to_string(hostCode) : "shutdown-failed")
+         << " elapsed_ms=" << (GetTickCount64() - start) << std::endl;
 }
 }
 

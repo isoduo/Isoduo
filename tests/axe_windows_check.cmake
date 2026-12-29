@@ -1,3 +1,12 @@
+function(check_axe_hosted_identity configuration run attempt out)
+  if(configuration STREQUAL "windows-Clang-Release" AND
+     run MATCHES "^[1-9][0-9]*$" AND attempt MATCHES "^[1-9][0-9]*$")
+    set(${out} TRUE PARENT_SCOPE)
+  else()
+    set(${out} FALSE PARENT_SCOPE)
+  endif()
+endfunction()
+
 function(check_axe_revision revision stamp requested out)
   string(LENGTH "${revision}" length)
   if(length EQUAL 40 AND revision MATCHES "^[0-9a-f]+$" AND
@@ -37,7 +46,7 @@ function(check_axe_scans folder out)
     elseif(key IN_LIST seen)
       set(${out} "duplicate ${key}" PARENT_SCOPE)
       return()
-    elseif(NOT row STREQUAL "${key} before=${probe_${key}} after=${probe_${key}} exit=0 host=0")
+    elseif(NOT row MATCHES "^${key} before=${probe_${key}} after=${probe_${key}} exit=0 host=0 elapsed_ms=[0-9]+$")
       set(${out} "failed ${key}" PARENT_SCOPE)
       return()
     endif()
