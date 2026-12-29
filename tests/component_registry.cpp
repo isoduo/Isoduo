@@ -14,6 +14,7 @@
 #include "fake_measure.hpp"
 #include "check.hpp"
 #include <algorithm>
+#include <concepts>
 #include <cstring>
 #include <iterator>
 #include <iostream>
@@ -394,26 +395,40 @@ using PageChange = std::function<void(OptionValue, OptionValue)>;
 using Draw = std::function<Result(const DrawingEnvironment&)>;
 using FrameCallback = std::shared_ptr<std::function<Result(const FrameInfo&)>>;
 using CheckboxWrite = std::function<Result(const Change<CheckboxHandle>&)>;
-using Disconnect = std::function<void()>;
 ISODUO_KEPT(detail::PagesState, changed, PageChange);
 ISODUO_KEPT(detail::DrawingAreaState, draw, Draw);
 ISODUO_KEPT(detail::DrawingAreaState, frame, FrameCallback);
 ISODUO_KEPT(detail::CheckboxConnection, immediate, CheckboxWrite);
 ISODUO_KEPT(detail::CheckboxConnection, confirmed, CheckboxWrite);
-ISODUO_KEPT(detail::CheckboxConnection, disconnect, Disconnect);
 ISODUO_KEPT(detail::TextFieldState, immediate, detail::TextFieldWrite);
 ISODUO_KEPT(detail::TextFieldState, confirmed, detail::TextFieldWrite);
-ISODUO_KEPT(detail::TextFieldState, disconnect, Disconnect);
 #undef ISODUO_KEPT
 #undef ISODUO_FOUND
 // A copy of a connection would be one a check step may change, so there is none.
 static_assert(!std::is_copy_constructible_v<detail::CheckboxConnection> && !std::is_copy_constructible_v<detail::TextFieldState>);
-// Reading the source is a check step's to do; subscribing to it is not.
-template <class Connection> concept ReadsSource = requires(const Connection& c) { (*c.source.read.hold())(); };
-template <class Connection> concept SubscribesSource = requires(const Connection& c, std::function<void()> changed) { c.source.subscribe(changed); };
-static_assert(ReadsSource<detail::CheckboxConnection> && ReadsSource<detail::TextFieldState>);
-static_assert(!SubscribesSource<detail::CheckboxConnection> && !SubscribesSource<detail::TextFieldState>);
-static_assert(!std::is_constructible_v<Source<bool>, decltype((std::declval<const detail::CheckboxConnection&>().source))>);
+// A check step can read the installed source. Replacement and cleanup require mutable state.
+template <class State, class Value> concept ReadsSource =
+    requires(State& field, const detail::ComponentRead& component, std::string_view site) {
+        { field.source.read(component, site) } -> std::same_as<typename detail::ReadConnection<Value>::ReadResult>;
+    };
+template <class State, class Value> concept ReplacesSource =
+    requires(State& field, detail::ComponentWrite& component, Source<Value> source, std::string_view site) {
+        field.source.replace(component, std::move(source), site);
+    };
+template <class State> concept UnsubscribesSource = requires(State& field) { field.source.unsubscribe(); };
+template <class State, class Value> constexpr bool checksReadConnection() {
+    using Connection = detail::ReadConnection<Value>;
+    static_assert(std::same_as<decltype((std::declval<State&>().source)), Connection&>);
+    static_assert(std::same_as<decltype((std::declval<const State&>().source)), const Connection&>);
+    static_assert(ReadsSource<State, Value> && ReadsSource<const State, Value>);
+    static_assert(ReplacesSource<State, Value> && !ReplacesSource<const State, Value>);
+    static_assert(UnsubscribesSource<State> && !UnsubscribesSource<const State>);
+    static_assert(!std::is_copy_constructible_v<Connection>);
+    static_assert(!std::is_constructible_v<Source<Value>, const Connection&>);
+    return true;
+}
+static_assert(checksReadConnection<detail::CheckboxConnection, bool>());
+static_assert(checksReadConnection<detail::TextFieldState, RichText>());
 struct LayeredState final : detail::InstanceState {
     int stored = 3;
     detail::InstalledRead<int> source;
