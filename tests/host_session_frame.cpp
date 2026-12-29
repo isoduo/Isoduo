@@ -21,8 +21,10 @@ struct Session {
     DrawingAreaHandle area = test::requireValue(ui.addDrawingArea({.id = "area", .label = u"Area"}));
     std::optional<DrawingAreaHandle> other;
     std::optional<SliderHandle> slider;
+    std::function<void()> observeLayout;
     detail::HostSession host{window, claim, ui, webAppearance(), measure,
                             [this] {
+        if (observeLayout) observeLayout();
         std::vector<layout::Node> items{layout::drawingArea(area, 20)};
         if (other) items.push_back(layout::drawingArea(*other, 20));
         if (slider) items.push_back(layout::component(*slider));
@@ -57,6 +59,92 @@ void redrawAndContinuationAreIndependent() {
           "The continuation completes without drawing or scheduling");
 }
 
+void deferredPaintKeepsRedrawAndContinuation() {
+    using Opportunity = detail::HostSession::FrameOpportunity;
+    Session session;
+    int calls = 0;
+    const auto sample = session.window.time;
+    check(bool(session.area.onFrame([&](const FrameInfo& frame) {
+        if (++calls == 1) {
+            check(frame.time == sample, "Dispatch uses the original sample");
+            if (auto redraw = session.area.requestRedraw(); !redraw) return redraw;
+            return session.area.requestFrame();
+        }
+        check(frame.time == session.window.time, "The continuation samples its own time");
+        return Result{};
+    })) && bool(session.area.requestFrame()), "Request a split frame");
+    const auto dispatch = session.host.prepareFrame(false, false, Opportunity::dispatch);
+    check(dispatch.disposition == Disposition::awaitingPaint && dispatch.scheduleFrame && calls == 1,
+          "Dispatch waits for paint independently of the continuation");
+    session.window.time += std::chrono::milliseconds(200);
+    const auto overdue = session.host.prepareFrame(false, false, Opportunity::dispatch);
+    check(overdue.disposition == Disposition::awaitingPaint && overdue.scheduleFrame && calls == 1,
+          "An overdue continuation waits for handoff");
+    const auto paint = session.host.prepareFrame(true, false, Opportunity::paint);
+    check(paint.disposition == Disposition::draw && paint.scheduleFrame && paint.time == sample && calls == 1,
+          "Paint hands off the original frame without redispatching");
+    const auto next = session.host.prepareFrame(false, false, Opportunity::dispatch);
+    check(next.disposition == Disposition::complete && !next.scheduleFrame && calls == 2,
+          "The continuation completes without drawing after handoff");
+}
+void delayedPaintUsesCurrentLayoutAndOriginalTime() {
+    using Opportunity = detail::HostSession::FrameOpportunity;
+    Session first;
+    Session second;
+    auto slider = test::requireValue(first.ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}));
+    first.slider = slider;
+    int volume = 45;
+    check(bool(slider.connectSource({[&] { return volume; }, test::ignoreNotifications})) &&
+          bool(slider.connectImmediate([&](const Change<SliderHandle>& change) {
+              volume = change.value;
+              return Result{};
+          })), "Connect the slider");
+    first.host.arrange();
+    check(bool(slider.focus()) && bool(first.claim.state().keyDown({.key = Key::right})), "Start the transition");
+
+    int firstCalls = 0;
+    int secondCalls = 0;
+    const auto sample = first.window.time;
+    check(bool(first.area.onFrame([&](const FrameInfo& frame) {
+        ++firstCalls;
+        check(frame.time == sample, "The first environment dispatches at its own time");
+        if (auto redraw = first.area.requestRedraw(); !redraw) return redraw;
+        return first.area.requestFrame();
+    })) && bool(first.area.requestFrame()), "Start the first environment's frame");
+    check(first.host.prepareFrame(false, false, Opportunity::dispatch).disposition == Disposition::awaitingPaint,
+          "The first environment waits for paint");
+
+    first.window.time += std::chrono::milliseconds(200);
+    first.window.client = {480, 300, 2.f};
+    const auto added = test::requireValue(first.ui.addDrawingArea({.id = "added", .label = u"Added"}));
+    first.other = added;
+    check(bool(first.area.cancelFrame()), "Cancel just the continuation during the gap");
+    second.window.time += std::chrono::seconds(2);
+    check(bool(second.area.onFrame([&](const FrameInfo& frame) {
+        ++secondCalls;
+        check(frame.time == second.window.time, "The second environment samples its own clock");
+        return second.area.requestRedraw();
+    })) && bool(second.area.requestFrame()), "Start an independent frame");
+    const auto independent = second.host.prepareFrame();
+    check(independent.disposition == Disposition::draw && independent.time == second.window.time &&
+          !independent.scheduleFrame && secondCalls == 1, "The second environment hands off while the first waits");
+
+    std::optional<double> ratio;
+    first.observeLayout = [&] { ratio = first.claim.state().sliderAnimatedRatio("volume"); };
+    const auto paint = first.host.prepareFrame(false, false, Opportunity::paint);
+    const auto& frame = first.host.frame();
+    const auto* placement = frame.find(added);
+    check(paint.disposition == Disposition::draw && paint.time == sample && firstCalls == 1,
+          "Paint delivers the original redraw after the continuation is canceled");
+    check(ratio == 0.45, "Delayed layout observes the original transition position");
+    check(placement && placement->bounds.h == 40 && frame.viewport.w == 480 && frame.viewport.h == 300,
+          "Paint lays out current content at the latest width, height, and scale");
+    check(paint.scheduleFrame, "The transition still needs its endpoint");
+    first.observeLayout = {};
+    const auto endpoint = first.host.prepareFrame();
+    check(endpoint.disposition == Disposition::draw && !endpoint.scheduleFrame &&
+          firstCalls == 1 && secondCalls == 1, "The endpoint draws without running the canceled callback");
+}
 void callbacksCanContinueWithoutDrawing() {
     Session session;
     int calls = 0;
@@ -140,6 +228,8 @@ void lastTransitionHandsOffItsEndpoint() {
 int main() {
     const test::Case cases[] = {
         {"redraw_and_continuation_are_independent", redrawAndContinuationAreIndependent},
+        {"deferred_paint_keeps_redraw_and_continuation", deferredPaintKeepsRedrawAndContinuation},
+        {"delayed_paint_uses_current_layout_and_original_time", delayedPaintUsesCurrentLayoutAndOriginalTime},
         {"callbacks_can_continue_without_drawing", callbacksCanContinueWithoutDrawing},
         {"requests_share_one_nondecreasing_sample", requestsShareOneNondecreasingSample},
         {"last_transition_hands_off_its_endpoint", lastTransitionHandsOffItsEndpoint},

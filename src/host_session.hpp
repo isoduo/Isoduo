@@ -124,16 +124,19 @@ public:
 
     // Makes the window's time the UI's tooltip and animation clock. Releasing the claim removes it.
     void startClocks();
-    enum class FrameDisposition { complete, draw, paused, stopped, busy };
+    enum class FrameDisposition { complete, draw, paused, stopped, busy, awaitingPaint };
     struct PreparedFrame {
         FrameDisposition disposition = FrameDisposition::complete;
         bool scheduleFrame = false;
         std::optional<Clock::time_point> time = std::nullopt;
     };
-    // Prepares one frame at a native frame opportunity. Redraw indicates an outstanding native paint.
+    enum class FrameOpportunity { singlePass, dispatch, paint };
+    // Dispatch may leave one frame awaiting paint. Paint resumes it at the original sample.
+    // Redraw indicates an outstanding native paint.
     // At a draw handoff, reuse the returned sample when generating the draw list.
     // The caller uses scheduleFrame to rearm native pacing.
-    PreparedFrame prepareFrame(bool redraw = false, bool hidden = false);
+    PreparedFrame prepareFrame(bool redraw = false, bool hidden = false,
+                               FrameOpportunity opportunity = FrameOpportunity::singlePass);
     // The next time the host has to act; empty when only a native event can bring more work. A hidden window
     // draws no frames, but its tooltip delays still expire. A covered window with a frame request is looked at
     // again after a while. A host that also needs the time it asked at passes it as now.
@@ -175,7 +178,8 @@ public:
 
 private:
     struct FramePreparation {
-        PreparedFrame prepare(HostSession& host, bool redraw, bool hidden);
+        PreparedFrame prepare(HostSession& host, bool redraw, bool hidden, FrameOpportunity opportunity);
+        std::optional<Clock::time_point> deferredTime;
         bool active = false;
         bool redrawPending = false;
         bool transitionPending = false;
