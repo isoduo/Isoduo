@@ -26,8 +26,7 @@ void exercise(const std::string& probe, const std::string& backend, const std::s
     }
     const auto activate = [&](const char* title, pid_t pid) {
         if (x11) {
-            send({"xdotool", "search", "--sync", "--onlyvisible", "--all", "--pid", std::to_string(pid),
-                  "--name", title, "windowactivate", "--sync"});
+            send({"xdotool", "search", "--sync", "--onlyvisible", "--name", title, "windowactivate", "--sync"});
         } else {
             await("Clipboard window did not map", [&] {
                 return finish(start({"swaymsg", "-t", "get_tree", "-r"}, "windows")) == 0 &&
