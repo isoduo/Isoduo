@@ -525,11 +525,13 @@ void detail::UiState::setWindowHidden(bool hidden) {
     // A redraw requested before the window hid was never painted, and requestRedraw only asks once: ask again here.
     if (restored && drawingsPending()) invalidate();
 }
-Result detail::UiState::advanceFrameTime(FrameClock::duration advance, bool testingTimers) {
+Result detail::UiState::advanceFrameTime(FrameClock::duration advance, bool testingTimers,
+                                         const HostClaim* testingHost) {
     if (auto r = mutationAccess(); !r) return r;
     if (dispatchingFrames_) return {Status::busy, u"Frame in progress"};
     if (stopped()) return {Status::failed, u"UI is stopped"};
-    if (hostClaimed_.test()) return {Status::notSupported, u"Desktop supplies frames"};
+    if (hostClaimed_.test() && (!testingHost || testingHost->status() != Status::ok || &testingHost->state() != this))
+        return {Status::notSupported, u"Desktop supplies frames"};
     if (advance < FrameClock::duration::zero() || advance > FrameClock::time_point::max() - frameTime_)
         return {Status::invalidValue, u"Frame advance must be nonnegative and representable"};
     if (testingTimers && !tooltipClock_) {

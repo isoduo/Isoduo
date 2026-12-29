@@ -298,7 +298,7 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&] {
-        auto result = state.advanceFrameTime(advance, true);
+        auto result = state.advanceFrameTime(advance, true, pointer_ ? &pointer_->claim : nullptr);
         if (result.status == Status::invalidValue)
             return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
         return result;
@@ -308,7 +308,12 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
 Result TestingSession::runFrame() noexcept {
     auto target = ui();
     if (!target) return {target.status, std::move(target.message)};
-    return (*target.get())->simulateFrame({});
+    auto& state = detail::access(**target.get());
+    return detail::publicOperation(&state, [&]() -> Result {
+        if (auto result = state.advanceFrameTime({}, false, pointer_ ? &pointer_->claim : nullptr); !result)
+            return result;
+        return state.dispatchFrames();
+    });
 }
 
 Result TestingSession::runUntilIdle(std::size_t maxFrames,
@@ -320,7 +325,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
         using Clock = std::chrono::steady_clock;
         if (frameInterval <= Clock::duration::zero())
             return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
-        if (auto result = state.advanceFrameTime({}, true); !result) return result;
+        if (auto result = state.advanceFrameTime({}, true, pointer_ ? &pointer_->claim : nullptr); !result) return result;
         for (std::size_t frames = 0; ; ++frames) {
             auto pending = state.animating();
             if (!pending) return {pending.status, std::move(pending.message)};
@@ -330,7 +335,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
                 return {Status::busy, tooltipPending ? u"Frame limit reached with a pending tooltip timer"
                                                      : u"Frame limit reached with runnable work remaining"};
             if (frames != 0) {
-                if (auto result = state.advanceFrameTime(frameInterval, true); !result) {
+                if (auto result = state.advanceFrameTime(frameInterval, true, pointer_ ? &pointer_->claim : nullptr); !result) {
                     if (result.status == Status::invalidValue)
                         return state.rejectUsage("TestingSession::runUntilIdle", std::move(result.message));
                     return result;
@@ -347,16 +352,21 @@ Result TestingSession::routeInput(Action action) const {
     if (!current) return {current.status, std::move(current.message)};
     if (!owned_) return {Status::notSupported, u"Input requires a session-owned UI"};
     auto& state = detail::access(**current.get());
-    if (state.hostClaimed_.test_and_set(std::memory_order_acquire))
+    // Pointer attachment already holds this session's claim. Never release it
+    // between a key event and the next pointer event.
+    if (pointer_ ? pointer_->sending : state.hostClaimed_.test_and_set(std::memory_order_acquire))
         return {Status::busy, u"UI is already routing input or attached to a host"};
     struct Release {
         detail::UiState& state;
         std::atomic_flag& claim;
+        PointerState* pointer;
         ~Release() {
             state.setClipboard(nullptr);
-            claim.clear(std::memory_order_release);
+            if (pointer) pointer->sending = false;
+            else claim.clear(std::memory_order_release);
         }
-    } release{state, state.hostClaimed_};
+    } release{state, state.hostClaimed_, pointer_.get()};
+    if (pointer_) pointer_->sending = true;
     state.setClipboard(clipboard_.get());
     return detail::publicOperation(&state, [&] { return action(state); });
 }

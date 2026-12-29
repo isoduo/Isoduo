@@ -121,7 +121,60 @@ void expiredPointerBorrow() {
           "Pointer operation on an expired borrow reports notFound");
 }
 
+void combinedInputAndFrames() {
+    using namespace std::chrono_literals;
+    struct Paste final : Clipboard {
+        int reads = 0;
+        bool writeText(std::u16string_view) override { return false; }
+        Query<std::u16string> readText() override {
+            ++reads;
+            return {Status::ok, {}, u"\u8CBC\u4E0A"};
+        }
+    };
+    Measure measure;
+    std::u16string value;
+    auto clipboard = std::make_unique<Paste>();
+    auto& service = *clipboard;
+    auto created = TestingSession::createWithClipboard(std::move(clipboard));
+    check(bool(created), "Create session with an isolated clipboard");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    auto field = ui.addTextField({.id = "editor"});
+    auto area = ui.addDrawingArea({.id = "clock"});
+    check(field && area, "Create editor and frame target");
+    check(field.get()->connectSource({[&] { return value; }, [](std::function<void()>) { return [] {}; }}) &&
+          field.get()->connectImmediate([&](const Change<TextFieldHandle>& change) {
+              check(session.pointer(PointerEvent::cancel).result.status == Status::busy &&
+                    session.textInput(u"nested").status == Status::busy, "Reject nested input");
+              value = change.value;
+              return Result{};
+          }), "Connect text editing");
+    auto page = [&] { return layout::column({layout::component(*field.get()), layout::drawingArea(*area.get(), 20)}); };
+    check(bool(session.setPointerPage(webAppearance(), measure, page, 320, 240)), "Attach input");
+    auto other = TestingSession::borrow(ui);
+    check(other && (*other.get())->setPointerPage(webAppearance(), measure, page, 320, 240).status == Status::busy &&
+          (*other.get())->advanceTime(1ms).status == Status::notSupported &&
+          ui.simulateFrame({}).status == Status::notSupported, "Keep the attached host exclusive");
+    auto editor = session.node({"editor"});
+    check(editor && session.click(*editor.get()), "Focus the editor by clicking it");
+    auto focused = session.node({"editor"});
+    check(focused && focused.get()->focused, "Click gives the editor focus");
+    check(bool(session.textInput(u"A")), "Accept committed text with the pointer attached");
+    check(session.keyDown({Key::other, false, true, false, u'V'}) && service.reads == 1 &&
+          value == u"A\u8CBC\u4E0A", "Paste once through the session clipboard");
+    int frames = 0;
+    check(area.get()->onFrame([&](const FrameInfo& frame) {
+        ++frames;
+        check(frame.time.time_since_epoch() == 16ms, "Use the virtual timeline");
+        return Result{};
+    }) && area.get()->requestFrame(), "Request one frame");
+    check(session.advanceTime(16ms) && frames == 0, "Advance without dispatch");
+    check(session.runFrame() && frames == 1 && session.runUntilIdle(0, 1ms), "Dispatch once and reach idle");
+}
+
+
 int main() {
+    combinedInputAndFrames();
     expiredPointerBorrow();
     occlusionAndEvents();
     scrollAndVisibility();

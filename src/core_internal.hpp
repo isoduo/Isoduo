@@ -373,7 +373,8 @@ public:
         UiState& state_;
     };
     Result dispatchFrames();
-    Result advanceFrameTime(FrameClock::duration advance, bool testingTimers = false);
+    Result advanceFrameTime(FrameClock::duration advance, bool testingTimers = false,
+                            const HostClaim* testingHost = nullptr);
     bool framesReady() const;
     bool hasFrameRequests() const;
     std::function<void()> scheduleFrames;
