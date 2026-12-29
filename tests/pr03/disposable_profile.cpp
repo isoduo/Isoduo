@@ -7,9 +7,13 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <set>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -42,6 +46,24 @@ ComPtr<IDWriteFactory3> isolatedFactory() {
     return factory;
 }
 
+HRESULT localFilePath(IDWriteFontFaceReference& face, std::wstring& path) {
+    ComPtr<IDWriteFontFile> file;
+    if (const auto result = face.GetFontFile(&file); FAILED(result)) return result;
+    ComPtr<IDWriteFontFileLoader> loader;
+    if (const auto result = file->GetLoader(&loader); FAILED(result)) return result;
+    ComPtr<IDWriteLocalFontFileLoader> local;
+    if (const auto result = loader.As(&local); FAILED(result)) return result;
+    const void* key = nullptr;
+    UINT32 keySize = 0;
+    if (const auto result = file->GetReferenceKey(&key, &keySize); FAILED(result)) return result;
+    UINT32 length = 0;
+    if (const auto result = local->GetFilePathLengthFromKey(key, keySize, &length); FAILED(result)) return result;
+    path.resize(static_cast<std::size_t>(length) + 1);
+    const auto result = local->GetFilePathFromKey(key, keySize, path.data(), length + 1);
+    path.resize(length);
+    return result;
+}
+
 struct Discovery {
     const char* operation = nullptr;
     HRESULT result = S_OK;
@@ -58,10 +80,35 @@ Discovery discoverFace(IDWriteFactory3& factory, IDWriteFontFaceReference& face)
     ComPtr<IDWriteFontSet> set;
     const auto setResult = collection->GetFontSet(&set);
     if (FAILED(setResult)) return {"get refreshed system font set", setResult};
-    UINT32 index = 0;
-    BOOL exists = FALSE;
-    const auto findResult = set->FindFontFaceReference(&face, &index, &exists);
-    return {"find staged face in refreshed system font set", findResult, set->GetFontCount(), exists};
+    const auto count = set->GetFontCount();
+    std::wstring expectedPath;
+    if (const auto result = localFilePath(face, expectedPath); FAILED(result))
+        return {"read requested font file path", result, count};
+    Discovery unreadable{nullptr, S_OK, count};
+    for (UINT32 index = 0; index < count; ++index) {
+        ComPtr<IDWriteFontFaceReference> installed;
+        if (const auto result = set->GetFontFaceReference(index, &installed); FAILED(result)) {
+            unreadable = {"read refreshed system face", result, count};
+            continue;
+        }
+        if (installed->GetLocality() != DWRITE_LOCALITY_LOCAL ||
+            installed->GetFontFaceIndex() != face.GetFontFaceIndex() ||
+            installed->GetSimulations() != face.GetSimulations()) continue;
+        std::wstring installedPath;
+        const auto result = localFilePath(*installed.Get(), installedPath);
+        if (result == E_NOINTERFACE) continue;
+        if (FAILED(result)) {
+            unreadable = {"read installed font file path", result, count};
+            continue;
+        }
+        // References rebuilt from a local path can use different DirectWrite keys.
+        std::error_code error;
+        if (std::filesystem::equivalent(expectedPath, installedPath, error))
+            return {nullptr, S_OK, count, TRUE};
+        if (error)
+            unreadable = {"compare local font file identities", HRESULT_FROM_WIN32(error.value()), count};
+    }
+    return unreadable;
 }
 
 int awaitDiscovery(auto query, auto wait) {
@@ -108,6 +155,66 @@ int testDiscovery(std::wstring_view scenario) {
     }, [&] { ++publication; });
 }
 
+int expectDiscovery(IDWriteFactory3& factory, const wchar_t* path, UINT32 faceIndex,
+                    DWRITE_FONT_SIMULATIONS simulations, bool expected, const char* sample) {
+    ComPtr<IDWriteFontFaceReference> face;
+    const auto result = factory.CreateFontFaceReference(path, nullptr, faceIndex, simulations, &face);
+    if (FAILED(result)) return directWriteUnavailable("construct test face reference", result);
+    const auto discovery = discoverFace(factory, *face.Get());
+    if (FAILED(discovery.result)) return directWriteUnavailable(discovery.operation, discovery.result);
+    if (static_cast<bool>(discovery.exists) != expected) {
+        std::cerr << "PR03 FAIL " << sample << (expected ? " missing from" : " found in")
+                  << " refreshed DirectWrite set\n";
+        return 1;
+    }
+    std::cout << "PR03 PASS " << sample << (expected ? " found in" : " absent from")
+              << " refreshed DirectWrite set\n";
+    return 0;
+}
+
+int testInstalledDiscovery(const wchar_t* unrelatedFile) {
+    auto factory = isolatedFactory();
+    if (!factory) return unavailable("cannot create DirectWrite factory");
+    ComPtr<IDWriteFontSet> set;
+    if (const auto result = factory->GetSystemFontSet(&set); FAILED(result))
+        return directWriteUnavailable("get installed test faces", result);
+    std::wstring selectedPath;
+    UINT32 faceIndex = 0;
+    DWRITE_FONT_SIMULATIONS simulations = DWRITE_FONT_SIMULATIONS_NONE;
+    std::set<DWRITE_FONT_SIMULATIONS> seenSimulations;
+    for (UINT32 index = 0; index < set->GetFontCount(); ++index) {
+        ComPtr<IDWriteFontFaceReference> installed;
+        if (const auto result = set->GetFontFaceReference(index, &installed); FAILED(result))
+            return directWriteUnavailable("read installed test face", result);
+        if (installed->GetLocality() != DWRITE_LOCALITY_LOCAL) continue;
+        seenSimulations.insert(installed->GetSimulations());
+        if (!selectedPath.empty()) continue;
+        std::wstring path;
+        std::error_code error;
+        if (FAILED(localFilePath(*installed.Get(), path)) || !std::filesystem::is_regular_file(path, error))
+            continue;
+        selectedPath = std::move(path);
+        faceIndex = installed->GetFontFaceIndex();
+        simulations = installed->GetSimulations();
+    }
+    if (selectedPath.empty()) return unavailable("no readable local test face in DirectWrite set");
+    if (const auto result = expectDiscovery(*factory.Get(), selectedPath.c_str(), faceIndex, simulations, true,
+                                            "exact installed file and face"); result != 0) return result;
+    if (const auto result = expectDiscovery(*factory.Get(), unrelatedFile, 0, DWRITE_FONT_SIMULATIONS_NONE, false,
+                                            "unrelated font fixture"); result != 0) return result;
+    if (const auto result = expectDiscovery(*factory.Get(), selectedPath.c_str(), std::numeric_limits<UINT32>::max(),
+                                            simulations, false, "wrong face index"); result != 0) return result;
+    for (const auto other : {DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE,
+                             static_cast<DWRITE_FONT_SIMULATIONS>(DWRITE_FONT_SIMULATIONS_BOLD |
+                                                                  DWRITE_FONT_SIMULATIONS_OBLIQUE),
+                             DWRITE_FONT_SIMULATIONS_NONE}) {
+        if (!seenSimulations.contains(other))
+            return expectDiscovery(*factory.Get(), selectedPath.c_str(), faceIndex, other, false, "wrong simulations");
+    }
+    std::cout << "PR03 no simulation combination absent from the local system set\n";
+    return 0;
+}
+
 struct Registration {
     std::filesystem::path path;
     HKEY key = nullptr;
@@ -123,6 +230,8 @@ struct Registration {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--test-installed-discovery")
+        return testInstalledDiscovery(argv[2]);
     if (argc == 3 && std::wstring_view(argv[1]) == L"--test-discovery")
         return testDiscovery(argv[2]);
     if (argc != 3 || std::wstring_view(argv[1]) != L"--disposable-profile" || !hosted())

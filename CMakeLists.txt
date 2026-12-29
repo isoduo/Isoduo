@@ -557,6 +557,8 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
     isoduo_target(isoduo_user_font_trial)
     target_compile_definitions(isoduo_user_font_trial PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
     target_link_libraries(isoduo_user_font_trial PRIVATE isoduo_desktop dwrite shell32 ole32 advapi32 gdi32 user32)
+    add_test(NAME host_pr03_installed_discovery COMMAND isoduo_user_font_trial --test-installed-discovery
+      "${CMAKE_BINARY_DIR}/pr03/Ubuntu-Regular.ttf")
     add_test(NAME host_pr03_profile_guard COMMAND "${CMAKE_COMMAND}" -E env
       --unset=GITHUB_ACTIONS --unset=RUNNER_ENVIRONMENT --
       "${CMAKE_COMMAND}" "-DTRIAL_PROGRAM=$<TARGET_FILE:isoduo_user_font_trial>"
