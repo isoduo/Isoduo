@@ -16,7 +16,7 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
 
     const auto stopped = [&] { return !host.claimed() || bool(host.ui_.stopReason()); };
     const auto discard = [&] {
-        deferredTime.reset();
+        discardDeferredFrame();
         redrawPending = false;
         transitionPending = false;
     };
@@ -39,7 +39,7 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
         }
         if (!paused()) return false;
         result.disposition = FrameDisposition::paused;
-        deferredTime.reset();
+        discardDeferredFrame();
         return true;
     };
     if (interrupted()) return result;

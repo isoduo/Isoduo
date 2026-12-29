@@ -1,8 +1,10 @@
 #include "check.hpp"
 #include "core_internal.hpp"
+#include "diagnostic_queue.hpp"
 #include "fake_measure.hpp"
 #include "fake_window.hpp"
 #include "isoduo/appearance.hpp"
+#include "renderer_recovery.hpp"
 #include <vector>
 
 using namespace isoduo;
@@ -10,6 +12,7 @@ using test::check;
 
 namespace {
 using Disposition = detail::HostSession::FrameDisposition;
+using FrameOpportunity = detail::HostSession::FrameOpportunity;
 
 struct Session {
     std::unique_ptr<Ui> owner = test::createUi();
@@ -41,6 +44,127 @@ struct Session {
         claim.state().onInvalidate([this] { host.invalidate(); });
     }
 };
+
+using FrameTimes = std::vector<detail::HostSession::Clock::time_point>;
+
+void awaitPaintWithContinuation(Session& session, FrameTimes& calls) {
+    const auto original = session.window.time;
+    check(bool(session.area.onFrame([&](const FrameInfo& frame) {
+        calls.push_back(frame.time);
+        if (calls.size() != 1) return Result{};
+        if (auto redraw = session.area.requestRedraw(); !redraw) return redraw;
+        return session.area.requestFrame();
+    })) && bool(session.area.requestFrame()), "Request a redraw and continuation");
+    const auto dispatch = session.host.prepareFrame(false, false, FrameOpportunity::dispatch);
+    check(dispatch.disposition == Disposition::awaitingPaint && dispatch.scheduleFrame &&
+          calls == FrameTimes{original}, "Dispatch once and await paint with a pending continuation");
+}
+
+struct FakeRendererHost : detail::RendererRecovery::Host {
+    struct Renderer : detail::Renderer {
+        RendererCapabilities capabilities() const override { return {}; }
+        void restoreAtlas(const std::vector<const detail::AtlasPage*>&) override {}
+    };
+
+    bool failRebuild = false;
+    int resumes = 0;
+
+    std::unique_ptr<detail::Renderer> createRenderer() override {
+        if (failRebuild) {
+            throw detail::StartupError{{StartupFailureKind::resource, {}, {}, u"Rebuild failed"}};
+        }
+        return std::make_unique<Renderer>();
+    }
+    std::vector<const detail::AtlasPage*> rendererAtlasPages() const override { return {}; }
+    void closeAfterRendererFailure() override { check(false, "Recovery must stay explicit"); }
+    void resumeAfterRendererRebuild() override { ++resumes; }
+};
+
+void prepareAcrossRendererFailure(bool observePause) {
+    Session session;
+    FakeRendererHost rendererHost;
+    detail::DiagnosticQueue diagnostics{{}, &session.ui};
+    detail::RendererRecovery recovery{rendererHost, session.host, session.claim, diagnostics, nullptr};
+    recovery.initialize();
+
+    FrameTimes calls;
+    awaitPaintWithContinuation(session, calls);
+
+    recovery.fail({{RendererFailureKind::deviceReset, 0, u"Renderer reset"}, {}});
+    check(recovery.failed() && session.window.discardedFrames == 1, "Drop the frame on renderer failure");
+    rendererHost.failRebuild = true;
+    check(recovery.rebuild(false).status == Status::failed && recovery.failed() && rendererHost.resumes == 0,
+          "A failed explicit rebuild leaves the renderer paused");
+    check(session.area.onDraw([](const DrawingEnvironment&) { return Result{}; }).status == Status::rendererFailed,
+          "A failed rebuild keeps the UI read-only");
+    if (observePause) {
+        const auto paused = session.host.prepareFrame(false, false, FrameOpportunity::paint);
+        check(paused.disposition == Disposition::paused && !paused.scheduleFrame && calls.size() == 1,
+              "Renderer failure suppresses handoff and frame callbacks");
+    }
+    rendererHost.failRebuild = false;
+    session.window.time += std::chrono::seconds(1);
+    check(bool(recovery.rebuild(false)) && !recovery.failed() && rendererHost.resumes == 1,
+          "Explicit rebuild succeeds");
+    if (observePause) {
+        const auto hidden = session.host.prepareFrame(false, true, FrameOpportunity::paint);
+        check(hidden.disposition == Disposition::paused && !hidden.scheduleFrame && calls.size() == 1,
+              "A hidden window remains paused after the renderer recovers");
+        session.window.time += std::chrono::seconds(1);
+    }
+
+    const auto paint = session.host.prepareFrame(false, false, FrameOpportunity::paint);
+    check(paint.disposition == Disposition::draw && paint.time == session.window.time,
+          "The first paint after rebuild hands off the preserved redraw at a fresh sample");
+    check(calls.size() == 2 && calls.back() == session.window.time && !paint.scheduleFrame,
+          "Only the outstanding continuation runs at the restored time");
+    const auto idle = session.host.prepareFrame();
+    check(idle.disposition == Disposition::complete && !idle.scheduleFrame && calls.size() == 2,
+          "Recovered work is consumed once");
+}
+
+void rendererRebuildDiscardsUnfinishedTime() { prepareAcrossRendererFailure(false); }
+void rendererRecoveryWaitsForVisibility() { prepareAcrossRendererFailure(true); }
+
+enum class WindowPause { hidden, minimized, occluded };
+
+void prepareAcrossWindowPause(WindowPause reason, bool cancel) {
+    Session session;
+    FrameTimes calls;
+    awaitPaintWithContinuation(session, calls);
+
+    const auto originalClient = session.window.client;
+    if (reason == WindowPause::minimized) session.window.client = {0, 0, 1.f};
+    if (reason == WindowPause::occluded) session.window.obscured = true;
+    const auto paused = session.host.prepareFrame(false, reason == WindowPause::hidden, FrameOpportunity::paint);
+    check(paused.disposition == Disposition::paused && !paused.scheduleFrame && calls.size() == 1,
+          "Window pause suppresses handoff and callbacks");
+    if (cancel) check(bool(session.area.cancelFrame()), "Cancel the continuation while paused");
+
+    session.window.time += std::chrono::seconds(1);
+    session.window.client = reason == WindowPause::minimized ? detail::ClientGeometry{480, 300, 2.f} : originalClient;
+    session.window.obscured = false;
+    const auto restored = session.host.prepareFrame(false, false, FrameOpportunity::paint);
+    check(restored.disposition == Disposition::draw && restored.time == session.window.time && !restored.scheduleFrame,
+          "Restore hands off the pending redraw with fresh time");
+    if (cancel) check(calls.size() == 1, "The canceled continuation stays canceled after restore");
+    else check(calls.size() == 2 && calls.back() == session.window.time,
+               "Only the outstanding continuation runs, at the restored time");
+    if (reason == WindowPause::minimized) {
+        const auto& frame = session.host.frame();
+        const auto* area = frame.find(session.area);
+        check(area && area->bounds.h == 40 && frame.viewport.w == 480 && frame.viewport.h == 300,
+              "The first restored frame reflects the current size and scale");
+    }
+    const auto idle = session.host.prepareFrame();
+    check(idle.disposition == Disposition::complete && !idle.scheduleFrame && calls.size() == (cancel ? 1 : 2),
+          "Restored work is consumed once");
+}
+
+void hiddenWindowResumesWithFreshTime() { prepareAcrossWindowPause(WindowPause::hidden, false); }
+void minimizedWindowResumesWithCurrentGeometry() { prepareAcrossWindowPause(WindowPause::minimized, false); }
+void occludedWindowResumesWithFreshTime() { prepareAcrossWindowPause(WindowPause::occluded, false); }
+void cancelingDuringPauseKeepsRedraw() { prepareAcrossWindowPause(WindowPause::hidden, true); }
 
 void redrawAndContinuationAreIndependent() {
     Session session;
@@ -388,6 +512,12 @@ void thrownCallbackSkipsLaterCallbacksAndLayout() {
 
 int main() {
     const test::Case cases[] = {
+        {"renderer_rebuild_discards_unfinished_time", rendererRebuildDiscardsUnfinishedTime},
+        {"renderer_recovery_waits_for_visibility", rendererRecoveryWaitsForVisibility},
+        {"hidden_window_resumes_with_fresh_time", hiddenWindowResumesWithFreshTime},
+        {"minimized_window_resumes_with_current_geometry", minimizedWindowResumesWithCurrentGeometry},
+        {"occluded_window_resumes_with_fresh_time", occludedWindowResumesWithFreshTime},
+        {"canceling_during_pause_keeps_redraw", cancelingDuringPauseKeepsRedraw},
         {"redraw_and_continuation_are_independent", redrawAndContinuationAreIndependent},
         {"deferred_paint_keeps_redraw_and_continuation", deferredPaintKeepsRedrawAndContinuation},
         {"delayed_paint_uses_current_layout_and_original_time", delayedPaintUsesCurrentLayoutAndOriginalTime},

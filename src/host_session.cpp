@@ -433,6 +433,7 @@ void HostSession::stopAnimations() {
 }
 
 void HostSession::rendererFailed() {
+    preparation_.discardDeferredFrame();
     cancelComposition(); // an input method that is not composing is left alone
     stopAnimations();
     stopDragScroll();
