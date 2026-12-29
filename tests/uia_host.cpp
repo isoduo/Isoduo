@@ -68,7 +68,7 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
             switch (l) {
             case 0: return name && !test::requireValue(name).hidden && region && !test::requireValue(region).expanded;
             case 1: return name && !test::requireValue(name).hidden && region && test::requireValue(region).expanded;
-            case 2: return item20 && !test::requireValue(item20).hidden && !item21;
+            case 2: return item20 && !test::requireValue(item20).hidden && item21.status == isoduo::Status::notFound;
             case 3: return progress && !test::requireValue(progress).hidden && dialog && !test::requireValue(dialog);
             case 4: return progress && !test::requireValue(progress).hidden && dialog && test::requireValue(dialog);
             default: return 0;

@@ -502,6 +502,21 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
     isoduo_target(isoduo_uia_demo_client)
     target_compile_definitions(isoduo_uia_demo_client PRIVATE NOMINMAX UNICODE _UNICODE)
     target_link_libraries(isoduo_uia_demo_client PRIVATE uiautomationcore ole32 oleaut32 uuid)
+    add_test(NAME axe_windows_demo_states COMMAND isoduo_uia_demo_host --check-axe-states)
+    add_test(NAME axe_windows_fixture COMMAND "${CMAKE_COMMAND}"
+      "-DWORK=${CMAKE_BINARY_DIR}/axe-fixture" -P "${PROJECT_SOURCE_DIR}/tests/axe_windows_fixture.cmake")
+    add_executable(isoduo_axe_windows tests/axe_windows.cpp)
+    isoduo_target(isoduo_axe_windows)
+    target_compile_definitions(isoduo_axe_windows PRIVATE NOMINMAX UNICODE _UNICODE)
+    set(ISODUO_AXE_ARCHIVE "" CACHE FILEPATH "Opt in to isolated Axe.Windows scans with the pinned CLI archive")
+    if(ISODUO_AXE_ARCHIVE)
+      add_test(NAME axe_windows_trial COMMAND "${CMAKE_COMMAND}"
+        "-DARCHIVE=${ISODUO_AXE_ARCHIVE}" "-DBUILD=${CMAKE_BINARY_DIR}" "-DREVISION=${revision}"
+        "-DCONFIGURATION=windows-${CMAKE_CXX_COMPILER_ID}-$<CONFIG>"
+        "-DDRIVER=$<TARGET_FILE:isoduo_axe_windows>" "-DSHOWCASE=$<TARGET_FILE:isoduo_uia_host>"
+        "-DDEMO=$<TARGET_FILE:isoduo_uia_demo_host>" -P "${PROJECT_SOURCE_DIR}/tests/axe_windows.cmake")
+      set_tests_properties(axe_windows_trial PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
+    endif()
     add_test(NAME uia_unobserved_guard COMMAND isoduo_uia_host --probe-unobserved)
     foreach(appearance web material)
       add_test(NAME uia_drawing_image_${appearance} COMMAND isoduo_uia_client $<TARGET_FILE:isoduo_uia_host> ${appearance} --drawing-image)
