@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 
+if(LIFECYCLE_TRIAL)
+  execute_process(COMMAND sudo apt-get install -y --no-install-recommends
+    openbox wmctrl xdotool sway wtype COMMAND_ERROR_IS_FATAL ANY)
+  return()
+endif()
+
 set(packages clang-tidy clang-tools)
 if(DESKTOP)
   list(APPEND packages

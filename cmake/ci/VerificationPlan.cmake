@@ -160,6 +160,7 @@ function(ordinary_checks)
   linux_display_independent_checks(display_independent)
   foreach(preset IN ITEMS linux-clang-release linux-gcc-release)
     plan_check(static_analysis static-analysis "${preset}" linux)
+    plan_check(linux_lifecycle linux "${preset}" linux ordinary trial)
     foreach(id IN ITEMS desktop_build ${display_independent} linux_x11_events wayland_window linux_x11_clipboard_events
                         wayland_clipboard_events linux_x11_clipboard_repaint wayland_clipboard_repaint)
       plan_check("${id}" linux "${preset}" linux)

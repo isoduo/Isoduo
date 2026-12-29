@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <thread>
+#include <wayland-client-core.h>
 
 using namespace isoduo;
 using namespace isoduo::detail;
@@ -609,45 +610,68 @@ void interactive(DesktopConfig config, std::string_view mode) {
     component.id = "action";
     component.label = u"Activate after first close";
     auto button = ui.addButton(component).value.value();
-    int activations = 0;
-    button.bind([&] { std::cout << "Activated " << ++activations << std::endl; return Result{}; });
-    auto page = [&] { return layout::column({layout::component(button)}); };
-    if (mode == "wrapper") {
-        check(runDesktop(ui, materialAppearance(), page, scroll, config).status == Status::ok,
-            "runDesktop returns success on native close");
-        check(activations > 0, "runDesktop window receives input");
-        return;
-    }
-
-    int requests = 0;
+    const bool wrapper = mode == "wrapper";
+    int requests = 0, activations = 0;
+    Desktop* desktop = nullptr;
     const NativeWindow* reference = nullptr;
+    NativeWindow identity{};
+    const auto observe = [&](Desktop& host) {
+        const auto* window = host.nativeWindow();
+        check(window && window->display && (window->backend == DesktopBackendKind::x11 ?
+            window->windowId != 0 && !window->surface :
+            window->backend == DesktopBackendKind::wayland && window->surface && !window->windowId),
+            "Tagged native reference identifies the display and window");
+        check(!config.backend || window->backend == config.backend, "Native reference uses the selected backend");
+        if (!reference) {
+            reference = window;
+            identity = *window;
+        }
+        check(window == reference && window->backend == identity.backend && window->display == identity.display &&
+            window->windowId == identity.windowId && window->surface == identity.surface,
+            "Input and close callbacks see the same native window");
+        const bool x11 = window->backend == DesktopBackendKind::x11;
+        std::cout << "Backend " << (x11 ? "x11" : "wayland") << '\n'
+                  << "Window " << (x11 ? window->windowId : wl_proxy_get_id(static_cast<wl_proxy*>(window->surface)))
+                  << std::endl;
+    };
+    check(bool(button.bind([&] {
+        if (!wrapper) {
+            check(requests == 1, "Activation follows the first close veto");
+            observe(*desktop);
+        }
+        std::cout << "Activated " << ++activations << std::endl;
+        return Result{};
+    })), "Bind the activation probe");
+    auto page = [&] { return layout::column({layout::component(button)}); };
     config.onCloseRequested = [&](Desktop& host) {
-        check(host.nativeWindow() == reference, "Close callback sees the same native window");
+        observe(host);
         std::cout << "Close request " << ++requests << std::endl;
+        if (wrapper) return CloseDecision::close;
         if (requests == 1) return CloseDecision::keepOpen;
-        check(activations > 0, "Window receives input after close veto");
+        check(activations == 1, "Window receives input after close veto");
         if (mode == "program") {
             check(bool(host.close()), "Programmatic close bypasses veto");
             return CloseDecision::keepOpen;
         }
         return CloseDecision::close;
     };
-    auto created = Desktop::create(ui, webAppearance(), page, scroll, config);
-    checkStartup(created);
-    auto& desktop = *created.desktop;
-    reference = desktop.nativeWindow();
-    check(reference && reference->display && (reference->backend == DesktopBackendKind::x11 ?
-        reference->windowId != 0 && !reference->surface : reference->surface && !reference->windowId),
-        "Tagged native reference identifies the display and window");
-    if (config.backend)
-        check(reference->backend == config.backend, "Native reference uses the selected backend");
-    check(bool(desktop.setTitle(u"Isoduo native verification 中文")), "Title update accepted");
-    std::cout << "Backend " << (reference->backend == DesktopBackendKind::wayland ? "wayland" : "x11") << '\n';
-    printCapabilities(desktop.capabilities());
-    check(desktop.capabilities().debugContext == (config.debugContext == DebugContext::on),
-        "Context matches its requested debug mode");
-    std::cout << "Window " << reference->windowId << std::endl;
-    check(desktop.run().status == Status::ok && requests == 2 && !desktop.nativeWindow(), "Run returns and releases window");
+    if (wrapper) {
+        check(runDesktop(ui, materialAppearance(), page, scroll, config).status == Status::ok,
+            "runDesktop returns success on native close");
+    } else {
+        auto created = Desktop::create(ui, webAppearance(), page, scroll, config);
+        checkStartup(created);
+        desktop = created.desktop.get();
+        observe(*desktop);
+        check(bool(desktop->setTitle(u"Isoduo native verification 中文")), "Title update accepted");
+        printCapabilities(desktop->capabilities());
+        check(desktop->capabilities().debugContext == (config.debugContext == DebugContext::on),
+            "Context matches its requested debug mode");
+        check(desktop->run().status == Status::ok && !desktop->nativeWindow(), "Run returns and releases window");
+    }
+    check(activations == 1 && requests == (wrapper ? 1 : 2), "Exact activation and close callback counts");
+    std::cout << "PASS " << (identity.backend == DesktopBackendKind::wayland ? "wayland" : "x11") << ' '
+              << mode << " activations=" << activations << " requests=" << requests << std::endl;
 }
 }
 
