@@ -8,6 +8,7 @@
 // A new handle kind is one more World member, one more entry in `kinds` (with every public operation it has) and one
 // more type in handleKinds::All (examples/consumer/handle_kinds.hpp, shared with the consumer example).
 #include "isoduo/core.hpp"
+#include "isoduo/semantics.hpp"
 #include "check.hpp"
 #include "utf.hpp"
 #include "../examples/consumer/handle_kinds.hpp"
@@ -409,13 +410,63 @@ void aHandleTheFrameworkHandsBackEqualsTheOneFromCreation() {
 
 void aRecreatedButtonIsAnotherHandle() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    auto otherUi = test::createUi();
+    auto other = test::requireValue(otherUi->addButton({.id = "save", .label = u"Other save"}));
     auto old = ui.addButton({.id = "save", .label = u"Save"}).value.value();
     check(old.remove().status == Status::ok, "the button is removed");
-    auto recreated = ui.addButton({.id = "save", .label = u"Save"}).value.value();
+    auto recreated = ui.addButton({.id = "save", .label = u"New save"}).value.value();
     check(!(old == recreated) && old != recreated, "the recreated button is not the removed one");
+    int replacementCalls = 0, otherCalls = 0;
+    check(bool(recreated.bind([&] { ++replacementCalls; return Result{}; })) &&
+          bool(other.bind([&] { ++otherCalls; return Result{}; })), "Bind both live buttons");
     check(old.invoke().status == Status::notFound, "the old handle still controls nothing");
+    check(replacementCalls == 0 && otherCalls == 0, "The retired handle invokes neither live button");
+    check(bool(recreated.invoke()) && replacementCalls == 1 && otherCalls == 0,
+          "The replacement invokes only the command in its own UI");
+    check(bool(other.invoke()) && replacementCalls == 1 && otherCalls == 1,
+          "The other UI still invokes its own command");
+    check(test::requireValue(ui.semantics().get({"save"})).name == u"New save" &&
+          test::requireValue(otherUi->semantics().get({"save"})).name == u"Other save",
+          "Fresh identifier queries resolve independently in each UI");
     check(recreated.focus().status == Status::ok, "the new one controls the new button");
     check(ComponentHandle{old} != ComponentHandle{recreated}, "as component handles too");
+}
+
+void sourceReadGrowthKeepsHandlesAndDeclarationOrder() {
+    auto owner = test::createUi(); auto& ui = *owner;
+    const auto field = test::requireValue(ui.addTextField({.id = "target", .label = u"Fallback"}));
+    const auto name = test::requireValue(ui.addLabel(
+        {.id = "z-name", .value = u"Name", .target = "target", .labelKind = LabelKind::name}));
+    const auto first = test::requireValue(ui.addLabel(
+        {.id = "z-description", .value = u"First", .target = "target", .labelKind = LabelKind::description}));
+    const auto second = test::requireValue(ui.addLabel(
+        {.id = "a-description", .value = u"Second", .target = "target", .labelKind = LabelKind::description}));
+    bool grow = false;
+    std::vector<NodeRef> children{{"target"}, {"z-name"}, {"z-description"}, {"a-description"}};
+    check(bool(name.connectSource([&] {
+        if (std::exchange(grow, false)) {
+            for (int index = 0; index < 64; ++index) {
+                auto id = "added-" + std::to_string(64 - index);
+                test::requireValue(ui.addButton({.id = id}));
+                children.push_back({std::move(id)});
+            }
+        }
+        return std::u16string(u"Name from source");
+    })), "Connect the name label source");
+
+    const auto target = test::requireValue(ui.semantics().get({"target"}));
+    grow = true;
+    const auto after = test::requireValue(ui.semantics().get({"target"}));
+    check(children.size() == 68 && after.name == u"Name from source" && after.instance == target.instance,
+          "Reading the name grows the UI and still describes the original target");
+    check(after.labelledBy == std::vector<NodeRef>{{"z-name"}} &&
+          after.describedBy == std::vector<NodeRef>{{"z-description"}, {"a-description"}},
+          "Labels retain their relationship and declaration order");
+    check(test::requireValue(ui.semantics().children({})) == children, "Root children retain declaration order");
+    check(test::requireValue(field.describe()).name == u"Name from source" &&
+          test::requireValue(first.describe()).value == u"First" &&
+          test::requireValue(second.describe()).value == u"Second",
+          "Surviving handles still address their original instances");
 }
 
 // A context menu handle names its target (same Ui, same id): a menu attached again to a recreated target is the same
@@ -459,6 +510,7 @@ int main() {
         {"the same id in another Ui is another handle", theSameIdInAnotherUiDiffers},
         {"a handle handed back by the framework equals the one from creation", aHandleTheFrameworkHandsBackEqualsTheOneFromCreation},
         {"a recreated button is another handle", aRecreatedButtonIsAnotherHandle},
+        {"source read growth keeps handles and declaration order", sourceReadGrowthKeepsHandlesAndDeclarationOrder},
         {"a menu attached again to the same target is the same handle", aMenuAttachedAgainIsTheSameHandle},
         {"a tooltip on a recreated button is another handle", aTooltipOnARecreatedButtonIsAnotherHandle},
     };
