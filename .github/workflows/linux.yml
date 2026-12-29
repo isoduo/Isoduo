@@ -269,6 +269,8 @@ jobs:
             linux-${{ matrix.compiler }}-release ${{ steps.events.outcome }} linux_x11_events
             linux-${{ matrix.compiler }}-release ${{ steps.window.outcome }} wayland_window
             linux-${{ matrix.compiler }}-release ${{ steps.lifecycle.outcome }} linux_lifecycle
+            linux-${{ matrix.compiler }}-release ${{ steps.atspi_inventory.outcome }} linux_atspi_inventory
+            linux-${{ matrix.compiler }}-release ${{ steps.atspi.outcome }} linux_atspi
             linux-${{ matrix.compiler }}-release ${{ steps.x_clipboard.outcome }} linux_x11_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.wl_clipboard.outcome }} wayland_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.repaint.outcome }} linux_x11_clipboard_repaint wayland_clipboard_repaint
