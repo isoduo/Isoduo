@@ -48,12 +48,23 @@ For hosted evidence retain the matching request, scan records, exclusions
 and per-state artifacts even on failure. A skipped, cancelled or incomplete
 run earns no credit.
 
+The advisory **Axe.Windows trial** workflow runs on a separate Windows
+runner for PR updates, the `ci:full` label, and pushes to main and tags.
+Its manual dispatch runs the same trial. All selected events run the full
+26-state inventory, including when PR change information is unavailable.
+The workflow configures clang-cl Release and installs verified
+application-local Mesa. Match the artifact's GitHub run ID, attempt and
+SHA to a successful job and the same values in `request.txt`. A complete
+artifact contains `complete.txt`, elapsed milliseconds for each scan in
+`scans.txt`, and the total driver seconds in `duration.txt`. Use the job
+duration to measure runner cost including setup and build.
+
 Before considering promotion, require 20 consecutive complete first attempts
 on isolated Windows clang-cl Release runners. Investigate every failure,
 retain the original evidence and restart the sequence after corrections.
 Track this separately from UIA reliability and PR selection comparisons.
 Estimate up to 15 runner minutes per trial from the timeout, plus setup and
-build. Measure actual hosted cost before promotion. Hosted selection,
-controlled failure evidence and promotion remain open. Keep repeating the
+build. Measure actual hosted cost before promotion. Hosted execution,
+hosted controlled failure evidence and promotion remain open. Keep repeating the
 10 showcase and 16 demo scans until equivalent coverage is proven. Real
 assistive-tool trials, including Narrator speech and usability, remain required.
