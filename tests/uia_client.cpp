@@ -279,6 +279,12 @@ bool preflight(const wchar_t* host, const wchar_t* appearance) {
     if(search.window)PostMessageW(search.window,WM_CLOSE,0,0); if(WaitForSingleObject(process.hProcess,5000)==WAIT_TIMEOUT) { TerminateProcess(process.hProcess,1); WaitForSingleObject(process.hProcess,5000); ok=false; }
     CloseHandle(process.hProcess); return ok;
 }
+bool checkHostExit(HANDLE process, const char* mode, DWORD expected) {
+    DWORD code = 0;
+    if (!GetExitCodeProcess(process, &code)) return false;
+    std::cout << "Host exit " << mode << ": " << std::dec << code << '\n';
+    return code == expected;
+}
 bool rendererFailureCase(const wchar_t* host, const wchar_t* appearance, bool unhandled) {
     std::wstring command = L"\"" + std::wstring(host) + L"\" " + appearance + (unhandled ? L" --unhandled" : L"");
     STARTUPINFOW startup{sizeof(startup)}; PROCESS_INFORMATION process{};
@@ -297,7 +303,7 @@ bool rendererFailureCase(const wchar_t* host, const wchar_t* appearance, bool un
     if (ok) ok = SendMessageW(search.window, WM_APP + 80, 26, 0) == 0;
     if (unhandled) {
         if (WaitForSingleObject(process.hProcess, 10000) != WAIT_OBJECT_0) ok = false;
-        DWORD code = 0; if (!GetExitCodeProcess(process.hProcess, &code) || code != 12) ok = false;
+        ok = checkHostExit(process.hProcess, "unhandled", 12) && ok;
         VARIANT prop; VariantInit(&prop);
         HRESULT unavailable = field ? field->GetCurrentPropertyValueEx(UIA_NamePropertyId, TRUE, &prop) : E_FAIL;
         VariantClear(&prop);
@@ -316,6 +322,7 @@ bool rendererFailureCase(const wchar_t* host, const wchar_t* appearance, bool un
         ok = ok && SUCCEEDED(afterHr) && countAfter && std::wstring(countBefore) != countAfter; SysFreeString(countAfter);
         if (search.window) PostMessageW(search.window, WM_CLOSE, 0, 0);
         if (WaitForSingleObject(process.hProcess, 10000) != WAIT_OBJECT_0) ok = false;
+        ok = checkHostExit(process.hProcess, "handled", 0) && ok;
     }
     if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT) { TerminateProcess(process.hProcess, 1); WaitForSingleObject(process.hProcess, 5000); }
     SysFreeString(before); SysFreeString(countBefore); if (apply) apply->Release(); if (count) count->Release(); if (value) value->Release(); if (field) field->Release(); if (root) root->Release(); if (automation) automation->Release();
@@ -1015,7 +1022,12 @@ int wmain(int argc, wchar_t** argv) {
     if (element) element->Release(); if (condition) condition->Release(); VariantClear(&value);
     if (root) root->Release(); if (automation) automation->Release();
     if (search.window) PostMessageW(search.window, WM_CLOSE, 0, 0);
-    if (WaitForSingleObject(process.hProcess, 5000) == WAIT_TIMEOUT) { TerminateProcess(process.hProcess, 1); pass = false; }
+    if (WaitForSingleObject(process.hProcess, 5000) != WAIT_OBJECT_0) {
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, 5000);
+        pass = false;
+    }
+    pass = checkHostExit(process.hProcess, "full", 0) && pass;
     VARIANT closed; VariantInit(&closed);
     HRESULT closedHr = retained ? retained->GetCurrentPropertyValueEx(UIA_NamePropertyId, TRUE, &closed) : E_FAIL;
     bool closedPass = closedHr == UIA_E_ELEMENTNOTAVAILABLE;

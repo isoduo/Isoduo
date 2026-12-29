@@ -38,7 +38,7 @@ function(expect event base tested expected_classification expected_reason diagno
     "-DEVENT=${event}" "-DBASE=${base}" "-DHEAD=${head}" "-DREVISION=${tested}"
     -DREPOSITORY=owner/project "-DPR=${pr}" "-DREQUEST_ID=${request_id}"
     "-DWORKFLOW=${workflow}" "-DREF=${ref}" "-DFORCE_FULL=${force_full}"
-    "-DCANDIDATE_CHECKS=stress_fixture:rendering:windows-clang-cl-release:required"
+    "-DCANDIDATE_CHECKS=stress_fixture:rendering:windows-clang-cl-release:required;uia-stress:windows:windows-clang-cl-release:trial"
     "-DPLAN=${root}/plan.json" -P "${planner}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
   if(diagnostic STREQUAL "")
@@ -70,11 +70,20 @@ function(expect event base tested expected_classification expected_reason diagno
   if(expected_classification STREQUAL "candidate")
     expect_field(release-candidate mode)
     expect_field(candidate-only checks stress_fixture@windows-clang-cl-release scope)
+    expect_field(required checks stress_fixture@windows-clang-cl-release status)
     expect_field(ON checks stress_fixture@windows-clang-cl-release proposed)
     expect_field(ON checks stress_fixture@windows-clang-cl-release actual)
+    expect_field(candidate-only checks uia-stress@windows-clang-cl-release scope)
+    expect_field(trial checks uia-stress@windows-clang-cl-release status)
+    expect_field(ON checks uia-stress@windows-clang-cl-release proposed)
+    expect_field(ON checks uia-stress@windows-clang-cl-release actual)
   else()
-    if(plan MATCHES "stress_fixture|candidate-only")
+    if(plan MATCHES "stress_fixture|uia-stress|candidate-only")
       message(FATAL_ERROR "Candidate work leaked into ${workflow} ${event} ${expected_classification}")
+    endif()
+    if(NOT workflow STREQUAL "Release")
+      expect_field(ordinary checks uia@windows-clang-cl-release scope)
+      expect_field(trial checks uia_trial@windows-clang-cl-release status)
     endif()
     if(expected_classification STREQUAL "full")
       expect_field(full mode)
