@@ -61,7 +61,7 @@ bool ComponentRead::hasAction() const {
 }
 bool ComponentRead::inConfirmationGroup() const {
     if (!hasInstance()) return false;
-    return ui_.confirmationMembers_.contains(id());
+    return ui_.confirmationGroups_.owns(id());
 }
 bool ComponentRead::referencedByDialog() const {
     if (!hasInstance()) return false;
