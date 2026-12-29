@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // What every typed handle kind promises alike (#94), checked through the public API by one list of all handle kinds
 // (`kinds` below) and generic drivers over it:
 //   - lifetime: once the Ui is gone, every operation of every handle answers notFound with that operation's text of
@@ -500,19 +501,16 @@ void aTooltipOnARecreatedButtonIsAnotherHandle() {
 }
 }
 
-int main() {
-    static constexpr test::Case cases[]{
-        {"the list covers every handle kind", listCoversEveryKind},
-        {"every operation of every handle answers not_found after the Ui ends", everyOperationAfterTheUiEndsIsNotFound},
-        {"every operation of a removed component's handle answers not_found", everyOperationOfARemovedComponentIsNotFound},
-        {"default handles equal each other and no real handle", emptyHandlesEqualEachOtherAndNoRealOne},
-        {"a handle equals its copy", aHandleEqualsItsCopy},
-        {"the same id in another Ui is another handle", theSameIdInAnotherUiDiffers},
-        {"a handle handed back by the framework equals the one from creation", aHandleTheFrameworkHandsBackEqualsTheOneFromCreation},
-        {"a recreated button is another handle", aRecreatedButtonIsAnotherHandle},
-        {"source read growth keeps handles and declaration order", sourceReadGrowthKeepsHandlesAndDeclarationOrder},
-        {"a menu attached again to the same target is the same handle", aMenuAttachedAgainIsTheSameHandle},
-        {"a tooltip on a recreated button is another handle", aTooltipOnARecreatedButtonIsAnotherHandle},
-    };
-    return test::run("handles", cases);
+namespace {
+TEST(handles, listCoversEveryKind) { listCoversEveryKind(); }
+TEST(handles, everyOperationAfterTheUiEndsIsNotFound) { everyOperationAfterTheUiEndsIsNotFound(); }
+TEST(handles, everyOperationOfARemovedComponentIsNotFound) { everyOperationOfARemovedComponentIsNotFound(); }
+TEST(handles, emptyHandlesEqualEachOtherAndNoRealOne) { emptyHandlesEqualEachOtherAndNoRealOne(); }
+TEST(handles, aHandleEqualsItsCopy) { aHandleEqualsItsCopy(); }
+TEST(handles, theSameIdInAnotherUiDiffers) { theSameIdInAnotherUiDiffers(); }
+TEST(handles, aHandleTheFrameworkHandsBackEqualsTheOneFromCreation) { aHandleTheFrameworkHandsBackEqualsTheOneFromCreation(); }
+TEST(handles, aRecreatedButtonIsAnotherHandle) { aRecreatedButtonIsAnotherHandle(); }
+TEST(handles, sourceReadGrowthKeepsHandlesAndDeclarationOrder) { sourceReadGrowthKeepsHandlesAndDeclarationOrder(); }
+TEST(handles, aMenuAttachedAgainIsTheSameHandle) { aMenuAttachedAgainIsTheSameHandle(); }
+TEST(handles, aTooltipOnARecreatedButtonIsAnotherHandle) { aTooltipOnARecreatedButtonIsAnotherHandle(); }
 }

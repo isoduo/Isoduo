@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The failure boundary around framework calls into application code (ADR 0022), for the field write-backs and the
 // event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
 // lowered again.
@@ -362,30 +363,27 @@ void semanticSubscriber() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"contained call", containedCall},
-        {"stopping call", stoppingCall},
-        {"answered call", answeredCall},
-        {"void call", voidCall},
-        {"stop reason of call", stopReasonOfCall},
-        {"rethrown call", rethrownCall},
-        {"immediate write", immediateWrite},
-        {"text immediate write", textImmediateWrite},
-        {"text confirmed write", [] { textConfirmedWrite(false); }},
-        {"rich text confirmed write", [] { textConfirmedWrite(true); }},
-        {"field confirmed write", fieldConfirmedWrite},
-        {"list selection", listSelection},
-        {"confirmation group", confirmationGroup},
-        {"button action", buttonAction},
-        {"button action replaces itself", replacingButtonAction},
-        {"framework action", frameworkAction},
-        {"dialog result", dialogResult},
-        {"page change", pageChange},
-        {"list items", listItems},
-        {"focus notification", focusNotification},
-        {"motion notification", motionNotification},
-        {"semantic subscriber", semanticSubscriber},
-    };
-    return test::run("application_calls", cases);
+namespace {
+TEST(application_calls, containedCall) { containedCall(); }
+TEST(application_calls, stoppingCall) { stoppingCall(); }
+TEST(application_calls, answeredCall) { answeredCall(); }
+TEST(application_calls, voidCall) { voidCall(); }
+TEST(application_calls, stopReasonOfCall) { stopReasonOfCall(); }
+TEST(application_calls, rethrownCall) { rethrownCall(); }
+TEST(application_calls, immediateWrite) { immediateWrite(); }
+TEST(application_calls, textImmediateWrite) { textImmediateWrite(); }
+TEST(application_calls, textConfirmedWrite_false) { [] { textConfirmedWrite(false); (); }
+TEST(application_calls, textConfirmedWrite_true) { [] { textConfirmedWrite(true); (); }
+TEST(application_calls, fieldConfirmedWrite) { fieldConfirmedWrite(); }
+TEST(application_calls, listSelection) { listSelection(); }
+TEST(application_calls, confirmationGroup) { confirmationGroup(); }
+TEST(application_calls, buttonAction) { buttonAction(); }
+TEST(application_calls, replacingButtonAction) { replacingButtonAction(); }
+TEST(application_calls, frameworkAction) { frameworkAction(); }
+TEST(application_calls, dialogResult) { dialogResult(); }
+TEST(application_calls, pageChange) { pageChange(); }
+TEST(application_calls, listItems) { listItems(); }
+TEST(application_calls, focusNotification) { focusNotification(); }
+TEST(application_calls, motionNotification) { motionNotification(); }
+TEST(application_calls, semanticSubscriber) { semanticSubscriber(); }
 }

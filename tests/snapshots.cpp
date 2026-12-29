@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
 #include "isoduo/layout.hpp"
@@ -282,11 +283,19 @@ void snapshotsKeepTheirValuesAfterEditing() {
           "new snapshots show the edit while earlier snapshots keep their own values");
 }
 }
-int main() {
-    const test::Case cases[] = {{"normal", normal}, {"disabled", disabled}, {"read_only", readOnly}, {"context_menu_open", contextMenuOpen},
-                              {"attached_error_visible", attachedErrorVisible}, {"hidden", hidden}, {"blocked_by_modal", blockedByModal},
-                              {"multiline_scrolled", multilineScrolled}, {"scrolled_offscreen", scrolledOffscreen},
-                              {"errors", errors}, {"dropdown_open", dropdownOpen}, {"component_equality", componentEquality},
-                              {"node_equality", nodeEquality}, {"snapshots keep their values after editing", snapshotsKeepTheirValuesAfterEditing}};
-    return test::run("snapshots", cases);
+namespace {
+TEST(snapshots, normal) { normal(); }
+TEST(snapshots, disabled) { disabled(); }
+TEST(snapshots, readOnly) { readOnly(); }
+TEST(snapshots, contextMenuOpen) { contextMenuOpen(); }
+TEST(snapshots, attachedErrorVisible) { attachedErrorVisible(); }
+TEST(snapshots, hidden) { hidden(); }
+TEST(snapshots, blockedByModal) { blockedByModal(); }
+TEST(snapshots, multilineScrolled) { multilineScrolled(); }
+TEST(snapshots, scrolledOffscreen) { scrolledOffscreen(); }
+TEST(snapshots, errors) { errors(); }
+TEST(snapshots, dropdownOpen) { dropdownOpen(); }
+TEST(snapshots, componentEquality) { componentEquality(); }
+TEST(snapshots, nodeEquality) { nodeEquality(); }
+TEST(snapshots, snapshotsKeepTheirValuesAfterEditing) { snapshotsKeepTheirValuesAfterEditing(); }
 }

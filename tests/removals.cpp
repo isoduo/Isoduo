@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 ﻿#include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -1533,49 +1534,46 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     check(cancellations == 1, "Reentrant dispatch and UI destruction do not cancel the source again");
 }
 }
-int main() {
-    const test::Case cases[] = {
-        {"slider removal distinguishes validation from the subscribed read", sliderRemovalDistinguishesValidationFromTheSubscribedRead},
-        {"#104 eight removable kinds", allEightKindsCanBeRemoved},
-        {"every built-in type releases what it holds once", everyBuiltInTypeReleasesWhatItHoldsOnce},
-        {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
-        {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
-        {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
-        {"creation during the capture of another", creationDuringTheCaptureCannotTakeTheIdInProgress},
-        {"#311 dialog member removed during the capture", dialogMemberRemovedDuringTheCaptureFailsTheCreation},
-        {"#311 tooltip source removed during the capture", tooltipSourceRemovedDuringTheCaptureFailsTheCreation},
-        {"#311 page member removed during the capture", pageMemberRemovedDuringTheCaptureFailsTheCreation},
-        {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
-        {"page error marks across removal and ID reuse", pageErrorMarkFollowsTheMembersItHolds},
-        {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
-        {"confirmation button removal during submission", confirmationButtonRemovalFinishesSubmission},
-        {"confirmation dissolution preserves surviving fields", confirmationDissolutionPreservesSurvivingFields},
-        {"confirmation groups are independent across environments", confirmationGroupsAreIndependentAcrossEnvironments},
-        {"recreated confirmation button has independent submission", recreatedConfirmationButtonHasIndependentSubmission},
-        {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
-        {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},
-        {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},
-        {"#104 retained frame removal", retainedFramesRejectRemovedScrollRegions},
-        {"registered type state ends with its component", registeredTypeStateEndsWithItsComponent},
-        {"stale component context cannot retarget", staleComponentContextCannotRetarget},
-        {"destroying the UI ends registered type subscriptions", destroyingTheUiEndsRegisteredTypeSubscriptions},
-        {"failed unsubscribe at removal stops the UI", failedUnsubscribeAtRemovalStopsTheUi},
-        {"#330 a pending component refuses owner writes", pendingTargetRefusesOwnerWrites},
-        {"#330 a write-back that removes its field keeps its result", writeBackRemovingItsFieldKeepsItsResult},
-        {"#330 a confirmation that removes a member keeps its result", confirmationRemovingAMemberKeepsItsResult},
-        {"#330 a list read that removes the list", listReadRemovingTheListStopsItsWrites},
-        {"#330 a list write-back that removes the list", listWriteRemovingTheList},
-        {"#330 a clipboard call that removes the field", clipboardRemovingTheFieldStopsTheEdit},
-        {"#330 a menu opening whose target is removed", menuOpeningWhoseTargetIsRemovedAnswersNotFound},
-        {"#330 a composition write-back that removes the focus target", focusTargetRemovedByTheCompositionWriteBack},
-        {"#330 a blur callback that removes the target", blurRemovingTheTargetStopsWhatFollows},
-        {"#330 a relayout that removes the field", relayoutRemovingTheFieldStopsTheCaret},
-        {"#336 dispatch while arranging", dispatchWhileArrangingKeepsThePendingRecord},
-        {"#336 dispatch in a nested operation", dispatchInANestedOperationKeepsThePendingRecord},
-        {"#336 dispatch during a commit", dispatchDuringACommitLeavesTheRestToIt},
-        {"#338 a source removing during an event capture", sourceRemovingDuringAnEventCapture},
-        {"#338 a source removing during a public read", sourceRemovingDuringAPublicRead},
-        {"#338 a removal after a node was captured", removalAfterANodeWasCapturedIsAnnounced},
-    };
-    return test::run("removals", cases);
+namespace {
+TEST(removals, sliderRemovalDistinguishesValidationFromTheSubscribedRead) { sliderRemovalDistinguishesValidationFromTheSubscribedRead(); }
+TEST(removals, allEightKindsCanBeRemoved) { allEightKindsCanBeRemoved(); }
+TEST(removals, everyBuiltInTypeReleasesWhatItHoldsOnce) { everyBuiltInTypeReleasesWhatItHoldsOnce(); }
+TEST(removals, drawingAreaCallbacksAreReleasedWithTheComponent) { drawingAreaCallbacksAreReleasedWithTheComponent(); }
+TEST(removals, sourceReadRequestingRemovalLeavesTheFieldAlone) { sourceReadRequestingRemovalLeavesTheFieldAlone(); }
+TEST(removals, listSubscribeRequestingRemovalSkipsTheRead) { listSubscribeRequestingRemovalSkipsTheRead(); }
+TEST(removals, creationDuringTheCaptureCannotTakeTheIdInProgress) { creationDuringTheCaptureCannotTakeTheIdInProgress(); }
+TEST(removals, dialogMemberRemovedDuringTheCaptureFailsTheCreation) { dialogMemberRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, tooltipSourceRemovedDuringTheCaptureFailsTheCreation) { tooltipSourceRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, pageMemberRemovedDuringTheCaptureFailsTheCreation) { pageMemberRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, pagedStateEndsWithItsUiAndForgetsRemovedMembers) { pagedStateEndsWithItsUiAndForgetsRemovedMembers(); }
+TEST(removals, pageErrorMarkFollowsTheMembersItHolds) { pageErrorMarkFollowsTheMembersItHolds(); }
+TEST(removals, confirmationLosesRemovedDraftsAndDissolves) { confirmationLosesRemovedDraftsAndDissolves(); }
+TEST(removals, confirmationButtonRemovalFinishesSubmission) { confirmationButtonRemovalFinishesSubmission(); }
+TEST(removals, confirmationDissolutionPreservesSurvivingFields) { confirmationDissolutionPreservesSurvivingFields(); }
+TEST(removals, confirmationGroupsAreIndependentAcrossEnvironments) { confirmationGroupsAreIndependentAcrossEnvironments(); }
+TEST(removals, recreatedConfirmationButtonHasIndependentSubmission) { recreatedConfirmationButtonHasIndependentSubmission(); }
+TEST(removals, removalDiscardsCompositionAndSkipsBlur) { removalDiscardsCompositionAndSkipsBlur(); }
+TEST(removals, nameLabelsFallBackAndOrphansReassociate) { nameLabelsFallBackAndOrphansReassociate(); }
+TEST(removals, dialogReferencesCannotBeRemoved) { dialogReferencesCannotBeRemoved(); }
+TEST(removals, retainedFramesRejectRemovedScrollRegions) { retainedFramesRejectRemovedScrollRegions(); }
+TEST(removals, registeredTypeStateEndsWithItsComponent) { registeredTypeStateEndsWithItsComponent(); }
+TEST(removals, staleComponentContextCannotRetarget) { staleComponentContextCannotRetarget(); }
+TEST(removals, destroyingTheUiEndsRegisteredTypeSubscriptions) { destroyingTheUiEndsRegisteredTypeSubscriptions(); }
+TEST(removals, failedUnsubscribeAtRemovalStopsTheUi) { failedUnsubscribeAtRemovalStopsTheUi(); }
+TEST(removals, pendingTargetRefusesOwnerWrites) { pendingTargetRefusesOwnerWrites(); }
+TEST(removals, writeBackRemovingItsFieldKeepsItsResult) { writeBackRemovingItsFieldKeepsItsResult(); }
+TEST(removals, confirmationRemovingAMemberKeepsItsResult) { confirmationRemovingAMemberKeepsItsResult(); }
+TEST(removals, listReadRemovingTheListStopsItsWrites) { listReadRemovingTheListStopsItsWrites(); }
+TEST(removals, listWriteRemovingTheList) { listWriteRemovingTheList(); }
+TEST(removals, clipboardRemovingTheFieldStopsTheEdit) { clipboardRemovingTheFieldStopsTheEdit(); }
+TEST(removals, menuOpeningWhoseTargetIsRemovedAnswersNotFound) { menuOpeningWhoseTargetIsRemovedAnswersNotFound(); }
+TEST(removals, focusTargetRemovedByTheCompositionWriteBack) { focusTargetRemovedByTheCompositionWriteBack(); }
+TEST(removals, blurRemovingTheTargetStopsWhatFollows) { blurRemovingTheTargetStopsWhatFollows(); }
+TEST(removals, relayoutRemovingTheFieldStopsTheCaret) { relayoutRemovingTheFieldStopsTheCaret(); }
+TEST(removals, dispatchWhileArrangingKeepsThePendingRecord) { dispatchWhileArrangingKeepsThePendingRecord(); }
+TEST(removals, dispatchInANestedOperationKeepsThePendingRecord) { dispatchInANestedOperationKeepsThePendingRecord(); }
+TEST(removals, dispatchDuringACommitLeavesTheRestToIt) { dispatchDuringACommitLeavesTheRestToIt(); }
+TEST(removals, sourceRemovingDuringAnEventCapture) { sourceRemovingDuringAnEventCapture(); }
+TEST(removals, sourceRemovingDuringAPublicRead) { sourceRemovingDuringAPublicRead(); }
+TEST(removals, removalAfterANodeWasCapturedIsAnnounced) { removalAfterANodeWasCapturedIsAnnounced(); }
 }

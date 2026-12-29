@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Data connection rules observed through public handles, semantics, application callbacks and repaint requests.
 #include "check.hpp"
 #include "isoduo/semantics.hpp"
@@ -1648,202 +1649,199 @@ template <class Kind, bool conflict> void replacementWithoutUsableText() {
 
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"confirmation group: every kind in one batch", groupSubmitsEveryKindAsOneBatch},
-        {"checkbox: refused connections", refusesWhatItCannotConnectOrWrite<Checkbox>},
-        {"checkbox: follows its source", fieldWithoutDraftFollowsSource<Checkbox>},
-        {"checkbox: keeps and marks a draft", draftIsKeptAndMarked<Checkbox>},
-        {"checkbox: a new source replaces the draft", replacementStartsFromTheNewSource<Checkbox>},
-        {"checkbox: failed subscribe", failedSubscribeLeavesTheUiRunning<Checkbox>},
-        {"checkbox: immediate write", immediateWriteSucceeds<Checkbox>},
-        {"checkbox: refused immediate write", immediateWriteIsRefused<Checkbox>},
-        {"checkbox: running immediate write", runningImmediateWriteIsNotReentered<Checkbox>},
-        {"checkbox: throwing immediate write", immediateWriteThrows<Checkbox>},
-        {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
-        {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
-        {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
-        {"checkbox: group accepts the draft", groupAcceptsTheDraft<Checkbox>},
-        {"checkbox: group refuses the field", groupRefusesTheField<Checkbox>},
-        {"checkbox: group submit throws", groupSubmitThrows<Checkbox>},
-        {"text: refused connections", refusesWhatItCannotConnectOrWrite<PlainText>},
-        {"text: follows its source", fieldWithoutDraftFollowsSource<PlainText>},
-        {"text: keeps and marks a draft", draftIsKeptAndMarked<PlainText>},
-        {"text: a new source replaces the draft", replacementStartsFromTheNewSource<PlainText>},
-        {"text: failed subscribe", failedSubscribeLeavesTheUiRunning<PlainText>},
-        {"text: immediate write", immediateWriteSucceeds<PlainText>},
-        {"text: refused immediate write", immediateWriteIsRefused<PlainText>},
-        {"text: running immediate write", runningImmediateWriteIsNotReentered<PlainText>},
-        {"text: throwing immediate write", immediateWriteThrows<PlainText>},
-        {"text: confirmed write", confirmedWriteTakesTheDraft<PlainText>},
-        {"text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<PlainText>},
-        {"text: use latest", useLatestDiscardsTheDraft<PlainText>},
-        {"text: group accepts the draft", groupAcceptsTheDraft<PlainText>},
-        {"text: group refuses the field", groupRefusesTheField<PlainText>},
-        {"text: group submit throws", groupSubmitThrows<PlainText>},
-        {"text: the other kind of connection", textFieldRefusesTheOtherKindOfConnection},
-        {"text: unusable source value", textSourceValueTheFieldCannotHoldIsPassedOver},
-        {"text: composition", textCompositionHoldsOffTheSource},
-        {"text: throwing read", textSourceThrowingOnReadStopsTheUi},
-        {"rich text: refused connections", refusesWhatItCannotConnectOrWrite<RichTextKind>},
-        {"rich text: follows its source", fieldWithoutDraftFollowsSource<RichTextKind>},
-        {"rich text: keeps and marks a draft", draftIsKeptAndMarked<RichTextKind>},
-        {"rich text: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RichTextKind>},
-        {"rich text: a new source replaces the draft", replacementStartsFromTheNewSource<RichTextKind>},
-        {"rich text: failed subscribe", failedSubscribeLeavesTheUiRunning<RichTextKind>},
-        {"rich text: immediate write", immediateWriteSucceeds<RichTextKind>},
-        {"rich text: refused immediate write", immediateWriteIsRefused<RichTextKind>},
-        {"rich text: running immediate write", runningImmediateWriteIsNotReentered<RichTextKind>},
-        {"rich text: throwing immediate write", immediateWriteThrows<RichTextKind>},
-        {"rich text: confirmed write", confirmedWriteTakesTheDraft<RichTextKind>},
-        {"rich text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RichTextKind>},
-        {"rich text: use latest", useLatestDiscardsTheDraft<RichTextKind>},
-        {"rich text: group accepts the draft", groupAcceptsTheDraft<RichTextKind>},
-        {"rich text: group refuses the field", groupRefusesTheField<RichTextKind>},
-        {"rich text: group submit throws", groupSubmitThrows<RichTextKind>},
-        {"rich text: unusable source value", richSourceValueIsNormalizedOrPassedOver},
-        {"rich text: composition", richCompositionHoldsOffTheSource},
-        {"rich text: throwing read", richSourceThrowingOnReadStopsTheUi},
-        {"radio group: refused connections", refusesWhatItCannotConnectOrWrite<RadioGroup>},
-        {"radio group: follows its source", fieldWithoutDraftFollowsSource<RadioGroup>},
-        {"radio group: keeps and marks a draft", draftIsKeptAndMarked<RadioGroup>},
-        {"radio group: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>},
-        {"radio group: a new source replaces the draft", replacementStartsFromTheNewSource<RadioGroup>},
-        {"radio group: failed subscribe", failedSubscribeLeavesTheUiRunning<RadioGroup>},
-        {"radio group: immediate write", immediateWriteSucceeds<RadioGroup>},
-        {"radio group: refused immediate write", immediateWriteIsRefused<RadioGroup>},
-        {"radio group: running immediate write", runningImmediateWriteIsNotReentered<RadioGroup>},
-        {"radio group: throwing immediate write", immediateWriteThrows<RadioGroup>},
-        {"radio group: confirmed write", confirmedWriteTakesTheDraft<RadioGroup>},
-        {"radio group: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RadioGroup>},
-        {"radio group: use latest", useLatestDiscardsTheDraft<RadioGroup>},
-        {"radio group: group accepts the draft", groupAcceptsTheDraft<RadioGroup>},
-        {"radio group: group refuses the field", groupRefusesTheField<RadioGroup>},
-        {"radio group: group submit throws", groupSubmitThrows<RadioGroup>},
-        {"slider: refused connections", refusesWhatItCannotConnectOrWrite<Slider>},
-        {"slider: follows its source", fieldWithoutDraftFollowsSource<Slider>},
-        {"slider: keeps and marks a draft", draftIsKeptAndMarked<Slider>},
-        {"slider: a new source replaces the draft", replacementStartsFromTheNewSource<Slider>},
-        {"slider: failed subscribe", failedSubscribeLeavesTheUiRunning<Slider>},
-        {"slider: immediate write", immediateWriteSucceeds<Slider>},
-        {"slider: refused immediate write", immediateWriteIsRefused<Slider>},
-        {"slider: running immediate write", runningImmediateWriteIsNotReentered<Slider>},
-        {"slider: throwing immediate write", immediateWriteThrows<Slider>},
-        {"slider: confirmed write", confirmedWriteTakesTheDraft<Slider>},
-        {"slider: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Slider>},
-        {"slider: use latest", useLatestDiscardsTheDraft<Slider>},
-        {"slider: group accepts the draft", groupAcceptsTheDraft<Slider>},
-        {"slider: group refuses the field", groupRefusesTheField<Slider>},
-        {"slider: group submit throws", groupSubmitThrows<Slider>},
-        {"slider: validates the initial value", sliderValidatesTheInitialValue},
-        {"slider: reads again after subscribing", sliderReadsAgainAfterSubscribing},
-        {"slider: invalid source change", sliderKeepsItsValueOnAnInvalidChange},
-        {"dropdown: refused connections", refusesWhatItCannotConnectOrWrite<Dropdown>},
-        {"dropdown: follows its source", fieldWithoutDraftFollowsSource<Dropdown>},
-        {"dropdown: keeps and marks a draft", draftIsKeptAndMarked<Dropdown>},
-        {"dropdown: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<Dropdown>},
-        {"dropdown: a new source replaces the draft", replacementStartsFromTheNewSource<Dropdown>},
-        {"dropdown: failed subscribe", failedSubscribeLeavesTheUiRunning<Dropdown>},
-        {"dropdown: immediate write", immediateWriteSucceeds<Dropdown>},
-        {"dropdown: refused immediate write", immediateWriteIsRefused<Dropdown>},
-        {"dropdown: running immediate write", runningImmediateWriteIsNotReentered<Dropdown>},
-        {"dropdown: throwing immediate write", immediateWriteThrows<Dropdown>},
-        {"dropdown: confirmed write", confirmedWriteTakesTheDraft<Dropdown>},
-        {"dropdown: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Dropdown>},
-        {"dropdown: use latest", useLatestDiscardsTheDraft<Dropdown>},
-        {"dropdown: group accepts the draft", groupAcceptsTheDraft<Dropdown>},
-        {"dropdown: group refuses the field", groupRefusesTheField<Dropdown>},
-        {"dropdown: group submit throws", groupSubmitThrows<Dropdown>},
-        {"dropdown: no selection for a value it cannot show", dropdownShowsNoSelectionForAValueItCannotShow},
-        {"dropdown: draft over a value it cannot show", dropdownDraftStartsFromTheValueItCannotShow},
-        {"dropdown: use a latest value it cannot show", dropdownUsesALatestValueItCannotShow},
-        {"dropdown: keeps no selection when the source moves on", dropdownKeepsNoSelectionWhenTheSourceMovesOn},
-        {"list: refused connections", refusesWhatItCannotConnectOrWrite<List>},
-        {"list: follows its source", fieldWithoutDraftFollowsSource<List>},
-        {"list: a new source replaces the old one", replacementStartsFromTheNewSource<List>},
-        {"list: failed subscribe", failedSubscribeLeavesTheUiRunning<List>},
-        {"list: immediate write", immediateWriteSucceeds<List>},
-        {"list: refused immediate write", refusedImmediateWriteLeavesTheSourceValue<List>},
-        {"list: running immediate write", listRefusesChangesWhileItsWriteRuns},
-        {"list: throwing immediate write", immediateWriteThrows<List>},
-        {"checkbox: stateful reader", statefulReaderKeepsItsStateBetweenReads<Checkbox>},
-        {"text: stateful reader", statefulReaderKeepsItsStateBetweenReads<PlainText>},
-        {"rich text: stateful reader", statefulReaderKeepsItsStateBetweenReads<RichTextKind>},
-        {"radio group: stateful reader", statefulReaderKeepsItsStateBetweenReads<RadioGroup>},
-        {"slider: stateful reader", statefulReaderKeepsItsStateBetweenReads<Slider>},
-        {"dropdown: stateful reader", statefulReaderKeepsItsStateBetweenReads<Dropdown>},
-        {"list: stateful reader", statefulReaderKeepsItsStateBetweenReads<List>},
-        {"checkbox: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Checkbox>},
-        {"text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<PlainText>},
-        {"rich text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RichTextKind>},
-        {"radio group: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RadioGroup>},
-        {"slider: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>},
-        {"dropdown: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>},
-        {"list: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>},
-        {"#340 a label read that replaces its source", labelReadReplacingItsSource},
-        {"#340 a progress read that replaces its source", progressReadReplacingItsSource},
-        {"#340 a list read that replaces its source", listReadReplacingItsSource},
-        {"#340 a field read that replaces its source", fieldReadsReplacingTheirSource},
-        {"#340 a mutable read keeps its state", mutableReadKeepsItsState},
-        {"#340 a write that replaces itself", writesReplacingThemselves},
-        {"#344 connecting a label asks for a repaint", connectingAsksForARepaint<ShownLabel>},
-        {"#344 connecting a progress bar asks for a repaint", connectingAsksForARepaint<ShownProgress>},
-        {"label: source reads and repaints", sourceReadsAndRepaints<ShownLabel>},
-        {"label: switching between reader and subscription", labelSwitchesBetweenReaderAndSubscription},
-        {"label: notifications require the current installation", labelNotificationRequiresCurrentInstallation},
-        {"label: subscription cleanup after stop", stoppedLabelConnectionEndsAtTeardown},
-        {"progress: source reads and repaints", sourceReadsAndRepaints<ShownProgress>},
-        {"checkbox: source reads and repaints", sourceReadsAndRepaints<Checkbox>},
-        {"text: source reads and repaints", sourceReadsAndRepaints<PlainText>},
-        {"rich text: source reads and repaints", sourceReadsAndRepaints<RichTextKind>},
-        {"rich text: removal and reuse of the field ID", richSourceEndsAtRemoval},
-        {"radio group: source reads and repaints", sourceReadsAndRepaints<RadioGroup>},
-        {"slider: source reads and repaints", sourceReadsAndRepaints<Slider>},
-        {"dropdown: source reads and repaints", sourceReadsAndRepaints<Dropdown>},
-        {"list: source reads and repaints", sourceReadsAndRepaints<List>},
-        {"#345 label: a source connected while another connects", sourcesConnectedInsideAConnection<ShownLabel>},
-        {"#345 progress: a source connected while another connects", sourcesConnectedInsideAConnection<ShownProgress>},
-        {"#345 checkbox: a source connected while another connects", sourcesConnectedInsideAConnection<Checkbox>},
-        {"#345 text: a source connected while another connects", sourcesConnectedInsideAConnection<PlainText>},
-        {"#345 rich text: a source connected while another connects", sourcesConnectedInsideAConnection<RichTextKind>},
-        {"#345 radio group: a source connected while another connects", sourcesConnectedInsideAConnection<RadioGroup>},
-        {"#345 dropdown: a source connected while another connects", sourcesConnectedInsideAConnection<Dropdown>},
-        {"#345 list: a source connected while another connects", sourcesConnectedInsideAConnection<List>},
-        {"#345 slider: a source connected while another connects", sourcesConnectedInsideAConnection<Slider>},
-        {"#345 slider: an initial read that connects another source", sliderInitialReadConnectingAnotherSource},
-        {"label: failure during nested subscription", oneSubscriptionFailsDuringReplacement<ShownLabel>},
-        {"progress: failure during nested subscription", oneSubscriptionFailsDuringReplacement<ShownProgress>},
-        {"checkbox: failure during nested subscription", oneSubscriptionFailsDuringReplacement<Checkbox>},
-        {"text: failure during nested subscription", oneSubscriptionFailsDuringReplacement<PlainText>},
-        {"rich text: failure during nested subscription", oneSubscriptionFailsDuringReplacement<RichTextKind>},
-        {"radio group: failure during nested subscription", oneSubscriptionFailsDuringReplacement<RadioGroup>},
-        {"slider: failure during nested subscription", oneSubscriptionFailsDuringReplacement<Slider>},
-        {"dropdown: failure during nested subscription", oneSubscriptionFailsDuringReplacement<Dropdown>},
-        {"list: failure during nested subscription", oneSubscriptionFailsDuringReplacement<List>},
-        {"#346 checkbox: notification overwritten while it runs", notificationDroppedWhileItRuns<Checkbox, true>},
-        {"#346 checkbox: notification cleared while it runs", notificationDroppedWhileItRuns<Checkbox, false>},
-        {"#346 text: notification overwritten while it runs", notificationDroppedWhileItRuns<PlainText, true>},
-        {"#346 text: notification cleared while it runs", notificationDroppedWhileItRuns<PlainText, false>},
-        {"#346 rich text: notification overwritten while it runs", notificationDroppedWhileItRuns<RichTextKind, true>},
-        {"#346 rich text: notification cleared while it runs", notificationDroppedWhileItRuns<RichTextKind, false>},
-        {"#346 radio group: notification overwritten while it runs", notificationDroppedWhileItRuns<RadioGroup, true>},
-        {"#346 radio group: notification cleared while it runs", notificationDroppedWhileItRuns<RadioGroup, false>},
-        {"#346 slider: notification overwritten while it runs", notificationDroppedWhileItRuns<Slider, true>},
-        {"#346 slider: notification cleared while it runs", notificationDroppedWhileItRuns<Slider, false>},
-        {"#346 dropdown: notification overwritten while it runs", notificationDroppedWhileItRuns<Dropdown, true>},
-        {"#346 dropdown: notification cleared while it runs", notificationDroppedWhileItRuns<Dropdown, false>},
-        {"#346 list: notification overwritten while it runs", notificationDroppedWhileItRuns<List, true>},
-        {"#346 list: notification cleared while it runs", notificationDroppedWhileItRuns<List, false>},
-        {"#346 label: notification overwritten while it runs", notificationDroppedWhileItRuns<ShownLabel, true>},
-        {"#346 label: notification cleared while it runs", notificationDroppedWhileItRuns<ShownLabel, false>},
-        {"#346 progress: notification overwritten while it runs", notificationDroppedWhileItRuns<ShownProgress, true>},
-        {"#346 progress: notification cleared while it runs", notificationDroppedWhileItRuns<ShownProgress, false>},
-        {"#347 text: connection repaint counts", connectingAsksForARepaint<PlainText>},
-        {"#347 rich text: connection repaint counts", connectingAsksForARepaint<RichTextKind>},
-        {"#347 text: replacing a source clears the conflict mark", replacementWithoutUsableText<PlainText, true>},
-        {"#347 rich text: replacing a source clears the conflict mark", replacementWithoutUsableText<RichTextKind, true>},
-        {"#347 text: replacing a source disables Cut", replacementWithoutUsableText<PlainText, false>},
-        {"#347 rich text: replacing a source disables Cut", replacementWithoutUsableText<RichTextKind, false>},
-    };
-    return test::run("field_connection", cases);
+namespace {
+TEST(field_connection, groupSubmitsEveryKindAsOneBatch) { groupSubmitsEveryKindAsOneBatch(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_Checkbox) { refusesWhatItCannotConnectOrWrite<Checkbox>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_Checkbox) { fieldWithoutDraftFollowsSource<Checkbox>(); }
+TEST(field_connection, draftIsKeptAndMarked_Checkbox) { draftIsKeptAndMarked<Checkbox>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_Checkbox) { replacementStartsFromTheNewSource<Checkbox>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_Checkbox) { failedSubscribeLeavesTheUiRunning<Checkbox>(); }
+TEST(field_connection, immediateWriteSucceeds_Checkbox) { immediateWriteSucceeds<Checkbox>(); }
+TEST(field_connection, immediateWriteIsRefused_Checkbox) { immediateWriteIsRefused<Checkbox>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_Checkbox) { runningImmediateWriteIsNotReentered<Checkbox>(); }
+TEST(field_connection, immediateWriteThrows_Checkbox) { immediateWriteThrows<Checkbox>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_Checkbox) { confirmedWriteTakesTheDraft<Checkbox>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_Checkbox) { draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_Checkbox) { useLatestDiscardsTheDraft<Checkbox>(); }
+TEST(field_connection, groupAcceptsTheDraft_Checkbox) { groupAcceptsTheDraft<Checkbox>(); }
+TEST(field_connection, groupRefusesTheField_Checkbox) { groupRefusesTheField<Checkbox>(); }
+TEST(field_connection, groupSubmitThrows_Checkbox) { groupSubmitThrows<Checkbox>(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_PlainText) { refusesWhatItCannotConnectOrWrite<PlainText>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_PlainText) { fieldWithoutDraftFollowsSource<PlainText>(); }
+TEST(field_connection, draftIsKeptAndMarked_PlainText) { draftIsKeptAndMarked<PlainText>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_PlainText) { replacementStartsFromTheNewSource<PlainText>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_PlainText) { failedSubscribeLeavesTheUiRunning<PlainText>(); }
+TEST(field_connection, immediateWriteSucceeds_PlainText) { immediateWriteSucceeds<PlainText>(); }
+TEST(field_connection, immediateWriteIsRefused_PlainText) { immediateWriteIsRefused<PlainText>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_PlainText) { runningImmediateWriteIsNotReentered<PlainText>(); }
+TEST(field_connection, immediateWriteThrows_PlainText) { immediateWriteThrows<PlainText>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_PlainText) { confirmedWriteTakesTheDraft<PlainText>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_PlainText) { draftTheSourceDidNotFollowKeepsItsOrigin<PlainText>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_PlainText) { useLatestDiscardsTheDraft<PlainText>(); }
+TEST(field_connection, groupAcceptsTheDraft_PlainText) { groupAcceptsTheDraft<PlainText>(); }
+TEST(field_connection, groupRefusesTheField_PlainText) { groupRefusesTheField<PlainText>(); }
+TEST(field_connection, groupSubmitThrows_PlainText) { groupSubmitThrows<PlainText>(); }
+TEST(field_connection, textFieldRefusesTheOtherKindOfConnection) { textFieldRefusesTheOtherKindOfConnection(); }
+TEST(field_connection, textSourceValueTheFieldCannotHoldIsPassedOver) { textSourceValueTheFieldCannotHoldIsPassedOver(); }
+TEST(field_connection, textCompositionHoldsOffTheSource) { textCompositionHoldsOffTheSource(); }
+TEST(field_connection, textSourceThrowingOnReadStopsTheUi) { textSourceThrowingOnReadStopsTheUi(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_RichTextKind) { refusesWhatItCannotConnectOrWrite<RichTextKind>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_RichTextKind) { fieldWithoutDraftFollowsSource<RichTextKind>(); }
+TEST(field_connection, draftIsKeptAndMarked_RichTextKind) { draftIsKeptAndMarked<RichTextKind>(); }
+TEST(field_connection, draftIsMarkedWhenTheSourceMovesToAThirdValue_RichTextKind) { draftIsMarkedWhenTheSourceMovesToAThirdValue<RichTextKind>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_RichTextKind) { replacementStartsFromTheNewSource<RichTextKind>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_RichTextKind) { failedSubscribeLeavesTheUiRunning<RichTextKind>(); }
+TEST(field_connection, immediateWriteSucceeds_RichTextKind) { immediateWriteSucceeds<RichTextKind>(); }
+TEST(field_connection, immediateWriteIsRefused_RichTextKind) { immediateWriteIsRefused<RichTextKind>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_RichTextKind) { runningImmediateWriteIsNotReentered<RichTextKind>(); }
+TEST(field_connection, immediateWriteThrows_RichTextKind) { immediateWriteThrows<RichTextKind>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_RichTextKind) { confirmedWriteTakesTheDraft<RichTextKind>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_RichTextKind) { draftTheSourceDidNotFollowKeepsItsOrigin<RichTextKind>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_RichTextKind) { useLatestDiscardsTheDraft<RichTextKind>(); }
+TEST(field_connection, groupAcceptsTheDraft_RichTextKind) { groupAcceptsTheDraft<RichTextKind>(); }
+TEST(field_connection, groupRefusesTheField_RichTextKind) { groupRefusesTheField<RichTextKind>(); }
+TEST(field_connection, groupSubmitThrows_RichTextKind) { groupSubmitThrows<RichTextKind>(); }
+TEST(field_connection, richSourceValueIsNormalizedOrPassedOver) { richSourceValueIsNormalizedOrPassedOver(); }
+TEST(field_connection, richCompositionHoldsOffTheSource) { richCompositionHoldsOffTheSource(); }
+TEST(field_connection, richSourceThrowingOnReadStopsTheUi) { richSourceThrowingOnReadStopsTheUi(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_RadioGroup) { refusesWhatItCannotConnectOrWrite<RadioGroup>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_RadioGroup) { fieldWithoutDraftFollowsSource<RadioGroup>(); }
+TEST(field_connection, draftIsKeptAndMarked_RadioGroup) { draftIsKeptAndMarked<RadioGroup>(); }
+TEST(field_connection, draftIsMarkedWhenTheSourceMovesToAThirdValue_RadioGroup) { draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_RadioGroup) { replacementStartsFromTheNewSource<RadioGroup>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_RadioGroup) { failedSubscribeLeavesTheUiRunning<RadioGroup>(); }
+TEST(field_connection, immediateWriteSucceeds_RadioGroup) { immediateWriteSucceeds<RadioGroup>(); }
+TEST(field_connection, immediateWriteIsRefused_RadioGroup) { immediateWriteIsRefused<RadioGroup>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_RadioGroup) { runningImmediateWriteIsNotReentered<RadioGroup>(); }
+TEST(field_connection, immediateWriteThrows_RadioGroup) { immediateWriteThrows<RadioGroup>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_RadioGroup) { confirmedWriteTakesTheDraft<RadioGroup>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_RadioGroup) { draftTheSourceDidNotFollowKeepsItsOrigin<RadioGroup>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_RadioGroup) { useLatestDiscardsTheDraft<RadioGroup>(); }
+TEST(field_connection, groupAcceptsTheDraft_RadioGroup) { groupAcceptsTheDraft<RadioGroup>(); }
+TEST(field_connection, groupRefusesTheField_RadioGroup) { groupRefusesTheField<RadioGroup>(); }
+TEST(field_connection, groupSubmitThrows_RadioGroup) { groupSubmitThrows<RadioGroup>(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_Slider) { refusesWhatItCannotConnectOrWrite<Slider>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_Slider) { fieldWithoutDraftFollowsSource<Slider>(); }
+TEST(field_connection, draftIsKeptAndMarked_Slider) { draftIsKeptAndMarked<Slider>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_Slider) { replacementStartsFromTheNewSource<Slider>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_Slider) { failedSubscribeLeavesTheUiRunning<Slider>(); }
+TEST(field_connection, immediateWriteSucceeds_Slider) { immediateWriteSucceeds<Slider>(); }
+TEST(field_connection, immediateWriteIsRefused_Slider) { immediateWriteIsRefused<Slider>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_Slider) { runningImmediateWriteIsNotReentered<Slider>(); }
+TEST(field_connection, immediateWriteThrows_Slider) { immediateWriteThrows<Slider>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_Slider) { confirmedWriteTakesTheDraft<Slider>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_Slider) { draftTheSourceDidNotFollowKeepsItsOrigin<Slider>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_Slider) { useLatestDiscardsTheDraft<Slider>(); }
+TEST(field_connection, groupAcceptsTheDraft_Slider) { groupAcceptsTheDraft<Slider>(); }
+TEST(field_connection, groupRefusesTheField_Slider) { groupRefusesTheField<Slider>(); }
+TEST(field_connection, groupSubmitThrows_Slider) { groupSubmitThrows<Slider>(); }
+TEST(field_connection, sliderValidatesTheInitialValue) { sliderValidatesTheInitialValue(); }
+TEST(field_connection, sliderReadsAgainAfterSubscribing) { sliderReadsAgainAfterSubscribing(); }
+TEST(field_connection, sliderKeepsItsValueOnAnInvalidChange) { sliderKeepsItsValueOnAnInvalidChange(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_Dropdown) { refusesWhatItCannotConnectOrWrite<Dropdown>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_Dropdown) { fieldWithoutDraftFollowsSource<Dropdown>(); }
+TEST(field_connection, draftIsKeptAndMarked_Dropdown) { draftIsKeptAndMarked<Dropdown>(); }
+TEST(field_connection, draftIsMarkedWhenTheSourceMovesToAThirdValue_Dropdown) { draftIsMarkedWhenTheSourceMovesToAThirdValue<Dropdown>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_Dropdown) { replacementStartsFromTheNewSource<Dropdown>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_Dropdown) { failedSubscribeLeavesTheUiRunning<Dropdown>(); }
+TEST(field_connection, immediateWriteSucceeds_Dropdown) { immediateWriteSucceeds<Dropdown>(); }
+TEST(field_connection, immediateWriteIsRefused_Dropdown) { immediateWriteIsRefused<Dropdown>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_Dropdown) { runningImmediateWriteIsNotReentered<Dropdown>(); }
+TEST(field_connection, immediateWriteThrows_Dropdown) { immediateWriteThrows<Dropdown>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_Dropdown) { confirmedWriteTakesTheDraft<Dropdown>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_Dropdown) { draftTheSourceDidNotFollowKeepsItsOrigin<Dropdown>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_Dropdown) { useLatestDiscardsTheDraft<Dropdown>(); }
+TEST(field_connection, groupAcceptsTheDraft_Dropdown) { groupAcceptsTheDraft<Dropdown>(); }
+TEST(field_connection, groupRefusesTheField_Dropdown) { groupRefusesTheField<Dropdown>(); }
+TEST(field_connection, groupSubmitThrows_Dropdown) { groupSubmitThrows<Dropdown>(); }
+TEST(field_connection, dropdownShowsNoSelectionForAValueItCannotShow) { dropdownShowsNoSelectionForAValueItCannotShow(); }
+TEST(field_connection, dropdownDraftStartsFromTheValueItCannotShow) { dropdownDraftStartsFromTheValueItCannotShow(); }
+TEST(field_connection, dropdownUsesALatestValueItCannotShow) { dropdownUsesALatestValueItCannotShow(); }
+TEST(field_connection, dropdownKeepsNoSelectionWhenTheSourceMovesOn) { dropdownKeepsNoSelectionWhenTheSourceMovesOn(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_List) { refusesWhatItCannotConnectOrWrite<List>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_List) { fieldWithoutDraftFollowsSource<List>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_List) { replacementStartsFromTheNewSource<List>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_List) { failedSubscribeLeavesTheUiRunning<List>(); }
+TEST(field_connection, immediateWriteSucceeds_List) { immediateWriteSucceeds<List>(); }
+TEST(field_connection, refusedImmediateWriteLeavesTheSourceValue_List) { refusedImmediateWriteLeavesTheSourceValue<List>(); }
+TEST(field_connection, listRefusesChangesWhileItsWriteRuns) { listRefusesChangesWhileItsWriteRuns(); }
+TEST(field_connection, immediateWriteThrows_List) { immediateWriteThrows<List>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_Checkbox) { statefulReaderKeepsItsStateBetweenReads<Checkbox>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_PlainText) { statefulReaderKeepsItsStateBetweenReads<PlainText>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_RichTextKind) { statefulReaderKeepsItsStateBetweenReads<RichTextKind>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_RadioGroup) { statefulReaderKeepsItsStateBetweenReads<RadioGroup>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_Slider) { statefulReaderKeepsItsStateBetweenReads<Slider>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_Dropdown) { statefulReaderKeepsItsStateBetweenReads<Dropdown>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_List) { statefulReaderKeepsItsStateBetweenReads<List>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Checkbox) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Checkbox>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_PlainText) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<PlainText>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_RichTextKind) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RichTextKind>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_RadioGroup) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RadioGroup>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Slider) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Dropdown) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_List) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>(); }
+TEST(field_connection, labelReadReplacingItsSource) { labelReadReplacingItsSource(); }
+TEST(field_connection, progressReadReplacingItsSource) { progressReadReplacingItsSource(); }
+TEST(field_connection, listReadReplacingItsSource) { listReadReplacingItsSource(); }
+TEST(field_connection, fieldReadsReplacingTheirSource) { fieldReadsReplacingTheirSource(); }
+TEST(field_connection, mutableReadKeepsItsState) { mutableReadKeepsItsState(); }
+TEST(field_connection, writesReplacingThemselves) { writesReplacingThemselves(); }
+TEST(field_connection, connectingAsksForARepaint_ShownLabel) { connectingAsksForARepaint<ShownLabel>(); }
+TEST(field_connection, connectingAsksForARepaint_ShownProgress) { connectingAsksForARepaint<ShownProgress>(); }
+TEST(field_connection, sourceReadsAndRepaints_ShownLabel) { sourceReadsAndRepaints<ShownLabel>(); }
+TEST(field_connection, labelSwitchesBetweenReaderAndSubscription) { labelSwitchesBetweenReaderAndSubscription(); }
+TEST(field_connection, labelNotificationRequiresCurrentInstallation) { labelNotificationRequiresCurrentInstallation(); }
+TEST(field_connection, stoppedLabelConnectionEndsAtTeardown) { stoppedLabelConnectionEndsAtTeardown(); }
+TEST(field_connection, sourceReadsAndRepaints_ShownProgress) { sourceReadsAndRepaints<ShownProgress>(); }
+TEST(field_connection, sourceReadsAndRepaints_Checkbox) { sourceReadsAndRepaints<Checkbox>(); }
+TEST(field_connection, sourceReadsAndRepaints_PlainText) { sourceReadsAndRepaints<PlainText>(); }
+TEST(field_connection, sourceReadsAndRepaints_RichTextKind) { sourceReadsAndRepaints<RichTextKind>(); }
+TEST(field_connection, richSourceEndsAtRemoval) { richSourceEndsAtRemoval(); }
+TEST(field_connection, sourceReadsAndRepaints_RadioGroup) { sourceReadsAndRepaints<RadioGroup>(); }
+TEST(field_connection, sourceReadsAndRepaints_Slider) { sourceReadsAndRepaints<Slider>(); }
+TEST(field_connection, sourceReadsAndRepaints_Dropdown) { sourceReadsAndRepaints<Dropdown>(); }
+TEST(field_connection, sourceReadsAndRepaints_List) { sourceReadsAndRepaints<List>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_ShownLabel) { sourcesConnectedInsideAConnection<ShownLabel>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_ShownProgress) { sourcesConnectedInsideAConnection<ShownProgress>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_Checkbox) { sourcesConnectedInsideAConnection<Checkbox>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_PlainText) { sourcesConnectedInsideAConnection<PlainText>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_RichTextKind) { sourcesConnectedInsideAConnection<RichTextKind>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_RadioGroup) { sourcesConnectedInsideAConnection<RadioGroup>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_Dropdown) { sourcesConnectedInsideAConnection<Dropdown>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_List) { sourcesConnectedInsideAConnection<List>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_Slider) { sourcesConnectedInsideAConnection<Slider>(); }
+TEST(field_connection, sliderInitialReadConnectingAnotherSource) { sliderInitialReadConnectingAnotherSource(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_ShownLabel) { oneSubscriptionFailsDuringReplacement<ShownLabel>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_ShownProgress) { oneSubscriptionFailsDuringReplacement<ShownProgress>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_Checkbox) { oneSubscriptionFailsDuringReplacement<Checkbox>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_PlainText) { oneSubscriptionFailsDuringReplacement<PlainText>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_RichTextKind) { oneSubscriptionFailsDuringReplacement<RichTextKind>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_RadioGroup) { oneSubscriptionFailsDuringReplacement<RadioGroup>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_Slider) { oneSubscriptionFailsDuringReplacement<Slider>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_Dropdown) { oneSubscriptionFailsDuringReplacement<Dropdown>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_List) { oneSubscriptionFailsDuringReplacement<List>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Checkbox_true) { notificationDroppedWhileItRuns<Checkbox, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Checkbox_false) { notificationDroppedWhileItRuns<Checkbox, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_PlainText_true) { notificationDroppedWhileItRuns<PlainText, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_PlainText_false) { notificationDroppedWhileItRuns<PlainText, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RichTextKind_true) { notificationDroppedWhileItRuns<RichTextKind, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RichTextKind_false) { notificationDroppedWhileItRuns<RichTextKind, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RadioGroup_true) { notificationDroppedWhileItRuns<RadioGroup, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RadioGroup_false) { notificationDroppedWhileItRuns<RadioGroup, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Slider_true) { notificationDroppedWhileItRuns<Slider, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Slider_false) { notificationDroppedWhileItRuns<Slider, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Dropdown_true) { notificationDroppedWhileItRuns<Dropdown, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Dropdown_false) { notificationDroppedWhileItRuns<Dropdown, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_List_true) { notificationDroppedWhileItRuns<List, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_List_false) { notificationDroppedWhileItRuns<List, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownLabel_true) { notificationDroppedWhileItRuns<ShownLabel, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownLabel_false) { notificationDroppedWhileItRuns<ShownLabel, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownProgress_true) { notificationDroppedWhileItRuns<ShownProgress, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownProgress_false) { notificationDroppedWhileItRuns<ShownProgress, false>(); }
+TEST(field_connection, connectingAsksForARepaint_PlainText) { connectingAsksForARepaint<PlainText>(); }
+TEST(field_connection, connectingAsksForARepaint_RichTextKind) { connectingAsksForARepaint<RichTextKind>(); }
+TEST(field_connection, replacementWithoutUsableText_PlainText_true) { replacementWithoutUsableText<PlainText, true>(); }
+TEST(field_connection, replacementWithoutUsableText_RichTextKind_true) { replacementWithoutUsableText<RichTextKind, true>(); }
+TEST(field_connection, replacementWithoutUsableText_PlainText_false) { replacementWithoutUsableText<PlainText, false>(); }
+TEST(field_connection, replacementWithoutUsableText_RichTextKind_false) { replacementWithoutUsableText<RichTextKind, false>(); }
 }

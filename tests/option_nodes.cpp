@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include <algorithm>
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
@@ -398,12 +399,20 @@ void contextMenuOpen() {
     }
 }
 }
-int main() {
-    const test::Case cases[] = {{"normal", normal}, {"disabled", disabled}, {"option_disabled", optionDisabled},
-                              {"hidden", hidden}, {"blocked_by_modal", blockedByModal}, {"errors", errors},
-                              {"page_errors", pageErrors}, {"dropdown_open", dropdownOpen}, {"focus_events", focusEvents},
-                              {"programmatic_focus", programmaticFocus}, {"focus_states", focusStates},
-                              {"focus_admission_and_reveal", focusAdmissionAndReveal}, {"page_focus_after_blur", pageFocusRechecksAfterBlur},
-                              {"snapshot_read_budget", snapshotReadBudget}, {"context_menu_open", contextMenuOpen}};
-    return test::run("option_nodes", cases);
+namespace {
+TEST(option_nodes, normal) { normal(); }
+TEST(option_nodes, disabled) { disabled(); }
+TEST(option_nodes, optionDisabled) { optionDisabled(); }
+TEST(option_nodes, hidden) { hidden(); }
+TEST(option_nodes, blockedByModal) { blockedByModal(); }
+TEST(option_nodes, errors) { errors(); }
+TEST(option_nodes, pageErrors) { pageErrors(); }
+TEST(option_nodes, dropdownOpen) { dropdownOpen(); }
+TEST(option_nodes, focusEvents) { focusEvents(); }
+TEST(option_nodes, programmaticFocus) { programmaticFocus(); }
+TEST(option_nodes, focusStates) { focusStates(); }
+TEST(option_nodes, focusAdmissionAndReveal) { focusAdmissionAndReveal(); }
+TEST(option_nodes, pageFocusRechecksAfterBlur) { pageFocusRechecksAfterBlur(); }
+TEST(option_nodes, snapshotReadBudget) { snapshotReadBudget(); }
+TEST(option_nodes, contextMenuOpen) { contextMenuOpen(); }
 }

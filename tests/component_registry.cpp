@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Component types are told apart only by what the registry says about them (#93). This suite pins what a built-in
 // type does today (key policy, semantic roles, verbs, debug names) through public seams, and runs a
 // registered test-only type through the same dispatch points. `--print` writes the observed tables instead of checking them.
@@ -1635,50 +1636,52 @@ void debugNamesInDiagnostics() {
 #endif
 }
 
+namespace {
+TEST(component_registry, keyPolicyOfEveryBuiltInType) { keyPolicyOfEveryBuiltInType(); }
+TEST(component_registry, semanticsOfEveryBuiltInType) { semanticsOfEveryBuiltInType(); }
+TEST(component_registry, confirmVerbOfEveryBuiltInType) { confirmVerbOfEveryBuiltInType(); }
+TEST(component_registry, builtInTypesNameThemselves) { builtInTypesNameThemselves(); }
+TEST(component_registry, aRegisteredTypeTakesPartInKeysPointerAndSemantics) { aRegisteredTypeTakesPartInKeysPointerAndSemantics(); }
+TEST(component_registry, aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics) { aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics(); }
+TEST(component_registry, anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer) { anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer(); }
+TEST(component_registry, theReadLayerKeepsTheSameFieldWhenASourceAddsComponents) { theReadLayerKeepsTheSameFieldWhenASourceAddsComponents(); }
+TEST(component_registry, theLayerFindsItsRecordAgainAfterASourceAddsComponents) { theLayerFindsItsRecordAgainAfterASourceAddsComponents(); }
+TEST(component_registry, aTypeAsksAboutItsRecordAfterReadingItsSource) { aTypeAsksAboutItsRecordAfterReadingItsSource(); }
+TEST(component_registry, aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents) { aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents(); }
+TEST(component_registry, aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents) { aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents(); }
+TEST(component_registry, theTextFallsBackToTheSameComponentsValueWhenItsSourceFails) { theTextFallsBackToTheSameComponentsValueWhenItsSourceFails(); }
+TEST(component_registry, theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource) { theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource(); }
+TEST(component_registry, aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck) { aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck(); }
+TEST(component_registry, theLayerAnswersForARecordItsSourceRemoved) { theLayerAnswersForARecordItsSourceRemoved(); }
+TEST(component_registry, aLabelDescribesItselfWhenItsSourceAddsComponents) { aLabelDescribesItselfWhenItsSourceAddsComponents(); }
+TEST(component_registry, aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents) { aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents(); }
+TEST(component_registry, aProgressBarDescribesItselfWhenItsSourceAddsComponents) { aProgressBarDescribesItselfWhenItsSourceAddsComponents(); }
+TEST(component_registry, aSourceThatRemovesTheArrangedComponentEndsItAfterThePass) { aSourceThatRemovesTheArrangedComponentEndsItAfterThePass(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenASourceAddsComponents) { everyTypeKeepsItsLayoutWhenASourceAddsComponents(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents) { everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents) { everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent) { everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent) { everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent(); }
+TEST(component_registry, aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents) { aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents(); }
+TEST(component_registry, aChangeMadeWhileArrangingIsLaidOutByTheSamePass) { aChangeMadeWhileArrangingIsLaidOutByTheSamePass(); }
+TEST(component_registry, aScrollingLabelStepsByTheSpacingItsTextMeasureLeft) { aScrollingLabelStepsByTheSpacingItsTextMeasureLeft(); }
+TEST(component_registry, theReadLayerReadsTheSourceAsApplicationCode) { theReadLayerReadsTheSourceAsApplicationCode(); }
+TEST(component_registry, aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags) { aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags(); }
+TEST(component_registry, readsStayWithinTheComponentsRelationships) { readsStayWithinTheComponentsRelationships(); }
+TEST(component_registry, aTypeTakesAPressThroughTheContextForms) { aTypeTakesAPressThroughTheContextForms(); }
+TEST(component_registry, aTypeAsksTheFoundationForRevealAndRunsApplicationCode) { aTypeAsksTheFoundationForRevealAndRunsApplicationCode(); }
+TEST(component_registry, activatingAPageFinishesTheEditAndClosesTheMenu) { activatingAPageFinishesTheEditAndClosesTheMenu(); }
+TEST(component_registry, focusingAPageAsksTheHostToRevealIt) { focusingAPageAsksTheHostToRevealIt(); }
+TEST(component_registry, aRemovedMemberLeavesItsPage) { aRemovedMemberLeavesItsPage(); }
+TEST(component_registry, aNavigationListIgnoresAPressOnADisabledRow) { aNavigationListIgnoresAPressOnADisabledRow(); }
+TEST(component_registry, aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals) { aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals(); }
+#ifndef NDEBUG
+TEST(component_registry, debugNamesInDiagnostics) { debugNamesInDiagnostics(); }
+#endif
+}
+
 int main(int argc, char** argv) {
     printing = argc > 1 && std::strcmp(argv[1], "--print") == 0;
-    const test::Case cases[] = {
-        {"key policy of every built-in type", keyPolicyOfEveryBuiltInType},
-        {"semantics of every built-in type", semanticsOfEveryBuiltInType},
-        {"confirm verb of every built-in type", confirmVerbOfEveryBuiltInType},
-        {"built-in types name themselves", builtInTypesNameThemselves},
-        {"a registered type takes part in keys, pointer and semantics", aRegisteredTypeTakesPartInKeysPointerAndSemantics},
-        {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
-        {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
-        {"the read layer keeps the same field when a source adds components", theReadLayerKeepsTheSameFieldWhenASourceAddsComponents},
-        {"the layer finds its record again after a source adds components", theLayerFindsItsRecordAgainAfterASourceAddsComponents},
-        {"a type asks about its record after reading its source", aTypeAsksAboutItsRecordAfterReadingItsSource},
-        {"a horizontal label keeps its layout settings when its source adds components", aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents},
-        {"a vertical label keeps its layout settings when its source adds components", aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents},
-        {"the text falls back to the same component's value when its source fails", theTextFallsBackToTheSameComponentsValueWhenItsSourceFails},
-        {"the verbs of a built-in type are asked without reading its source", theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource},
-        {"a placed type that reads its source when described survives the name check", aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck},
-        {"the layer answers for a record its source removed", theLayerAnswersForARecordItsSourceRemoved},
-        {"a label describes itself when its source adds components", aLabelDescribesItselfWhenItsSourceAddsComponents},
-        {"a text field describes itself when its name label's source adds components", aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents},
-        {"a progress bar describes itself when its source adds components", aProgressBarDescribesItselfWhenItsSourceAddsComponents},
-        {"a source that removes the arranged component ends it after the pass", aSourceThatRemovesTheArrangedComponentEndsItAfterThePass},
-        {"every type keeps its layout when a source adds components", everyTypeKeepsItsLayoutWhenASourceAddsComponents},
-        {"every type keeps its layout when a source removes it and adds components", everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents},
-        {"every type keeps its layout when its text measure adds components", everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents},
-        {"every type keeps its layout when a source removes an earlier component", everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent},
-        {"every type keeps its layout when its text measure removes an earlier component", everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent},
-        {"a scrolling label keeps its row when its text measure adds components", aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents},
-        {"a change made while arranging is laid out by the same pass", aChangeMadeWhileArrangingIsLaidOutByTheSamePass},
-        {"a scrolling label steps by the spacing its text measure left", aScrollingLabelStepsByTheSpacingItsTextMeasureLeft},
-        {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
-        {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
-        {"reads stay within the component relationships", readsStayWithinTheComponentsRelationships},
-        {"a type takes a press through the context forms", aTypeTakesAPressThroughTheContextForms},
-        {"a type asks the foundation for a reveal and runs application code", aTypeAsksTheFoundationForRevealAndRunsApplicationCode},
-        {"activating a page finishes the edit and closes the menu", activatingAPageFinishesTheEditAndClosesTheMenu},
-        {"focusing a page asks the host to reveal it", focusingAPageAsksTheHostToRevealIt},
-        {"a removed member leaves its page", aRemovedMemberLeavesItsPage},
-        {"a navigation list ignores a press on a disabled row", aNavigationListIgnoresAPressOnADisabledRow},
-        {"a type written against the component context supplies its menu, anchor and refusals", aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals},
-#ifndef NDEBUG
-        {"debug names in diagnostics", debugNamesInDiagnostics},
-#endif
-    };
-    return test::run("component_registry", cases);
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }
