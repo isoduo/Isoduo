@@ -1,6 +1,7 @@
 #pragma once
 #include <isoduo/semantics.hpp>
 #include <isoduo/layout.hpp>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -31,6 +32,47 @@ struct PointerReport {
     bool captured = false;
     std::optional<NodeRef> requested;
     explicit operator bool() const { return bool(result); }
+};
+
+// Version 1 fixture recipes and aliases. Their numeric values are part of the
+// trace format. Only synthetic fixtures should use these identifiers.
+enum class TraceFixture { settingsDenied, settingsAccepted, settingsBlank, editor };
+enum class TraceEvent {
+    result, setValue, invoke, service, checkpoint, click, text, keyDown,
+    keyUp, advance, frame, frameDelivered
+};
+enum class TraceToken {
+    unavailable, save, syntheticDraft, blank, dialog, editor, committedText,
+    pasteShortcut, clipboardText, clock
+};
+
+// An opt-in journal for one synthetic scenario on its UI thread. Record from
+// existing operation results and fixture callbacks. No UI or service access.
+class TestingTrace {
+public:
+    static constexpr std::size_t capacity = 64;
+    static constexpr std::chrono::milliseconds maxTime{60000};
+
+    explicit TestingTrace(TraceFixture fixture) noexcept : fixture_(fixture) {}
+    void record(TraceEvent event, TraceToken token, Status status = Status::ok,
+                bool first = false, bool second = false) noexcept;
+    void advance(std::chrono::milliseconds amount, Status status) noexcept;
+    [[nodiscard]] std::string encode() const;
+
+private:
+    struct Entry {
+        std::chrono::milliseconds tick;
+        TraceEvent event;
+        TraceToken token;
+        Status status;
+        bool first;
+        bool second;
+    };
+    TraceFixture fixture_;
+    std::array<Entry, capacity> entries_{};
+    std::size_t count_ = 0;
+    std::chrono::milliseconds tick_{0};
+    bool incomplete_ = false;
 };
 
 // Use and destroy a session on its UI thread. A Ui pointer is valid only while

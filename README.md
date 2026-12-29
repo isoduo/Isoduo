@@ -930,6 +930,44 @@ frame limit diagnostic.
 Requests for areas outside the current layout wait until those areas are
 visible. A UI with a desktop host continues to use the host's timeline.
 
+#### Synthetic scenario traces
+
+`TestingTrace` is an opt-in journal in `Isoduo::Testing`. A fixture records
+its operation requests, result statuses, service responses and checkpoints
+using the versioned event and token enums. Record inputs before calling the
+session and outcomes after it returns. Record a delivery inside the existing
+fixture callback. Use the results and snapshots the fixture already checks.
+Session calls and ordinary applications do not record events.
+
+Version 1 starts from a fresh fixture at virtual tick zero. The settings
+recipes construct a default Settings Demo, borrow its UI, set `general.name`
+to the synthetic draft or a blank, and invoke `app.save`. The save substitute
+accepts or denies the write according to the recipe. The editor recipe creates
+the session-owned editor and drawing area with the Web appearance, fixed
+measurement, and a 320 × 240 physical-pixel viewport at scale 1. Its clipboard
+substitute returns the fixture paste token when the scripted shortcut requests
+it. The frame callback records delivery after the fixture advances by 16 ms.
+See the [settings fixture](tests/testing_trace.cpp) and
+[editor fixture](tests/package/headless_consumer/pointer.cpp) for setup and
+checkpoint definitions.
+
+Each line records the zero-based sequence, elapsed virtual milliseconds,
+event, fixture token, status and two event-specific boolean flags. A click's
+flags indicate a hit on the requested target and capture. Settings checkpoints
+record dirty and modal-blocked state for Save, and open and focused state for
+the error dialog. The trace holds at most 64 events and 60,000 milliseconds.
+Exceeding either limit preserves the prefix and marks it incomplete.
+Use `unavailable` when an input has no equivalent fixture token. Raw text,
+clipboard values, paths, semantic labels and diagnostic strings are outside
+the format. Native input, IME, real clipboard, external I/O and wall-clock
+activity are outside the fixture recipes.
+
+The Linux Clang core job associates the settings denial sidecar with its
+`testing_trace` result in `first.xml`. The core report summary lists the
+sidecar filename and completeness only when the first result contains the
+matching run marker. Diagnostic retries leave that sidecar and first verdict
+in place. Keep run artifacts in the report directory outside Git.
+
 ## Updating third-party dependencies
 
 1. Replace the relevant vendored archive or Khronos header under `third_party/`, retaining the exact upstream bytes. Review the new source and license files, including any added or changed license obligations.

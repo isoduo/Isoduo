@@ -121,20 +121,31 @@ void expiredPointerBorrow() {
           "Pointer operation on an expired borrow reports notFound");
 }
 
-void combinedInputAndFrames() {
+struct InputCounts {
+    int sourceReads = 0;
+    int changes = 0;
+    int pages = 0;
+    bool operator==(const InputCounts&) const = default;
+};
+
+InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
     using namespace std::chrono_literals;
     struct Paste final : Clipboard {
         int reads = 0;
+        TestingTrace* trace = nullptr;
         bool writeText(std::u16string_view) override { return false; }
         Query<std::u16string> readText() override {
             ++reads;
+            if (trace) trace->record(TraceEvent::service, TraceToken::clipboardText);
             return {Status::ok, {}, u"\u8CBC\u4E0A"};
         }
     };
     Measure measure;
+    InputCounts counts;
     std::u16string value;
     auto clipboard = std::make_unique<Paste>();
     auto& service = *clipboard;
+    service.trace = trace;
     auto created = TestingSession::createWithClipboard(std::move(clipboard));
     check(bool(created), "Create session with an isolated clipboard");
     auto& session = **created.get();
@@ -142,39 +153,77 @@ void combinedInputAndFrames() {
     auto field = ui.addTextField({.id = "editor"});
     auto area = ui.addDrawingArea({.id = "clock"});
     check(field && area, "Create editor and frame target");
-    check(field.get()->connectSource({[&] { return value; }, [](std::function<void()>) { return [] {}; }}) &&
+    check(field.get()->connectSource({[&] {
+              ++counts.sourceReads;
+              return value;
+          }, [](std::function<void()>) { return [] {}; }}) &&
           field.get()->connectImmediate([&](const Change<TextFieldHandle>& change) {
+              ++counts.changes;
               check(session.pointer(PointerEvent::cancel).result.status == Status::busy &&
                     session.textInput(u"nested").status == Status::busy, "Reject nested input");
               value = change.value;
               return Result{};
           }), "Connect text editing");
-    auto page = [&] { return layout::column({layout::component(*field.get()), layout::drawingArea(*area.get(), 20)}); };
+    auto page = [&] {
+        ++counts.pages;
+        return layout::column({layout::component(*field.get()), layout::drawingArea(*area.get(), 20)});
+    };
     check(bool(session.setPointerPage(webAppearance(), measure, page, 320, 240)), "Attach input");
     auto other = TestingSession::borrow(ui);
     check(other && (*other.get())->setPointerPage(webAppearance(), measure, page, 320, 240).status == Status::busy &&
           (*other.get())->advanceTime(1ms).status == Status::notSupported &&
           ui.simulateFrame({}).status == Status::notSupported, "Keep the attached host exclusive");
     auto editor = session.node({"editor"});
-    check(editor && session.click(*editor.get()), "Focus the editor by clicking it");
+    check(bool(editor), "Resolve editor");
+    const auto clicked = session.click(*editor.get());
+    check(bool(clicked), "Focus the editor by clicking it");
+    if (trace) trace->record(TraceEvent::click, TraceToken::editor, clicked.result.status,
+                            clicked.hit == editor.get()->ref, clicked.captured);
     auto focused = session.node({"editor"});
     check(focused && focused.get()->focused, "Click gives the editor focus");
-    check(bool(session.textInput(u"A")), "Accept committed text with the pointer attached");
-    check(session.keyDown({Key::other, false, true, false, u'V'}) && service.reads == 1 &&
+    const auto inserted = session.textInput(u"A");
+    if (trace) trace->record(TraceEvent::text, TraceToken::committedText, inserted.status);
+    check(bool(inserted), "Accept committed text with the pointer attached");
+    if (trace) trace->record(TraceEvent::keyDown, TraceToken::pasteShortcut);
+    const auto pasted = session.keyDown({Key::other, false, true, false, u'V'});
+    if (trace) trace->record(TraceEvent::result, TraceToken::pasteShortcut, pasted.status);
+    check(pasted && service.reads == 1 &&
           value == u"A\u8CBC\u4E0A", "Paste once through the session clipboard");
     int frames = 0;
     check(area.get()->onFrame([&](const FrameInfo& frame) {
         ++frames;
+        if (trace) trace->record(TraceEvent::frameDelivered, TraceToken::clock);
         check(frame.time.time_since_epoch() == 16ms, "Use the virtual timeline");
         return Result{};
     }) && area.get()->requestFrame(), "Request one frame");
-    check(session.advanceTime(16ms) && frames == 0, "Advance without dispatch");
-    check(session.runFrame() && frames == 1 && session.runUntilIdle(0, 1ms), "Dispatch once and reach idle");
+    const auto advanced = session.advanceTime(16ms);
+    if (trace) trace->advance(16ms, advanced.status);
+    check(advanced && frames == 0, "Advance without dispatch");
+    if (trace) trace->record(TraceEvent::frame, TraceToken::clock);
+    const auto frame = session.runFrame();
+    if (trace) trace->record(TraceEvent::result, TraceToken::clock, frame.status);
+    check(frame && frames == 1 && session.runUntilIdle(0, 1ms), "Dispatch once and reach idle");
+    check(counts.changes == 2, "Committed text and paste each edit once");
+    return counts;
 }
 
 
 int main() {
-    combinedInputAndFrames();
+    const auto counts = combinedInputAndFrames();
+    TestingTrace trace(TraceFixture::editor);
+    check(combinedInputAndFrames(&trace) == counts, "Capture preserves source, edit and page callback counts");
+    check(trace.encode() ==
+          "isoduo-trace 1 3\n"
+          "0 0 5 5 0 1 0\n"
+          "1 0 6 6 0 0 0\n"
+          "2 0 7 7 0 0 0\n"
+          "3 0 3 8 0 0 0\n"
+          "4 0 0 7 0 0 0\n"
+          "5 16 9 9 0 0 0\n"
+          "6 16 10 9 0 0 0\n"
+          "7 16 11 9 0 0 0\n"
+          "8 16 0 9 0 0 0\n"
+          "end complete\n", "Trace preserves routed input and actual frame delivery");
     expiredPointerBorrow();
     occlusionAndEvents();
     scrollAndVisibility();

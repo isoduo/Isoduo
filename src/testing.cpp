@@ -1,10 +1,53 @@
 #include <isoduo/testing.hpp>
+#include <locale>
+#include <sstream>
 #include "core_internal.hpp"
 #include "host_session.hpp"
 #include <cmath>
 #include "public_operation.hpp"
 
 namespace isoduo {
+
+void TestingTrace::record(TraceEvent event, TraceToken token, Status status,
+                          bool first, bool second) noexcept {
+    if (incomplete_) return;
+    if (count_ == capacity ||
+        static_cast<unsigned>(event) > static_cast<unsigned>(TraceEvent::frameDelivered) ||
+        static_cast<unsigned>(token) > static_cast<unsigned>(TraceToken::clock) ||
+        static_cast<unsigned>(status) > static_cast<unsigned>(Status::rendererFailed)) {
+        incomplete_ = true;
+        return;
+    }
+    entries_[count_++] = {tick_, event, token, status, first, second};
+}
+
+void TestingTrace::advance(std::chrono::milliseconds amount, Status status) noexcept {
+    if (status == Status::ok) {
+        if (amount.count() < 0 || amount > maxTime - tick_) {
+            incomplete_ = true;
+            return;
+        }
+        tick_ += amount;
+    }
+    record(TraceEvent::advance, TraceToken::clock, status);
+}
+
+std::string TestingTrace::encode() const {
+    const auto fixture = static_cast<unsigned>(fixture_);
+    if (fixture > static_cast<unsigned>(TraceFixture::editor)) return {};
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << "isoduo-trace 1 " << fixture << '\n';
+    for (std::size_t index = 0; index < count_; ++index) {
+        const auto& entry = entries_[index];
+        output << index << ' ' << entry.tick.count() << ' '
+               << static_cast<unsigned>(entry.event) << ' ' << static_cast<unsigned>(entry.token) << ' '
+               << static_cast<unsigned>(entry.status) << ' ' << entry.first << ' ' << entry.second << '\n';
+    }
+    output << (incomplete_ ? "end incomplete\n" : "end complete\n");
+    return output.str();
+}
+
 struct TestingSession::PointerState : detail::HostSession::Window {
     detail::ClientGeometry client;
     detail::HostClaim claim;
