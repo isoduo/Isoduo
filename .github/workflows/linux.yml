@@ -74,6 +74,13 @@ jobs:
         id: package
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
         run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
+      - name: Upload CPU reference mismatch images
+        if: ${{ !cancelled() && steps.package.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-reference-linux-${{ matrix.compiler }}-${{ github.run_attempt }}
+          path: build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+          if-no-files-found: ignore
       - name: Keep core results and component benchmark reports
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4

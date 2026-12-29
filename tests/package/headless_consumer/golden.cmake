@@ -1,0 +1,13 @@
+file(REMOVE_RECURSE "${OUTPUT}")
+file(MAKE_DIRECTORY "${OUTPUT}")
+set(reference "${SCENE}/save.png")
+file(SHA256 "${reference}" before)
+execute_process(COMMAND "${CONSUMER}" "${MODE}" "${SCENE}/RobotoMono-Regular.ttf" "${reference}" "${OUTPUT}"
+  RESULT_VARIABLE result)
+file(SHA256 "${reference}" after)
+if(NOT before STREQUAL after)
+  message(FATAL_ERROR "Golden comparison modified the reference PNG")
+endif()
+if(NOT result STREQUAL "0")
+  message(FATAL_ERROR "Golden comparison failed in ${MODE}: ${result}; artifacts: ${OUTPUT}")
+endif()

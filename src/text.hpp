@@ -73,6 +73,7 @@ public:
     unsigned atlasBatches() const;
     unsigned atlasPeakPages() const;
     unsigned rasterizations() const;
+    bool hasFont();
     std::vector<const AtlasPage*> atlasPages() const;
     TextLayout shape(std::u16string_view text,int pixels);
     // Bold and/or italic text: the family's real Bold / Italic file when it has one, else the regular face with the

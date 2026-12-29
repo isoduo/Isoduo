@@ -139,6 +139,13 @@ jobs:
         id: contract
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: ctest --preset ${{ matrix.preset }} -FS '^package$' -R '^(about_package_no_json|package_contract)$'
+      - name: Upload CPU reference mismatch images
+        if: ${{ !cancelled() && steps.contract.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-reference-clang-cl-${{ matrix.config }}-${{ github.run_attempt }}
+          path: build/${{ matrix.config }}-core/package-contract/headless-consumer/golden/same/comparison/*.png
+          if-no-files-found: ignore
       - name: Check standalone Release consumers
         id: consumers
         if: ${{ !cancelled() && matrix.config == 'Release' && steps.install.outcome == 'success' }}
@@ -232,6 +239,13 @@ jobs:
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset windows-cl-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
+      - name: Upload CPU reference mismatch images
+        if: ${{ !cancelled() && steps.package.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-reference-windows-${{ github.run_attempt }}
+          path: build/windows-cl-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+          if-no-files-found: ignore
       - name: Check tracked line endings
         id: endings
         if: ${{ !cancelled() }}
