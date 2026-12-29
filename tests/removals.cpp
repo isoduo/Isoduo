@@ -777,6 +777,34 @@ void listSubscribeRequestingRemovalSkipsTheRead() {
     check(bool(connected) && reads == 0, "A list whose subscribe asked for removal is not read");
     check(cancellations == 1 && list.describe().status == Status::notFound, "The list is removed and disconnected");
 }
+
+void sliderRemovalDistinguishesValidationFromTheSubscribedRead() {
+    for (const bool duringValidation : {true, false}) {
+        int reads = 0, subscriptions = 0, cancellations = 0;
+        auto owner = test::createUi();
+        const auto slider = test::requireValue(owner->addSlider({.id = "slider"}, {0, 10, 1}));
+        const Source<int> source{
+            [&] {
+                if (++reads == (duringValidation ? 1 : 2))
+                    check(bool(slider.remove()), "The slider accepts removal inside its source read");
+                return 5;
+            },
+            [&](std::function<void()>) {
+                ++subscriptions;
+                return std::function<void()>([&] { ++cancellations; });
+            }};
+        const auto connected = slider.connectSource(source);
+        check(slider.describe().status == Status::notFound, "The slider is gone when connection returns");
+        owner.reset();
+        if (duringValidation) {
+            check(connected.status == Status::notFound && reads == 1 && subscriptions == 0 && cancellations == 0,
+                  "Removal during validation prevents subscription");
+        } else {
+            check(connected.status == Status::ok && reads == 2 && subscriptions == 1 && cancellations == 1,
+                  "Removal during the subscribed read keeps the connection result and cancels once");
+        }
+    }
+}
 // An operation's semantic capture runs snapshot readers, which are application code. A creation one of them makes
 // under the id of a creation already in progress is refused, so no instance, and none of its subscriptions, is lost.
 void creationDuringTheCaptureCannotTakeTheIdInProgress() {
@@ -1191,8 +1219,10 @@ struct ListFixture {
             if (removeOnRead) { removeOnRead = false; check(bool(list.remove()), "Removal is accepted inside read"); }
             return value;
         }, test::ignoreNotifications})), "Connect the list");
-        check(bool(list.connectImmediate([this](const auto&) {
+        check(bool(list.connectImmediate([this](const auto& change) {
             ++writes;
+            check(change.field == list && change.origin == value, "Write-back identifies the original list and selection");
+            value = change.value;
             if (removeOnWrite) check(bool(list.remove()), "Removal is accepted inside the write-back");
             return Result{};
         })), "Connect the write");
@@ -1213,12 +1243,13 @@ void listWriteRemovingTheList() {
         ListFixture f; ChangeCount changes(*f.owner);
         f.removeOnWrite = true;
         check(bool(f.list.select({"b"})), "The selection was written: its result stands");
-        check(f.writes == 1 && changes.count == 1, "One write and one notification");
+        check(f.writes == 1 && f.value == OptionValue{"b"} && changes.count == 1, "One selection write and one notification");
     }
-    ListFixture f;
+    ListFixture f; ChangeCount changes(*f.owner);
     f.removeOnWrite = true;
-    check(f.list.setItems({{{"b"}, u"Beta"}}).status == Status::notFound && f.writes == 1,
+    check(f.list.setItems({{{"b"}, u"Beta"}}).status == Status::notFound,
           "Clearing the selection was only a step: the items were never replaced");
+    check(f.writes == 1 && !f.value && changes.count == 0, "The clear reached the model once without a change notification");
 }
 struct RemovingClipboard final : Clipboard {
     std::function<void()> onWrite, onRead;
@@ -1395,12 +1426,14 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     auto retiring = test::requireValue(ui.addTextField({.id = "retiring", .label = u"Retiring"}));
     auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
     bool waited = false;
+    int cancellations = 0;
     Status written = Status::ok;
     // Named, because cl.exe 19.44 stops with an internal error when this is written inside the connectSource() call.
     const Source<std::u16string> source{
         [] { return std::u16string(u"text"); },
         [&](std::function<void()>) {
             return std::function<void()>([&] {
+                ++cancellations;
                 ui.semantics().dispatchEvents();
                 waited = host.find("waiting") != nullptr;
                 written = retiring.enable(false).status;
@@ -1417,10 +1450,13 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     check(waited, "A dispatch during the commit does not commit inside it");
     check(written == Status::notFound, "The component being removed still refuses writes");
     check(!host.find("waiting") && !host.find("retiring"), "Both components are removed");
+    uiOwner.reset();
+    check(cancellations == 1, "Reentrant dispatch and UI destruction do not cancel the source again");
 }
 }
 int main() {
     const test::Case cases[] = {
+        {"slider removal distinguishes validation from the subscribed read", sliderRemovalDistinguishesValidationFromTheSubscribedRead},
         {"#104 eight removable kinds", allEightKindsCanBeRemoved},
         {"every built-in type releases what it holds once", everyBuiltInTypeReleasesWhatItHoldsOnce},
         {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
