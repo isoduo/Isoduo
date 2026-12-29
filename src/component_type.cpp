@@ -26,14 +26,10 @@ ComponentRead ComponentPaint::read() const {
     return ComponentRead(state, *component);
 }
 LayoutRecord::LayoutRecord(UiState& state, const Component& placed)
-    : ui_(state), id_(placed.id), position_(static_cast<std::size_t>(&placed - state.components().data())) {}
+    : ui_(state), identity_(state.layoutIdentity(placed)) {}
 const Component& LayoutRecord::operator*() const {
-    const auto& records = ui_.components();
-    // Ids are unique, so the same id at the remembered place is this component's record.
-    if (position_ < records.size() && records[position_].id == id_) return records[position_];
-    const Component* current = ui_.find(id_);
+    const Component* current = ui_.layoutRecord(identity_);
     if (!current) throw std::logic_error("Arranged component has no record");
-    position_ = static_cast<std::size_t>(current - records.data());
     return *current;
 }
 ComponentRead ComponentLayout::read() const { return ComponentRead(UiState::foundationOf(*this), *component); }
