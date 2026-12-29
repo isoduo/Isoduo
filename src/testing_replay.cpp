@@ -1,0 +1,205 @@
+#include <isoduo/testing.hpp>
+#include <charconv>
+
+namespace isoduo {
+namespace {
+
+constexpr std::size_t maxTraceBytes = 4096;
+
+bool readNumber(std::string_view& line, unsigned& value) noexcept {
+    const auto separator = line.find(' ');
+    const auto field = line.substr(0, separator);
+    if (field.empty() || (field.size() > 1 && field.front() == '0')) return false;
+    const auto end = field.data() + field.size();
+    const auto result = std::from_chars(field.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end) return false;
+    line = separator == line.npos ? std::string_view{} : line.substr(separator + 1);
+    return separator == line.npos || !line.empty();
+}
+
+std::string_view readLine(std::string_view& input) noexcept {
+    const auto newline = input.find('\n');
+    if (newline == input.npos) return {};
+    auto line = input.substr(0, newline);
+    input.remove_prefix(newline + 1);
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    return line;
+}
+
+bool request(TraceEvent event) noexcept {
+    return event == TraceEvent::setValue || event == TraceEvent::invoke ||
+           event == TraceEvent::keyDown || event == TraceEvent::keyUp || event == TraceEvent::frame;
+}
+
+bool observation(TraceEvent event) noexcept {
+    return event == TraceEvent::result || event == TraceEvent::service || event == TraceEvent::frameDelivered;
+}
+
+bool validService(TraceToken token, Status status) noexcept {
+    return (token == TraceToken::clipboardText && status == Status::ok) ||
+           (token == TraceToken::save && (status == Status::ok || status == Status::invalidValue));
+}
+
+bool validStep(const TraceReplayObservation& record) noexcept {
+    const auto [event, token] = record.step;
+    if ((record.first || record.second) && event != TraceEvent::click && event != TraceEvent::checkpoint)
+        return false;
+    if (request(event) && record.status != Status::ok) return false;
+
+    switch (event) {
+    case TraceEvent::result: return true;
+    case TraceEvent::setValue: return token == TraceToken::syntheticDraft || token == TraceToken::blank;
+    case TraceEvent::invoke: return token == TraceToken::save;
+    case TraceEvent::service: return validService(token, record.status);
+    case TraceEvent::checkpoint: return token == TraceToken::save || token == TraceToken::dialog;
+    case TraceEvent::click: return token == TraceToken::editor;
+    case TraceEvent::text: return token == TraceToken::committedText;
+    case TraceEvent::keyDown:
+    case TraceEvent::keyUp: return token == TraceToken::pasteShortcut;
+    case TraceEvent::advance:
+    case TraceEvent::frame:
+    case TraceEvent::frameDelivered: return token == TraceToken::clock;
+    }
+    return false;
+}
+
+bool validOrder(std::span<const TraceReplayObservation> records) noexcept {
+    const TraceReplayObservation* pending = nullptr;
+    for (const auto& record : records) {
+        const auto event = record.step.event;
+        if (event == TraceEvent::result) {
+            if (!pending || pending->step.token != record.step.token) return false;
+            pending = nullptr;
+        } else if (event == TraceEvent::service) {
+            if (!pending ||
+                !((pending->step.event == TraceEvent::invoke && record.step.token == TraceToken::save) ||
+                  (pending->step.event == TraceEvent::keyDown && record.step.token == TraceToken::clipboardText)))
+                return false;
+        } else if (event == TraceEvent::frameDelivered) {
+            if (!pending || pending->step.event != TraceEvent::frame) return false;
+        } else {
+            if (pending) return false;
+            if (request(event)) pending = &record;
+        }
+    }
+    return !pending;
+}
+
+} // namespace
+
+bool TraceReplayContext::observe(TraceReplayObservation actual) noexcept {
+    if (result_.status != TraceReplayStatus::matched) return false;
+    if (observations_.empty() || observations_.front() != actual) {
+        result_.status = TraceReplayStatus::diverged;
+        if (!observations_.empty()) result_.expected = observations_.front();
+        // Keep diagnostics inside the same enum and clock bounds as the journal.
+        if (static_cast<unsigned>(actual.step.event) <= static_cast<unsigned>(TraceEvent::frameDelivered) &&
+            static_cast<unsigned>(actual.step.token) <= static_cast<unsigned>(TraceToken::clock) &&
+            static_cast<unsigned>(actual.status) <= static_cast<unsigned>(Status::rendererFailed) &&
+            actual.tick.count() >= 0 && actual.tick <= TestingTrace::maxTime)
+            result_.actual = actual;
+        return false;
+    }
+    observations_ = observations_.subspan(1);
+    ++result_.sequence;
+    return true;
+}
+
+std::optional<Status> TraceReplayContext::service(TraceToken token, std::chrono::milliseconds tick) noexcept {
+    Status status = Status::notSupported;
+    if (!observations_.empty() && observations_.front().step == TraceReplayStep{TraceEvent::service, token})
+        status = observations_.front().status;
+    if (!observe({{TraceEvent::service, token}, tick, status})) return std::nullopt;
+    return status;
+}
+
+struct TraceReplayExecution {
+    static TraceReplayResult run(std::span<const TraceReplayObservation> records, const TraceReplayDriver& drive,
+                                 TraceReplayResult& result) {
+        while (result.sequence < records.size()) {
+            const auto& command = records[result.sequence];
+            std::size_t next = result.sequence + 1;
+            while (next < records.size() && observation(records[next].step.event)) ++next;
+            if (request(command.step.event)) ++result.sequence;
+            TraceReplayContext context(records.subspan(result.sequence, next - result.sequence), result);
+            drive(command.step, command.tick, context);
+            if (result.status != TraceReplayStatus::matched) return result;
+            if (result.sequence != next)
+                return {TraceReplayStatus::diverged, result.sequence, records[result.sequence]};
+        }
+        return result;
+    }
+};
+
+TraceReplayResult replayTrace(std::string_view encoded, TraceReplayConfig config,
+                              const std::function<TraceReplayDriver()>& create) noexcept {
+    using namespace std::chrono;
+    if (encoded.size() > maxTraceBytes) return {TraceReplayStatus::malformed};
+    auto header = readLine(encoded);
+    constexpr std::string_view magic = "isoduo-trace ";
+    if (!header.starts_with(magic)) return {TraceReplayStatus::malformed};
+    header.remove_prefix(magic.size());
+    unsigned version = 0;
+    unsigned fixture = 0;
+    if (!readNumber(header, version)) return {TraceReplayStatus::malformed};
+    if (version != 1) return {TraceReplayStatus::unsupportedVersion};
+    if (!readNumber(header, fixture) || !header.empty() ||
+        fixture > static_cast<unsigned>(TraceFixture::editor))
+        return {TraceReplayStatus::malformed};
+
+    std::array<TraceReplayObservation, TestingTrace::capacity> records{};
+    std::size_t count = 0;
+    milliseconds tick{0};
+    bool unavailable = false;
+    while (true) {
+        auto line = readLine(encoded);
+        if (line == "end complete" && encoded.empty()) break;
+        if (line.empty() || count == records.size()) return {TraceReplayStatus::malformed, count};
+        std::array<unsigned, 7> fields{};
+        for (auto& field : fields) {
+            if (!readNumber(line, field)) return {TraceReplayStatus::malformed, count};
+        }
+        const auto [index, time, eventNumber, tokenNumber, statusNumber, first, second] = fields;
+        if (!line.empty() || index != count || milliseconds(time) > TestingTrace::maxTime ||
+            eventNumber > static_cast<unsigned>(TraceEvent::frameDelivered) ||
+            tokenNumber > static_cast<unsigned>(TraceToken::clock) ||
+            statusNumber > static_cast<unsigned>(Status::rendererFailed) || first > 1 || second > 1)
+            return {TraceReplayStatus::malformed, count};
+        const auto event = static_cast<TraceEvent>(eventNumber);
+        const auto token = static_cast<TraceToken>(tokenNumber);
+        const auto status = static_cast<Status>(statusNumber);
+        const auto timePoint = milliseconds(time);
+        if (event == TraceEvent::advance && status == Status::ok && timePoint >= tick) tick = timePoint;
+        if (timePoint != tick) return {TraceReplayStatus::malformed, count};
+        const TraceReplayObservation record{{event, token}, tick, status, first != 0, second != 0};
+        if (token == TraceToken::unavailable || (event == TraceEvent::advance && status != Status::ok))
+            unavailable = true;
+        else if (!validStep(record))
+            return {TraceReplayStatus::malformed, count};
+        records[count++] = record;
+    }
+    const auto observations = std::span(records).first(count);
+    if (unavailable) return {TraceReplayStatus::unavailableInput};
+    if (!validOrder(observations)) return {TraceReplayStatus::malformed};
+    if (fixture != static_cast<unsigned>(config.fixture) || count != config.steps.size() || !create)
+        return {TraceReplayStatus::incompatibleSetup};
+    for (std::size_t index = 0; index < count; ++index) {
+        if (observations[index].step != config.steps[index]) return {TraceReplayStatus::incompatibleSetup, index};
+    }
+
+    TraceReplayResult result{TraceReplayStatus::incompatibleSetup};
+    try {
+        const auto driver = create();
+        if (!driver) return result;
+        result.status = TraceReplayStatus::matched;
+        return TraceReplayExecution::run(observations, driver, result);
+    } catch (...) {
+        if (result.status == TraceReplayStatus::matched) {
+            result.status = TraceReplayStatus::diverged;
+            if (result.sequence < count) result.expected = records[result.sequence];
+        }
+        return result;
+    }
+}
+
+} // namespace isoduo

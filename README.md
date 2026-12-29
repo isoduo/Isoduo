@@ -940,6 +940,90 @@ frame limit diagnostic.
 Requests for areas outside the current layout wait until those areas are
 visible. A UI with a desktop host continues to use the host's timeline.
 
+#### Synthetic scenario traces
+
+`TestingTrace` is an opt-in journal in `Isoduo::Testing`. A fixture records
+its operation requests, result statuses, service responses and checkpoints
+using the versioned event and token enums. Record inputs before calling the
+session and outcomes after it returns. Record a delivery inside the existing
+fixture callback. Use the results and snapshots the fixture already checks.
+Session calls and ordinary applications do not record events.
+
+Version 1 starts from a fresh fixture at virtual tick zero. The settings
+recipes construct a default Settings Demo, borrow its UI, set `general.name`
+to the synthetic draft or a blank, and invoke `app.save`. The save substitute
+accepts or denies the write according to the recipe. The editor recipe creates
+the session-owned editor and drawing area with the Web appearance, fixed
+measurement, and a 320 × 240 physical-pixel viewport at scale 1. Its clipboard
+substitute returns the fixture paste token when the scripted shortcut requests
+it. The frame callback records delivery after the fixture advances by 16 ms.
+See the [settings fixture](tests/testing_trace.cpp) and
+[editor fixture](tests/package/headless_consumer/pointer.cpp) for setup and
+checkpoint definitions.
+
+Each line records the zero-based sequence, elapsed virtual milliseconds,
+event, fixture token, status and two event-specific boolean flags. A click's
+flags indicate a hit on the requested target and capture. Settings checkpoints
+record dirty and modal-blocked state for Save, and open and focused state for
+the error dialog. The trace holds at most 64 events and 60,000 milliseconds.
+Exceeding either limit preserves the prefix and marks it incomplete.
+Use `unavailable` when an input has no equivalent fixture token. Raw text,
+clipboard values, paths, semantic labels and diagnostic strings are outside
+the format. Native input, IME, real clipboard, external I/O and wall-clock
+activity are outside the fixture recipes.
+
+The Linux Clang core job associates the settings denial sidecar with its
+`testing_trace` result in `first.xml`. The core report summary lists the
+sidecar filename and completeness only when the first result contains the
+matching run marker. Diagnostic retries leave that sidecar and first verdict
+in place. Keep run artifacts in the report directory outside Git.
+
+#### Replay a synthetic scenario
+
+`replayTrace` in `Isoduo::Testing` reads the version 1 payload from
+`TestingTrace::encode()`. The application supplies the recipe and supported
+step sequence, plus a factory that builds a fresh compatible scenario at
+virtual tick zero. The recipe includes the fixture's initial state, viewport,
+appearance and measurement where applicable. The factory reports incompatible
+setup by returning an empty driver.
+
+The replay driver maps aliases to synthetic values and public testing calls.
+It observes actual statuses, checkpoints and frame delivery times. Application
+service substitutes request the next recorded response from the replay
+context at the point of the call. Use local synthetic responses and return a
+safe failure when the context rejects a service request. Keep callbacks
+synchronous and finish the current public call before the driver returns.
+
+Replay validates the complete payload and scenario sequence before creating the
+fixture. It admits at most 4,096 bytes, 64 records and 60 seconds of virtual
+time. Incomplete and unsupported journals, unavailable tokens and setup
+mismatches have separate admission information from a reproduced application
+failure. A rejected time advance has no reproducible argument in version 1.
+The first divergence reports the zero-based sequence and safe expected and
+actual observations where available. No subsequent replay command runs.
+
+In an `ISODUO_BUILD_TESTING=ON` build, reproduce the Settings Demo denial case
+with the core report's downloaded `testing_trace.txt`. In PowerShell, set
+`$env:ISODUO_REPLAY_TRACE = '<path-to-testing_trace.txt>'`, then run:
+
+```sh
+ctest --test-dir <build> --no-tests=error --output-on-failure --timeout 30 -R '^TraceReplay[.]ReproducesSettingsSidecar$'
+```
+
+Use `-C <configuration>` for a multi-configuration build. Unset
+`ISODUO_REPLAY_TRACE` to use the built-in denial fixture. The same primary core
+selection also runs the passing save and isolated editor scenarios.
+
+For a regression where the first mismatch is the Save checkpoint's dirty
+flag, create a fresh Settings Demo with its substitute returning a denial.
+Borrow its UI with `TestingSession`, set `general.name` to a valid synthetic
+draft, and invoke `app.save`. Assert that the substitute receives one save
+and `Demo::isDirty()` stays true. Keep the expected behavior independent of
+the captured observation. A generator could draft calls for known tokens, but
+it cannot recover redacted inputs, construct an unknown application fixture,
+infer service policy, or decide the correct assertion. Replay and the
+regression example require no generator.
+
 ## Updating third-party dependencies
 
 1. Replace the relevant vendored archive or Khronos header under `third_party/`, retaining the exact upstream bytes. Review the new source and license files, including any added or changed license obligations.
