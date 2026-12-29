@@ -388,6 +388,145 @@ void confirmationLosesRemovedDraftsAndDissolves() {
     apply.enable(true);
     check(bool(apply.bind([&] { ++batches; return Result{}; })) && bool(apply.invoke()) && batches == 2, "The former confirmation button can be rebound");
 }
+void confirmationButtonRemovalFinishesSubmission() {
+    auto ui = test::createUi();
+    const auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    const auto apply = test::requireValue(ui->addButton({.id = "apply"}));
+    check(bool(field.connectSource({[] { return std::u16string(u"Original"); }, test::ignoreNotifications})),
+          "Connect the read source");
+    auto capture = std::make_shared<int>(0);
+    std::weak_ptr<int> lifetime = capture;
+    int submissions = 0;
+    check(bool(ui->connectConfirmation(apply, {field}, [&, capture](const auto& changes) {
+        ++submissions;
+        check(changes.size() == 1, "Submit the field once");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == field && change.value == u"Draft" && change.origin == u"Original",
+              "Submit the draft and its origin");
+        check(bool(apply.remove()), "Remove the confirmation button during submission");
+        check(apply.describe().status == Status::notFound && apply.invoke().status == Status::notFound,
+              "The removed button immediately refuses queries and invocations");
+        check(apply.bind([] { return Result{}; }).status == Status::notFound,
+              "The removed button refuses a new action");
+        check(!lifetime.expired(), "The callback survives until the submission finishes");
+        return ConfirmationResult{{Status::invalidValue, u"Form rejected"}, {{field, u"Field rejected"}}};
+    })), "Connect the confirmation group");
+    capture.reset();
+    check(bool(field.setValue(u"Draft")), "Edit the field before submitting");
+    const auto result = apply.invoke();
+    check(result.status == Status::invalidValue && result.message == u"Form rejected" && submissions == 1,
+          "The in-flight invocation returns the application result exactly once");
+    const auto snapshot = test::requireValue(field.describe());
+    check(snapshot.error == u"Field rejected", "The surviving field receives the submission error");
+    check(apply.describe().status == Status::notFound && lifetime.expired(),
+          "Safe cleanup leaves the button removed and releases its callback");
+}
+
+void confirmationDissolutionPreservesSurvivingFields() {
+    std::u16string model = u"Initial";
+    std::function<void()> sourceChanged;
+    auto ui = test::createUi();
+    const auto draft = test::requireValue(ui->addTextField({.id = "draft"}));
+    const auto follower = test::requireValue(ui->addTextField({.id = "follower"}));
+    const auto apply = test::requireValue(ui->addButton({.id = "apply"}));
+    const auto next = test::requireValue(ui->addButton({.id = "next"}));
+    check(bool(draft.connectSource({[] { return std::u16string(u"Original"); }, test::ignoreNotifications})),
+          "Connect the draft field's read source");
+    check(bool(follower.connectSource({[&] { return model; }, [&](auto notify) {
+        sourceChanged = std::move(notify);
+        return [&] { sourceChanged = {}; };
+    }})), "Connect the following field's read source");
+    const auto accept = [](const auto&) { return ConfirmationResult{}; };
+    check(bool(ui->connectConfirmation(apply, {draft, follower}, accept)), "Connect both fields to Apply");
+    check(bool(draft.setValue(u"Pending")) && bool(apply.remove()), "Dissolve the group with a pending draft");
+    check(draft.setValue(u"Unwired").status == Status::invalidValue &&
+          follower.setValue(u"Unwired").status == Status::invalidValue,
+          "Both fields require an explicit write timing after dissolution");
+    check(test::requireValue(draft.draft()) == u"Pending", "Dissolution and the refused edit preserve the draft");
+    check(bool(sourceChanged), "The following field stays subscribed");
+    model = u"Updated";
+    sourceChanged();
+    check(test::requireValue(follower.draft()) == u"Updated", "A clean field still follows its read source");
+
+    check(ui->connectConfirmation(next, {draft, follower, draft}, accept).status == Status::invalidValue,
+          "Reject a registration with a duplicate after two eligible members");
+    check(next.invoke().status == Status::notSupported, "The rejected registration leaves the button without an action");
+    std::optional<Change<TextFieldHandle>> groupChange;
+    check(bool(ui->connectConfirmation(next, {draft}, [&](const auto& changes) {
+        check(changes.size() == 1, "Submit only the reconnected group member");
+        groupChange = std::get<Change<TextFieldHandle>>(changes.front());
+        return ConfirmationResult{};
+    })), "The former draft member and the button are reusable");
+    std::optional<Change<TextFieldHandle>> standaloneChange;
+    check(bool(follower.connectImmediate([&](const Change<TextFieldHandle>& change) {
+        standaloneChange = change;
+        return Result{};
+    })), "The other former member can connect a standalone write");
+    check(bool(next.invoke()) && groupChange && groupChange->field == draft &&
+          groupChange->value == u"Pending" && groupChange->origin == u"Original",
+          "The new group submits the draft and origin preserved across dissolution");
+    check(bool(follower.setValue(u"Standalone")) && standaloneChange && standaloneChange->field == follower &&
+          standaloneChange->value == u"Standalone" && standaloneChange->origin == u"Updated",
+          "The standalone write starts from the source update received after dissolution");
+}
+
+void confirmationGroupsAreIndependentAcrossEnvironments() {
+    auto firstUi = test::createUi();
+    auto secondUi = test::createUi();
+    const auto firstField = test::requireValue(firstUi->addTextField({.id = "field"}));
+    const auto secondField = test::requireValue(secondUi->addTextField({.id = "field"}));
+    const auto firstApply = test::requireValue(firstUi->addButton({.id = "apply"}));
+    const auto secondApply = test::requireValue(secondUi->addButton({.id = "apply"}));
+    auto secondSemantics = secondUi->semantics();
+    const auto admitsInvoke = [](Ui& ui) {
+        const auto node = test::requireValue(ui.semantics().get({"apply"}));
+        return std::ranges::find(node.verbs, Verb::invoke) != node.verbs.end();
+    };
+    check(bool(firstField.connectSource({[] { return std::u16string(u"First source"); }, test::ignoreNotifications})),
+          "Connect the first environment's read source");
+    check(bool(secondField.connectSource({[] { return std::u16string(u"Second source"); }, test::ignoreNotifications})),
+          "Connect the second environment's read source");
+    int firstSubmissions = 0;
+    int secondSubmissions = 0;
+    check(bool(secondUi->connectConfirmation(secondApply, {secondField}, [&](const auto& changes) {
+        ++secondSubmissions;
+        check(changes.size() == 1, "The second environment submits one field");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == secondField && change.value == u"Second draft" &&
+              change.origin == (secondSubmissions == 1 ? u"Second source" : u"Second draft"),
+              "The second environment submits its own draft and origin");
+        return ConfirmationResult{{Status::ok, u"Second accepted"}, {}};
+    })), "Register the second environment's group");
+    check(!admitsInvoke(*firstUi) && admitsInvoke(*secondUi) &&
+          firstField.setValue(u"Unwired").status == Status::invalidValue,
+          "Registration in the second environment leaves the first button and field unwired");
+    check(bool(firstUi->connectConfirmation(firstApply, {firstField}, [&](const auto& changes) {
+        ++firstSubmissions;
+        check(changes.size() == 1, "The first environment submits one field");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == firstField && change.value == u"First draft" && change.origin == u"First source",
+              "The first environment submits its own draft and origin");
+        return ConfirmationResult{{Status::invalidValue, u"First refused"}, {{firstField, u"First error"}}};
+    })), "Register an independent group with identical identifiers");
+    check(bool(firstField.setValue(u"First draft")) && bool(secondField.setValue(u"Second draft")), "Edit both fields");
+    const auto rejected = firstApply.invoke();
+    check(rejected.status == Status::invalidValue && rejected.message == u"First refused" &&
+          firstSubmissions == 1 && secondSubmissions == 0,
+          "Invoking the first button only submits the first group");
+    check(test::requireValue(firstField.describe()).error == u"First error" &&
+          test::requireValue(secondField.describe()).error.empty(), "The error stays in the first environment");
+    const auto accepted = secondSemantics.perform({"apply"}, Verb::invoke);
+    check(accepted.status == Status::ok && accepted.message == u"Second accepted" && secondSubmissions == 1,
+          "The second button remains available through the semantic action");
+    check(bool(firstField.remove()) && firstApply.invoke().status == Status::notSupported &&
+          !admitsInvoke(*firstUi) && admitsInvoke(*secondUi),
+          "Removing the first environment's last member dissolves its group");
+    const auto after = secondSemantics.perform({"apply"}, Verb::invoke);
+    check(after.status == Status::ok && after.message == u"Second accepted" &&
+          firstSubmissions == 1 && secondSubmissions == 2,
+          "The second group's semantic action still submits its member after the first group dissolves");
+}
+
 void removalDiscardsCompositionAndSkipsBlur() {
     for (bool rich : {false, true}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -1294,6 +1433,9 @@ int main() {
         {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
         {"page error marks across removal and ID reuse", pageErrorMarkFollowsTheMembersItHolds},
         {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
+        {"confirmation button removal during submission", confirmationButtonRemovalFinishesSubmission},
+        {"confirmation dissolution preserves surviving fields", confirmationDissolutionPreservesSurvivingFields},
+        {"confirmation groups are independent across environments", confirmationGroupsAreIndependentAcrossEnvironments},
         {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
         {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},
         {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},
