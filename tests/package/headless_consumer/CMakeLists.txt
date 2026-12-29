@@ -15,3 +15,8 @@ add_test(NAME headless_semantics COMMAND headless_semantics)
 add_executable(headless_pointer pointer.cpp)
 target_link_libraries(headless_pointer PRIVATE Isoduo::Testing Isoduo::AppearanceWeb)
 add_test(NAME headless_pointer COMMAND headless_pointer)
+
+add_executable(headless_pointer_attachment_failure pointer_attachment_failure.cpp)
+target_link_libraries(headless_pointer_attachment_failure PRIVATE Isoduo::Testing Isoduo::AppearanceWeb)
+add_test(NAME headless_pointer_attachment_failure_owned COMMAND headless_pointer_attachment_failure owned)
+add_test(NAME headless_pointer_attachment_failure_borrowed COMMAND headless_pointer_attachment_failure borrowed)

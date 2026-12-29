@@ -72,7 +72,7 @@ Result TestingSession::setPointerPage(const Appearance& appearance, TextMeasure&
     if (pointer_) return {Status::busy, {}};
     if (!page || width <= 0 || height <= 0 || !std::isfinite(scale) || scale <= 0)
         return {Status::invalidValue, {}};
-    return detail::publicOperation(nullptr, [&]() -> Result {
+    return detail::publicOperation(&detail::access(**current.get()), [&]() -> Result {
         auto input = std::make_unique<PointerState>(**current.get(), appearance, measure,
                                                    std::move(page), detail::ClientGeometry{width, height, scale});
         if (input->claim.status() != Status::ok) return {input->claim.status(), {}};
