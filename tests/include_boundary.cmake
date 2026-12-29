@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.25)
 set(restrictedFiles
   src/host_session.hpp
   src/host_session.cpp
+  src/frame_preparation.cpp
   src/pointer_routing.hpp
   src/pointer_routing.cpp
   src/layout.cpp

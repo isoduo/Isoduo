@@ -138,7 +138,7 @@ function(expect event base tested expected_classification expected_reason diagno
   if(classification STREQUAL "full" OR reason MATCHES "linux|component|opengl|vulkan")
     foreach(preset IN ITEMS linux-clang-release linux-gcc-release)
       foreach(test IN ITEMS linux_fonts linux_preferences linux_desktop_startup linux_keys
-          x11_ime wayland_ime linux_render_verify_args linux_demo_perf_report settings_startup_linux)
+          x11_ime wayland_ime linux_render_verify_args linux_demo_perf_report settings_startup_linux host_session_frame)
         set(key "${test}@${preset}")
         expect_field(required checks "${key}" status)
         expect_field(ordinary checks "${key}" scope)
