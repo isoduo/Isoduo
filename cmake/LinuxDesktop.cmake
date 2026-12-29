@@ -163,6 +163,17 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_clipboard_native)
   target_include_directories(isoduo_linux_clipboard_native PRIVATE src)
   target_link_libraries(isoduo_linux_clipboard_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb)
+  add_executable(isoduo_linux_clipboard_transfer tests/linux_clipboard_transfer.cpp)
+  isoduo_target(isoduo_linux_clipboard_transfer)
+  foreach(protocol IN ITEMS x11 wayland)
+    foreach(scenario IN ITEMS plain rich text-only large truncated)
+      set(case linux_clipboard_transfer_${protocol}_${scenario})
+      add_test(NAME ${case}
+        COMMAND isoduo_linux_session ${protocol} 30 "$<TARGET_FILE:isoduo_linux_clipboard_transfer>"
+          "$<TARGET_FILE:isoduo_linux_clipboard_native>" ${protocol} ${scenario})
+      set_tests_properties(${case} PROPERTIES LABELS linux_clipboard_transfer TIMEOUT 40 SKIP_RETURN_CODE 77)
+    endforeach()
+  endforeach()
 
   add_executable(isoduo_linux_accessibility_host tests/linux_accessibility_host.cpp)
   isoduo_target(isoduo_linux_accessibility_host)

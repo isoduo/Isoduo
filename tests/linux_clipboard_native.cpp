@@ -11,11 +11,18 @@ using isoduo::detail::utf8FromUtf16;
 using test::check;
 
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 4) return 2;
     const std::string_view mode = argv[1];
-    const bool plain = mode == "plain";
-    const bool large = mode == "large";
-    const bool source = large || mode == "source" || mode == "readonly";
+    const bool automated = argc == 4;
+    const std::string_view scenario = automated ? argv[3] : "";
+    if (automated && (mode != "source" && mode != "target")) return 2;
+    if (automated && std::string_view(argv[2]) != "x11" && std::string_view(argv[2]) != "wayland") return 2;
+    const bool plain = mode == "plain" || scenario == "plain" || (mode == "target" && scenario == "text-only");
+    const bool large = automated ? scenario == "large" || scenario == "truncated" : mode == "large";
+    const bool source = automated ? mode == "source" : large || mode == "source" || mode == "readonly";
+    RichText expected{large ? std::u16string(24000, u'\u6f22') + u" end" : u"\u7e41\u9ad4\u4e2d\u6587 Isoduo", {}};
+    if (!large && !plain)
+        expected.spans = {{.start = 0, .length = 4, .bold = true, .color = "teal"}};
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     ComponentConfig config{.id = "clipboard", .label = u"Clipboard", .value = u"replace me"};
@@ -25,6 +32,10 @@ int main(int argc, char** argv) {
     auto field = ui.addTextField(config).value.value();
     RichText initial{large ? std::u16string(24000, u'漢') : source ? u"繁體中文\nIsoduo" : u"replace me", {}};
     if (source && !large) initial.spans = {{.start = 0, .length = 4, .bold = true, .color = "teal"}};
+    if (automated) {
+        initial = source ? expected : RichText{u"replace me", {}};
+        if (source && scenario == "truncated") initial.text.pop_back();
+    }
     auto subscribe = [](std::function<void()>) { return [] {}; };
     if (plain) {
         check(bool(field.connectSource({[&] { return initial.text; }, subscribe})), "plain source");
@@ -35,8 +46,11 @@ int main(int argc, char** argv) {
     }
     if (mode == "readonly") check(bool(field.readOnly(true)), "read-only field");
     check(bool(field.focus()), "initial focus");
+    const auto readValue = [&] {
+        return plain ? RichText{test::requireValue(field.draft()), {}} : test::requireValue(field.richValue());
+    };
     auto log = [&] {
-        const auto value = plain ? RichText{test::requireValue(field.draft()), {}} : test::requireValue(field.richValue());
+        const auto value = readValue();
         std::cout << "Value size " << value.text.size() << " [";
         for (char ch : utf8FromUtf16(value.text.substr(0, 40))) {
             if (ch == '\n') std::cout << "\\n";
@@ -49,10 +63,24 @@ int main(int argc, char** argv) {
     };
     auto events = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
         if (event.ref.id == "clipboard" && (event.kind == SemanticEventKind::textChanged ||
-            (event.kind == SemanticEventKind::propertyChanged && event.property == "styles"))) log();
+            (event.kind == SemanticEventKind::propertyChanged && event.property == "styles"))) {
+            log();
+            if (automated && !source) {
+                const auto value = readValue();
+                if (value == expected) std::cout << "Exact payload" << std::endl;
+                if (scenario == "truncated" && value.spans.empty() &&
+                    value.text.size() + 1 == expected.text.size() && expected.text.starts_with(value.text))
+                    std::cout << "Truncated payload" << std::endl;
+            }
+        }
         if (event.kind == SemanticEventKind::menuOpened) std::cout << "Menu opened" << std::endl;
     }));
     DesktopConfig desktop{.title = u"Isoduo Clipboard", .width = 480, .height = 320};
+    if (automated) {
+        desktop.title = source ? u"Isoduo Clipboard Source" : u"Isoduo Clipboard Target";
+        desktop.backend = std::string_view(argv[2]) == "x11" ? DesktopBackendKind::x11 : DesktopBackendKind::wayland;
+        desktop.platformAccessibilityEnabled = false;
+    }
     desktop.onDiagnostic = [](const RenderDiagnostic& event) {
         if (event.code == "clipboard.transfer_failed")
             std::cout << event.code << ": " << event.nativeMessage << std::endl;
@@ -71,6 +99,7 @@ int main(int argc, char** argv) {
     }
     const auto& caps = created.desktop->capabilities();
     auto* window = created.desktop->nativeWindow();
+    if (automated && (!window || window->backend != desktop.backend)) return 1;
     std::cout << "Window " << window->windowId << " backend " << static_cast<int>(window->backend) << ' '
               << utf8FromUtf16(caps.version) << ' ' << utf8FromUtf16(caps.renderer) << std::endl;
     if (mode == "blocked-cut") {
@@ -91,5 +120,10 @@ int main(int argc, char** argv) {
     auto result = created.desktop->run();
     std::cout << "Final ";
     log();
-    return result.status == Status::ok ? 0 : 1;
+    if (result.status != Status::ok) return 1;
+    if (automated && !source && readValue() != expected) {
+        std::cerr << "Clipboard payload mismatch\n";
+        return 3;
+    }
+    return 0;
 }

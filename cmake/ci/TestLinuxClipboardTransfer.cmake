@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.25)
+
+set(report "${BUILD_DIR}/linux-clipboard-transfer.xml")
+file(REMOVE "${report}")
+message(STATUS "Linux clipboard transfers $ENV{GITHUB_SHA} ${BUILD_DIR} attempt $ENV{GITHUB_RUN_ATTEMPT}")
+execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}" --no-tests=error
+  -L "^linux_clipboard_transfer$" -j1 --verbose --output-junit linux-clipboard-transfer.xml
+  RESULT_VARIABLE result)
+if(NOT result STREQUAL "0")
+  message(FATAL_ERROR "Linux clipboard transfers failed (${result})")
+endif()
+
+file(READ "${report}" xml)
+string(REGEX MATCHALL "<testcase [^>]*>" cases "${xml}")
+foreach(backend IN ITEMS x11 wayland)
+  foreach(scenario IN ITEMS plain rich text-only large truncated)
+    set(name "linux_clipboard_transfer_${backend}_${scenario}")
+    set(found "${cases}")
+    list(FILTER found INCLUDE REGEX " name=\"${name}\"")
+    list(LENGTH found count)
+    if(NOT count EQUAL 1 OR NOT found MATCHES " status=\"run\"")
+      message(FATAL_ERROR "Expected one completed ${name}, got '${found}'")
+    endif()
+  endforeach()
+endforeach()

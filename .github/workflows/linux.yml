@@ -197,6 +197,18 @@ jobs:
         if: ${{ !cancelled() && steps.lifecycle_packages.outcome == 'success' }}
         continue-on-error: true
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxLifecycle.cmake
+      - name: Collect isolated native clipboard evidence
+        id: native_clipboard
+        if: ${{ !cancelled() && steps.lifecycle_packages.outcome == 'success' }}
+        continue-on-error: true
+        run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxClipboardTransfer.cmake
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.native_clipboard.outcome != 'skipped'
+        continue-on-error: true
+        with:
+          name: linux-clipboard-transfer-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/linux-${{ matrix.compiler }}-release/linux-clipboard-transfer.xml
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always() && steps.lifecycle.outcome != 'skipped'
         continue-on-error: true
