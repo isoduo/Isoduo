@@ -106,7 +106,17 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Run core tests and project checks
         id: tests
-        run: ctest --preset ${{ matrix.preset }} -LE '^(static-analysis|package-consumer)$'
+        run: >-
+          cmake "-DBUILD_DIR=build/${{ matrix.config }}-core" "-DPRESET=${{ matrix.preset }}"
+          -DGROUP=core "-DREPORT_DIR=${{ runner.temp }}/core-checks"
+          "-DEXCLUDE_LABEL=^(static-analysis|package-consumer)$" -P cmake/ci/RunCTestReport.cmake
+      - name: Keep core check results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-checks-${{ matrix.preset }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-checks/
+          if-no-files-found: error
       - name: Install the package
         id: install
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -207,7 +217,17 @@ jobs:
         run: cmake --build --preset windows-cl-release-core
       - name: Run MSVC core tests and project checks
         id: tests
-        run: ctest --preset windows-cl-release-core -LE '^(static-analysis|package-consumer)$'
+        run: >-
+          cmake -DBUILD_DIR=build/Release-core -DPRESET=windows-cl-release-core
+          -DGROUP=core "-DREPORT_DIR=${{ runner.temp }}/core-checks"
+          "-DEXCLUDE_LABEL=^(static-analysis|package-consumer)$" -P cmake/ci/RunCTestReport.cmake
+      - name: Keep core check results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-checks-windows-cl-release-core-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-checks/
+          if-no-files-found: error
       - name: Test MSVC package and consumers
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

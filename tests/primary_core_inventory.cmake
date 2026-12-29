@@ -82,6 +82,15 @@ if(NOT partition STREQUAL original_names)
   message(FATAL_ERROR "Grouped CI runs must cover the preset exactly once")
 endif()
 
+# GCC and Windows report the executable tests and project checks together.
+read_inventory("${BUILD_DIR}" mixed -LE "^(static-analysis|package-consumer)$")
+read_names("${mixed}" mixed_names)
+set(expected_mixed ${primary_names} ${other_names})
+list(SORT expected_mixed)
+if(NOT mixed_names STREQUAL expected_mixed OR NOT "ctest_report" IN_LIST mixed_names)
+  message(FATAL_ERROR "Mixed core run must include executable tests and core project checks")
+endif()
+
 set(fixture_dir "${BUILD_DIR}/primary-core-inventory")
 file(WRITE "${fixture_dir}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)
