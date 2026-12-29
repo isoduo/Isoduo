@@ -1,8 +1,8 @@
-# Where product code may catch exceptions (ADR 0022). The framework calls application code through
-# detail::UiState::callApplication, so the one handler for those calls is in src/core_internal.hpp.
+# Where product code may catch exceptions (ADR 0022). The shared executeApplication boundary in
+# src/application_callback.hpp owns the one handler for framework calls into application code.
 # Every other handler belongs to a public function, to an entry point the OS or another program calls, cleans up and
 # rethrows, or catches one specific environmental or usage-error type. Each entry is `file=number of handlers`; a
-# file that is not listed has none. Call application code through callApplication instead of raising a number.
+# file that is not listed has none. Route application calls through the shared boundary.
 set(allowedCatches
   # Public functions.
   include/isoduo/appearance.hpp=1
@@ -16,8 +16,8 @@ set(allowedCatches
   src/linux_fonts.cpp=1
   src/palette.cpp=1
   src/rich_text.cpp=4          # includes std::range_error on clipboard text
-  # callApplication, and publicOperation (public_operation.hpp).
-  src/core_internal.hpp=1
+  # executeApplication and publicOperation.
+  src/application_callback.hpp=1
   src/public_operation.hpp=1
   # Public functions (UiState::stop reading the message of the exception it records (2), ~HostClaim, and
   # std::invalid_argument turned into invalidValue (1)) and the terminate that ends a failed stop (1).
@@ -82,7 +82,7 @@ function(check_catch_sites root)
     endif()
   endforeach()
   if(failures)
-    message(FATAL_ERROR "Catch handlers differ from tests/catch_sites.cmake. Call application code through "
-      "detail::UiState::callApplication; see that file for the boundaries that may catch.\n${failures}")
+    message(FATAL_ERROR "Catch handlers differ from tests/catch_sites.cmake. Route application calls through "
+      "detail::executeApplication; see that file for the boundaries that may catch.\n${failures}")
   endif()
 endfunction()
