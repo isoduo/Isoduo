@@ -1,6 +1,7 @@
 #pragma once
 // The small types and lookups that readers of the UI environment need without seeing inside it. UiState is only a
 // name here; core_internal.hpp defines it, and a reader that must not see its members includes this header only.
+#include "application_callback.hpp"
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
@@ -18,6 +19,9 @@ namespace isoduo {
 using Id = std::string;
 namespace detail {
 class UiState;
+inline const char* stopReasonCode(StopReasonKind kind) noexcept {
+    return kind == StopReasonKind::internalError ? "internalError" : "applicationException";
+}
 class LayoutMeasure;
 struct TextHit { unsigned offset = 0; bool upstream = false; };
 // A component as the framework keeps it: the application's configuration plus its component type (#96). The public
@@ -51,25 +55,6 @@ public:
     Callback& get() noexcept { return callback_; }
 private:
     Callback callback_{};
-};
-// A callable that application code may replace while it is running: a source's read, a field's write, a button's action or
-// the Ui::onChange callback. Whoever runs it holds it first, so a replacement takes its place without destroying the
-// running one. It is shared, never copied, so what it keeps between calls stays with it. An empty callable is held as null.
-template <class Callback> std::shared_ptr<Callback> shareForReplacement(Callback callback) {
-    return callback ? std::make_shared<Callback>(std::move(callback)) : nullptr;
-}
-// Such a callable as a member: a write callback a component's state keeps, or the Ui::onChange callback. As with
-// StoredCallback, a read layer can only ask whether there is one.
-template <class Callback> class ReplaceableCallback {
-public:
-    ReplaceableCallback() = default;
-    ReplaceableCallback(const ReplaceableCallback&) = delete;
-    ReplaceableCallback& operator=(const ReplaceableCallback&) = delete;
-    ReplaceableCallback& operator=(Callback callback) { callback_ = shareForReplacement(std::move(callback)); return *this; }
-    explicit operator bool() const { return static_cast<bool>(callback_); }
-    std::shared_ptr<Callback> hold() noexcept { return callback_; }
-private:
-    std::shared_ptr<Callback> callback_;
 };
 // The read function a state has installed. A read layer may run it.
 template <class T> class InstalledRead {

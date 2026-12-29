@@ -205,10 +205,10 @@ public:
     // `read` may connect another source: the running function is held here, so the replacement does not destroy it.
     template <class T> std::optional<T> readSource(const InstalledRead<T>& read, std::string_view where) const {
         std::optional<T> value;
-        const auto running = read.hold();
+        const auto running = retainApplication(read.hold());
         // `read` may remove the component: the state lasts until the read returns, for what the caller holds in it.
         const auto held = sharedState();
-        if (!readApplication(where, [&] { value.emplace((*running)()); })) return std::nullopt;
+        if (!readApplication(where, [&] { value.emplace(running()); })) return std::nullopt;
         return value;
     }
     // The UI environment has stopped (ADR 0022).

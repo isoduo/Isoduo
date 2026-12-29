@@ -1394,7 +1394,7 @@ Result detail::UiState::invoke(std::string_view id) {
         ~Reset() { executing.clear(); }
     } reset{executing_};
     auto result = callApplication(Stop{"invoke: action", kind}, std::array{&invoking_},
-                                  [action = it->second.callback] { return (*action)(); });
+                                  retainApplication(it->second.callback));
     if (!result) return {Status::failed, u"Action failed and the UI stopped"};
     return std::move(*result);
 }
