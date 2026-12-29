@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR04 · V01 appearance review</title>
+<style>
+  body { margin: 2rem auto; padding: 0 2vw; max-width: 1944px; color: #1e2a31;
+         background: #f2f4f6; font: 1rem/1.55 system-ui, sans-serif }
+  h1, p { margin: .4rem 0 }
+  code { overflow-wrap: anywhere }
+  a { color: #155e75 }
+  main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 2rem }
+  figure { margin: 0 }
+  figcaption { font-weight: 600; margin-bottom: .5rem }
+  img { display: block; width: 100%; height: auto; box-shadow: 0 1px 5px #0002; cursor: zoom-in }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr } }
+</style>
+<h1>PR04 · V01 appearance review</h1>
+<p><code>@REVISION@</code> · windows-clang-cl-release · CPU reference · 960 × 720 at 100%</p>
+<p>Review typography, spacing and visual presentation across all 16 variants. Open an image for full resolution.</p>
+<p><a href="trial.tsv">Manifest</a> · <a href="font-switch-timing.tsv">Font switch timing</a> ·
+<a href="build.txt">Build</a> · <a href="SHA256SUMS">SHA-256</a></p>
+<main>
+@cards@</main>
+</html>
