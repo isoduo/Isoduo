@@ -9,6 +9,7 @@
 #include "appearance_calls.hpp"
 #include "component_calls.hpp"
 #include "component_context.hpp"
+#include "component_store.hpp"
 #include "core_types.hpp"
 #include "confirmation_groups.hpp"
 #include "field_connection.hpp"
@@ -421,7 +422,11 @@ public:
         std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit);
     UiState(const UiState&)=delete;
     UiState& operator=(const UiState&)=delete;
-    const std::vector<Component>& components() const { return components_; }
+    template<class Read> void readComponentsInOrder(Read read) const { components_.readInOrder(read); }
+    ComponentIdentity layoutIdentity(const Component& component) const { return identityOf(component); }
+    const Component* layoutRecord(const ComponentIdentity& identity) const {
+        return sameInstance(identity) ? find(identity.id_) : nullptr;
+    }
     // Internal inspection seam for reclamation regressions.
     std::array<std::size_t, 9> storageCounts() const;
     Component* find(std::string_view id);
@@ -688,7 +693,7 @@ private:
     const Appearance* boundAppearance_ = nullptr;
     bool drawing_ = false;
     std::thread::id owner_ = std::this_thread::get_id();
-    std::vector<Component> components_;
+    ComponentStore components_;
     std::map<Id, std::uint64_t, std::less<>> semanticInstances_;
     std::uint64_t nextSemanticInstance_ = 0;
     // The source notification of a field the engine connects. The field is looked up only after the operation's

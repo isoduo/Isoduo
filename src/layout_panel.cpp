@@ -2,7 +2,14 @@
 #include "core_internal.hpp"
 
 namespace isoduo::detail {
-const std::vector<Component>& LayoutPanel::components() const { return ui_.components(); }
+std::vector<std::pair<Id, LabelKind>> LayoutPanel::associatedLabels(std::string_view target) const {
+    std::vector<std::pair<Id, LabelKind>> labels;
+    ui_.readComponentsInOrder([&](const Component& component) {
+        if (component.target == target && ui_.available(component.id, true).status != Status::notFound)
+            labels.emplace_back(component.id, component.labelKind);
+    });
+    return labels;
+}
 const Component* LayoutPanel::find(std::string_view id) const { return ui_.find(id); }
 std::optional<Id> LayoutPanel::layoutId(const ComponentHandle& handle) const { return ui_.layoutId(handle); }
 ComponentHandle LayoutPanel::layoutHandle(std::string_view id) { return ui_.layoutHandle(id); }

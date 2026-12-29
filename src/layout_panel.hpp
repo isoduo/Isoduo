@@ -17,7 +17,7 @@ public:
     LayoutPanel(UiState& ui) : ui_(ui) {}
 
     // Lookups.
-    const std::vector<Component>& components() const;
+    std::vector<std::pair<Id, LabelKind>> associatedLabels(std::string_view target) const;
     const Component* find(std::string_view id) const;
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
     ComponentHandle layoutHandle(std::string_view id);

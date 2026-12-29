@@ -64,9 +64,7 @@ public:
     const Component* operator->() const { return &**this; }
 private:
     UiState& ui_;
-    Id id_;
-    // Where the record was last found, so that an access need not search all of them. Only a removal ahead of it moves it.
-    mutable std::size_t position_;
+    ComponentIdentity identity_;
 };
 // The four contexts below keep the UiState behind them to themselves (ADR 0024): a module reaches the shared UI
 // foundation through the layer a context hands out.

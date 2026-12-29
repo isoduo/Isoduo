@@ -291,7 +291,7 @@ void detail::UiState::commitRemovals() {
         visibility_.erase(id);
         semanticBounds_.erase(id); semanticOptions_.erase(id); semanticPositions_.erase(id);
         std::erase(semanticOrder_, id);
-        std::erase_if(components_, [&](const Component& component) { return component.id == id; });
+        components_.retire(id);
         semanticInstances_.erase(id);
         instances_.erase(id);
         retiring_.clear();
@@ -305,7 +305,7 @@ Id detail::UiState::addInstance(Component component) {
     ComponentInstance instance;
     instance.state = componentType(component.kind).createState(component);
     instances_.insert_or_assign(id, std::move(instance));
-    components_.push_back(std::move(component));
+    components_.insert(std::move(component));
     return id;
 }
 // The generic end of a type's state at the removal safe point: subscriptions first, then the state itself.
@@ -428,7 +428,7 @@ Result detail::UiState::setPaletteOverrides(std::vector<PaletteOverride> overrid
 detail::UiState::UiState(std::vector<Component> components) : components_(std::move(components)) {
     OperationScope operation(this);
     std::map<Id, bool> ids;
-    for (const auto& component : components_) {
+    components_.readInOrder([&](const Component& component) {
         (void)detail::componentType(component.kind);
         if (detail::componentType(component.kind).requiresTypedCreation()) throw std::invalid_argument("Component requires typed creation");
         if (component.id.empty() || !ids.emplace(component.id, true).second)
@@ -436,13 +436,15 @@ detail::UiState::UiState(std::vector<Component> components) : components_(std::m
         if (!validTextFlow(component)) throw std::invalid_argument("Invalid text alignment or spacing");
         instances_.try_emplace(component.id);
         detail::componentType(component.kind).adopt(component);
-    }
-    for (const auto& component : components_)
+    });
+    components_.readInOrder([&](const Component& component) {
         if (!component.target.empty() && (!detail::componentType(component.kind).canTarget() || !ids.contains(component.target)))
             throw std::invalid_argument("Only labels may target, and only known components");
+    });
     // Only after every component is accepted: a refused construction leaves no subscription behind.
-    for (const auto& component : components_)
+    components_.readInOrder([&](const Component& component) {
         instances_.at(component.id).state = detail::componentType(component.kind).createState(component);
+    });
 }
 bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) const {
     if (presentation_.focusIndicator == FocusIndicatorMode::never) return false;
@@ -1142,9 +1144,10 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requ
     s.invalid = !s.error.empty();
     // The labels are collected first, in component order, and read afterwards by id.
     std::vector<std::tuple<Id, LabelKind, std::weak_ptr<void>>> related;
-    for (const auto& other : components_)
+    components_.readInOrder([&](const Component& other) {
         if (other.target == id && !removalPending(other.id))
             related.emplace_back(other.id, other.labelKind, componentLifetime(other.id));
+    });
     for (const auto& [labelId, labelKind, labelLifetime] : related) {
         const auto removed = [&] { return labelLifetime.expired() || removalPending(labelId); };
         if (removed()) continue;
@@ -1192,12 +1195,10 @@ std::u16string detail::UiState::text(std::string_view id) {
     return read.component().value;
 }
 detail::Component* detail::UiState::find(std::string_view id) {
-    auto it = std::find_if(components_.begin(), components_.end(), [&](const auto& component) { return component.id == id; });
-    return it == components_.end() ? nullptr : &*it;
+    return components_.find(id);
 }
 const detail::Component* detail::UiState::find(std::string_view id) const {
-    auto it = std::find_if(components_.begin(), components_.end(), [&](const auto& component) { return component.id == id; });
-    return it == components_.end() ? nullptr : &*it;
+    return components_.find(id);
 }
 const EditSession* detail::UiState::edit(std::string_view id) {
     OperationScope operation(this);
@@ -1427,8 +1428,9 @@ void detail::UiState::clearVerticalScroll(const Id& id) {
 }
 std::vector<Id> detail::UiState::focusOrder() const {
     std::vector<Id> order;
-    for (const auto& component : components_)
+    components_.readInOrder([&](const Component& component) {
         if (focusable(component)) order.push_back(component.id);
+    });
     return order;
 }
 // The new focus is readable at once; owner notifications queue behind the one being delivered
@@ -2045,13 +2047,13 @@ void detail::UiState::semanticFrame(const Frame& frame) {
             options.assign(popupAt(p.id).items, {});
             for (std::size_t i=0; i<p.options.size(); ++i) options[p.optionStart+i] = intersect(p.options[i], p.clip);
         } else for (auto option : p.options) options.push_back(intersect(option, p.clip));
-        for (const auto& component : components_) {
-            if (component.target != p.id || removalPending(component.id)) continue;
+        components_.readInOrder([&](const Component& component) {
+            if (component.target != p.id || removalPending(component.id)) return;
             const std::vector<Line>* lines = nullptr;
             if (component.labelKind == LabelKind::name) lines = &p.labelLines;
             else if (component.labelKind == LabelKind::description) lines = &p.descriptionLines;
             else if (component.labelKind == LabelKind::error) lines = &p.errorLines;
-            if (!lines) continue;
+            if (!lines) return;
             for (const auto& line : *lines) {
                 auto r = intersect(line.bounds, p.clip);
                 if (r.w <= 0 || r.h <= 0) continue;
@@ -2062,7 +2064,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
                     it->second = {x, y, std::max(old.x + old.w, r.x + r.w) - x, std::max(old.y + old.h, r.y + r.h) - y};
                 }
             }
-        }
+        });
     };
     for (const auto& p : frame.items) store(p);
     for (const auto& p : frame.overlays) {
@@ -2171,7 +2173,9 @@ Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& par
     if (auto menu = u.menuChildren(parent)) return {Status::ok, {}, *menu};
     std::vector<NodeRef> result;
     if (parent.id.empty() && !parent.item) {
-        for (const auto& c : u.components_) if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
+        u.components_.readInOrder([&](const Component& c) {
+            if (c.page != "dialog" && !u.removalPending(c.id)) result.push_back({c.id});
+        });
         for (const auto& [id, type] : u.overlayIds) result.push_back({id});
         std::stable_sort(result.begin(), result.end(), [&](const NodeRef& a, const NodeRef& b) {
             auto ai = u.semanticPositions_.find(a.id), bi = u.semanticPositions_.find(b.id);
@@ -2183,8 +2187,9 @@ Query<std::vector<NodeRef>> detail::UiState::semanticChildren(const NodeRef& par
         auto node = SemanticTree(*this).get(parent); if (!node) return {node.status, node.message, {}};
         if (!parent.item && node.get()->role == Role::dialog) {
             const auto& members = u.dialogs_.at(parent.id).members;
-            for (const auto& c : u.components_)
+            u.components_.readInOrder([&](const Component& c) {
                 if (std::find(members.begin(), members.end(), c.id) != members.end() && !u.removalPending(c.id)) result.push_back({c.id});
+            });
         } else if (!parent.item) {
             const bool wasComponent = u.find(parent.id) != nullptr;
             auto s = u.describe(parent.id);

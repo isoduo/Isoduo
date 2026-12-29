@@ -985,14 +985,13 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     auto record = [&](const Placement& p) {
         visibility[p.id] = visibility[p.id] || visible(p.bounds, p.clip);
         if (!detail::componentType(p.kind).labelsInPlacement()) return;
-        for (const auto& component : a.ui.components()) {
-            if (component.target != p.id || a.ui.available(component.id, true).status == Status::notFound) continue;
+        for (const auto& [id, kind] : a.ui.associatedLabels(p.id)) {
             const std::vector<Line>* lines = nullptr;
-            if (component.labelKind == LabelKind::name) lines = &p.labelLines;
-            else if (component.labelKind == LabelKind::description) lines = &p.descriptionLines;
-            else if (component.labelKind == LabelKind::error) lines = &p.errorLines;
+            if (kind == LabelKind::name) lines = &p.labelLines;
+            else if (kind == LabelKind::description) lines = &p.descriptionLines;
+            else if (kind == LabelKind::error) lines = &p.errorLines;
             if (lines) for (const auto& line : *lines)
-                visibility[component.id] = visibility[component.id] || visible(line.bounds, p.clip);
+                visibility[id] = visibility[id] || visible(line.bounds, p.clip);
         }
     };
     for (const auto& item : a.frame.items) record(item);

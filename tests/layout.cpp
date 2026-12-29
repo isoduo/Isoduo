@@ -43,6 +43,30 @@ void appearanceControlsComponentWordsAndGeometry() {
           placed->lines[1].bounds.x == 42, "Appearance controls disabled wording and option geometry");
 }
 
+void measureCanGrowStorageAndRemoveAnEarlierComponent() {
+    auto ui = test::createUi();
+    const auto earlier = test::requireValue(ui->addButton({.id = "z-earlier", .label = u"Earlier"}));
+    const auto survivor = test::requireValue(ui->addButton({.id = "a-survivor", .label = u"Survivor"}));
+    test::CallingMeasure measure;
+    bool firstMeasure = true;
+    measure.call = [&] {
+        if (!std::exchange(firstMeasure, false)) return;
+        check(bool(earlier.remove()), "Measurement can retire a previous component");
+        for (int i = 0; i < 64; ++i)
+            test::requireValue(ui->addButton({.id = "added-" + std::to_string(i)}));
+    };
+    ScrollState scroll;
+    const auto node = layout::component(survivor);
+    const auto frame = arrange(node, *ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+    const auto* placed = frame.find(survivor);
+    check(!firstMeasure && frame.result && placed && !placed->lines.empty() &&
+          placed->lines.front().text == u"Survivor", "Arrangement keeps the original component across measurement");
+    const auto children = test::requireValue(ui->semantics().children({}));
+    check(children.size() == 65 && children.front() == NodeRef{"a-survivor"} &&
+          children[1] == NodeRef{"added-0"} && children.back() == NodeRef{"added-63"},
+          "Retirement and growth preserve the order of surviving declarations");
+}
+
 void registeredComponentReachesLayoutHitAndInput() {
     constexpr auto testKind = static_cast<ComponentKind>(100);
     TestComponent component;
@@ -825,6 +849,7 @@ int main() {
         {"B04 stack and popup edge placement", stackAndPopupEdgesFollowPaintOrder},
         {"C07 slider track and drag", sliderTrackAndDragShareGeometry},
         {"C05 radio pointer geometry", radioOptionsShareGeometryWithPointerInput},
+        {"Measurement can grow storage and retire an earlier component", measureCanGrowStorageAndRemoveAnEarlierComponent},
         {"Registered component reaches layout, hit and input", registeredComponentReachesLayoutHitAndInput},
         {"#206 1-4 invalid nested scroll height", layoutRejectsInvalidScrollHeight},
         {"#206 1-4 invalid vertical text height", layoutRejectsInvalidVerticalHeight},
