@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "vertical.hpp"
 #include "check.hpp"
@@ -447,43 +447,138 @@ void theScrollPositionFollowsTheContentWhenItShrinks() {
 }
 }
 
-int main(int argc, char** argv) {
-    static const test::Case cases[] = {
-        {"han_fullwidth_and_emoji_stay_upright", hanFullwidthAndEmojiStayUpright},
-        {"latin_words_and_sentences_rotate_as_one_run", latinWordsAndSentencesRotateAsOneRun},
-        {"digits_follow_the_combine_limit", digitsFollowTheCombineLimit},
-        {"punctuation_gets_the_taiwan_placement_classes", punctuationGetsTheTaiwanPlacementClasses},
-        {"a_full_column_wraps_to_the_next_column", aFullColumnWrapsToTheNextColumn},
-        {"a_line_break_starts_a_new_column", aLineBreakStartsANewColumn},
-        {"a_zero_height_never_wraps", aZeroHeightNeverWraps},
-        {"latin_words_move_whole_and_long_words_are_cut", latinWordsMoveWholeAndLongWordsAreCut},
-        {"a_digit_group_takes_one_cell", aDigitGroupTakesOneCell},
-        {"a_label_is_horizontal_unless_told_otherwise", aLabelIsHorizontalUnlessToldOtherwise},
-        {"creation_rejects_a_bad_digit_limit_and_other_components", creationRejectsABadDigitLimitAndOtherComponents},
-        {"the_typed_handle_reads_and_writes_both_properties", theTypedHandleReadsAndWritesBothProperties},
-        {"the_semantic_layer_matches_the_typed_handle", theSemanticLayerMatchesTheTypedHandle},
-        {"a_property_change_is_announced", aPropertyChangeIsAnnounced},
-        {"a_vertical_label_has_the_given_height_and_its_width_follows_its_columns", aVerticalLabelHasTheGivenHeightAndItsWidthFollowsItsColumns},
-        {"columns_run_from_right_to_left", columnsRunFromRightToLeft},
-        {"a_line_break_opens_a_new_column_in_the_layout", aLineBreakOpensANewColumnInTheLayout},
-        {"a_horizontal_label_in_the_same_slot_lays_out_as_before", aHorizontalLabelInTheSameSlotLaysOutAsBefore},
-        {"too_many_columns_make_the_label_scroll_sideways", tooManyColumnsMakeTheLabelScrollSideways},
-        {"the_wheel_moves_a_sideways_label_toward_the_end_of_the_text", theWheelMovesASidewaysLabelTowardTheEndOfTheText},
-        {"the_scrollbar_thumb_maps_back_to_an_offset", theScrollbarThumbMapsBackToAnOffset},
-        {"keyboard_arrows_scroll_a_focused_sideways_label", keyboardArrowsScrollAFocusedSidewaysLabel},
-        {"the_digit_limit_and_the_mode_change_the_next_arrangement_from_either_entry", theDigitLimitAndTheModeChangeTheNextArrangementFromEitherEntry},
-        {"the_page_can_reveal_a_vertical_label_like_any_component", thePageCanRevealAVerticalLabelLikeAnyComponent},
-        {"a_very_long_word_flows_without_reshaping_every_candidate", aVeryLongWordFlowsWithoutReshapingEveryCandidate},
-        {"shift_wheel_reaches_only_the_sideways_label", shiftWheelReachesOnlyTheSidewaysLabel},
-        {"a_vertical_label_inside_a_scrolling_page_chains_the_wheel_to_the_page", aVerticalLabelInsideAScrollingPageChainsTheWheelToThePage},
-        {"text_size_and_scale_change_the_columns", textSizeAndScaleChangeTheColumns},
-        {"the_scroll_position_follows_the_content_when_it_shrinks", theScrollPositionFollowsTheContentWhenItShrinks},
-        {"the_text_flow_properties_map_onto_columns", theTextFlowPropertiesMapOntoColumns},
-        {"alignment_places_each_column_at_the_top_center_or_bottom", alignmentPlacesEachColumnAtTheTopCenterOrBottom},
-        {"line_spacing_is_the_distance_between_columns", lineSpacingIsTheDistanceBetweenColumns},
-        {"paragraph_spacing_separates_paragraphs_not_columns_of_one_paragraph", paragraphSpacingSeparatesParagraphsNotColumnsOfOneParagraph},
-        {"the_three_properties_leave_a_horizontal_label_to_the_horizontal_rules", theThreePropertiesLeaveAHorizontalLabelToTheHorizontalRules},
-    };
-    test::registerHeadlessCases("vertical", cases);
-    return test::runHeadless(argc, argv);
+TEST(vertical, han_fullwidth_and_emoji_stay_upright) {
+    hanFullwidthAndEmojiStayUpright();
+}
+
+TEST(vertical, latin_words_and_sentences_rotate_as_one_run) {
+    latinWordsAndSentencesRotateAsOneRun();
+}
+
+TEST(vertical, digits_follow_the_combine_limit) {
+    digitsFollowTheCombineLimit();
+}
+
+TEST(vertical, punctuation_gets_the_taiwan_placement_classes) {
+    punctuationGetsTheTaiwanPlacementClasses();
+}
+
+TEST(vertical, a_full_column_wraps_to_the_next_column) {
+    aFullColumnWrapsToTheNextColumn();
+}
+
+TEST(vertical, a_line_break_starts_a_new_column) {
+    aLineBreakStartsANewColumn();
+}
+
+TEST(vertical, a_zero_height_never_wraps) {
+    aZeroHeightNeverWraps();
+}
+
+TEST(vertical, latin_words_move_whole_and_long_words_are_cut) {
+    latinWordsMoveWholeAndLongWordsAreCut();
+}
+
+TEST(vertical, a_digit_group_takes_one_cell) {
+    aDigitGroupTakesOneCell();
+}
+
+TEST(vertical, a_label_is_horizontal_unless_told_otherwise) {
+    aLabelIsHorizontalUnlessToldOtherwise();
+}
+
+TEST(vertical, creation_rejects_a_bad_digit_limit_and_other_components) {
+    creationRejectsABadDigitLimitAndOtherComponents();
+}
+
+TEST(vertical, the_typed_handle_reads_and_writes_both_properties) {
+    theTypedHandleReadsAndWritesBothProperties();
+}
+
+TEST(vertical, the_semantic_layer_matches_the_typed_handle) {
+    theSemanticLayerMatchesTheTypedHandle();
+}
+
+TEST(vertical, a_property_change_is_announced) {
+    aPropertyChangeIsAnnounced();
+}
+
+TEST(vertical, a_vertical_label_has_the_given_height_and_its_width_follows_its_columns) {
+    aVerticalLabelHasTheGivenHeightAndItsWidthFollowsItsColumns();
+}
+
+TEST(vertical, columns_run_from_right_to_left) {
+    columnsRunFromRightToLeft();
+}
+
+TEST(vertical, a_line_break_opens_a_new_column_in_the_layout) {
+    aLineBreakOpensANewColumnInTheLayout();
+}
+
+TEST(vertical, a_horizontal_label_in_the_same_slot_lays_out_as_before) {
+    aHorizontalLabelInTheSameSlotLaysOutAsBefore();
+}
+
+TEST(vertical, too_many_columns_make_the_label_scroll_sideways) {
+    tooManyColumnsMakeTheLabelScrollSideways();
+}
+
+TEST(vertical, the_wheel_moves_a_sideways_label_toward_the_end_of_the_text) {
+    theWheelMovesASidewaysLabelTowardTheEndOfTheText();
+}
+
+TEST(vertical, the_scrollbar_thumb_maps_back_to_an_offset) {
+    theScrollbarThumbMapsBackToAnOffset();
+}
+
+TEST(vertical, keyboard_arrows_scroll_a_focused_sideways_label) {
+    keyboardArrowsScrollAFocusedSidewaysLabel();
+}
+
+TEST(vertical, the_digit_limit_and_the_mode_change_the_next_arrangement_from_either_entry) {
+    theDigitLimitAndTheModeChangeTheNextArrangementFromEitherEntry();
+}
+
+TEST(vertical, the_page_can_reveal_a_vertical_label_like_any_component) {
+    thePageCanRevealAVerticalLabelLikeAnyComponent();
+}
+
+TEST(vertical, a_very_long_word_flows_without_reshaping_every_candidate) {
+    aVeryLongWordFlowsWithoutReshapingEveryCandidate();
+}
+
+TEST(vertical, shift_wheel_reaches_only_the_sideways_label) {
+    shiftWheelReachesOnlyTheSidewaysLabel();
+}
+
+TEST(vertical, a_vertical_label_inside_a_scrolling_page_chains_the_wheel_to_the_page) {
+    aVerticalLabelInsideAScrollingPageChainsTheWheelToThePage();
+}
+
+TEST(vertical, text_size_and_scale_change_the_columns) {
+    textSizeAndScaleChangeTheColumns();
+}
+
+TEST(vertical, the_scroll_position_follows_the_content_when_it_shrinks) {
+    theScrollPositionFollowsTheContentWhenItShrinks();
+}
+
+TEST(vertical, the_text_flow_properties_map_onto_columns) {
+    theTextFlowPropertiesMapOntoColumns();
+}
+
+TEST(vertical, alignment_places_each_column_at_the_top_center_or_bottom) {
+    alignmentPlacesEachColumnAtTheTopCenterOrBottom();
+}
+
+TEST(vertical, line_spacing_is_the_distance_between_columns) {
+    lineSpacingIsTheDistanceBetweenColumns();
+}
+
+TEST(vertical, paragraph_spacing_separates_paragraphs_not_columns_of_one_paragraph) {
+    paragraphSpacingSeparatesParagraphsNotColumnsOfOneParagraph();
+}
+
+TEST(vertical, the_three_properties_leave_a_horizontal_label_to_the_horizontal_rules) {
+    theThreePropertiesLeaveAHorizontalLabelToTheHorizontalRules();
 }

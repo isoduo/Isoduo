@@ -338,7 +338,6 @@ void registerWorkload(const char* phase, Work work, std::size_t expected = 0, bo
         try {
             for (auto iteration : state) {
                 (void)iteration;
-                test::checks = 0;
                 Sample sample{.phase = phase, .allocated = {}};
                 activeSample = &sample;
                 work(size);

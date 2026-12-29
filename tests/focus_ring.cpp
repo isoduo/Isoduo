@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 // Focus ring (#90): every component draws its focus indicator as one closed rounded frame whose
 // thickness, radius, color and visibility the code controls.
 //
@@ -585,27 +585,74 @@ void neverLeavesTheSemanticLayerAndTheFocusTooltipAlone() {
     (void)subscription;
 }
 }
-int main(int argc, char** argv) {
-    static const test::Case cases[] = {
-        {"option_ring_follows_enabled_focus_target", optionRingFollowsEnabledFocusTarget},
-        {"ring_width_and_radius_accept_their_bounds_and_refuse_the_rest", ringWidthAndRadiusAcceptTheirBoundsAndRefuseTheRest},
-        {"focus_is_a_palette_role_equal_to_accent_by_default", focusIsAPaletteRoleEqualToAccentByDefault},
-        {"a_custom_appearance_that_assigns_accent_afterwards_keeps_the_ring_on_its_accent", aCustomAppearanceThatAssignsAccentAfterwardsKeepsTheRingOnItsAccent},
-        {"replacing_accent_moves_focus_unless_focus_is_replaced_too", replacingAccentMovesFocusUnlessFocusIsReplacedToo},
-        {"focus_needs_three_to_one_on_every_surface", focusNeedsThreeToOneOnEverySurface},
-        {"every_component_draws_one_closed_rounded_ring", everyComponentDrawsOneClosedRoundedRing},
-        {"the_driver_reaches_single_line_multi_line_rich_and_underline_text_fields", theDriverReachesSingleLineMultiLineRichAndUnderlineTextFields},
-        {"the_ring_never_covers_content_and_never_erases_it", theRingNeverCoversContentAndNeverErasesIt},
-        {"pressing_tab_through_the_page_moves_nothing", pressingTabThroughThePageMovesNothing},
-        {"a_new_thickness_changes_the_next_frames_ring_and_padding", aNewThicknessChangesTheNextFramesRingAndPadding},
-        {"a_set_radius_replaces_each_components_own_and_a_large_one_makes_a_capsule", aSetRadiusReplacesEachComponentsOwnAndALargeOneMakesACapsule},
-        {"the_ring_follows_the_focus_color_and_turns_error_colored_when_invalid", theRingFollowsTheFocusColorAndTurnsErrorColoredWhenInvalid},
-        {"an_unfocused_invalid_field_keeps_its_thin_error_frame", anUnfocusedInvalidFieldKeepsItsThinErrorFrame},
-        {"replacing_focus_or_accent_recolors_the_ring_as_the_ticket_says", replacingFocusOrAccentRecolorsTheRingAsTheTicketSays},
-        {"never_draws_no_focus_indicator_on_any_component", neverDrawsNoFocusIndicatorOnAnyComponent},
-        {"never_wins_over_keyboard_cues_and_keys_and_editable_text", neverWinsOverKeyboardCuesAndKeysAndEditableText},
-        {"never_leaves_the_semantic_layer_and_the_focus_tooltip_alone", neverLeavesTheSemanticLayerAndTheFocusTooltipAlone},
-    };
-    test::registerHeadlessCases("focus_ring", cases);
-    return test::runHeadless(argc, argv);
+TEST(focus_ring, option_ring_follows_enabled_focus_target) {
+    optionRingFollowsEnabledFocusTarget();
+}
+
+TEST(focus_ring, ring_width_and_radius_accept_their_bounds_and_refuse_the_rest) {
+    ringWidthAndRadiusAcceptTheirBoundsAndRefuseTheRest();
+}
+
+TEST(focus_ring, focus_is_a_palette_role_equal_to_accent_by_default) {
+    focusIsAPaletteRoleEqualToAccentByDefault();
+}
+
+TEST(focus_ring, a_custom_appearance_that_assigns_accent_afterwards_keeps_the_ring_on_its_accent) {
+    aCustomAppearanceThatAssignsAccentAfterwardsKeepsTheRingOnItsAccent();
+}
+
+TEST(focus_ring, replacing_accent_moves_focus_unless_focus_is_replaced_too) {
+    replacingAccentMovesFocusUnlessFocusIsReplacedToo();
+}
+
+TEST(focus_ring, focus_needs_three_to_one_on_every_surface) {
+    focusNeedsThreeToOneOnEverySurface();
+}
+
+TEST(focus_ring, every_component_draws_one_closed_rounded_ring) {
+    everyComponentDrawsOneClosedRoundedRing();
+}
+
+TEST(focus_ring, the_driver_reaches_single_line_multi_line_rich_and_underline_text_fields) {
+    theDriverReachesSingleLineMultiLineRichAndUnderlineTextFields();
+}
+
+TEST(focus_ring, the_ring_never_covers_content_and_never_erases_it) {
+    theRingNeverCoversContentAndNeverErasesIt();
+}
+
+TEST(focus_ring, pressing_tab_through_the_page_moves_nothing) {
+    pressingTabThroughThePageMovesNothing();
+}
+
+TEST(focus_ring, a_new_thickness_changes_the_next_frames_ring_and_padding) {
+    aNewThicknessChangesTheNextFramesRingAndPadding();
+}
+
+TEST(focus_ring, a_set_radius_replaces_each_components_own_and_a_large_one_makes_a_capsule) {
+    aSetRadiusReplacesEachComponentsOwnAndALargeOneMakesACapsule();
+}
+
+TEST(focus_ring, the_ring_follows_the_focus_color_and_turns_error_colored_when_invalid) {
+    theRingFollowsTheFocusColorAndTurnsErrorColoredWhenInvalid();
+}
+
+TEST(focus_ring, an_unfocused_invalid_field_keeps_its_thin_error_frame) {
+    anUnfocusedInvalidFieldKeepsItsThinErrorFrame();
+}
+
+TEST(focus_ring, replacing_focus_or_accent_recolors_the_ring_as_the_ticket_says) {
+    replacingFocusOrAccentRecolorsTheRingAsTheTicketSays();
+}
+
+TEST(focus_ring, never_draws_no_focus_indicator_on_any_component) {
+    neverDrawsNoFocusIndicatorOnAnyComponent();
+}
+
+TEST(focus_ring, never_wins_over_keyboard_cues_and_keys_and_editable_text) {
+    neverWinsOverKeyboardCuesAndKeysAndEditableText();
+}
+
+TEST(focus_ring, never_leaves_the_semantic_layer_and_the_focus_tooltip_alone) {
+    neverLeavesTheSemanticLayerAndTheFocusTooltipAlone();
 }

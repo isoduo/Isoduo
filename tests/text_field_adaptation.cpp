@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 // Appearance adaptation of the text field (ADR 0023). An appearance decides where the label, the editor, the description and
 // the error of a text field go, while editing, caret hits, selection, input-method composition and the semantic tree stay the
 // type's. The test appearances exist in this file or the shared adaptation fixture, registered for the length of a case.
@@ -484,19 +484,38 @@ void printTrace() {
 }
 }
 
-int main(int argc, char** argv) {
-    if (argc > 1 && std::strcmp(argv[1], "--print") == 0) { printTrace(); return 0; }
-    static const test::Case cases[] = {
-        {"officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation", officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation},
-        {"officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks", officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks},
-        {"aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook", aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook},
-        {"thePublicHookOfAnotherAppearanceIsNotChecked", thePublicHookOfAnotherAppearanceIsNotChecked},
-        {"editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement", editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement},
-        {"theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse", theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse},
-        {"anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError", anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError},
-        {"compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition", compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition},
-        {"compactDensityMayNotDropARole", compactDensityMayNotDropARole},
-    };
-    test::registerHeadlessCases("text_field_adaptation", cases);
-    return test::runHeadless(argc, argv);
+TEST(text_field_adaptation, officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation) {
+    officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation();
+}
+
+TEST(text_field_adaptation, officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks) {
+    officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks();
+}
+
+TEST(text_field_adaptation, aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook) {
+    aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook();
+}
+
+TEST(text_field_adaptation, thePublicHookOfAnotherAppearanceIsNotChecked) {
+    thePublicHookOfAnotherAppearanceIsNotChecked();
+}
+
+TEST(text_field_adaptation, editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement) {
+    editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement();
+}
+
+TEST(text_field_adaptation, theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse) {
+    theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse();
+}
+
+TEST(text_field_adaptation, anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError) {
+    anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError();
+}
+
+TEST(text_field_adaptation, compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition) {
+    compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition();
+}
+
+TEST(text_field_adaptation, compactDensityMayNotDropARole) {
+    compactDensityMayNotDropARole();
 }

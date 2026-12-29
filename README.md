@@ -734,12 +734,20 @@ private window station. It requires Windows Secondary Logon to start the local
 worker and fails if it cannot establish isolation. The `serialized_contract`
 test checks the same rich-text wire round trip without Windows.
 
-Run `ctest --test-dir <build-dir> --output-on-failure -R "^(public_api_failure|subscription_termination|desktop_stop_admission_.*)$"`
+Run `ctest --test-dir <build-dir> --output-on-failure -R "^(public_api_failure(_allocation)?[.].*|subscription_termination|desktop_stop_admission_.*)$"`
 for the helper exception contracts. A core-only build exercises helper faults and subscription cleanup.
 A desktop build adds font catalog faults and custom appearance repaint tests on both renderers. Run the
 desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The demos exercise successful
 appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
-`public_api_failure` runs its allocation fault cases in Debug and Release.
+The `public_api_failure_allocation` cases run in Debug and Release. To reproduce
+one case, use its exact CTest name:
+
+```sh
+ctest --test-dir <build-dir> --output-on-failure -R "^public_api_failure_allocation[.]Layout_builder_allocation_failure$"
+```
+
+Use `ctest --test-dir <build-dir> -N` to list the names discovered for the
+configured platform.
 
 ## Rerun the button test
 

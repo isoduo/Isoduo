@@ -2,6 +2,7 @@
 // Every expectation is measured on pixels (ink bounding boxes), never read back from the layout code.
 #include "text.hpp"
 #include "check.hpp"
+#include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -34,13 +35,9 @@ Ink inkOf(const Canvas& canvas) {
     return ink;
 }
 bool fontInstalled(const char* file) { return std::filesystem::exists(std::filesystem::path("C:/Windows/Fonts") / file); }
-// A weight whose font file is missing cannot be checked. That is a skip, never a pass: it is counted here and the
-// process ends with the CTest skip code (77) when nothing failed but something was not checked.
-int skippedWeights = 0;
 bool weightAvailable(const char* file) {
     if (fontInstalled(file)) return true;
     std::cout << "SKIP: " << file << " is not installed\n";
-    ++skippedWeights;
     return false;
 }
 
@@ -59,8 +56,12 @@ Canvas drawIn(Text& text, std::u16string_view value, VerticalForm form, Rect whe
 }
 
 void pointPunctuationSitsInTheMiddleOfTheCellInEveryWeight() {
+    bool missingWeight = false;
     for (const auto& weight : weights) {
-        if (!weightAvailable(weight.file)) continue;
+        if (!weightAvailable(weight.file)) {
+            missingWeight = true;
+            continue;
+        }
         auto text = textWith(weight);
         for (auto mark : {u"，", u"。", u"、", u"；", u"：", u"！", u"？"}) {
             auto ink = inkOf(drawIn(*text, mark, VerticalForm::point));
@@ -69,10 +70,15 @@ void pointPunctuationSitsInTheMiddleOfTheCellInEveryWeight() {
                   "The ink center is the cell center (Regular, Bold and Light alike)");
         }
     }
+    if (missingWeight) GTEST_SKIP() << "A required font weight is missing";
 }
 void bracketsOpenUpAndDown() {
+    bool missingWeight = false;
     for (const auto& weight : weights) {
-        if (!weightAvailable(weight.file)) continue;
+        if (!weightAvailable(weight.file)) {
+            missingWeight = true;
+            continue;
+        }
         auto text = textWith(weight);
         for (auto bracket : {u"（", u"）", u"《", u"》"}) {
             auto ink = inkOf(drawIn(*text, bracket, VerticalForm::bracket));
@@ -83,11 +89,16 @@ void bracketsOpenUpAndDown() {
         text->draw(plain, text->shape(u"「", em), cell.x, cell.y + em, {0, 0, 0});
         check(drawIn(*text, u"「", VerticalForm::bracket).pixels != plain.pixels, "A quote is drawn in its vertical form");
     }
+    if (missingWeight) GTEST_SKIP() << "A required font weight is missing";
 }
 void dashesAndEllipsesAreLinesThroughTheMiddleOfTwoCells() {
     const Rect two{cell.x, cell.y, em, 2 * em};
+    bool missingWeight = false;
     for (const auto& weight : weights) {
-        if (!weightAvailable(weight.file)) continue;
+        if (!weightAvailable(weight.file)) {
+            missingWeight = true;
+            continue;
+        }
         auto text = textWith(weight);
         for (auto [mark, form] : {std::pair{u"——", VerticalForm::line}}) {
             auto canvas = drawIn(*text, mark, form, two);
@@ -105,16 +116,22 @@ void dashesAndEllipsesAreLinesThroughTheMiddleOfTwoCells() {
               "The ellipsis is a dotted vertical line centered on its two cells");
         check(ellipsis.height() > em, "It spans more than one cell");
     }
+    if (missingWeight) GTEST_SKIP() << "A required font weight is missing";
 }
 void aMiddleDotIsCentered() {
+    bool missingWeight = false;
     for (const auto& weight : weights) {
-        if (!weightAvailable(weight.file)) continue;
+        if (!weightAvailable(weight.file)) {
+            missingWeight = true;
+            continue;
+        }
         auto text = textWith(weight);
         for (auto dot : {u"·", u"‧", u"・"}) {
             auto ink = inkOf(drawIn(*text, dot, VerticalForm::middleDot));
             check(ink.any() && std::abs(ink.cx() - (cell.x + em / 2.0)) <= tolerance && std::abs(ink.cy() - (cell.y + em / 2.0)) <= tolerance, "The dot sits in the middle of its cell");
         }
     }
+    if (missingWeight) GTEST_SKIP() << "A required font weight is missing";
 }
 // The oracle for sideways text: draw the same word horizontally, turn the picture a quarter turn clockwise,
 // and the vertical drawing must show the same shape.
@@ -140,8 +157,12 @@ void sidewaysTextIsTheHorizontalPictureTurnedClockwise() {
     check(total > 0 && differing * 5 < total, "The two pictures agree (clockwise, not counter-clockwise or mirrored)");
 }
 void combinedDigitsFitOneCell() {
+    bool missingWeight = false;
     for (const auto& weight : weights) {
-        if (!weightAvailable(weight.file)) continue;
+        if (!weightAvailable(weight.file)) {
+            missingWeight = true;
+            continue;
+        }
         auto text = textWith(weight);
         for (auto digits : {u"12", u"123"}) {
             auto ink = inkOf(drawIn(*text, digits, VerticalForm::combined));
@@ -152,6 +173,7 @@ void combinedDigitsFitOneCell() {
         auto three = inkOf(drawIn(*text, u"123", VerticalForm::combined));
         check(three.width() >= one.width() - 2, "More digits are not drawn narrower in total");
     }
+    if (missingWeight) GTEST_SKIP() << "A required font weight is missing";
 }
 void emojiAndHanStayInsideTheCell() {
     auto text = textWith(weights[0]);
@@ -181,21 +203,34 @@ void theRecordedDrawListMatchesTheDirectPicture() {
 }
 }
 
-int main() {
-    static const test::Case cases[] = {
-        {"point_punctuation_sits_in_the_middle_of_the_cell_in_every_weight", pointPunctuationSitsInTheMiddleOfTheCellInEveryWeight},
-        {"brackets_open_up_and_down", bracketsOpenUpAndDown},
-        {"dashes_and_ellipses_are_lines_through_the_middle_of_two_cells", dashesAndEllipsesAreLinesThroughTheMiddleOfTwoCells},
-        {"a_middle_dot_is_centered", aMiddleDotIsCentered},
-        {"sideways_text_is_the_horizontal_picture_turned_clockwise", sidewaysTextIsTheHorizontalPictureTurnedClockwise},
-        {"combined_digits_fit_one_cell", combinedDigitsFitOneCell},
-        {"emoji_and_han_stay_inside_the_cell", emojiAndHanStayInsideTheCell},
-        {"the_recorded_draw_list_matches_the_direct_picture", theRecordedDrawListMatchesTheDirectPicture},
-    };
-    const int result = test::run("vertical_text", cases);
-    if (result == 0 && skippedWeights) {
-        std::cout << "vertical_text: " << skippedWeights << " weight check(s) skipped (font file missing)\n";
-        return 77;
-    }
-    return result;
+TEST(vertical_text, point_punctuation_sits_in_the_middle_of_the_cell_in_every_weight) {
+    pointPunctuationSitsInTheMiddleOfTheCellInEveryWeight();
+}
+
+TEST(vertical_text, brackets_open_up_and_down) {
+    bracketsOpenUpAndDown();
+}
+
+TEST(vertical_text, dashes_and_ellipses_are_lines_through_the_middle_of_two_cells) {
+    dashesAndEllipsesAreLinesThroughTheMiddleOfTwoCells();
+}
+
+TEST(vertical_text, a_middle_dot_is_centered) {
+    aMiddleDotIsCentered();
+}
+
+TEST(vertical_text, sideways_text_is_the_horizontal_picture_turned_clockwise) {
+    sidewaysTextIsTheHorizontalPictureTurnedClockwise();
+}
+
+TEST(vertical_text, combined_digits_fit_one_cell) {
+    combinedDigitsFitOneCell();
+}
+
+TEST(vertical_text, emoji_and_han_stay_inside_the_cell) {
+    emojiAndHanStayInsideTheCell();
+}
+
+TEST(vertical_text, the_recorded_draw_list_matches_the_direct_picture) {
+    theRecordedDrawListMatchesTheDirectPicture();
 }

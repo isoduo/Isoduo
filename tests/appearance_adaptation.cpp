@@ -1,4 +1,4 @@
-#include "headless_google_test.hpp"
+#include <gtest/gtest.h>
 // Appearance adaptation of the radio group (ADR 0023, #312) and the checkbox (#313). An appearance can arrange the parts of
 // a radio group (here: the indicator on the right of the option text) or of a checkbox (here: the box on the right of the
 // label text) while selection, keys, focus, hover and the semantic tree stay the type's. The test appearances exist in
@@ -740,27 +740,70 @@ void printTrace() {
 }
 }
 
-int main(int argc, char** argv) {
-    if (argc > 1 && std::strcmp(argv[1], "--print") == 0) { printTrace(); return 0; }
-    static const test::Case cases[] = {
-        {"selectionKeysClicksAndSemanticsAreTheSameUnderAnotherArrangement", selectionKeysClicksAndSemanticsAreTheSameUnderAnotherArrangement},
-        {"indicatorIsDrawnOnTheSideTheAppearanceChooses", indicatorIsDrawnOnTheSideTheAppearanceChooses},
-        {"officialAppearancesKeepTheBaseArrangementWhileAnotherOneIsAdapted", officialAppearancesKeepTheBaseArrangementWhileAnotherOneIsAdapted},
-        {"focusRingAndHoverFollowTheOptionAreaEvenWhenNothingElseIsDrawn", focusRingAndHoverFollowTheOptionAreaEvenWhenNothingElseIsDrawn},
-        {"anOptionWithoutAreaIsAnInternalError", anOptionWithoutAreaIsAnInternalError},
-        {"anOptionOutsideTheComponentIsAnInternalError", anOptionOutsideTheComponentIsAnInternalError},
-        {"compactDensityMayMovePartsAndKeepsFocusAndSelection", compactDensityMayMovePartsAndKeepsFocusAndSelection},
-        {"compactDensityMayNotChangeWhichPartsExist", compactDensityMayNotChangeWhichPartsExist},
-        {"togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement", togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement},
-        {"boxIsDrawnOnTheSideTheAppearanceChooses", boxIsDrawnOnTheSideTheAppearanceChooses},
-        {"officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted", officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted},
-        {"frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn", frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn},
-        {"aCheckboxWithoutItsLabelIsAnInternalError", aCheckboxWithoutItsLabelIsAnInternalError},
-        {"aCheckboxWithoutItsErrorIsAnInternalError", aCheckboxWithoutItsErrorIsAnInternalError},
-        {"aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError", aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError},
-        {"compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked", compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked},
-        {"compactDensityMayNotDropTheCheckboxLabel", compactDensityMayNotDropTheCheckboxLabel},
-    };
-    test::registerHeadlessCases("appearance_adaptation", cases);
-    return test::runHeadless(argc, argv);
+TEST(appearance_adaptation, selectionKeysClicksAndSemanticsAreTheSameUnderAnotherArrangement) {
+    selectionKeysClicksAndSemanticsAreTheSameUnderAnotherArrangement();
+}
+
+TEST(appearance_adaptation, indicatorIsDrawnOnTheSideTheAppearanceChooses) {
+    indicatorIsDrawnOnTheSideTheAppearanceChooses();
+}
+
+TEST(appearance_adaptation, officialAppearancesKeepTheBaseArrangementWhileAnotherOneIsAdapted) {
+    officialAppearancesKeepTheBaseArrangementWhileAnotherOneIsAdapted();
+}
+
+TEST(appearance_adaptation, focusRingAndHoverFollowTheOptionAreaEvenWhenNothingElseIsDrawn) {
+    focusRingAndHoverFollowTheOptionAreaEvenWhenNothingElseIsDrawn();
+}
+
+TEST(appearance_adaptation, anOptionWithoutAreaIsAnInternalError) {
+    anOptionWithoutAreaIsAnInternalError();
+}
+
+TEST(appearance_adaptation, anOptionOutsideTheComponentIsAnInternalError) {
+    anOptionOutsideTheComponentIsAnInternalError();
+}
+
+TEST(appearance_adaptation, compactDensityMayMovePartsAndKeepsFocusAndSelection) {
+    compactDensityMayMovePartsAndKeepsFocusAndSelection();
+}
+
+TEST(appearance_adaptation, compactDensityMayNotChangeWhichPartsExist) {
+    compactDensityMayNotChangeWhichPartsExist();
+}
+
+TEST(appearance_adaptation, togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement) {
+    togglingKeysAndSemanticsAreTheSameUnderAnotherArrangement();
+}
+
+TEST(appearance_adaptation, boxIsDrawnOnTheSideTheAppearanceChooses) {
+    boxIsDrawnOnTheSideTheAppearanceChooses();
+}
+
+TEST(appearance_adaptation, officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted) {
+    officialAppearancesKeepTheBaseBoxWhileAnotherOneIsAdapted();
+}
+
+TEST(appearance_adaptation, frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn) {
+    frameFocusRingAndHoverFollowTheCheckableAreaEvenWhenNothingElseIsDrawn();
+}
+
+TEST(appearance_adaptation, aCheckboxWithoutItsLabelIsAnInternalError) {
+    aCheckboxWithoutItsLabelIsAnInternalError();
+}
+
+TEST(appearance_adaptation, aCheckboxWithoutItsErrorIsAnInternalError) {
+    aCheckboxWithoutItsErrorIsAnInternalError();
+}
+
+TEST(appearance_adaptation, aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError) {
+    aCheckboxWithItsLabelOutsideTheComponentIsAnInternalError();
+}
+
+TEST(appearance_adaptation, compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked) {
+    compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked();
+}
+
+TEST(appearance_adaptation, compactDensityMayNotDropTheCheckboxLabel) {
+    compactDensityMayNotDropTheCheckboxLabel();
 }
