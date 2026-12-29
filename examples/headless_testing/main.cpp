@@ -8,7 +8,10 @@ int fail(const char* message) {
 }
 
 auto composePage(isoduo::Ui& ui) {
-    return ui.addButton({.id = "save", .label = u"Save"});
+    isoduo::ComponentConfig config;
+    config.id = "save";
+    config.label = u"Save";
+    return ui.addButton(std::move(config));
 }
 }
 

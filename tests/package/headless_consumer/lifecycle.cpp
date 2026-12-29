@@ -49,8 +49,10 @@ void independentSessions() {
     auto firstUi = (*first.get())->ui();
     auto secondUi = (*second.get())->ui();
     check(firstUi && secondUi, "Access both headless environments");
-    auto firstButton = (*firstUi.get())->addButton({.id = "button"});
-    auto secondButton = (*secondUi.get())->addButton({.id = "button"});
+    isoduo::ComponentConfig buttonConfig;
+    buttonConfig.id = "button";
+    auto firstButton = (*firstUi.get())->addButton(buttonConfig);
+    auto secondButton = (*secondUi.get())->addButton(std::move(buttonConfig));
     check(firstButton && secondButton, "Independent environments accept the same component ID");
     first.value.reset();
     check(bool(secondButton.get()->describe()), "Destroying one session must leave the other usable");
@@ -78,7 +80,9 @@ void stoppedUi() {
     check(bool(application), "Create UI for stopped-session case");
     auto& ui = **application.get();
     auto borrowed = TestingSession::borrow(ui);
-    auto text = ui.addTextField({.id = "text"});
+    isoduo::ComponentConfig textConfig;
+    textConfig.id = "text";
+    auto text = ui.addTextField(std::move(textConfig));
     check(borrowed && text, "Borrow running UI and add source field");
     check(bool(text.get()->connectSource({
         [&] {
