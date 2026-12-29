@@ -281,8 +281,9 @@ transport and overall cost. Do not add overlapping intervals to job usage.
 
 The Linux LLVM core coverage job configures Clang Release with
 `ISODUO_LLVM_COVERAGE=ON` and `ISODUO_INSTALL=OFF`. It runs the existing
-`primary_core` cases and collects each process's profile in a fresh run
-directory. The artifact includes the measured base and head, configuration,
+`primary_core` cases in parallel and checks each case's profiles against its
+executable's build ID before merging. Each case has its own destination in a
+fresh run directory. The artifact includes the measured base and head, configuration,
 JUnit results, the Git diff, LCOV data and LLVM's line, function and branch
 totals. The product scope is tracked C and C++ sources and headers under
 `src/` and `include/isoduo/` that have LLVM source maps in that build.
@@ -290,8 +291,8 @@ totals. The product scope is tracked C and C++ sources and headers under
 Changed-line coverage divides covered added or edited executable lines by all
 added or edited executable lines in the measured diff. Zero applicable lines
 produce `not_applicable`. A changed product file without an LLVM source map
-produces `unavailable`. A stale build, a run that produces no profiles or a
-failed test run fails collection.
+produces `unavailable`. A stale build, a failed or skipped required case, or a
+case with missing or foreign profile data fails collection in every stage.
 
 The repository variable `ISODUO_COVERAGE_STAGE` controls rollout.
 

@@ -48,23 +48,31 @@ add_executable(probe src/product.cpp tests/case.cpp third_party/vendor.cpp
 add_test(NAME positive COMMAND probe positive)
 add_test(NAME negative COMMAND probe)
 set_tests_properties(positive negative PROPERTIES LABELS primary_core)
+if(DIVERT_PROFILE)
+  set_tests_properties(negative PROPERTIES ENVIRONMENT
+    "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/outside-run.profraw")
+endif()
+if(SKIP_CASE)
+  set_tests_properties(negative PROPERTIES SKIP_RETURN_CODE 0)
+endif()
 ]=])
 fixture_git(add -- .)
 fixture_git(commit -qm head)
 
-function(build_fixture instrument)
+function(build_fixture instrument divert_profile skip_case)
   execute_process(COMMAND "${CMAKE_COMMAND}" -G Ninja -S "${source}" -B "${build}"
     "-DMODULE_DIR=${MODULE_DIR}" "-DCMAKE_CXX_COMPILER=${CLANG}"
-    "-DFIXTURE_INSTRUMENT=${instrument}" -DISODUO_LLVM_COVERAGE=ON
+    "-DFIXTURE_INSTRUMENT=${instrument}" "-DDIVERT_PROFILE=${divert_profile}" "-DSKIP_CASE=${skip_case}"
+    -DISODUO_LLVM_COVERAGE=ON
     -DCMAKE_BUILD_TYPE=Release COMMAND_ERROR_IS_FATAL ANY)
   execute_process(COMMAND "${CMAKE_COMMAND}" --build "${build}" --parallel 1
     COMMAND_ERROR_IS_FATAL ANY)
 endfunction()
 
-function(expect code pattern)
+function(expect stage code pattern)
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${source}"
     "-DBUILD_DIR=${build}" "-DREPORT_DIR=${root}/reports"
-    "-DBASE=${base}" -DSTAGE=enforce -DPARALLEL=2
+    "-DBASE=${base}" "-DSTAGE=${stage}" -DPARALLEL=2
     -P "${MODULE_DIR}/RunLLVMCoverage.cmake"
     RESULT_VARIABLE actual OUTPUT_VARIABLE output ERROR_VARIABLE error)
   if(NOT actual EQUAL code OR NOT "${output}${error}" MATCHES "${pattern}")
@@ -75,9 +83,9 @@ endfunction()
 # GitHub run identity belongs to the enclosing product build, not this fixture repository.
 unset(ENV{GITHUB_ACTIONS})
 unset(ENV{GITHUB_STEP_SUMMARY})
-build_fixture(ON)
-expect(0 "passed [(]6/6[)]")
-file(GLOB profiles "${root}/reports/*/raw/*.profraw")
+build_fixture(ON OFF OFF)
+expect(enforce 0 "passed [(]6/6[)]")
+file(GLOB_RECURSE profiles "${root}/reports/*.profraw")
 list(LENGTH profiles profile_count)
 file(GLOB lcov "${root}/reports/*/coverage.info")
 file(READ "${lcov}" coverage)
@@ -86,8 +94,15 @@ if(NOT profile_count EQUAL 2 OR coverage MATCHES "SF:[^\n]*(/tests/|/third_party
   message(FATAL_ERROR "Expected distinct profiles and product-only coverage")
 endif()
 
-# Keep the positive run's raw profiles on disk throughout both negative runs.
+# Keep the complete run's profiles on disk throughout the negative runs.
+build_fixture(ON ON OFF)
+expect(baseline 1 "missing profile for negative")
+expect(enforce 1 "missing profile for negative")
+
+build_fixture(ON OFF ON)
+expect(baseline 1 "required cases were skipped")
+
 file(WRITE "${build}/source-revision.txt" "commit=${base}\ndirty=false\n")
-expect(1 "stale build")
-build_fixture(OFF)
-expect(1 "cases produced no profiles")
+expect(enforce 1 "stale build")
+build_fixture(OFF OFF OFF)
+expect(enforce 1 "missing profile for")
