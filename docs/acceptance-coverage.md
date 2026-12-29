@@ -156,6 +156,22 @@ real-input runs and scans still need isolated desktop automation.
 | AXE01, private showcase scans | Verify `v01`, `region`, `v02`, `v03`, `dialog` for each appearance. | Repeating those 10 scans once proven | Run the isolated showcase scans until covered. |
 | AX01, private demo scans | Verify `general`, `items`, `appearance`, `about`, `items-dialog`, `delete-dialog`, `close-dialog`, `font-open` for each appearance. | Repeating those 16 scans once proven | Run the isolated demo scans until covered. |
 
+The pull request and manually dispatched **Windows pointer trial** configures Windows clang-cl Release with
+`ISODUO_BUILD_POINTER_TRIAL=ON`. Its dedicated runner executes all six combinations of
+Web and Material with RI01, RI03 and RI04. RI01 checks the complete note after inserting
+`#` after “second”. RI03 samples four equally spaced drag positions from the bottom
+and checks that the offset decreases at every step and ends at the original top.
+RI04 opens the note color dropdown at a 660-pixel outer window width, dismisses the
+dropdown, and checks that the dialog blocks movement of the page thumb.
+
+Use 20 consecutive complete first-attempt runs of all six cases as the stability criterion
+before considering promotion. Retain the CTest results by SHA and configuration, include
+job duration for runner cost, and investigate every unavailable result or failure before
+starting another consecutive series. Foreground loss or input refusal is reported as
+unavailable, and an incomplete run cannot count toward stability. Ordinary PR, full and
+fallback verification still use the existing deterministic checks. Hosted selection and
+controlled-failure evidence are pending. Keep the overlap fixture, the existing author
+checks, the real Bopomofo session and physical multi-monitor verification.
 For Axe.Windows require **26 distinct scans** with the expected state before
 and after each scan, the scanner version, exit status, findings, exclusion
 record and matching scan artifact and log. Expect zero errors and no excluded
