@@ -39,6 +39,10 @@ struct PointerReport {
 class TestingSession {
 public:
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> create() noexcept;
+    // Owns a substitute used during simulated input. With no substitute,
+    // clipboard requests have no backend.
+    [[nodiscard]] static Query<std::unique_ptr<TestingSession>> createWithClipboard(
+        std::unique_ptr<Clipboard> clipboard) noexcept;
     // The application retains ownership. Destroying the session detaches it.
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> borrow(Ui& ui) noexcept;
 
@@ -59,6 +63,11 @@ public:
         std::optional<Role> role = {}, std::optional<std::u16string_view> name = {}) const;
     // Use a snapshot obtained from this UI. Removed or replaced instances report notFound.
     [[nodiscard]] Result perform(const NodeSnapshot& target, Verb verb, Argument argument = {}) const;
+
+    // Route input on a session-owned UI. Borrowed sessions can use semantic actions.
+    [[nodiscard]] Result keyDown(KeyPress key) const;
+    [[nodiscard]] Result keyUp(Key key) const;
+    [[nodiscard]] Result textInput(std::u16string_view text) const;
 
     // Claims the UI for in-process input. Appearance and measurement must outlive
     // the session. The page function supplies current layout for each input.
@@ -98,7 +107,9 @@ public:
 
 private:
     TestingSession(Ui& ui, std::weak_ptr<void> lifetime) noexcept;
+    template<class Action> Result routeInput(Action action) const;
 
+    std::unique_ptr<Clipboard> clipboard_;
     std::unique_ptr<Ui> owned_;
     Ui* ui_;
     std::weak_ptr<void> lifetime_;

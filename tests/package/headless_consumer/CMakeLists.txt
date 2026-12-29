@@ -47,3 +47,8 @@ if(GTEST_SOURCE)
   target_link_libraries(headless_assertions PRIVATE Isoduo::Testing Isoduo::AppearanceWeb GTest::gtest_main)
   add_test(NAME headless_assertions COMMAND headless_assertions)
 endif()
+
+add_executable(headless_keyboard keyboard.cpp)
+target_link_libraries(headless_keyboard PRIVATE Isoduo::Testing)
+add_test(NAME headless_keyboard COMMAND headless_keyboard)
+add_test(NAME headless_text_services COMMAND headless_keyboard text)
