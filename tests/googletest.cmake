@@ -1,0 +1,6 @@
+set(googletest_archive "${PROJECT_SOURCE_DIR}/third_party/googletest.tar.gz")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${googletest_archive}")
+file(SHA256 "${googletest_archive}" digest)
+if(NOT digest STREQUAL "745c55415660044610f7fcd3af7a6420d5de16a7dbb9ebfe2e131275676232be")
+  message(FATAL_ERROR "googletest.tar.gz source checksum mismatch: got ${digest}")
+endif()

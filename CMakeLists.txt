@@ -97,6 +97,7 @@ target_include_directories(isoduo_settings_demo PUBLIC "${PROJECT_SOURCE_DIR}/ex
 target_link_libraries(isoduo_settings_demo PUBLIC isoduo_core)
 if(ISODUO_BUILD_TESTS)
   enable_testing()
+  include(tests/googletest.cmake)
   include(tests/register_primary_core.cmake)
   if(NOT ISODUO_BUILD_DESKTOP)
     add_test(NAME primary_core_inventory COMMAND "${CMAKE_COMMAND}"
