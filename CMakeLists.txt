@@ -246,6 +246,23 @@ if(ISODUO_BUILD_DESKTOP)
     target_include_directories(isoduo_diagnostic_queue_tests PRIVATE src)
     target_link_libraries(isoduo_diagnostic_queue_tests PRIVATE isoduo_desktop)
     add_test(NAME diagnostic_queue COMMAND isoduo_diagnostic_queue_tests)
+    if(WIN32)
+      option(ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT "Enable the Windows diagnostic output trial" OFF)
+      if(ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT)
+        add_executable(isoduo_windows_diagnostic_output tests/windows_diagnostic_output.cpp)
+        isoduo_target(isoduo_windows_diagnostic_output)
+        target_include_directories(isoduo_windows_diagnostic_output PRIVATE src)
+        target_link_libraries(isoduo_windows_diagnostic_output PRIVATE isoduo_desktop)
+        add_test(NAME windows_diagnostic_output
+          COMMAND isoduo_windows_diagnostic_output $<IF:$<CONFIG:Debug>,--expect-debug,--expect-release>
+          CONFIGURATIONS Debug Release)
+        add_test(NAME windows_diagnostic_observer
+          COMMAND isoduo_windows_diagnostic_output --check-observer
+          CONFIGURATIONS Debug Release)
+        set_tests_properties(windows_diagnostic_output PROPERTIES TIMEOUT 10)
+        set_tests_properties(windows_diagnostic_observer PROPERTIES TIMEOUT 35)
+      endif()
+    endif()
     add_executable(isoduo_host_session_tests tests/host_session.cpp)
     isoduo_target(isoduo_host_session_tests)
     target_include_directories(isoduo_host_session_tests PRIVATE src)
