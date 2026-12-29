@@ -1834,10 +1834,14 @@ void confirmationMembershipControlsTextEditing() {
     auto next = test::requireValue(ui.addButton({.id = "next"}));
     std::u16string source = u"original";
     std::function<void()> notify;
-    check(bool(field.connectSource({[&] { return source; }, [&](std::function<void()> changed) {
+    const std::function<void()> cancel = [] {};
+    Source<std::u16string> fieldSource;
+    fieldSource.read = [&] { return source; };
+    fieldSource.subscribe = [&](std::function<void()> changed) {
         notify = std::move(changed);
-        return [] {};
-    }})), "Connect the field source");
+        return cancel;
+    };
+    check(bool(field.connectSource(std::move(fieldSource))), "Connect the field source");
     auto tree = ui.semantics();
     const auto editOff = [&] {
         return !has(test::requireValue(field.describe()).verbs, Verb::setValue) &&
