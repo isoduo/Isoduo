@@ -179,6 +179,7 @@ public:
 private:
     struct FramePreparation {
         PreparedFrame prepare(HostSession& host, bool redraw, bool hidden, FrameOpportunity opportunity);
+        void discardDeferredFrame() { deferredTime.reset(); }
         std::optional<Clock::time_point> deferredTime;
         bool active = false;
         bool redrawPending = false;

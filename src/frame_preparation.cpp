@@ -33,7 +33,7 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
             redrawPending = false;
         } else if (paused()) result.disposition = FrameDisposition::paused;
         else return false;
-        deferredTime.reset();
+        discardDeferredFrame();
         return true;
     };
     if (interrupted()) return result;

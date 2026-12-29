@@ -579,6 +579,67 @@ void scrolledOutDrawingAreaWaitsForItsFrame() {
           "Scrolled back into view, the pending request is due");
     check(calls == 0, "The session itself runs no frame callback");
 }
+
+enum class ClippedRequest { reveal, cancel, remove };
+
+void prepareClippedDrawingArea(ClippedRequest action) {
+    using Disposition = detail::HostSession::FrameDisposition;
+    World world;
+    auto area = test::requireValue(world.ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
+    auto other = test::requireValue(world.ui.addDrawingArea({.id = "tall", .label = u"Tall"}));
+    int areaCalls = 0, otherCalls = 0;
+    bool removed = false;
+    world.page = [&] {
+        std::vector<layout::Node> items;
+        if (!removed) items.push_back(layout::drawingArea(area, 20));
+        items.push_back(layout::drawingArea(other, 1600));
+        return layout::scroll(layout::column(std::move(items), 0, 0));
+    };
+    check(bool(area.onFrame([&](const FrameInfo&) { ++areaCalls; return Result{}; })) &&
+          bool(other.onFrame([&](const FrameInfo&) {
+              ++otherCalls;
+              return other.requestRedraw();
+          })) && bool(other.onDraw([](const DrawingEnvironment&) { return Result{}; })),
+          "Install callbacks for the two drawing areas");
+    world.session.startClocks();
+    world.session.arrange();
+    world.claim.state().onInvalidate([&] { world.session.invalidate(); });
+    const auto visible = [&](const DrawingAreaHandle& handle) {
+        const auto* placement = world.session.frame().find(handle);
+        if (!placement) return false;
+        const auto shown = intersect(placement->clip, placement->bounds);
+        return shown.w > 0 && shown.h > 0;
+    };
+    check(world.session.frame().result && visible(area) && visible(other), "Both areas start visible");
+    check(bool(area.requestFrame()) && bool(other.requestFrame()), "Queue work for both areas before scrolling");
+    world.wheel(10, 10, -100);
+    check(world.session.frame().result && world.scroll.offset == 100 && !visible(area) && visible(other),
+          "Scroll only the short area out of view");
+    const auto clipped = world.session.prepareFrame();
+    check(clipped.disposition == Disposition::draw && !clipped.scheduleFrame &&
+          areaCalls == 0 && otherCalls == 1, "The visible area draws while the clipped request waits");
+
+    check(bool(other.requestFrame()), "Queue the visible area's next request before changing the clipped area");
+    if (action == ClippedRequest::cancel) check(bool(area.cancelFrame()), "Cancel the clipped request");
+    if (action == ClippedRequest::remove) {
+        check(bool(area.remove()), "Remove the area while its request is clipped");
+        removed = true;
+    }
+    world.wheel(10, 10, 100);
+    check(world.session.frame().result && world.scroll.offset == 0 && visible(other) &&
+          visible(area) == !removed, "Reveal the top of the page again");
+    const auto revealed = world.session.prepareFrame();
+    check(revealed.disposition == Disposition::draw && !revealed.scheduleFrame &&
+          otherCalls == 2 && areaCalls == (action == ClippedRequest::reveal ? 1 : 0),
+          "Only the remaining requests run when the top is visible again");
+    const auto idle = world.session.prepareFrame();
+    check(idle.disposition == Disposition::complete && !idle.scheduleFrame,
+          "No request remains after the revealed frame");
+}
+
+void clippingDefersARequest() { prepareClippedDrawingArea(ClippedRequest::reveal); }
+void cancelingAClippedRequestPreventsDispatch() { prepareClippedDrawingArea(ClippedRequest::cancel); }
+void removingAClippedAreaPreventsDispatch() { prepareClippedDrawingArea(ClippedRequest::remove); }
 }
 
 int main() {
@@ -605,6 +666,9 @@ int main() {
         {"open_dialog_keeps_the_page_still", openDialogKeepsThePageStill},
         {"scrolling_hides_the_tooltip_and_restarts_its_delay", scrollingHidesTheTooltipAndRestartsItsDelay},
         {"scrolled_out_drawing_area_waits_for_its_frame", scrolledOutDrawingAreaWaitsForItsFrame},
+        {"clipping_defers_a_request", clippingDefersARequest},
+        {"canceling_a_clipped_request_prevents_dispatch", cancelingAClippedRequestPreventsDispatch},
+        {"removing_a_clipped_area_prevents_dispatch", removingAClippedAreaPreventsDispatch},
     };
     return test::run("host_session_scrolling", cases);
 }
