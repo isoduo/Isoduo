@@ -134,6 +134,56 @@ void independentSessions() {
     check(bool(secondButton.get()->describe()), "Destroying one session must leave the other usable");
 }
 
+void tooltipTimer() {
+    using namespace std::chrono_literals;
+    using namespace isoduo;
+    auto created = TestingSession::create();
+    check(bool(created), "Create tooltip timer session");
+    auto& session = **created.get();
+    auto access = session.ui();
+    check(bool(access), "Access tooltip timer UI");
+    auto& ui = **access.get();
+    auto source = ui.addButton({.id = "source", .label = u"Help"});
+    auto area = ui.addDrawingArea({.id = "clock"});
+    check(source && area, "Compose the tooltip source and drawing area");
+    auto tip = ui.addTooltip("help", *source.get(), u"Tooltip text", 100);
+    check(bool(tip), "Create a tooltip with a 100 ms deadline");
+    auto visible = [&] {
+        auto value = tip.get()->visible();
+        check(bool(value), "Query tooltip visibility");
+        return *value.get();
+    };
+    EmptyMeasure measure;
+    ScrollState scroll;
+    auto page = layout::column({layout::component(*source.get()), layout::drawingArea(*area.get(), 20)});
+    arrange(page, ui, webAppearance(), measure, 100, 100, 1, scroll);
+    int frames = 0;
+    check(bool(area.get()->onFrame([&](const FrameInfo&) {
+        ++frames;
+        return Result{};
+    })), "Install an independent frame callback");
+    check(bool(session.advanceTime(0ms)) && bool(ui.simulateHover(*source.get())), "Start a virtual tooltip visit");
+    check(bool(area.get()->requestFrame()), "Request a frame independently of the tooltip timer");
+    check(bool(session.advanceTime(99ms)) && !visible() && frames == 0, "Tooltip waits until its deadline");
+    check(bool(session.advanceTime(1ms)) && visible() && frames == 0,
+          "Tooltip opens at 100 ms without consuming the explicit frame");
+    check(bool(session.runFrame()) && frames == 1 && visible(), "Deliver the explicit frame at the due time");
+    check(bool(ui.clearSimulatedHover()) && !visible(), "Leaving closes the visible tooltip");
+    check(bool(ui.simulateHover(*source.get())) && !visible(), "A new visit gets a fresh deadline");
+    check(bool(session.advanceTime(99ms)) && bool(ui.clearSimulatedHover()), "Cancel the new visit before it is due");
+    check(bool(session.advanceTime(100ms)) && !visible() && frames == 1, "The canceled timer cannot replay");
+    check(bool(ui.simulateHover(*source.get())), "Start a visit for bounded processing");
+    check(session.runUntilIdle(0, 100ms).status == Status::busy && !visible(), "A pending timer needs a budget");
+    check(bool(session.runUntilIdle(2, 100ms)) && visible() && frames == 1,
+          "Bounded processing can reach the tooltip deadline without a frame request");
+    check(bool(ui.clearSimulatedHover()) && bool(ui.simulateHover(*source.get())), "Start a visit before clipping");
+    arrange(layout::drawingArea(*area.get(), 20), ui, webAppearance(), measure, 100, 100, 1, scroll);
+    check(bool(session.runUntilIdle(0, 100ms)) && bool(session.advanceTime(500ms)) && !visible(),
+          "A clipped tooltip source does not keep the idle loop awake");
+    arrange(page, ui, webAppearance(), measure, 100, 100, 1, scroll);
+    check(!visible() && bool(session.advanceTime(100ms)) && visible(), "Visibility restarts the canceled dwell");
+}
+
 void borrowedLifetimeAndThread() {
     auto application = Ui::create();
     check(bool(application), "Create application environment");
@@ -184,6 +234,7 @@ int main() {
     creationFailure();
     std::thread parallel(virtualTime);
     virtualTime();
+    tooltipTimer();
     parallel.join();
     virtualTime();
     independentSessions();

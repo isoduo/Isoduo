@@ -6,6 +6,9 @@
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "focus_marks.hpp"
+#ifdef ISODUO_TESTING_TIMELINE
+#include <isoduo/testing.hpp>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -72,9 +75,8 @@ struct Volume {
 };
 bool nearPx(int a, int b) { return std::abs(a - b) <= 1; }
 
-void keyboardStepSlidesTheThumb() {
-    Volume v;
-    v.ui.simulateFrame(std::chrono::milliseconds(0));
+void verifyKeyboardStep(Volume& v, const auto& advance) {
+    check(bool(advance(std::chrono::milliseconds(0))), "Enable the timeline at its origin");
     check(bool(v.press(Key::right)), "right arrow accepted");
     auto start = v.paint();
     check(test::requireValue(v.slider.draft()) == 50 && v.model == 50, "value is 50 at once");
@@ -82,14 +84,24 @@ void keyboardStepSlidesTheThumb() {
     check(start.titled(u"Volume: 50"), "title shows 50 at t=0");
     check(nearPx(start.center(), v.tick(45)), "thumb is still on the 45 tick at t=0");
     check(v.ui.animating().value.value(), "animating at t=0");
-    v.ui.simulateFrame(std::chrono::milliseconds(75));
+    check(bool(advance(std::chrono::milliseconds(75))), "Advance to the midpoint");
     int middle = v.paint().center();
     // Ease-out is past half way at half the time: 45 + 5 * 0.875 for a cubic curve.
     check(middle > (v.tick(45) + v.tick(50)) / 2 && middle < v.tick(50), "t=75ms is between the ticks and past half way");
     check(v.ui.animating().value.value(), "still animating at t=75");
-    v.ui.simulateFrame(std::chrono::milliseconds(75));
+    check(bool(advance(std::chrono::milliseconds(75))), "Advance to the end");
     check(nearPx(v.paint().center(), v.tick(50)), "t=150ms is on the 50 tick");
     check(!v.ui.animating().value.value(), "not animating at t=150");
+}
+
+void keyboardStepSlidesTheThumb() {
+    Volume v;
+    verifyKeyboardStep(v, [&](auto elapsed) { return v.ui.simulateFrame(elapsed); });
+#ifdef ISODUO_TESTING_TIMELINE
+    Volume tested;
+    auto session = test::requireValue(TestingSession::borrow(tested.ui));
+    verifyKeyboardStep(tested, [&](auto elapsed) { return session->advanceTime(elapsed); });
+#endif
 }
 
 // #72 x #75: the focus dot beside the title and the enlarged thumb belong to the focus-visible state, not to the

@@ -19,12 +19,13 @@ public:
     // Reports wrongThread, notFound for an expired borrow, or failed for a stopped UI.
     [[nodiscard]] Query<Ui*> ui() const noexcept;
 
-    // Advance the core timeline without delivering callbacks or painting.
+    // Advance the core timeline and service due tooltip timers without delivering frame callbacks or painting.
+    // The first advance enables active-window tooltip behavior on a headless UI.
     [[nodiscard]] Result advanceTime(std::chrono::steady_clock::duration advance) noexcept;
     // Deliver one batch of visible frame requests at the current virtual time.
     [[nodiscard]] Result runFrame() noexcept;
-    // Process runnable frames, starting now and advancing by frameInterval between frames.
-    // Return busy if maxFrames is exhausted with runnable work remaining.
+    // Process runnable frames and tooltip deadlines, starting now and advancing by frameInterval between steps.
+    // Return busy if maxFrames is exhausted with runnable frame work or a pending tooltip timer.
     [[nodiscard]] Result runUntilIdle(std::size_t maxFrames,
                                       std::chrono::steady_clock::duration frameInterval) noexcept;
 

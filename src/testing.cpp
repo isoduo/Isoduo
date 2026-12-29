@@ -36,7 +36,7 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&] {
-        auto result = state.advanceFrameTime(advance);
+        auto result = state.advanceFrameTime(advance, true);
         if (result.status == Status::invalidValue)
             return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
         return result;
@@ -58,14 +58,17 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
         using Clock = std::chrono::steady_clock;
         if (frameInterval <= Clock::duration::zero())
             return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
-        if (auto result = state.advanceFrameTime({}); !result) return result;
+        if (auto result = state.advanceFrameTime({}, true); !result) return result;
         for (std::size_t frames = 0; ; ++frames) {
             auto pending = state.animating();
             if (!pending) return {pending.status, std::move(pending.message)};
-            if (!*pending.get()) return {};
-            if (frames == maxFrames) return {Status::busy, u"Frame limit reached with runnable work remaining"};
+            const bool tooltipPending = state.tooltipDeadline().has_value();
+            if (!*pending.get() && !tooltipPending) return {};
+            if (frames == maxFrames)
+                return {Status::busy, tooltipPending ? u"Frame limit reached with a pending tooltip timer"
+                                                     : u"Frame limit reached with runnable work remaining"};
             if (frames != 0) {
-                if (auto result = state.advanceFrameTime(frameInterval); !result) {
+                if (auto result = state.advanceFrameTime(frameInterval, true); !result) {
                     if (result.status == Status::invalidValue)
                         return state.rejectUsage("TestingSession::runUntilIdle", std::move(result.message));
                     return result;
