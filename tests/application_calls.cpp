@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The failure boundary around framework calls into application code (ADR 0022), for the field write-backs and the
 // event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
 // lowered again.
@@ -362,30 +363,112 @@ void semanticSubscriber() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"contained call", containedCall},
-        {"stopping call", stoppingCall},
-        {"answered call", answeredCall},
-        {"void call", voidCall},
-        {"stop reason of call", stopReasonOfCall},
-        {"rethrown call", rethrownCall},
-        {"immediate write", immediateWrite},
-        {"text immediate write", textImmediateWrite},
-        {"text confirmed write", [] { textConfirmedWrite(false); }},
-        {"rich text confirmed write", [] { textConfirmedWrite(true); }},
-        {"field confirmed write", fieldConfirmedWrite},
-        {"list selection", listSelection},
-        {"confirmation group", confirmationGroup},
-        {"button action", buttonAction},
-        {"button action replaces itself", replacingButtonAction},
-        {"framework action", frameworkAction},
-        {"dialog result", dialogResult},
-        {"page change", pageChange},
-        {"list items", listItems},
-        {"focus notification", focusNotification},
-        {"motion notification", motionNotification},
-        {"semantic subscriber", semanticSubscriber},
-    };
-    return test::run("application_calls", cases);
+// Legacy case: contained call
+TEST(ApplicationCalls, containedCall) {
+    containedCall();
+}
+
+// Legacy case: stopping call
+TEST(ApplicationCalls, stoppingCall) {
+    stoppingCall();
+}
+
+// Legacy case: answered call
+TEST(ApplicationCalls, answeredCall) {
+    answeredCall();
+}
+
+// Legacy case: void call
+TEST(ApplicationCalls, voidCall) {
+    voidCall();
+}
+
+// Legacy case: stop reason of call
+TEST(ApplicationCalls, stopReasonOfCall) {
+    stopReasonOfCall();
+}
+
+// Legacy case: rethrown call
+TEST(ApplicationCalls, rethrownCall) {
+    rethrownCall();
+}
+
+// Legacy case: immediate write
+TEST(ApplicationCalls, immediateWrite) {
+    immediateWrite();
+}
+
+// Legacy case: text immediate write
+TEST(ApplicationCalls, textImmediateWrite) {
+    textImmediateWrite();
+}
+
+// Legacy case: text confirmed write
+TEST(ApplicationCalls, textConfirmedWrite) {
+    textConfirmedWrite(false);
+}
+
+// Legacy case: rich text confirmed write
+TEST(ApplicationCalls, richTextConfirmedWrite) {
+    textConfirmedWrite(true);
+}
+
+// Legacy case: field confirmed write
+TEST(ApplicationCalls, fieldConfirmedWrite) {
+    fieldConfirmedWrite();
+}
+
+// Legacy case: list selection
+TEST(ApplicationCalls, listSelection) {
+    listSelection();
+}
+
+// Legacy case: confirmation group
+TEST(ApplicationCalls, confirmationGroup) {
+    confirmationGroup();
+}
+
+// Legacy case: button action
+TEST(ApplicationCalls, buttonAction) {
+    buttonAction();
+}
+
+// Legacy case: button action replaces itself
+TEST(ApplicationCalls, replacingButtonAction) {
+    replacingButtonAction();
+}
+
+// Legacy case: framework action
+TEST(ApplicationCalls, frameworkAction) {
+    frameworkAction();
+}
+
+// Legacy case: dialog result
+TEST(ApplicationCalls, dialogResult) {
+    dialogResult();
+}
+
+// Legacy case: page change
+TEST(ApplicationCalls, pageChange) {
+    pageChange();
+}
+
+// Legacy case: list items
+TEST(ApplicationCalls, listItems) {
+    listItems();
+}
+
+// Legacy case: focus notification
+TEST(ApplicationCalls, focusNotification) {
+    focusNotification();
+}
+
+// Legacy case: motion notification
+TEST(ApplicationCalls, motionNotification) {
+    motionNotification();
+}
+
+// Legacy case: semantic subscriber
+TEST(ApplicationCalls, semanticSubscriber) {
+    semanticSubscriber();
 }

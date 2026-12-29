@@ -1,7 +1,9 @@
+#include <gtest/gtest.h>
 #include "settings_store.hpp"
 #include "check.hpp"
 #include "core_internal.hpp"
 #include "isoduo/semantics.hpp"
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #ifdef _WIN32
@@ -11,7 +13,38 @@
 #include <cerrno>
 #include <unistd.h>
 #endif
-void roundTrip() {
+namespace {
+class SettingsPersistence : public testing::Test {
+protected:
+    void SetUp() override {
+#ifdef _WIN32
+        const auto process = GetCurrentProcessId();
+#else
+        const auto process = getpid();
+#endif
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        directory = std::filesystem::temp_directory_path() /
+            ("isoduo-persistence-" + std::to_string(process) + "-" + std::to_string(stamp));
+        ownsDirectory = std::filesystem::create_directory(directory);
+        ASSERT_TRUE(ownsDirectory) << directory;
+    }
+
+    void TearDown() override {
+        if (ownsDirectory) {
+            std::error_code error;
+            std::filesystem::remove_all(directory, error);
+            EXPECT_FALSE(error) << error.message();
+        }
+    }
+
+    std::filesystem::path directory;
+
+private:
+    bool ownsDirectory = false;
+};
+}
+
+void roundTrip(const std::filesystem::path& scratch) {
     settingsDemo::Demo demo; auto document = demo.document();
     document.name=u"工作站 A"; document.notices=false; document.mode=isoduo::OptionValue{"focus"}; document.region=isoduo::OptionValue{"south"}; document.volume=75;
     document.items[0].name=u"Changed"; document.items[0].note=u"Note"; document.items.push_back({{"T021"},u"New",u"Details"}); document.nextItemId=22;
@@ -25,12 +58,7 @@ void roundTrip() {
     test::check(decoded && *decoded == document, "settings survive JSON round trip");
     auto legacy = bytes;
     legacy.replace(legacy.find("isoduo-settings-demo"), std::string("isoduo-settings-demo").size(), "lcars-settings-demo");
-#ifdef _WIN32
-    auto processId = GetCurrentProcessId();
-#else
-    auto processId = getpid();
-#endif
-    auto path = std::filesystem::temp_directory_path() / ("isoduo-legacy-store-" + std::to_string(processId));
+    auto path = scratch / "isoduo-legacy-store";
     std::filesystem::create_directories(path);
     { std::ofstream file(path / "settings.json", std::ios::binary); file << legacy; }
     settingsDemo::SettingsStore store(path);
@@ -85,8 +113,8 @@ void richNotesRoundTripAndOldStringNotesStillLoad() {
         test::check(!settingsDemo::parseSettings(withNote(bad)), "an invalid note object makes the file invalid");
     test::check(!settingsDemo::parseSettings(withNote("{\"text\":\"" + std::string(201, 'x') + "\",\"spans\":[]}")), "the 200 character limit applies to the text of a rich note");
 }
-void files() {
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-test";
+void files(const std::filesystem::path& scratch) {
+    auto path=scratch/"isoduo-persistence-test";
     std::filesystem::remove_all(path);
     settingsDemo::SettingsStore store(path);
     test::check(store.load().kind==settingsDemo::LoadKind::missing,"missing file");
@@ -97,8 +125,8 @@ void files() {
     auto bad=store.load(); test::check(bad.kind==settingsDemo::LoadKind::corrupt && std::filesystem::exists(path/"settings.json.bad"),"corrupt file preserved");
     std::filesystem::remove_all(path);
 }
-void saveFromDraft() {
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-draft";
+void saveFromDraft(const std::filesystem::path& scratch) {
+    auto path=scratch/"isoduo-persistence-draft";
     std::filesystem::remove_all(path); settingsDemo::SettingsStore store(path); settingsDemo::Demo demo;
     demo.onSave([&](const auto& doc) { return store.save(doc); });
     demo.name.focus(); demo.name.setValue(u"工作站 A");
@@ -106,8 +134,8 @@ void saveFromDraft() {
     auto loaded=store.load(); test::check(loaded.document && loaded.document->name==u"工作站 A", "draft is present in file");
     std::filesystem::remove_all(path);
 }
-void closePersistence() {
-    auto path=std::filesystem::temp_directory_path()/"isoduo-close-persistence";
+void closePersistence(const std::filesystem::path& scratch) {
+    auto path=scratch/"isoduo-close-persistence";
     std::filesystem::remove_all(path);
     settingsDemo::SettingsStore store(path); settingsDemo::Demo demo;
     int closes=0; demo.onClose([&] { ++closes; });
@@ -133,8 +161,8 @@ void validation() {
     auto extra=replace("\"version\": 1","\"extra\": 1, \"version\": 1");
     auto decoded=settingsDemo::parseSettings(extra); test::check(decoded && settingsDemo::writeSettings(*decoded).find("extra")==std::string::npos,"unknown fields discarded");
 }
-void appearancePersistence() {
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-appearance";
+void appearancePersistence(const std::filesystem::path& scratch) {
+    auto path=scratch/"isoduo-persistence-appearance";
     std::filesystem::remove_all(path); settingsDemo::SettingsStore store(path);
     settingsDemo::Demo demo; demo.onSave([&](const auto& doc) { return store.save(doc); });
     auto settings=demo.ui.presentation(); settings.fontFamily=u"NoSuchFont"; settings.textSize=20;
@@ -147,7 +175,7 @@ void appearancePersistence() {
     test::check(font && test::requireValue(font).selected && test::requireValue(font).name==u"NoSuchFont (not installed)", "saved missing font stays selected");
     std::filesystem::remove_all(path);
 }
-void accentPersistence() {
+void accentPersistence(const std::filesystem::path& scratch) {
     settingsDemo::Demo demo; auto document=demo.document();
     test::check(document.accent=="default" && settingsDemo::writeSettings(document).find("\"accent\": \"default\"")!=std::string::npos, "default accent is written");
     const std::string oldFile=R"({"format":"isoduo-settings-demo","version":1,"general":{"name":"A","notices":true,"mode":"normal","region":"north","volume":40},"items":[{"id":"T005","name":"A","note":""}],"next_item_id":6,"presentation":{"font_family":"","text_size":16,"variant":"light","density":"standard"}})";
@@ -156,7 +184,7 @@ void accentPersistence() {
     auto with=[&](const std::string& value) { auto copy=oldFile; copy.replace(copy.find(density),density.size(),density+",\"accent\":"+value); return copy; };
     auto orange=settingsDemo::parseSettings(with("\"orange\"")); test::check(orange && orange->accent=="orange", "accent orange loads");
     for (const char* bad : {"\"purple\"","5","null","\"\""}) test::check(!settingsDemo::parseSettings(with(bad)), "unknown accent rejects the whole document");
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-accent";
+    auto path=scratch/"isoduo-persistence-accent";
     std::filesystem::remove_all(path); settingsDemo::SettingsStore store(path);
     settingsDemo::Demo saving; saving.onSave([&](const auto& doc) { return store.save(doc); });
     test::check(bool(saving.setAccent("green")) && bool(saving.save()), "choose and save the accent");
@@ -169,7 +197,7 @@ void accentPersistence() {
 }
 // #90: the focus ring settings are saved with the presentation. Unknown or out-of-range values make the whole file corrupt (as an
 // unknown accent does); a file without them is not corrupt and means the defaults.
-void focusRingPersistence() {
+void focusRingPersistence(const std::filesystem::path& scratch) {
     settingsDemo::Demo demo; auto document=demo.document();
     auto written=settingsDemo::writeSettings(document);
     test::check(written.find("\"focus_indicator\": \"automatic\"")!=std::string::npos && written.find("\"focus_ring_width\": null")!=std::string::npos &&
@@ -191,7 +219,7 @@ void focusRingPersistence() {
     for (const char* bad : {"1","7","0","-2","\"3\"","3.5","true","[]"}) test::check(!settingsDemo::parseSettings(with("focus_ring_width",bad)), "a thickness out of range or of the wrong type rejects the whole document");
     for (const char* bad : {"-1","33","100","\"6\"","6.5","false","{}"}) test::check(!settingsDemo::parseSettings(with("focus_ring_radius",bad)), "a radius out of range or of the wrong type rejects the whole document");
     for (const char* bad : {"\"purple\"","5","null","\"\"","true"}) test::check(!settingsDemo::parseSettings(with("focus_color",bad)), "an unknown ring color rejects the whole document");
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-focus-ring";
+    auto path=scratch/"isoduo-persistence-focus-ring";
     std::filesystem::remove_all(path); settingsDemo::SettingsStore store(path);
     settingsDemo::Demo saving; saving.onSave([&](const auto& doc) { return store.save(doc); });
     saving.nav.select({"appearance"}); auto& tree=saving.ui.semantics();
@@ -210,7 +238,7 @@ void focusRingPersistence() {
     std::filesystem::remove_all(path);
 }
 // #84: the "justified text as left" setting is saved with the presentation and comes back on load.
-void justifyAsLeftPersistence() {
+void justifyAsLeftPersistence(const std::filesystem::path& scratch) {
     settingsDemo::Demo demo; auto document=demo.document();
     test::check(!document.presentation.justifyAsLeft && settingsDemo::writeSettings(document).find("\"justify_as_left\": false")!=std::string::npos, "the default is written as off");
     const std::string oldFile=R"({"format":"isoduo-settings-demo","version":1,"general":{"name":"A","notices":true,"mode":"normal","region":"north","volume":40},"items":[{"id":"T005","name":"A","note":""}],"next_item_id":6,"presentation":{"font_family":"","text_size":16,"variant":"light","density":"standard"}})";
@@ -219,7 +247,7 @@ void justifyAsLeftPersistence() {
     auto with=[&](const std::string& value) { auto copy=oldFile; copy.replace(copy.find(density),density.size(),density+",\"justify_as_left\":"+value); return copy; };
     auto on=settingsDemo::parseSettings(with("true")); test::check(on && on->presentation.justifyAsLeft, "the setting loads as on");
     for (const char* bad : {"\"yes\"","1","null"}) test::check(!settingsDemo::parseSettings(with(bad)), "a non-boolean rejects the whole document");
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-justify";
+    auto path=scratch/"isoduo-persistence-justify";
     std::filesystem::remove_all(path); settingsDemo::SettingsStore store(path);
     settingsDemo::Demo saving; saving.onSave([&](const auto& doc) { return store.save(doc); });
     saving.nav.select({"appearance"});
@@ -230,15 +258,99 @@ void justifyAsLeftPersistence() {
     test::check(reopened.ui.presentation().justifyAsLeft && *test::requireValue(reopened.ui.semantics().get({"appearance.justify_left"})).checked, "the reopened demo applies it and shows the checkbox on");
     std::filesystem::remove_all(path);
 }
-void failures();
-void loadFailures();
-void order();
-void nativeFiles();
+void failures(const std::filesystem::path& scratch);
+void loadFailures(const std::filesystem::path& scratch);
+void order(const std::filesystem::path& scratch);
+void nativeFiles(const std::filesystem::path& scratch);
 void dialogFailures();
-void edgeDocuments();
-int main() { const test::Case cases[] = {{"close persistence",closePersistence}, {"appearance persistence",appearancePersistence}, {"accent persistence",accentPersistence}, {"focus ring persistence",focusRingPersistence}, {"justify as left persistence",justifyAsLeftPersistence}, {"settings round trip", roundTrip},{"multiline notes",multilineNotesRoundTripAndRejectCarriageReturns},{"rich notes",richNotesRoundTripAndOldStringNotesStillLoad},{"files",files},{"save draft",saveFromDraft},{"validation",validation},{"failures",failures},{"load failures",loadFailures},{"save order",order},{"native files",nativeFiles},{"dialog failures",dialogFailures},{"edge documents",edgeDocuments}}; return test::run("settings persistence", cases); }
-void failures() {
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-fail";
+void edgeDocuments(const std::filesystem::path& scratch);
+// Legacy case: close persistence
+TEST_F(SettingsPersistence, closePersistence) {
+    closePersistence(directory);
+}
+
+// Legacy case: appearance persistence
+TEST_F(SettingsPersistence, appearancePersistence) {
+    appearancePersistence(directory);
+}
+
+// Legacy case: accent persistence
+TEST_F(SettingsPersistence, accentPersistence) {
+    accentPersistence(directory);
+}
+
+// Legacy case: focus ring persistence
+TEST_F(SettingsPersistence, focusRingPersistence) {
+    focusRingPersistence(directory);
+}
+
+// Legacy case: justify as left persistence
+TEST_F(SettingsPersistence, justifyAsLeftPersistence) {
+    justifyAsLeftPersistence(directory);
+}
+
+// Legacy case: settings round trip
+TEST_F(SettingsPersistence, roundTrip) {
+    roundTrip(directory);
+}
+
+// Legacy case: multiline notes
+TEST_F(SettingsPersistence, multilineNotesRoundTripAndRejectCarriageReturns) {
+    multilineNotesRoundTripAndRejectCarriageReturns();
+}
+
+// Legacy case: rich notes
+TEST_F(SettingsPersistence, richNotesRoundTripAndOldStringNotesStillLoad) {
+    richNotesRoundTripAndOldStringNotesStillLoad();
+}
+
+// Legacy case: files
+TEST_F(SettingsPersistence, files) {
+    files(directory);
+}
+
+// Legacy case: save draft
+TEST_F(SettingsPersistence, saveFromDraft) {
+    saveFromDraft(directory);
+}
+
+// Legacy case: validation
+TEST_F(SettingsPersistence, validation) {
+    validation();
+}
+
+// Legacy case: failures
+TEST_F(SettingsPersistence, failures) {
+    failures(directory);
+}
+
+// Legacy case: load failures
+TEST_F(SettingsPersistence, loadFailures) {
+    loadFailures(directory);
+}
+
+// Legacy case: save order
+TEST_F(SettingsPersistence, order) {
+    order(directory);
+}
+
+// Legacy case: native files
+TEST_F(SettingsPersistence, nativeFiles) {
+    nativeFiles(directory);
+}
+
+// Legacy case: dialog failures
+TEST_F(SettingsPersistence, dialogFailures) {
+    dialogFailures();
+}
+
+// Legacy case: edge documents
+TEST_F(SettingsPersistence, edgeDocuments) {
+    edgeDocuments(directory);
+}
+
+void failures(const std::filesystem::path& scratch) {
+    auto path=scratch/"isoduo-persistence-fail";
     std::filesystem::remove_all(path); settingsDemo::Demo demo; settingsDemo::SettingsStore initial(path);
     test::check(initial.save(demo.document()).empty(),"initial save");
     auto original=settingsDemo::writeSettings(demo.document());
@@ -277,8 +389,8 @@ void failures() {
     test::check(initial.load().document == demo.document(), "original settings still reopen");
     std::filesystem::remove_all(path);
 }
-void loadFailures() {
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-load";
+void loadFailures(const std::filesystem::path& scratch) {
+    auto path=scratch/"isoduo-persistence-load";
     std::filesystem::remove_all(path); std::filesystem::create_directories(path);
     { std::ofstream f(path/"settings.json",std::ios::binary); f << "broken"; }
     settingsDemo::SettingsStore denied(path,[](std::string_view step) { return step=="read" ? 5u : 0u; });
@@ -291,16 +403,16 @@ void loadFailures() {
     test::check(result.renamed && bytes=="broken","bad file replaces old backup without losing bytes");
     f.close(); std::filesystem::remove_all(path);
 }
-void order() {
-    auto path=std::filesystem::temp_directory_path()/"isoduo-persistence-order";
+void order(const std::filesystem::path& scratch) {
+    auto path=scratch/"isoduo-persistence-order";
     std::filesystem::remove_all(path); std::vector<std::string> calls;
     settingsDemo::SettingsStore store(path,[&](std::string_view step) { calls.emplace_back(step); return 0u; });
     settingsDemo::Demo demo; test::check(store.save(demo.document()).empty(),"save for sequence");
     test::check(calls==std::vector<std::string>{"directory","create","write","flush","close","move"},"save stages in order");
     std::filesystem::remove_all(path);
 }
-void nativeFiles() {
-    auto path=std::filesystem::temp_directory_path()/u8"測試 資料夾"/u8"設定";
+void nativeFiles(const std::filesystem::path& scratch) {
+    auto path=scratch/u8"測試 資料夾"/u8"設定";
     std::filesystem::remove_all(path.parent_path()); settingsDemo::SettingsStore store(path); settingsDemo::Demo demo;
     test::check(store.save(demo.document()).empty(),"Unicode directory saves");
     auto file=store.path();
@@ -327,7 +439,7 @@ void nativeFiles() {
     std::filesystem::permissions(path, std::filesystem::perms::owner_all);
 #endif
     std::filesystem::remove_all(path.parent_path());
-    auto obstruction=std::filesystem::temp_directory_path()/"isoduo-store-obstruction";
+    auto obstruction=scratch/"isoduo-store-obstruction";
     { std::ofstream f(obstruction); f << 'x'; }
     settingsDemo::SettingsStore invalid(obstruction/"child"); test::check(!invalid.save(demo.document()).empty(),"file in directory path fails");
     std::filesystem::remove(obstruction);
@@ -345,11 +457,11 @@ void dialogFailures() {
     test::check(!test::requireValue(demo.ui.semantics().get({"app.load_dialog.ok"})).hidden,"load dialog shown");
     test::check(bool(state.invoke("app.load_dialog.ok")) && test::requireValue(demo.nav.describe()).focused,"load dialog returns focus to navigation");
 }
-void edgeDocuments() {
+void edgeDocuments(const std::filesystem::path& scratch) {
     const std::string base=R"({"format":"isoduo-settings-demo","version":1,"general":{"name":"A","notices":true,"mode":"normal","region":"north","volume":40},"items":[{"id":"T005","name":"A","note":""}],"next_item_id":6,"presentation":{"font_family":"NoSuchFont","text_size":16,"variant":"light","density":"standard"}})";
     auto good=settingsDemo::parseSettings(base); test::check(good && good->presentation.fontFamily==u"NoSuchFont","uninstalled family retained");
     auto mutate=[&](std::string from,std::string to) { auto value=base; auto at=value.find(from); test::check(at!=std::string::npos,"edge fixture field"); value.replace(at,from.size(),to); return value; };
-    auto directory = std::filesystem::temp_directory_path() / "isoduo-persistence-edge";
+    auto directory = scratch / "isoduo-persistence-edge";
     std::filesystem::remove_all(directory);
     std::filesystem::create_directory(directory);
     settingsDemo::SettingsStore store(directory);

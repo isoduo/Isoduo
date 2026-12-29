@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // X11Ime against XIM callbacks a test calls by hand (no X server, no input method framework), and the same calls behind
 // a HostSession. The fixtures are tests/x11_input_method_fixture.hpp and tests/ime_host_fixture.hpp.
 #include "check.hpp"
@@ -203,20 +204,62 @@ void focusSwitchKeepsTheCompositionInItsField() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"composition_starts_and_updates", compositionStartsAndUpdates},
-        {"positions_are_converted_to_utf16", positionsAreConvertedToUtf16},
-        {"composition_commits", compositionCommits},
-        {"ordinary_keys_pass_through", ordinaryKeysPassThrough},
-        {"composition_cancels", compositionCancels},
-        {"focus_switch_replaces_the_context", focusSwitchReplacesTheContext},
-        {"caret_follows_the_field", caretFollowsTheField},
-        {"disconnected_input_method_cancels", disconnectedInputMethodCancels},
-        {"input_method_without_preedit_callbacks_still_commits", inputMethodWithoutPreeditCallbacksStillCommits},
-        {"field_follows_a_composition", fieldFollowsAComposition},
-        {"field_keeps_its_text_when_the_composition_is_canceled", fieldKeepsItsTextWhenTheCompositionIsCanceled},
-        {"focus_switch_keeps_the_composition_in_its_field", focusSwitchKeepsTheCompositionInItsField},
-    };
-    return test::run("x11_ime", cases);
+// Legacy case: composition_starts_and_updates
+TEST(X11Ime, compositionStartsAndUpdates) {
+    compositionStartsAndUpdates();
+}
+
+// Legacy case: positions_are_converted_to_utf16
+TEST(X11Ime, positionsAreConvertedToUtf16) {
+    positionsAreConvertedToUtf16();
+}
+
+// Legacy case: composition_commits
+TEST(X11Ime, compositionCommits) {
+    compositionCommits();
+}
+
+// Legacy case: ordinary_keys_pass_through
+TEST(X11Ime, ordinaryKeysPassThrough) {
+    ordinaryKeysPassThrough();
+}
+
+// Legacy case: composition_cancels
+TEST(X11Ime, compositionCancels) {
+    compositionCancels();
+}
+
+// Legacy case: focus_switch_replaces_the_context
+TEST(X11Ime, focusSwitchReplacesTheContext) {
+    focusSwitchReplacesTheContext();
+}
+
+// Legacy case: caret_follows_the_field
+TEST(X11Ime, caretFollowsTheField) {
+    caretFollowsTheField();
+}
+
+// Legacy case: disconnected_input_method_cancels
+TEST(X11Ime, disconnectedInputMethodCancels) {
+    disconnectedInputMethodCancels();
+}
+
+// Legacy case: input_method_without_preedit_callbacks_still_commits
+TEST(X11Ime, inputMethodWithoutPreeditCallbacksStillCommits) {
+    inputMethodWithoutPreeditCallbacksStillCommits();
+}
+
+// Legacy case: field_follows_a_composition
+TEST(X11Ime, fieldFollowsAComposition) {
+    fieldFollowsAComposition();
+}
+
+// Legacy case: field_keeps_its_text_when_the_composition_is_canceled
+TEST(X11Ime, fieldKeepsItsTextWhenTheCompositionIsCanceled) {
+    fieldKeepsItsTextWhenTheCompositionIsCanceled();
+}
+
+// Legacy case: focus_switch_keeps_the_composition_in_its_field
+TEST(X11Ime, focusSwitchKeepsTheCompositionInItsField) {
+    focusSwitchKeepsTheCompositionInItsField();
 }

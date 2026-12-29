@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "diagnostic_queue.hpp"
 #include "check.hpp"
 #include <stdexcept>
@@ -68,11 +69,17 @@ void disableThrowingReceiver() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"bounded diagnostic delivery", boundedDelivery},
-        {"default diagnostic output", defaultOutput},
-        {"disable a throwing diagnostic receiver", disableThrowingReceiver},
-    };
-    return test::run("diagnostic queue", cases);
+// Legacy case: bounded diagnostic delivery
+TEST(DiagnosticQueue, boundedDelivery) {
+    boundedDelivery();
+}
+
+// Legacy case: default diagnostic output
+TEST(DiagnosticQueue, defaultOutput) {
+    defaultOutput();
+}
+
+// Legacy case: disable a throwing diagnostic receiver
+TEST(DiagnosticQueue, disableThrowingReceiver) {
+    disableThrowingReceiver();
 }

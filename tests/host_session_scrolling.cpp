@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Layout and scrolling as every desktop host gets them: a HostSession on a fake window. The real-window tests keep
 // only the translation of native messages into these calls.
 #include "check.hpp"
@@ -581,30 +582,92 @@ void scrolledOutDrawingAreaWaitsForItsFrame() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"rejected_first_layout_leaves_nothing_to_hit", rejectedFirstLayoutLeavesNothingToHit},
-        {"retained_layout_stays_clickable_until_the_page_is_corrected", retainedLayoutStaysClickableUntilThePageIsCorrected},
-        {"resize_after_a_deep_scroll_settles_in_the_first_frame", resizeAfterADeepScrollSettlesInTheFirstFrame},
-        {"dropdown_panel_scrolls_by_wheel_and_thumb", dropdownPanelScrollsByWheelAndThumb},
-        {"list_scrolls_by_wheel_and_thumb_and_clamps_when_it_shrinks", listScrollsByWheelAndThumbAndClampsWhenItShrinks},
-        {"end_reveals_its_row_through_both_viewports_and_the_wheel_moves_on",
-         endRevealsItsRowThroughBothViewportsAndTheWheelMovesOn},
-        {"sideways_label_starts_at_the_text_start_and_follows_wheels_and_thumb",
-         sidewaysLabelStartsAtTheTextStartAndFollowsWheelsAndThumb},
-        {"multiline_field_follows_typing_wheel_and_thumb", multilineFieldFollowsTypingWheelAndThumb},
-        {"menu_flips_at_the_corner_and_scrolls_in_a_small_window", menuFlipsAtTheCornerAndScrollsInASmallWindow},
-        {"tab_scrolls_the_bottom_button_into_a_short_dialog_and_enter_presses_it",
-         tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt},
-        {"wheel_scrolls_a_dialog_to_its_end_where_a_click_presses_the_bottom_button",
-         wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton},
-        {"dialog_scrollbar_is_drawn_on_the_panel_it_belongs_to", dialogScrollbarIsDrawnOnThePanelItBelongsTo},
-        {"larger_text_keeps_the_focused_dialog_button_in_view", largerTextKeepsTheFocusedDialogButtonInView},
-        {"reopening_a_dialog_starts_at_its_top", reopeningADialogStartsAtItsTop},
-        {"scrolling_the_page_closes_an_open_dropdown", scrollingThePageClosesAnOpenDropdown},
-        {"open_dialog_keeps_the_page_still", openDialogKeepsThePageStill},
-        {"scrolling_hides_the_tooltip_and_restarts_its_delay", scrollingHidesTheTooltipAndRestartsItsDelay},
-        {"scrolled_out_drawing_area_waits_for_its_frame", scrolledOutDrawingAreaWaitsForItsFrame},
-    };
-    return test::run("host_session_scrolling", cases);
+// Legacy case: rejected_first_layout_leaves_nothing_to_hit
+TEST(HostSessionScrolling, rejectedFirstLayoutLeavesNothingToHit) {
+    rejectedFirstLayoutLeavesNothingToHit();
+}
+
+// Legacy case: retained_layout_stays_clickable_until_the_page_is_corrected
+TEST(HostSessionScrolling, retainedLayoutStaysClickableUntilThePageIsCorrected) {
+    retainedLayoutStaysClickableUntilThePageIsCorrected();
+}
+
+// Legacy case: resize_after_a_deep_scroll_settles_in_the_first_frame
+TEST(HostSessionScrolling, resizeAfterADeepScrollSettlesInTheFirstFrame) {
+    resizeAfterADeepScrollSettlesInTheFirstFrame();
+}
+
+// Legacy case: dropdown_panel_scrolls_by_wheel_and_thumb
+TEST(HostSessionScrolling, dropdownPanelScrollsByWheelAndThumb) {
+    dropdownPanelScrollsByWheelAndThumb();
+}
+
+// Legacy case: list_scrolls_by_wheel_and_thumb_and_clamps_when_it_shrinks
+TEST(HostSessionScrolling, listScrollsByWheelAndThumbAndClampsWhenItShrinks) {
+    listScrollsByWheelAndThumbAndClampsWhenItShrinks();
+}
+
+// Legacy case: end_reveals_its_row_through_both_viewports_and_the_wheel_moves_on
+TEST(HostSessionScrolling, endRevealsItsRowThroughBothViewportsAndTheWheelMovesOn) {
+    endRevealsItsRowThroughBothViewportsAndTheWheelMovesOn();
+}
+
+// Legacy case: sideways_label_starts_at_the_text_start_and_follows_wheels_and_thumb
+TEST(HostSessionScrolling, sidewaysLabelStartsAtTheTextStartAndFollowsWheelsAndThumb) {
+    sidewaysLabelStartsAtTheTextStartAndFollowsWheelsAndThumb();
+}
+
+// Legacy case: multiline_field_follows_typing_wheel_and_thumb
+TEST(HostSessionScrolling, multilineFieldFollowsTypingWheelAndThumb) {
+    multilineFieldFollowsTypingWheelAndThumb();
+}
+
+// Legacy case: menu_flips_at_the_corner_and_scrolls_in_a_small_window
+TEST(HostSessionScrolling, menuFlipsAtTheCornerAndScrollsInASmallWindow) {
+    menuFlipsAtTheCornerAndScrollsInASmallWindow();
+}
+
+// Legacy case: tab_scrolls_the_bottom_button_into_a_short_dialog_and_enter_presses_it
+TEST(HostSessionScrolling, tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt) {
+    tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt();
+}
+
+// Legacy case: wheel_scrolls_a_dialog_to_its_end_where_a_click_presses_the_bottom_button
+TEST(HostSessionScrolling, wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton) {
+    wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton();
+}
+
+// Legacy case: dialog_scrollbar_is_drawn_on_the_panel_it_belongs_to
+TEST(HostSessionScrolling, dialogScrollbarIsDrawnOnThePanelItBelongsTo) {
+    dialogScrollbarIsDrawnOnThePanelItBelongsTo();
+}
+
+// Legacy case: larger_text_keeps_the_focused_dialog_button_in_view
+TEST(HostSessionScrolling, largerTextKeepsTheFocusedDialogButtonInView) {
+    largerTextKeepsTheFocusedDialogButtonInView();
+}
+
+// Legacy case: reopening_a_dialog_starts_at_its_top
+TEST(HostSessionScrolling, reopeningADialogStartsAtItsTop) {
+    reopeningADialogStartsAtItsTop();
+}
+
+// Legacy case: scrolling_the_page_closes_an_open_dropdown
+TEST(HostSessionScrolling, scrollingThePageClosesAnOpenDropdown) {
+    scrollingThePageClosesAnOpenDropdown();
+}
+
+// Legacy case: open_dialog_keeps_the_page_still
+TEST(HostSessionScrolling, openDialogKeepsThePageStill) {
+    openDialogKeepsThePageStill();
+}
+
+// Legacy case: scrolling_hides_the_tooltip_and_restarts_its_delay
+TEST(HostSessionScrolling, scrollingHidesTheTooltipAndRestartsItsDelay) {
+    scrollingHidesTheTooltipAndRestartsItsDelay();
+}
+
+// Legacy case: scrolled_out_drawing_area_waits_for_its_frame
+TEST(HostSessionScrolling, scrolledOutDrawingAreaWaitsForItsFrame) {
+    scrolledOutDrawingAreaWaitsForItsFrame();
 }

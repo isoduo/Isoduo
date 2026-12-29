@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "desktop_host.hpp"
 #include "core_internal.hpp"
 #include "rich_text_contract.hpp"
@@ -93,6 +94,11 @@ void clipboardContract() {
 }
 }
 
+// Legacy case: private Win32 clipboard
+TEST(ClipboardContract, privateWin32Clipboard) {
+    clipboardContract();
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--isolated") {
         try { isolateClipboard(); }
@@ -100,7 +106,8 @@ int main(int argc, char** argv) {
             std::cerr << error.what() << '\n';
             return 2;
         }
-        return test::run("clipboard_contract", {{"private Win32 clipboard", clipboardContract}});
+        testing::InitGoogleTest(&argc, argv);
+        return RUN_ALL_TESTS();
     }
     // An unnamed station is scoped to a logon session. Give the worker a fresh
     // local logon session. These placeholder network credentials are unused.

@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // What the Win32 host makes of native messages (#323). The messages are sent to a window that is never shown or brought
 // to the foreground, and the input method is a stand-in behind DesktopHost::compositionSource, so none has to be
 // installed or running. The assertions read what the framework received: the field's edit session, the open menu, the
@@ -221,22 +222,67 @@ void contextMenuAtAPointFocusesAndOpens() {
 }
 }
 
-int main() {
-    std::cout << std::unitbuf;  // a crash in a case must not lose the report of the ones before it
-    const test::Case cases[] = {
-        {"composition_starts_and_updates", compositionStartsAndUpdates},
-        {"composition_commits", compositionCommits},
-        {"one_message_commits_and_keeps_composing", oneMessageCommitsAndKeepsComposing},
-        {"emptied_composition_cancels", emptiedCompositionCancels},
-        {"end_without_result_cancels", endWithoutResultCancels},
-        {"dropped_composition_is_canceled_in_the_input_method", droppedCompositionIsCanceledInTheInputMethod},
-        {"surrogate_pair_is_typed_as_one_character", surrogatePairIsTypedAsOneCharacter},
-        {"window_keeps_its_minimum_size", windowKeepsItsMinimumSize},
-        {"dpi_change_takes_the_suggested_rectangle", dpiChangeTakesTheSuggestedRectangle},
-        {"lost_capture_cancels_the_press", lostCaptureCancelsThePress},
-        {"deactivation_cancels_the_press", deactivationCancelsThePress},
-        {"context_menu_from_the_keyboard_opens_the_focused_fields_menu", contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu},
-        {"context_menu_at_a_point_focuses_and_opens", contextMenuAtAPointFocusesAndOpens},
-    };
-    return test::run("desktop_messages", cases);
+// Legacy case: composition_starts_and_updates
+TEST(DesktopMessages, compositionStartsAndUpdates) {
+    compositionStartsAndUpdates();
+}
+
+// Legacy case: composition_commits
+TEST(DesktopMessages, compositionCommits) {
+    compositionCommits();
+}
+
+// Legacy case: one_message_commits_and_keeps_composing
+TEST(DesktopMessages, oneMessageCommitsAndKeepsComposing) {
+    oneMessageCommitsAndKeepsComposing();
+}
+
+// Legacy case: emptied_composition_cancels
+TEST(DesktopMessages, emptiedCompositionCancels) {
+    emptiedCompositionCancels();
+}
+
+// Legacy case: end_without_result_cancels
+TEST(DesktopMessages, endWithoutResultCancels) {
+    endWithoutResultCancels();
+}
+
+// Legacy case: dropped_composition_is_canceled_in_the_input_method
+TEST(DesktopMessages, droppedCompositionIsCanceledInTheInputMethod) {
+    droppedCompositionIsCanceledInTheInputMethod();
+}
+
+// Legacy case: surrogate_pair_is_typed_as_one_character
+TEST(DesktopMessages, surrogatePairIsTypedAsOneCharacter) {
+    surrogatePairIsTypedAsOneCharacter();
+}
+
+// Legacy case: window_keeps_its_minimum_size
+TEST(DesktopMessages, windowKeepsItsMinimumSize) {
+    windowKeepsItsMinimumSize();
+}
+
+// Legacy case: dpi_change_takes_the_suggested_rectangle
+TEST(DesktopMessages, dpiChangeTakesTheSuggestedRectangle) {
+    dpiChangeTakesTheSuggestedRectangle();
+}
+
+// Legacy case: lost_capture_cancels_the_press
+TEST(DesktopMessages, lostCaptureCancelsThePress) {
+    lostCaptureCancelsThePress();
+}
+
+// Legacy case: deactivation_cancels_the_press
+TEST(DesktopMessages, deactivationCancelsThePress) {
+    deactivationCancelsThePress();
+}
+
+// Legacy case: context_menu_from_the_keyboard_opens_the_focused_fields_menu
+TEST(DesktopMessages, contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu) {
+    contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu();
+}
+
+// Legacy case: context_menu_at_a_point_focuses_and_opens
+TEST(DesktopMessages, contextMenuAtAPointFocusesAndOpens) {
+    contextMenuAtAPointFocusesAndOpens();
 }

@@ -238,7 +238,7 @@ jobs:
       - name: Test Debug diagnostics
         id: diagnostics
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
-        run: ctest --preset windows-clang-cl-debug --timeout 900 -R '^(renderer_failure|renderer_fault_sweep_opengl|diagnostic_queue|diagnostics)$'
+        run: ctest --preset windows-clang-cl-debug --timeout 900 -R '^(renderer_failure|renderer_fault_sweep_opengl)$|^(diagnostics|diagnostic_queue)[.]'
       - name: Test Vulkan with Khronos validation
         id: validation
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}

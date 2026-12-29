@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "linux_preferences.hpp"
 #include "check.hpp"
 #include "core_internal.hpp"
@@ -85,13 +86,27 @@ static void absentDesktopSettings() {
     check(!preferences.motion && !preferences.keyboardCues, "Absent desktop settings leave both choices to the framework");
 }
 
-int main() {
-    static const test::Case cases[] = {
-        {"desktopSettingValues", desktopSettingValues},
-        {"xfceRemovedSettingRestoresNormalMotion", xfceRemovedSettingRestoresNormalMotion},
-        {"xfceReadFailuresKeepThePreference", xfceReadFailuresKeepThePreference},
-        {"hostFollowsXfceReads", hostFollowsXfceReads},
-        {"absentDesktopSettings", absentDesktopSettings},
-    };
-    return test::run("linux_preferences", cases);
+// Legacy case: desktopSettingValues
+TEST(LinuxPreferences, desktopSettingValues) {
+    desktopSettingValues();
+}
+
+// Legacy case: xfceRemovedSettingRestoresNormalMotion
+TEST(LinuxPreferences, xfceRemovedSettingRestoresNormalMotion) {
+    xfceRemovedSettingRestoresNormalMotion();
+}
+
+// Legacy case: xfceReadFailuresKeepThePreference
+TEST(LinuxPreferences, xfceReadFailuresKeepThePreference) {
+    xfceReadFailuresKeepThePreference();
+}
+
+// Legacy case: hostFollowsXfceReads
+TEST(LinuxPreferences, hostFollowsXfceReads) {
+    hostFollowsXfceReads();
+}
+
+// Legacy case: absentDesktopSettings
+TEST(LinuxPreferences, absentDesktopSettings) {
+    absentDesktopSettings();
 }
