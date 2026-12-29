@@ -1,5 +1,4 @@
-// The data connection rules every field shares (ADR 0004, ADR 0022), run once per field kind and observed only through
-// the public handle and the semantic tree.
+// Data connection rules observed through public handles, semantics, application callbacks and repaint requests.
 #include "check.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -1005,7 +1004,11 @@ void listReadReplacingItsSource() {
     const std::optional<OptionValue> first{{"a"}}, second{{"b"}};
     const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
     const std::pair<const char*, std::function<void(const ListHandle&)>> paths[] = {
-        {"describe", [](const ListHandle& list) { (void)list.describe(); }},
+        {"describe", [](const ListHandle& list) {
+            const auto shown = test::requireValue(list.describe()).items;
+            check(shown.size() == 2 && shown[0].selected && !shown[1].selected,
+                  "The current snapshot keeps the selection returned by the running reader");
+        }},
         {"select", [](const ListHandle& list) { check(bool(list.select({"b"})), "Select"); }},
         {"setItems", [&](const ListHandle& list) { check(bool(list.setItems(items)), "Replace the items"); }},
         {"focus", [](const ListHandle& list) { check(bool(list.focus()), "Focus"); }},
@@ -1062,6 +1065,10 @@ void fieldReadsReplacingTheirSource() {
                                     u"10", u"90", whileConnecting);
         fieldReadReplacingItsSource(test::requireValue(ui.addTextField({.id = "text", .label = u"Text"})),
                                     std::u16string(u"old"), std::u16string(u"new"), u"old", u"new", whileConnecting);
+        const auto rich = RichTextKind::add(ui, "rich");
+        fieldReadReplacingItsSource(rich, RichTextKind::first, RichTextKind::third, u"alpha", u"alpha", whileConnecting);
+        check(test::requireValue(rich.draft()) == RichTextKind::third,
+              "Even when the text matches, the field keeps the replacement's styles");
     }
 }
 // What a mutable read keeps between calls stays with it: the function is never copied for a read.
@@ -1237,6 +1244,107 @@ template <class Kind> constexpr int readsWhileConnecting() {
     if constexpr (requires { Kind::readsWhileConnecting; }) return Kind::readsWhileConnecting;
     else return Kind::readsBeforeSubscribe + 1;
 }
+
+// Without semantic subscribers, a snapshot reads labels, progress and lists on demand. A list also
+// reads on installation and notification, like the fields that keep a draft.
+template <class Kind> void sourceReadsAndRepaints() {
+    constexpr int onConnect = readsWhileConnecting<Kind>();
+    constexpr int onDescribe = keepsDraft<Kind> ? 0 : 1;
+    constexpr int onNotify = onConnect == 0 ? 0 : 1;
+    NestingSource<typename Kind::Value> first{Kind::first}, second{Kind::second};
+    int repaints = 0, writes = 0;
+    auto ui = test::createUi();
+    const auto component = Kind::add(*ui);
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    const auto expectSnapshot = [&](const auto& source) {
+        const int before = source.reads;
+        check(Kind::shown(test::requireValue(component.describe())) == source.value, "The current value is shown");
+        check(source.reads == before + onDescribe && repaints == 0, "A snapshot reads only on demand and never repaints");
+    };
+    check(bool(component.connectSource(first.source())), "Connect the first source");
+    check(first.reads == onConnect && std::exchange(repaints, 0) == 1, "Initial reads and one repaint");
+    expectSnapshot(first);
+    constexpr bool writable = requires { Kind::immediateWriteSite; };
+    if constexpr (writable) {
+        check(bool(component.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect a writer");
+        repaints = 0;
+    }
+    const int previousReads = first.reads;
+    check(bool(component.connectSource(second.source())), "Replace the source");
+    check(first.cancelled == 1 && second.live() == 1, "Only the replacement stays subscribed");
+    check(second.reads == onConnect && std::exchange(repaints, 0) == 1, "Replacement reads and one repaint");
+    expectSnapshot(second);
+
+    const int before = second.reads;
+    second.value = Kind::first;
+    second.changed();
+    check(second.reads == before + onNotify && std::exchange(repaints, 0) == 1, "Notification reads and one repaint");
+    expectSnapshot(second);
+    check(first.reads == previousReads, "Replacement and refresh leave the old reader alone");
+    if constexpr (writable) {
+        check(writes == 0, "Source updates never invoke the writer");
+        Kind::edit(component);
+        check(writes == 1, "The next edit still uses the independently connected writer");
+    }
+    ui.reset();
+    check(first.cancelled == 1 && second.cancelled == 1, "Each subscription ends once");
+}
+
+void labelSwitchesBetweenReaderAndSubscription() {
+    NestingSource<std::u16string> model{u"subscribed"};
+    int reads = 0, repaints = 0;
+    auto ui = test::createUi();
+    const auto label = ShownLabel::add(*ui);
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    const auto read = [&] { ++reads; return std::u16string(u"bare"); };
+    check(bool(label.connectSource(read)) && reads == 0 && std::exchange(repaints, 0) == 1,
+          "A bare reader initially requests a repaint without reading");
+    check(test::requireValue(label.describe()).value == u"bare" && reads == 1, "The snapshot runs the bare reader");
+    check(bool(label.connectSource(model.source())) && model.reads == 0 && std::exchange(repaints, 0) == 1,
+          "Switching to a subscription requests a repaint without reading");
+    check(test::requireValue(label.describe()).value == u"subscribed" && model.reads == 1 && reads == 1,
+          "The snapshot now reads the subscribed source alone");
+    check(bool(label.connectSource(read)) && model.cancelled == 1 && reads == 1 && std::exchange(repaints, 0) == 1,
+          "Switching back cancels the subscription and requests a repaint without reading");
+    check(test::requireValue(label.describe()).value == u"bare" && reads == 2 && model.reads == 1,
+          "Only the bare reader supplies the next answer");
+    ui.reset();
+    check(model.cancelled == 1, "Shutdown leaves the cancelled subscription alone");
+}
+
+void richSourceEndsAtRemoval() {
+    NestingSource<RichText> old{RichTextKind::first}, current{RichTextKind::second};
+    int repaints = 0;
+    auto ui = test::createUi();
+    const auto field = RichTextKind::add(*ui);
+    const auto trigger = test::requireValue(ui->addButton({.id = "remove", .label = u"Remove"}));
+    check(bool(field.connectSource(old.source())), "Connect the original rich text source");
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    check(bool(trigger.bind([&] {
+        const auto removed = field.remove();
+        if (!removed) return removed;
+        repaints = 0;
+        old.changed();
+        check(old.reads == 1 && repaints == 0 && old.cancelled == 0,
+              "A pending removal ignores notifications before cancelling the subscription");
+        return Result{};
+    })), "Remove the field during an application callback");
+    check(bool(trigger.invoke()) && old.cancelled == 1, "The safe point cancels the original subscription once");
+
+    const auto replacement = RichTextKind::add(*ui);
+    check(bool(replacement.connectSource(current.source())), "Connect the new field with the same ID");
+    current.value = RichTextKind::third;
+    repaints = 0;
+    old.changed();
+    check(old.reads == 1 && current.reads == 1 && repaints == 0, "The saved notification reaches neither field");
+    check(test::requireValue(replacement.draft()) == RichTextKind::second, "The replacement still shows its initial value");
+    current.changed();
+    check(current.reads == 2 && repaints == 1 && test::requireValue(replacement.draft()) == RichTextKind::third,
+          "The replacement follows its own notifications, including styles");
+    ui.reset();
+    check(old.cancelled == 1 && current.cancelled == 1, "Shutdown cancels only the replacement");
+}
+
 enum class NestedIn { capture, subscribe, cancel, read };
 // One rule for every component: what is installed last stays. The connection in progress installs its source once its
 // subscribe has returned, so it replaces one connected before that; one connected while it cancels the earlier source or
@@ -1303,6 +1411,43 @@ template <class Kind> void sourcesConnectedInsideAConnection() {
     for (int read = 1; read <= readsWhileConnecting<Kind>(); ++read) attempt(NestedIn::read, read);
     check(failures.empty(), failures.c_str());
 }
+// A failure must preserve the connection in effect when the subscription throws, even if it changed
+// since the outer call began.
+template <class Kind> void oneSubscriptionFailsDuringReplacement() {
+    using Value = typename Kind::Value;
+    for (const bool innerFails : {false, true}) {
+        NestingSource<Value> original{Kind::first}, outer{Kind::second}, inner{Kind::second};
+        int repaints = 0;
+        auto ui = test::createUi();
+        const auto component = Kind::add(*ui);
+        check(bool(component.connectSource(original.source())), "Install the original source");
+        detail::access(*ui).onInvalidate([&] { ++repaints; });
+        Result nested;
+        inner.onSubscribe = [&] { if (innerFails) throw std::runtime_error("inner subscribe"); };
+        outer.onSubscribe = [&] {
+            nested = component.connectSource(inner.source());
+            if (!innerFails) throw std::runtime_error("outer subscribe");
+        };
+        const auto result = component.connectSource(outer.source());
+        check(innerFails ? nested.status == Status::failed && bool(result)
+                         : bool(nested) && result.status == Status::failed,
+              "Only the call whose subscription threw fails");
+        auto& active = innerFails ? outer : inner;
+        auto& failed = innerFails ? inner : outer;
+        check(!ui->stopReason() && original.cancelled == 1 && active.live() == 1 && failed.cancelled == 0,
+              "The successful installation stays connected and the UI keeps running");
+        check(std::exchange(repaints, 0) == 1 && Kind::shown(test::requireValue(component.describe())) == Kind::second,
+              "Only the successful installation repaints and supplies the value");
+        active.value = Kind::first;
+        active.changed();
+        check(repaints == 1 && Kind::shown(test::requireValue(component.describe())) == Kind::first,
+              "The installed source still drives updates after the failure");
+        ui.reset();
+        check(original.cancelled == 1 && active.cancelled == 1 && failed.cancelled == 0,
+              "Only successful subscriptions need cancellation, once each");
+    }
+}
+
 // A slider also refuses an initial value it cannot hold. The refusal is the outer call's own, and the source connected
 // meanwhile stays; one that did not connect takes nothing from the outer call.
 void sliderInitialReadConnectingAnotherSource() {
@@ -1567,6 +1712,17 @@ int main() {
         {"#340 a write that replaces itself", writesReplacingThemselves},
         {"#344 connecting a label asks for a repaint", connectingAsksForARepaint<ShownLabel>},
         {"#344 connecting a progress bar asks for a repaint", connectingAsksForARepaint<ShownProgress>},
+        {"label: source reads and repaints", sourceReadsAndRepaints<ShownLabel>},
+        {"label: switching between reader and subscription", labelSwitchesBetweenReaderAndSubscription},
+        {"progress: source reads and repaints", sourceReadsAndRepaints<ShownProgress>},
+        {"checkbox: source reads and repaints", sourceReadsAndRepaints<Checkbox>},
+        {"text: source reads and repaints", sourceReadsAndRepaints<PlainText>},
+        {"rich text: source reads and repaints", sourceReadsAndRepaints<RichTextKind>},
+        {"rich text: removal and reuse of the field ID", richSourceEndsAtRemoval},
+        {"radio group: source reads and repaints", sourceReadsAndRepaints<RadioGroup>},
+        {"slider: source reads and repaints", sourceReadsAndRepaints<Slider>},
+        {"dropdown: source reads and repaints", sourceReadsAndRepaints<Dropdown>},
+        {"list: source reads and repaints", sourceReadsAndRepaints<List>},
         {"#345 label: a source connected while another connects", sourcesConnectedInsideAConnection<ShownLabel>},
         {"#345 progress: a source connected while another connects", sourcesConnectedInsideAConnection<ShownProgress>},
         {"#345 checkbox: a source connected while another connects", sourcesConnectedInsideAConnection<Checkbox>},
@@ -1577,6 +1733,15 @@ int main() {
         {"#345 list: a source connected while another connects", sourcesConnectedInsideAConnection<List>},
         {"#345 slider: a source connected while another connects", sourcesConnectedInsideAConnection<Slider>},
         {"#345 slider: an initial read that connects another source", sliderInitialReadConnectingAnotherSource},
+        {"label: failure during nested subscription", oneSubscriptionFailsDuringReplacement<ShownLabel>},
+        {"progress: failure during nested subscription", oneSubscriptionFailsDuringReplacement<ShownProgress>},
+        {"checkbox: failure during nested subscription", oneSubscriptionFailsDuringReplacement<Checkbox>},
+        {"text: failure during nested subscription", oneSubscriptionFailsDuringReplacement<PlainText>},
+        {"rich text: failure during nested subscription", oneSubscriptionFailsDuringReplacement<RichTextKind>},
+        {"radio group: failure during nested subscription", oneSubscriptionFailsDuringReplacement<RadioGroup>},
+        {"slider: failure during nested subscription", oneSubscriptionFailsDuringReplacement<Slider>},
+        {"dropdown: failure during nested subscription", oneSubscriptionFailsDuringReplacement<Dropdown>},
+        {"list: failure during nested subscription", oneSubscriptionFailsDuringReplacement<List>},
         {"#346 checkbox: notification overwritten while it runs", notificationDroppedWhileItRuns<Checkbox, true>},
         {"#346 checkbox: notification cleared while it runs", notificationDroppedWhileItRuns<Checkbox, false>},
         {"#346 text: notification overwritten while it runs", notificationDroppedWhileItRuns<PlainText, true>},
