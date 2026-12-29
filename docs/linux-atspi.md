@@ -14,7 +14,8 @@ inventory for each backend and scenario. Repeat for `linux-gcc-release`.
 Use `-DBUILD_DIR=<path>` with the preset for an out-of-tree build.
 Configure from a clean Git checkout at the revision being tested.
 The report records the validated SHA and compiler configuration, along
-with the run ID and attempt on GitHub Actions.
+with the run ID and attempt on GitHub Actions. The hosted trial requires
+the configure-time stamp to match both values before CTest can start.
 An unavailable display or AT-SPI service in a case
 that requires it leaves the inventory incomplete.
 

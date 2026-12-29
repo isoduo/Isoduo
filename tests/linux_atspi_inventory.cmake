@@ -5,9 +5,14 @@ set(ENV{GITHUB_ACTIONS} true)
 set(ENV{GITHUB_SHA} 0123456789abcdef0123456789abcdef01234567)
 set(ENV{GITHUB_RUN_ID} 424242)
 set(ENV{GITHUB_RUN_ATTEMPT} 2)
-foreach(mode IN ITEMS complete prior_attempt other_run no_run_stamp stale dirty unstamped wrong_preset wrong_build bad_sha bad_run bad_attempt
+foreach(mode IN ITEMS complete prior_attempt other_run no_run_stamp stale dirty unstamped wrong_preset wrong_default_preset wrong_build bad_sha bad_run bad_attempt
     missing skipped failed)
   set(build "${work}/${mode}")
+  set(build_option "-DBUILD_DIR=${build}")
+  if(mode STREQUAL "wrong_default_preset")
+    set(build "${work}/build/linux-clang-debug")
+    set(build_option "")
+  endif()
   file(MAKE_DIRECTORY "${build}")
   set(registrations "")
   foreach(backend IN ITEMS x11 wayland)
@@ -56,7 +61,7 @@ foreach(mode IN ITEMS complete prior_attempt other_run no_run_stamp stale dirty 
 
   set(preset linux-clang-release)
   set(compiler Clang)
-  if(mode STREQUAL "wrong_preset")
+  if(mode MATCHES "^wrong_(default_)?preset$")
     set(preset linux-clang-debug)
   elseif(mode STREQUAL "wrong_build")
     set(compiler GNU)
@@ -77,7 +82,7 @@ foreach(mode IN ITEMS complete prior_attempt other_run no_run_stamp stale dirty 
       set(expected "Expected a clean build")
     elseif(mode STREQUAL "unstamped")
       set(expected "source-revision.txt")
-    elseif(mode STREQUAL "wrong_preset")
+    elseif(mode MATCHES "^wrong_(default_)?preset$")
       set(expected "Expected a Linux Release desktop preset")
     elseif(mode STREQUAL "wrong_build")
       set(expected "Wrong build")
@@ -102,9 +107,9 @@ foreach(mode IN ITEMS complete prior_attempt other_run no_run_stamp stale dirty 
       endif()
     endif()
   endif()
-  execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${build}" "-DPRESET=${preset}"
+  execute_process(COMMAND "${CMAKE_COMMAND}" ${build_option} "-DPRESET=${preset}"
     -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/TestLinuxAtSpi.cmake"
-    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+    WORKING_DIRECTORY "${work}" RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
   if(mode STREQUAL "complete")
     if(NOT result STREQUAL "0")
       message(FATAL_ERROR "${mode}: ${output}\n${errors}")
