@@ -919,7 +919,10 @@ accepts a trusted directory of baseline screen reports through
 `ISODUO_BENCHMARK_BASELINE_DIR`. With no supplied baseline, its artifact
 records that absence alongside the same-run calibration. Saved inputs are
 checked for clean source identity, build, host, configuration, instrumentation,
-workload, completed operations and sampling compatibility. Comparable pairs
+workload, completed operations and sampling compatibility.
+The host is the default comparison scope. Set `ISODUO_BENCHMARK_MACHINE_CLASS`
+only for equivalent machines. The CPU model and reported CPU/cache topology
+must still match. Comparable pairs
 report both revisions, sample ranges and median deltas.
 
 For cross-revision comparisons, use clean builds with the same platform,

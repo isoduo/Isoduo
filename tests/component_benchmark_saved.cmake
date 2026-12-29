@@ -3,7 +3,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/component_benchmark_compare.cmake")
 # Index raw iteration rows. Aggregate rows are derived statistics.
 function(index_saved_measurements report prefix)
   foreach(field revision date source_dirty compiler configuration build_signature
-      allocation_instrumentation host_name num_cpus caches library_version
+      allocation_instrumentation machine_signature num_cpus caches library_version
       library_build_type json_schema_version)
     string(JSON value ERROR_VARIABLE error GET "${report}" context "${field}")
     if(error OR value STREQUAL "")
@@ -76,7 +76,7 @@ function(compare_saved_measurements baseline candidate result)
   set(summary "Baseline ${prior_revision} (${prior_date}); candidate ${current_revision} (${current_date})\n")
   string(APPEND summary "${current_compiler}, ${current_configuration}, ${current_allocation_instrumentation}\n")
   foreach(field compiler configuration build_signature allocation_instrumentation
-      host_name num_cpus caches library_version library_build_type json_schema_version)
+      machine_signature num_cpus caches library_version library_build_type json_schema_version)
     if(NOT "${prior_${field}}" STREQUAL "${current_${field}}")
       string(APPEND summary "incompatible context field ${field}\n")
       set("${result}" "${summary}" PARENT_SCOPE)

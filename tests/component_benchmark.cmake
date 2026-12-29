@@ -19,6 +19,14 @@ if(MSVC)
   target_compile_definitions(benchmark PRIVATE "$<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>")
 endif()
 
+cmake_host_system_information(RESULT cpu_model QUERY PROCESSOR_NAME)
+if(ISODUO_BENCHMARK_MACHINE_CLASS)
+  set(machine_class "${ISODUO_BENCHMARK_MACHINE_CLASS}")
+else()
+  cmake_host_system_information(RESULT machine_class QUERY HOSTNAME)
+endif()
+string(SHA256 machine_signature "${machine_class}|${cpu_model}")
+
 # Record build inputs that can affect timing comparability.
 foreach(config Debug Release RelWithDebInfo MinSizeRel)
   string(TOUPPER "${config}" upper)
@@ -35,6 +43,7 @@ foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations
   target_compile_definitions(${target} PRIVATE
     ISODUO_COMPONENT_BENCHMARK
     ISODUO_WORKLOAD_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+    ISODUO_WORKLOAD_MACHINE_SIGNATURE="${machine_signature}"
     ISODUO_WORKLOAD_BUILD_SIGNATURE="${signatures}"
     ISODUO_WORKLOAD_CONFIG="$<CONFIG>"
     ISODUO_WORKLOAD_REVISION="${revision}"

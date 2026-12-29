@@ -376,6 +376,7 @@ int main(int argc, char** argv) {
     benchmark::AddCustomContext("compiler", ISODUO_WORKLOAD_COMPILER);
     benchmark::AddCustomContext("configuration", ISODUO_WORKLOAD_CONFIG);
     benchmark::AddCustomContext("build_signature", ISODUO_WORKLOAD_BUILD_SIGNATURE);
+    benchmark::AddCustomContext("machine_signature", ISODUO_WORKLOAD_MACHINE_SIGNATURE);
 #ifdef ISODUO_WORKLOAD_NO_ALLOCATIONS
     benchmark::AddCustomContext("allocation_instrumentation", "off");
 #else

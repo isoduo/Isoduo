@@ -23,7 +23,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/component_benchmark_saved.cmake")
 set(context [=[
   {"revision":"1111111111111111111111111111111111111111","date":"baseline",
    "source_dirty":"false","compiler":"Clang-21","configuration":"Release",
-   "build_signature":"test","allocation_instrumentation":"off","host_name":"runner",
+   "build_signature":"test","allocation_instrumentation":"off","machine_signature":"runner",
    "num_cpus":4,"caches":[],"library_version":"v1.9.4","library_build_type":"release",
    "json_schema_version":1}
 ]=])
