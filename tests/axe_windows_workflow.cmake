@@ -5,6 +5,14 @@ foreach(line IN LISTS lines)
     message(FATAL_ERROR "Axe.Windows run steps must use a single CMake or CTest command")
   endif()
 endforeach()
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../.github/workflows/axe-windows.yml" workflow)
+string(REGEX MATCHALL "ISODUO_AXE_ISOLATED_ACTIVATION:" opt_ins "${workflow}")
+list(LENGTH opt_ins opt_in_count)
+if(NOT opt_in_count EQUAL 1 OR
+    NOT workflow MATCHES "runs-on: windows-latest\n" OR
+    NOT workflow MATCHES "name: Run 26-state Axe.Windows trial\n        env:\n          ISODUO_AXE_ISOLATED_ACTIVATION: '1'\n")
+  message(FATAL_ERROR "Isolated activation must be scoped to the dedicated hosted trial step")
+endif()
 
 set(wrapper "${CMAKE_CURRENT_LIST_DIR}/../cmake/RunAxeWindowsTrial.cmake")
 string(RANDOM LENGTH 12 attempt)
