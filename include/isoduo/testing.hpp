@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <span>
+#include <string_view>
 #include <thread>
 
 namespace isoduo {
@@ -74,6 +76,69 @@ private:
     std::chrono::milliseconds tick_{0};
     bool incomplete_ = false;
 };
+
+struct TraceReplayStep {
+    TraceEvent event;
+    TraceToken token;
+    bool operator==(const TraceReplayStep&) const = default;
+};
+
+struct TraceReplayObservation {
+    TraceReplayStep step;
+    std::chrono::milliseconds tick{0};
+    Status status = Status::ok;
+    bool first = false;
+    bool second = false;
+    bool operator==(const TraceReplayObservation&) const = default;
+};
+
+enum class TraceReplayStatus {
+    matched, malformed, unsupportedVersion, unavailableInput, incompatibleSetup, diverged
+};
+
+struct TraceReplayResult {
+    TraceReplayStatus status;
+    std::size_t sequence = 0;
+    std::optional<TraceReplayObservation> expected = {};
+    std::optional<TraceReplayObservation> actual = {};
+};
+
+struct TraceReplayConfig {
+    TraceFixture fixture = TraceFixture::settingsDenied;
+    // The fixed public operation and observation sequence supported by this
+    // fresh fixture. This declares aliases and order without running the UI.
+    std::span<const TraceReplayStep> steps = {};
+};
+
+class TraceReplayContext {
+public:
+    TraceReplayContext(const TraceReplayContext&) = delete;
+    TraceReplayContext& operator=(const TraceReplayContext&) = delete;
+    // Report actual results and deliveries in callback order. Supply the
+    // observed virtual tick for frame deliveries.
+    bool observe(TraceReplayObservation actual) noexcept;
+    // Call from the fixture substitute when the application requests a service.
+    // An empty result means divergence. Return a safe local failure in that case.
+    std::optional<Status> service(TraceToken token, std::chrono::milliseconds tick) noexcept;
+
+private:
+    friend struct TraceReplayExecution;
+    TraceReplayContext(std::span<const TraceReplayObservation> observations, TraceReplayResult& result)
+        : observations_(observations), result_(result) {}
+    std::span<const TraceReplayObservation> observations_;
+    TraceReplayResult& result_;
+};
+
+// The driver receives one public operation or checkpoint at a time. The time
+// argument is the destination tick, or the current tick for other commands.
+using TraceReplayDriver = std::function<void(TraceReplayStep, std::chrono::milliseconds, TraceReplayContext&)>;
+
+// Validate the complete v1 journal before calling the application factory.
+// The factory creates a fresh, compatible scenario and returns its driver,
+// or an empty driver for an incompatible initial environment.
+[[nodiscard]] TraceReplayResult replayTrace(
+    std::string_view encoded, TraceReplayConfig config,
+    const std::function<TraceReplayDriver()>& create) noexcept;
 
 // Use and destroy a session on its UI thread. A Ui pointer is valid only while
 // the Ui and the session are alive. Query again after operations that can stop
