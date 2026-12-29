@@ -1,0 +1,18 @@
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/DefaultSettingsTrialResult.cmake")
+
+function(expect expected revision report exit_code)
+  default_settings_trial_result("${revision}" "${sha}" "${report}" "${exit_code}" actual)
+  if(NOT actual STREQUAL expected)
+    message(FATAL_ERROR "Expected ${expected}, got ${actual}")
+  endif()
+endfunction()
+
+set(sha "0123456789012345678901234567890123456789")
+set(pass [[<testsuite><testcase name="demo_settings_default_profile" time="2.5" status="run"></testcase></testsuite>]])
+expect(passed "${sha}" "${pass}" 0)
+expect(stale "previous" "${pass}" 0)
+expect(missing "${sha}" "" 0)
+expect(invalid "${sha}" "${pass}${pass}" 0)
+expect(failed "${sha}" [[<testsuite><testcase name="demo_settings_default_profile" time="2" status="fail"><failure message="wrong path"/></testcase></testsuite>]] 8)
+expect(unavailable "${sha}" [[<testsuite><testcase name="demo_settings_default_profile" time="0" status="notrun"><skipped/></testcase></testsuite>]] 0)
+expect(invalid "${sha}" "${pass}" 8)
