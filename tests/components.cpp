@@ -1879,6 +1879,42 @@ void confirmationMembershipControlsTextEditing() {
           "The replacement accepts standalone timing");
 }
 
+void confirmationTextEditingParity(bool rich) {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto field = test::requireValue(ui.addTextField({.id = "field", .multiline = rich, .rich = rich}));
+    auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    if (rich) {
+        Source<RichText> source;
+        source.read = [] { return RichText{u"original", {}}; };
+        source.subscribe = test::ignoreNotifications;
+        check(field.connectRichSource(std::move(source)).status == Status::ok, "Connect rich source");
+    } else {
+        Source<std::u16string> source;
+        source.read = [] { return std::u16string(u"original"); };
+        source.subscribe = test::ignoreNotifications;
+        check(field.connectSource(std::move(source)).status == Status::ok, "Connect plain source");
+    }
+    auto tree = ui.semantics();
+    const auto verify = [&](bool grouped, std::u16string_view startingDraft) {
+        const auto expectedStatus = grouped ? Status::ok : Status::invalidValue;
+        check(has(test::requireValue(field.describe()).verbs, Verb::setValue) == grouped, "Typed edit verb follows membership");
+        check(has(test::requireValue(tree.get({"field"})).verbs, Verb::setValue) == grouped, "Semantic edit verb follows membership");
+        const auto typed = rich ? field.setRichValue(RichText{u"typed", {}}) : field.setValue(u"typed");
+        check(typed.status == expectedStatus, "Typed edit admission follows membership");
+        check(test::requireValue(field.draft()) == (grouped ? u"typed" : startingDraft), "Typed edit draft");
+        const auto argument = rich ? Argument(RichText{u"semantic", {}}) : Argument(std::u16string(u"semantic"));
+        check(tree.perform({"field"}, Verb::setValue, argument).status == expectedStatus, "Semantic edit admission follows membership");
+        check(test::requireValue(field.draft()) == (grouped ? u"semantic" : startingDraft), "Semantic edit draft");
+    };
+    verify(false, u"original");
+    check(ui.connectConfirmation(button, {field}, [](const auto&) { return ConfirmationResult{}; }).status == Status::ok,
+          "Connect confirmation group");
+    verify(true, u"original");
+    check(button.remove().status == Status::ok, "Dissolve confirmation group");
+    verify(false, u"semantic");
+}
+
 void repeatedRemovalReclaimsComponentStorage() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto tabs = ui.addTabs({.id = "tabs"}, {{{"page"}, u"Page", true, {}}}).value.value();
@@ -2203,4 +2239,6 @@ TEST(components, standaloneEditSessionPreeditReplacesAReverseSelection) { standa
 TEST(components, publicValidationAndPasteNormalizationAgree) { publicValidationAndPasteNormalizationAgree(); }
 TEST(components, ownerHearsFocusMovesAndSemanticsListActions) { ownerHearsFocusMovesAndSemanticsListActions(); }
 TEST(components, confirmationMembershipControlsTextEditing) { confirmationMembershipControlsTextEditing(); }
+TEST(components, plainConfirmationTextEditingParity) { confirmationTextEditingParity(false); }
+TEST(components, richConfirmationTextEditingParity) { confirmationTextEditingParity(true); }
 }
