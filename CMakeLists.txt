@@ -97,6 +97,9 @@ target_include_directories(isoduo_settings_demo PUBLIC "${PROJECT_SOURCE_DIR}/ex
 target_link_libraries(isoduo_settings_demo PUBLIC isoduo_core)
 if(ISODUO_BUILD_TESTS)
   enable_testing()
+  block()
+    include(tests/googletest.cmake)
+  endblock()
   include(tests/register_primary_core.cmake)
   if(NOT ISODUO_BUILD_DESKTOP)
     add_test(NAME primary_core_inventory COMMAND "${CMAKE_COMMAND}"
@@ -225,6 +228,12 @@ if(ISODUO_BUILD_TESTS)
       "-DGENERATOR=${CMAKE_GENERATOR}" "-DCOMPILER=${CMAKE_CXX_COMPILER}"
       "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" "-DBUILD_TYPE=$<CONFIG>" "-DMULTI_CONFIG=${package_multi_config}"
       "-DDESKTOP=${ISODUO_BUILD_DESKTOP}" "-DTOOLSET=${ISODUO_PACKAGE_MSVC_TOOLSET_VERSION}")
+    if(NOT ISODUO_BUILD_DESKTOP AND CMAKE_BUILD_TYPE STREQUAL "Release" AND
+       CMAKE_GENERATOR STREQUAL "Ninja" AND Git_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+      add_test(NAME button_archive COMMAND "${CMAKE_COMMAND}" ${package_test_options}
+        "-DCC=${CMAKE_C_COMPILER}" "-DSTATIC_PREFIX=${CMAKE_STATIC_LIBRARY_PREFIX}"
+        "-DSTATIC_SUFFIX=${CMAKE_STATIC_LIBRARY_SUFFIX}" -P "${PROJECT_SOURCE_DIR}/tests/button_archive.cmake")
+    endif()
     add_test(NAME consumer_example COMMAND "${CMAKE_COMMAND}" ${package_test_options}
       -P "${PROJECT_SOURCE_DIR}/tests/package/consumer.cmake")
     add_test(NAME package_cross_compiler COMMAND "${CMAKE_COMMAND}" ${package_test_options}

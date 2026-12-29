@@ -27,6 +27,11 @@ read_inventory("${BUILD_DIR}" remaining -LE "^primary_core$")
 read_names("${original}" original_names)
 read_names("${primary}" primary_names)
 read_names("${remaining}" remaining_names)
+foreach(required IN ITEMS components Button.buttonActivatesOncePerPress)
+  if(NOT required IN_LIST primary_names)
+    message(FATAL_ERROR "Missing primary core case: ${required}")
+  endif()
+endforeach()
 
 # The primary group contains executable behavior tests. When analysis tools are
 # unavailable, these three analysis checks are represented by skip executables.

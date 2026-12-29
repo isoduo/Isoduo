@@ -52,7 +52,7 @@ jobs:
       - name: Run primary core tests
         id: primary
         if: matrix.compiler == 'clang'
-        run: ctest --preset linux-clang-release-core -L '^primary_core$'
+        run: ctest --preset linux-clang-release-core -L '^primary_core$' --output-junit "${{ runner.temp }}/primary-core.xml"
       - name: Run remaining Clang core checks
         id: remaining
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
@@ -65,6 +65,15 @@ jobs:
         id: package
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
         run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
+      - name: Keep primary results and the isolated button failure and rerun
+        if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: primary-core-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/primary-core.xml
+            build/linux-clang-release-core/button-archive/*.xml
+          if-no-files-found: error
       - name: Report compiler cache hit rate
         id: compiler_cache
         if: ${{ !cancelled() }}

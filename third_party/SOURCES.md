@@ -53,6 +53,15 @@ The private Vulkan-Headers subset is pinned to `vulkan-sdk-1.4.363.0`, commit
 `cmake/ThirdPartyManifest.cmake`.
 Source: https://github.com/KhronosGroup/Vulkan-Headers/tree/6802bb4733b63ed5efd3adb308a6c885ef180ea1
 
+# Test-only sources
+
+- GoogleTest and GoogleMock v1.17.0, commit `52eb8108c5bdec04579160ae17225d66034bd723`
+  from https://codeload.github.com/google/googletest/tar.gz/52eb8108c5bdec04579160ae17225d66034bd723
+  SHA256 `745c55415660044610f7fcd3af7a6420d5de16a7dbb9ebfe2e131275676232be`.
+  [googletest.tar.gz](googletest.tar.gz) retains the upstream BSD 3-Clause
+  [LICENSE](https://github.com/google/googletest/blob/52eb8108c5bdec04579160ae17225d66034bd723/LICENSE).
+  Only test builds use this archive. No test framework ships in the installed package.
+
 # CI-only tools
 
 - mesa-dist-win 26.2.5 MSVC, used only for Windows llvmpipe CI, not distributed with Isoduo:
