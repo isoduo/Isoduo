@@ -7,10 +7,17 @@ TestingSession::TestingSession(Ui& ui, std::weak_ptr<void> lifetime) noexcept
     : ui_(&ui), lifetime_(std::move(lifetime)), owner_(std::this_thread::get_id()) {}
 
 Query<std::unique_ptr<TestingSession>> TestingSession::create() noexcept {
+    return createWithClipboard(nullptr);
+}
+
+Query<std::unique_ptr<TestingSession>> TestingSession::createWithClipboard(std::unique_ptr<Clipboard> clipboard) noexcept {
     auto ui = Ui::create();
     if (!ui) return {ui.status, std::move(ui.message), {}};
     auto session = borrow(**ui.get());
-    if (session) (*session.get())->owned_ = std::move(*ui.get());
+    if (session) {
+        (*session.get())->owned_ = std::move(*ui.get());
+        (*session.get())->clipboard_ = std::move(clipboard);
+    }
     return session;
 }
 
@@ -79,5 +86,37 @@ Result TestingSession::perform(const NodeSnapshot& target, Verb verb, Argument a
     if (!current) return {current.status, std::move(current.message)};
     return (*current.get())->semantics().performImpl(
         target.ref, verb, std::move(argument), target.instance, std::source_location::current());
+}
+
+template<class Action>
+Result TestingSession::routeInput(Action action) const {
+    auto current = ui();
+    if (!current) return {current.status, std::move(current.message)};
+    if (!owned_) return {Status::notSupported, u"Input requires a session-owned UI"};
+    auto& state = detail::access(**current.get());
+    if (state.hostClaimed_.test_and_set(std::memory_order_acquire))
+        return {Status::busy, u"UI is already routing input or attached to a host"};
+    struct Release {
+        detail::UiState& state;
+        std::atomic_flag& claim;
+        ~Release() {
+            state.setClipboard(nullptr);
+            claim.clear(std::memory_order_release);
+        }
+    } release{state, state.hostClaimed_};
+    state.setClipboard(clipboard_.get());
+    return detail::publicOperation(&state, [&] { return action(state); });
+}
+
+Result TestingSession::keyDown(KeyPress key) const {
+    return routeInput([key](detail::UiState& state) { return state.keyDown(key); });
+}
+
+Result TestingSession::keyUp(Key key) const {
+    return routeInput([key](detail::UiState& state) { return state.keyUp(key); });
+}
+
+Result TestingSession::textInput(std::u16string_view text) const {
+    return routeInput([text](detail::UiState& state) { return state.textInput(text); });
 }
 }
