@@ -557,6 +557,10 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
     isoduo_target(isoduo_user_font_trial)
     target_compile_definitions(isoduo_user_font_trial PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
     target_link_libraries(isoduo_user_font_trial PRIVATE isoduo_desktop dwrite shell32 ole32 advapi32 gdi32 user32)
+    add_test(NAME host_pr03_profile_guard COMMAND "${CMAKE_COMMAND}" -E env
+      --unset=GITHUB_ACTIONS --unset=RUNNER_ENVIRONMENT --
+      "${CMAKE_COMMAND}" "-DTRIAL_PROGRAM=$<TARGET_FILE:isoduo_user_font_trial>"
+      -P "${PROJECT_SOURCE_DIR}/tests/pr03/profile_guard.cmake")
     configure_file("${harfbuzz_SOURCE}/test/subset/data/fonts/Ubuntu-Regular.ttf"
       "${CMAKE_BINARY_DIR}/pr03/Ubuntu-Regular.ttf" COPYONLY)
     add_executable(isoduo_host_verify tests/host_verify.cpp)
@@ -728,7 +732,8 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
     foreach(backend IN ITEMS opengl vulkan)
       add_test(NAME drawing_frames_${backend} COMMAND isoduo_host_verify --render-backend ${backend} --drawing-frames)
       set_tests_properties(drawing_frames_${backend} PROPERTIES LABELS ${backend} SKIP_RETURN_CODE 77)
-      foreach(scenario IN ITEMS delayed_paint overdue_continuation canceled_continuation)
+      foreach(scenario IN ITEMS delayed_paint overdue_continuation canceled_continuation
+                               restore_from_hide restore_from_minimize restore_from_occlusion)
         add_test(NAME drawing_${scenario}_${backend} COMMAND isoduo_host_verify --render-backend ${backend} --split-frame ${scenario})
         set_tests_properties(drawing_${scenario}_${backend} PROPERTIES LABELS ${backend} SKIP_RETURN_CODE 77)
       endforeach()
