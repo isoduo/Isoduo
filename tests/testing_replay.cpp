@@ -416,4 +416,3 @@ TEST(TraceReplay, ReproducesSettingsSidecar) {
         << ", expected " << describe(result.expected)
         << ", actual " << describe(result.actual);
 }
-
