@@ -40,19 +40,18 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     using Read = typename FieldDraft<Value, Handle>::Read;
     bool connected = false;            // the source has delivered a valid value
     bool submitting = false;           // a write of this field is running
-    bool confirmationMember = false;   // a confirmation group's button writes it
     ReplaceableCallback<Write> immediate, confirmed;
     StoredCallback<std::function<void()>> disconnect;
     // How the value gets written: an immediate or a confirmed write, or a confirmation group.
-    bool hasWriteTiming() const { return confirmationMember || immediate || confirmed; }
+    bool hasWriteTiming(bool groupWrite) const { return groupWrite || immediate || confirmed; }
     // What every change of the value needs (the "can be written" rule): a source and a write timing.
-    bool writable() const { return connected && hasWriteTiming(); }
+    bool writable(bool groupWrite) const { return connected && hasWriteTiming(groupWrite); }
     // Whether a write of this timing may be connected: a source, no group, and not the other timing.
-    bool acceptsWrite(bool immediateTiming) const {
-        return connected && !confirmationMember && !(immediateTiming ? bool(confirmed) : bool(immediate));
+    bool acceptsWrite(bool immediateTiming, bool groupWrite) const {
+        return connected && !groupWrite && !(immediateTiming ? bool(confirmed) : bool(immediate));
     }
     // Whether the field may join a confirmation group: a source and no write timing yet.
-    bool joinable() const { return connected && !hasWriteTiming(); }
+    bool joinable(bool groupWrite) const { return connected && !hasWriteTiming(groupWrite); }
     InstalledSource<Read> source;
     FieldPolicy<Handle> policy{};   // with what it needs of this component to judge a source value
     // While the policy refuses the source's value: the error the field showed before, to put back.
@@ -141,7 +140,7 @@ auto fieldWriteOperation(Write write, bool immediate) {
     return Operation{immediate ? "connectImmediate" : "connectConfirmed",
         [provided, immediate](const ComponentRead& c, const UsageError& usage) -> Result {
             if (auto access = c.configurationAccess(); !access) return access;
-            if (!fieldAt<Handle>(c).acceptsWrite(immediate) || !provided)
+            if (!fieldAt<Handle>(c).acceptsWrite(immediate, c.hasGroupWriteTiming()) || !provided)
                 return usage(u"Provide a write callback for an ungrouped connected source");
             return {};
         },

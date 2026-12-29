@@ -270,8 +270,7 @@ void detail::UiState::commitRemovals() {
             PageModule::removeMember(writeInstance(member->second.first), member->second.second, id);
             pageMembers_.erase(member);
         }
-        for (const auto& member : confirmationGroups_.removeButton(id))
-            withConnection(member.id, [](auto& connection) { connection.confirmationMember = false; });
+        confirmationGroups_.removeButton(id);
         if (const auto button = confirmationGroups_.removeField(id))
             actions_.erase(*button);
         if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
@@ -1014,7 +1013,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
             bool valid = std::visit([&](const auto& h) {
                 if (h.ui_ != this || h.lifetime_.expired() || removalPending(h.id_) || !members.insert(h.id_).second) return false;
                 const auto* field = fieldOf<std::decay_t<decltype(h)>>(h.id_);
-                return field && field->joinable();
+                return field && field->joinable(confirmationGroups_.hasMember(h.id_));
             }, member);
             if (!valid) return rejectUsage("Ui::connectConfirmation", u"Confirmation fields must be distinct, connected and ungrouped", button.id_);
         }
@@ -1026,8 +1025,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         const auto id = std::visit([](const auto& handle) { return handle.id_; }, field);
         ordered.push_back({id, std::move(field)});
     }
-    for (const auto& member : confirmationGroups_.add(button.id_, button, std::move(ordered)))
-        withConnection(member.id, [](auto& connection) { connection.confirmationMember = true; });
+    confirmationGroups_.add(button.id_, button, std::move(ordered));
     bind(button.id_, [this, button, submit = std::move(submit)] {
         std::vector<ConfirmField> remaining;
         if (const auto* members = confirmationGroups_.membersFor(button.id_, button)) {
@@ -1231,7 +1229,7 @@ Result detail::UiState::writable(std::string_view id, TextFieldState*& field, st
     auto* state = textState(id);
     if (!state) return {Status::invalidValue, u"Component is not a text field"};
     if (find(id)->readOnly) return {Status::readOnly, u"Field is read-only"};
-    if (!state->writable()) {
+    if (!state->writable(confirmationGroups_.hasMember(id))) {
         constexpr auto message = u"Connect an explicit write timing before editing";
         return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
     }

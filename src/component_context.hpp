@@ -159,7 +159,8 @@ public:
     Result invocable() const;
     // ---- Facts about the component's place in the UI.
     bool hasAction() const;
-    bool inConfirmationGroup() const;   // a confirmation group's button writes this component
+    bool inConfirmationGroup() const;   // this button owns a confirmation group
+    bool hasGroupWriteTiming() const;  // a confirmation group writes this field
     bool referencedByDialog() const;    // a dialog is made of it or names it
     bool dispatching() const;           // an operation is running now
     bool invoking() const;              // a press is running the component's action now

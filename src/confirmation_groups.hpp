@@ -19,8 +19,8 @@ class ConfirmationGroups {
 public:
     using Members = std::vector<ConfirmationMember>;
 
-    const Members& add(const Id& id, const ButtonHandle& owner, Members members) {
-        return groups_.emplace(id, Group{owner, std::move(members)}).first->second.members;
+    void add(const Id& id, const ButtonHandle& owner, Members members) {
+        groups_.emplace(id, Group{owner, std::move(members)});
     }
 
     const Members* membersFor(const Id& id, const ButtonHandle& owner) const {
@@ -37,12 +37,16 @@ public:
             [&](const auto& member) { return member.id == field; });
     }
 
+    bool hasMember(std::string_view field) const {
+        return std::ranges::any_of(groups_, [&](const auto& entry) {
+            return std::ranges::any_of(entry.second.members,
+                [&](const auto& member) { return member.id == field; });
+        });
+    }
+
     std::size_t size() const { return groups_.size(); }
 
-    Members removeButton(const Id& button) {
-        auto removed = groups_.extract(button);
-        return removed.empty() ? Members{} : std::move(removed.mapped().members);
-    }
+    void removeButton(const Id& button) { groups_.erase(button); }
 
     std::optional<Id> removeField(const Id& field) {
         for (auto group = groups_.begin(); group != groups_.end(); ++group) {

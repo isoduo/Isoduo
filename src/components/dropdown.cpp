@@ -49,7 +49,7 @@ template <> struct TypeModule<DropdownHandle> {
                 const auto* option = item(state, value);
                 if (!option) return usage(u"Unknown option");
                 if (!option->enabled) return {Status::disabled, u"Option is disabled"};
-                if (!state.connection.writable()) return usage(u"Connect an explicit write timing before editing");
+                if (!state.connection.writable(c.hasGroupWriteTiming())) return usage(u"Connect an explicit write timing before editing");
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
@@ -64,7 +64,7 @@ template <> struct TypeModule<DropdownHandle> {
         return Operation{"DropdownHandle::open",
             [](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                if (!at(c).connection.writable()) return usage(u"Connect an explicit write timing before editing");
+                if (!at(c).connection.writable(c.hasGroupWriteTiming())) return usage(u"Connect an explicit write timing before editing");
                 return {};
             },
             [](ComponentWrite& c) -> Result {
@@ -227,7 +227,7 @@ public:
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
         const auto* state = Module::find(c);
-        if (state && state->connection.writable()) out.push_back(Admission::select);
+        if (state && state->connection.writable(c.hasGroupWriteTiming())) out.push_back(Admission::select);
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (c.item) {

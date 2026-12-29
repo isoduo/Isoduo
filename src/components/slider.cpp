@@ -53,7 +53,7 @@ template <> struct TypeModule<SliderHandle> {
                 if (value < slider.policy.range.minimum || value > slider.policy.range.maximum)
                     return usage(u"Value is outside the slider range");
                 if (c.component().readOnly) return {Status::readOnly, u"Component is read only"};
-                if (!slider.writable()) return usage(u"Connect an explicit write timing before editing");
+                if (!slider.writable(c.hasGroupWriteTiming())) return usage(u"Connect an explicit write timing before editing");
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
@@ -171,7 +171,7 @@ public:
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
         const auto* slider = Module::connection(c);
-        if (slider && !c.component().readOnly && slider->writable()) out.push_back(Admission::edit);
+        if (slider && !c.component().readOnly && slider->writable(c.hasGroupWriteTiming())) out.push_back(Admission::edit);
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         ComponentType::verbs(c, out);

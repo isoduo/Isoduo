@@ -63,6 +63,9 @@ bool ComponentRead::inConfirmationGroup() const {
     if (!hasInstance()) return false;
     return ui_.confirmationGroups_.owns(id());
 }
+bool ComponentRead::hasGroupWriteTiming() const {
+    return hasInstance() && ui_.confirmationGroups_.hasMember(id());
+}
 bool ComponentRead::referencedByDialog() const {
     if (!hasInstance()) return false;
     const auto& target = id();

@@ -107,7 +107,7 @@ public:
         const auto* state = Module::state(c);
         if (!state) throw std::logic_error("Component has no field state");
         const auto& field = *state;
-        const bool editable = textEditable(c.component(), field);
+        const bool editable = textEditable(c, field);
         const bool selected = field.editing().begin() != field.editing().end();
         auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
         auto add = [&](const char* id, std::u16string label, char16_t key, std::u16string hint, bool enabled) {
@@ -166,7 +166,7 @@ public:
         if (c.component().multiline) out.push_back(Admission::scroll);
         out.insert(out.end(), {Admission::select, Admission::copy});
         const auto& field = *state;
-        if (textEditable(c.component(), field)) {
+        if (textEditable(c, field)) {
             out.insert(out.end(), {Admission::edit, Admission::cut, Admission::paste});
             if (field.isRich()) out.push_back(Admission::style);
             if (field.canTravel(false)) out.push_back(Admission::undo);
