@@ -1,36 +1,50 @@
 cmake_minimum_required(VERSION 3.25)
-include("${CMAKE_CURRENT_LIST_DIR}/VerificationPlan.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VerificationRequest.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VerificationVerdict.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/UiaStressInventory.cmake")
 
 # Invoked by a future advisory job after the existing release eligibility
 # check succeeds. The job must own a disposable interactive Windows VM.
-is_commit_id(valid "${ELIGIBLE_REVISION}")
-if(NOT WIN32 OR NOT valid OR NOT ELIGIBLE_REVISION STREQUAL "$ENV{GITHUB_SHA}"
-   OR NOT "$ENV{GITHUB_WORKFLOW}" STREQUAL "Release"
-   OR NOT "$ENV{GITHUB_EVENT_NAME}" STREQUAL "workflow_dispatch"
-   OR NOT "$ENV{GITHUB_REF}" STREQUAL "refs/heads/main"
+verification_request()
+if(NOT WIN32 OR NOT actual STREQUAL "candidate" OR NOT ELIGIBLE_REVISION STREQUAL "$ENV{GITHUB_SHA}"
    OR NOT ISOLATED_DESKTOP)
   message(FATAL_ERROR "UIA stress requires eligible manual Release on main and a disposable desktop")
 endif()
-set(request "$ENV{GITHUB_RUN_ID}-$ENV{GITHUB_RUN_ATTEMPT}")
-if(NOT request MATCHES "^[0-9]+-[0-9]+$" OR NOT IS_ABSOLUTE "${BUILD_DIR}"
+if(NOT IS_ABSOLUTE "${BUILD_DIR}"
    OR NOT IS_ABSOLUTE "${EVIDENCE_DIR}" OR EXISTS "${EVIDENCE_DIR}")
-  message(FATAL_ERROR "UIA stress requires a run identity and a fresh absolute evidence directory")
+  message(FATAL_ERROR "UIA stress requires an absolute build path and a fresh absolute evidence directory")
 endif()
+
+function(require_plan_field type expected)
+  string(JSON kind ERROR_VARIABLE error TYPE "${plan}" ${ARGN})
+  string(JSON value ERROR_VARIABLE error GET "${plan}" ${ARGN})
+  if(error OR NOT kind STREQUAL type OR NOT value STREQUAL expected)
+    message(FATAL_ERROR "UIA stress requires a matching candidate trial plan (${ARGN})")
+  endif()
+endfunction()
+
 file(READ "${PLAN}" plan)
-foreach(field IN ITEMS revision archive_revision request_id classification actual)
-  string(JSON "${field}" GET "${plan}" "${field}")
-endforeach()
-set(configuration windows-clang-cl-release)
-string(JSON scope GET "${plan}" checks "uia-stress@${configuration}" scope)
-string(JSON trial GET "${plan}" checks "uia-stress@${configuration}" status)
-string(JSON selected GET "${plan}" checks "uia-stress@${configuration}" actual)
-if(NOT revision STREQUAL ELIGIBLE_REVISION OR NOT archive_revision STREQUAL revision
-   OR NOT request_id STREQUAL request OR NOT classification STREQUAL "candidate"
-   OR NOT actual STREQUAL "candidate" OR NOT scope STREQUAL "candidate-only"
-   OR NOT trial STREQUAL "trial" OR NOT selected)
-  message(FATAL_ERROR "UIA stress requires a matching candidate trial plan")
+check_identity(problem "${request}" "${plan}")
+if(problem)
+  message(FATAL_ERROR "UIA stress requires a matching candidate trial plan (${problem})")
 endif()
+set(revision "${ELIGIBLE_REVISION}")
+string(JSON request_id GET "${request}" request_id)
+require_plan_field(STRING "${revision}" archive_revision)
+require_plan_field(STRING candidate classification)
+require_plan_field(STRING release-candidate mode)
+require_plan_field(STRING release-dispatch reason)
+set(configuration windows-clang-cl-release)
+set(check "uia-stress@${configuration}")
+require_plan_field(STRING uia-stress checks "${check}" id)
+require_plan_field(STRING "${configuration}" checks "${check}" configuration)
+require_plan_field(STRING windows checks "${check}" group)
+require_plan_field(STRING windows checks "${check}" platform)
+require_plan_field(STRING candidate-only checks "${check}" scope)
+require_plan_field(STRING trial checks "${check}" status)
+require_plan_field(BOOLEAN ON checks "${check}" proposed)
+require_plan_field(BOOLEAN ON checks "${check}" actual)
+
 file(STRINGS "${BUILD_DIR}/source-revision.txt" source)
 file(STRINGS "${BUILD_DIR}/CMakeCache.txt" cache REGEX "^CMAKE_(BUILD_TYPE|CXX_COMPILER):")
 if(NOT source STREQUAL "commit=${revision};dirty=false"
@@ -78,7 +92,7 @@ foreach(appearance IN ITEMS web material)
     file(MAKE_DIRECTORY "${directory}/tmp")
     set(ENV{TEMP} "${directory}/tmp")
     set(ENV{TMP} "${directory}/tmp")
-    file(WRITE "${directory}/started.txt" "${revision}\n${request}\n${configuration}\n${appearance}\n${iteration}\n")
+    file(WRITE "${directory}/started.txt" "${revision}\n${request_id}\n${configuration}\n${appearance}\n${iteration}\n")
     execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}"
       -C Release -j 1 -R "^uia_${appearance}$" --no-tests=error --timeout 120 --verbose
       --output-junit "${directory}/ctest.xml" RESULT_VARIABLE result
@@ -90,11 +104,11 @@ foreach(appearance IN ITEMS web material)
       set(state "failed (${result})")
     endif()
     file(WRITE "${directory}/result.txt"
-      "${revision}\n${request}\n${configuration}\n${appearance}\n${iteration}\n${state}\n")
+      "${revision}\n${request_id}\n${configuration}\n${appearance}\n${iteration}\n${state}\n")
     if(NOT state STREQUAL "passed")
       message(FATAL_ERROR "First-attempt UIA execution failed for ${appearance}/${iteration} (${result})")
     endif()
   endforeach()
 endforeach()
-validate_uia_stress("${results}" "${revision}" "${request}")
-message(STATUS "UIA candidate trial passed all 40 first attempts for ${revision} (${request})")
+validate_uia_stress("${results}" "${revision}" "${request_id}")
+message(STATUS "UIA candidate trial passed all 40 first attempts for ${revision} (${request_id})")
