@@ -376,6 +376,7 @@ void HostSession::startClocks() {
 }
 
 std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hidden, Clock::time_point now) {
+    if (ui_.stopReason() || !claimed()) return std::nullopt;
     std::optional<Clock::time_point> next;
     const auto earlier = [&next](Clock::time_point due) { if (!next || due < *next) next = due; };
     const Clock::time_point current{wholeMilliseconds(now)};
@@ -394,6 +395,7 @@ std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hid
 }
 
 void HostSession::runDueTimers(Clock::time_point reached) {
+    if (ui_.stopReason() || !claimed()) return;
     // The host looks at the window when this time arrives; the next look gets a new time.
     if (nextLookAt_ && *nextLookAt_ <= reached) nextLookAt_.reset();
     // Tooltips compare their delays with their own reading of the clock, so one that is early stays hidden.
@@ -403,6 +405,7 @@ void HostSession::runDueTimers(Clock::time_point reached) {
 }
 
 bool HostSession::wantsFrame() const {
+    if (ui_.stopReason() || !claimed()) return false;
     const auto state = hostInput();
     return transitionPending_ || state.animationRunning() || state.framesReady();
 }
