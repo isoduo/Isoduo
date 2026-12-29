@@ -11,6 +11,7 @@
 // module includes the definition of UiState to use the engine.
 #include "component_calls.hpp"
 #include "component_context.hpp"
+#include "read_connection.hpp"
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -41,7 +42,6 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     bool connected = false;            // the source has delivered a valid value
     bool submitting = false;           // a write of this field is running
     ReplaceableCallback<Write> immediate, confirmed;
-    StoredCallback<std::function<void()>> disconnect;
     // How the value gets written: an immediate or a confirmed write, or a confirmation group.
     bool hasWriteTiming(bool groupWrite) const { return groupWrite || immediate || confirmed; }
     // What every change of the value needs (the "can be written" rule): a source and a write timing.
@@ -52,7 +52,7 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     }
     // Whether the field may join a confirmation group: a source and no write timing yet.
     bool joinable(bool groupWrite) const { return connected && !hasWriteTiming(groupWrite); }
-    InstalledSource<Read> source;
+    ReadConnection<Read> source;
     FieldPolicy<Handle> policy{};   // with what it needs of this component to judge a source value
     // While the policy refuses the source's value: the error the field showed before, to put back.
     std::optional<std::u16string> errorBeforeRefusal;
@@ -103,7 +103,7 @@ private:
 // subscription ends with the component.
 template <class Connection> struct FieldInstance : InstanceState {
     Connection connection;
-    void unsubscribe() override { if (connection.disconnect) connection.disconnect.get()(); }
+    void unsubscribe() override { connection.source.unsubscribe(); }
 };
 
 // Each module pairs its handle with the connection kept by its instance in components/<type>_state.hpp.

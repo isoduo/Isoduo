@@ -693,15 +693,6 @@ private:
     std::uint64_t nextSemanticInstance_ = 0;
     // The source notification of a field the engine connects. The field is looked up only after the operation's
     // semantic capture, whose snapshot readers are application code that may remove it.
-    template <class Handle> void fieldSourceChanged(const Id& id) {
-        const std::weak_ptr<void> lifetime = componentLifetime(id);
-        OperationScope operation(this);
-        if (lifetime.expired() || removalPending(id)) return;
-        Component* component = find(id);
-        if (!component) throw std::logic_error("Component has no record");
-        ComponentWrite write(*this, *component);
-        fieldAt<Handle>(id).sourceChanged(write);
-    }
     // The state of a text field, in its instance record until the removal safe point; null for any other component.
     // Defined in core.cpp, where the state is complete.
     TextFieldState* textState(std::string_view id);
@@ -812,8 +803,8 @@ private:
     }
     std::list<std::function<void()>> deferredDisconnects_;
     std::function<void()> sourceNotification(std::weak_ptr<void> lifetime, Id id,
-                                             void (UiState::*changed)(const Id&) = nullptr,
-                                             std::function<bool()> current = {});
+                                             std::function<bool()> current,
+                                             void (*changed)(ComponentWrite&));
     std::uint64_t nextRequest_ = 0;
     FrameClock::time_point frameTime_{};
     bool dispatchingFrames_ = false;

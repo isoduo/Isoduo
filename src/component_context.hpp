@@ -345,7 +345,8 @@ public:
     Result perform(ErasedOperation operation);
     // ---- The application's source: how an incoming value is subscribed and installed.
     // What a source calls when its value changed; it reads the value again through the component's own handling.
-    std::function<void()> sourceNotification(std::function<bool()> current = {});
+    std::function<void()> sourceNotification(std::function<bool()> current = {},
+                                             void (*changed)(ComponentWrite&) = nullptr);
     // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
     template <class Installed, class Next, class Subscribe>
     Result replaceSource(Installed& installed, std::function<void()>& disconnect, Next source, Subscribe&& subscribe) {

@@ -12,11 +12,9 @@
 #include "rich_text.hpp"
 
 namespace isoduo::detail {
-// A notification fired inside the first subscribe arrives before any source is installed: nothing to read yet, and
-// connect reads the new source once it is installed (replaceSource). All field kinds share this sourceChanged path.
+// All field kinds refresh through this path after installation or a current notification.
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& component, bool connecting) {
-    if (!source.read) return;
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();  // the read below is application code, which may add components and move this one
     const auto lifetime = component.lifetime();
@@ -24,12 +22,8 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
     std::string_view site = FieldPolicy<Handle>::readSite;
     if constexpr (std::is_same_v<Handle, TextFieldHandle>)
         if (static_cast<const TextFieldState&>(*this).isRich()) site = FieldPolicy<Handle>::richReadSite;
-    const auto read = source.read.hold();  // read may connect another source
-    auto latest = ui.readSource(retainApplication(read), site);
-    // Checked before this record is touched again: read is application code.
-    if (!latest || component.lifetime().expired() || ui.removalPending(id)) return;
-    // A source connected during the read has already answered for itself; the replaced one's answer is dropped.
-    if (source.read.hold() != read) return;
+    auto [latest, current] = source.read(component, site);
+    if (!current || !latest || lifetime.expired() || ui.removalPending(id)) return;
     if constexpr (requires { policy.refusal(*latest); }) {
         if (const auto refusal = policy.refusal(*latest); !refusal.empty()) {
             if (!errorBeforeRefusal) {
@@ -146,10 +140,11 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
     // The source's subscription and reads run application code that may add components, which moves this one.
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
-    auto changed = ui.sourceNotification(component.lifetime(), id, &UiState::fieldSourceChanged<Handle>);
-    if (auto result = component.replaceSource(source, this->disconnect.get(), InstalledSource<Read>(std::move(next)),
-                                              [&](auto& s) { return s.subscribe(changed); }); !result)
+    bool current = false;
+    if (auto result = source.replace(component, std::move(next), "replaceSource: unsubscribe",
+            [](ComponentWrite& c) { fieldAt<Handle>(c).sourceChanged(c); }, &current); !result)
         return result;
+    if (!current) return {};
     this->connected = false;
     // A list is not read once its subscribe has asked for its removal.
     if (keepsDraft<Handle> || !ui.removalPending(id)) sourceChanged(component, true);
@@ -187,12 +182,15 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
     const Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
     if (ui.invalidate_) ui.invalidate_();
     if (!immediate || submitting) return ui.notify();
+    const auto installation = source.installation();
     const auto result = ui.callApplication(Stop{"writeImmediately"}, std::array{&submitting},
                                            retainApplication(immediate.hold(), change));
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
-    if (*result) { this->origin = change.value; ui.setError(id, u""); }
-    else ui.setError(id, result->message);
+    if (source.installation() == installation) {
+        if (*result) { this->origin = change.value; ui.setError(id, u""); }
+        else ui.setError(id, result->message);
+    }
     auto notification = ui.notify(); return notification ? *result : notification;
     }
 }
@@ -216,12 +214,15 @@ Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& compo
         return ui.submitField(id, static_cast<TextFieldState&>(*this), *confirmed.hold(), true);
     } else {
         Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
+        const auto installation = source.installation();
         const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&submitting, &ui.invoking_},
                                                retainApplication(confirmed.hold(), change));
         if (!result) return {Status::failed, u"Modification failed"};
         if (ui.stopped()) return {Status::failed, {}};
-        if (*result) { this->origin = change.value; ui.setError(id, u""); }
-        else { ui.setError(id, result->message); ui.focus(id); }
+        if (source.installation() == installation) {
+            if (*result) { this->origin = change.value; ui.setError(id, u""); }
+            else { ui.setError(id, result->message); ui.focus(id); }
+        }
         auto notification = ui.notify(); return notification ? *result : notification;
     }
 }

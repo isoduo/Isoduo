@@ -35,7 +35,7 @@ template <> struct TypeModule<ListHandle> {
             [&write](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
                 // An installed source is enough: it need not have delivered a value yet.
-                if (!stateOf(c).connection.source.read || !write)
+                if (!stateOf(c).connection.source || !write)
                     return usage(u"A connected source and a write callback are required");
                 return {};
             },
@@ -52,7 +52,7 @@ template <> struct TypeModule<ListHandle> {
                 if (found == field.policy.items.end() && !readOnly) return usage(u"Invalid list item");
                 if (found != field.policy.items.end() && !found->enabled) return {Status::disabled, u"List item is disabled"};
                 if (readOnly) return {Status::readOnly, u"List is read only"};
-                if (!field.source.read || !field.immediate) return usage(u"Connect an immediate write");
+                if (!field.source || !field.immediate) return usage(u"Connect an immediate write");
                 if (c.dispatching() || field.submitting) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
@@ -60,15 +60,18 @@ template <> struct TypeModule<ListHandle> {
                 auto& state = stateOf(c);
                 auto& field = state.connection;
                 const auto list = c.handle<ListHandle>();
-                auto origin = c.readSource(field.source.read, "ListHandle::select: read");
+                auto origin = field.source.read(c, "ListHandle::select: read").value;
                 if (!origin) return {Status::failed, {}};
                 if (auto access = c.configurationAccess(true); !access) return access;  // read may have removed the list
                 if (*origin == value) { state.cursor = value; c.invalidate(); return {}; }
                 Change<ListHandle> change{list, value, std::move(*origin)};
+                const auto installation = field.source.installation();
                 const auto result = field.writeThrough(c, "ListHandle::select: write", change);
                 if (result) {
-                    state.cursor = value;
-                    c.invalidate();
+                    if (field.source.installation() == installation) {
+                        state.cursor = value;
+                        c.invalidate();
+                    }
                     if (auto notified = c.notify(); !notified) return notified;
                 }
                 return result;
@@ -131,9 +134,9 @@ template <> struct TypeModule<ListHandle> {
                 const auto list = c.handle<ListHandle>();
                 const auto alive = c.lifetime();
                 std::optional<OptionValue> selected;
-                if (field.immediate && field.source.read) {
+                if (field.immediate && field.source) {
                     // A write still reports the live selection immediately before it runs.
-                    auto latest = c.readSource(field.source.read, "ListHandle::setItems: read");
+                    auto latest = field.source.read(c, "ListHandle::setItems: read").value;
                     if (!latest) return {Status::failed, {}};
                     if (alive.expired()) return {Status::notFound, std::u16string(componentGone)};
                     if (auto access = c.configurationAccess(); !access) return access;
@@ -163,8 +166,8 @@ template <> struct TypeModule<ListHandle> {
         auto& state = stateOf(c);  // taken before the read: the read is application code
         auto& field = state.connection;
         std::optional<OptionValue> selected;
-        if (field.source.read) {
-            auto read = c.readSource(field.source.read, "moveFocus: read list selection");
+        if (field.source) {
+            auto read = field.source.read(c, "moveFocus: read list selection").value;
             if (!read) return {Status::failed, {}};
             selected = std::move(*read);
         }
@@ -246,8 +249,8 @@ public:
         const auto* field = Module::connection(c);
         if (!field) return;
         std::optional<OptionValue> value;
-        if (field->source.read) {
-            auto read = c.readSource(field->source.read, "List::describe: read");
+        if (field->source) {
+            auto read = field->source.read(c, "List::describe: read").value;
             if (!read) return;
             value = std::move(*read);
             field = Module::connection(c);  // the read may have removed the list
@@ -263,7 +266,7 @@ public:
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
         const auto* field = Module::connection(c);
         if (!field) return;
-        if (!c.component().readOnly && field->source.read && field->immediate &&
+        if (!c.component().readOnly && field->source && field->immediate &&
             std::any_of(field->policy.items.begin(), field->policy.items.end(), [](const auto& item) { return item.enabled; }))
             out.push_back(Admission::select);
     }
