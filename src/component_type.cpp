@@ -18,6 +18,9 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot) {
         item = std::find_if(snapshot.items.begin(), snapshot.items.end(), [](const auto& option) { return option.enabled; });
     return item == snapshot.items.end() ? std::nullopt : std::optional{item->value};
 }
+Result PerformContext::invokeButton() const {
+    return UiState::foundationOf(*this).invokeSemanticButton(node);
+}
 Palette ComponentPaint::palette() const { return UiState::foundationOf(*this).effectivePalette(appearance); }
 ComponentRead ComponentPaint::read() const {
     UiState& state = UiState::foundationOf(*this);

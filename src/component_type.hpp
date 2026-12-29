@@ -209,6 +209,7 @@ struct PerformContext {
     std::function<Result()> invalidArgument;
     // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentWrite write() const;
+    Result invokeButton() const;
 private:
     friend class UiState;
     UiState& ui_;

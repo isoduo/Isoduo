@@ -164,8 +164,8 @@ Result SemanticTree::performImpl(const NodeRef& ref, Verb verb, Argument argumen
             else if (!std::holds_alternative<std::monostate>(argument)) return invalidArgument();
             return panel.openMenu(ref.id, at, std::move(item));
         }
-        const auto* component = panel.find(ref.id);
-        const detail::ComponentType* type = component ? &detail::componentType(component->kind) : nullptr;
+        const detail::ComponentType* type = nullptr;
+        if (const auto* component = panel.find(ref.id)) type = &detail::componentType(component->kind);
         if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
         if (node.get()->role == Role::dialog && verb == Verb::cancel) return panel.settleDialog(ref.id, false);
         if (!type) return {Status::notSupported, {}};

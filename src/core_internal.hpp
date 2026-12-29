@@ -211,18 +211,16 @@ public:
     template <class Validate>
     Result validateStep(const ComponentIdentity& identity, Validate& validate, const UsageError& usage) {
         if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
-        const Component* component = find(identity.id_);
-        // A step of the foundation's own handles (context menus, dialogs, tooltips) takes the UI itself; a component's takes the layer.
+        // Foundation steps can enter a scoped capability. Legacy component steps take the read context.
         if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) return validate(*this, usage);
-        else return validate(ComponentRead(*this, *component), usage);
+        else return validate(ComponentRead(*this, *find(identity.id_)), usage);
     }
     template <class Apply>
     Result applyStep(const ComponentIdentity& identity, Apply& apply) {
         if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
-        Component* component = find(identity.id_);
         if constexpr (std::is_invocable_v<Apply&, UiState&>) return apply(*this);
         else {
-            ComponentWrite write(*this, *component);
+            ComponentWrite write(*this, *find(identity.id_));
             return apply(write);
         }
     }
@@ -453,6 +451,7 @@ public:
     // Whether invoke would run the component's action now; invoke asks the same.
     Result invocable(std::string_view id) const;
     Result invoke(std::string_view id);
+    Result invokeSemanticButton(const NodeSnapshot& snapshot);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value);
 
@@ -609,21 +608,65 @@ public:
     }
     // Keep the existing call sites while handing execution to the shared boundary.
     template <class Flags, class Call>
-    static Answered<Call> callApplication(Contain, const Flags& flags, Call&& call) {
+    Answered<Call> callApplication(Contain, const Flags& flags, Call&& call,
+                                   std::source_location site = std::source_location::current()) {
+        if (rejectApplicationDuringBorrow(site.function_name())) return std::nullopt;
         return executeApplication(flags, call);
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call) {
+        if (rejectApplicationDuringBorrow(onThrow.where)) return std::nullopt;
         return executeApplication(flags, call,
                                   [&] { stop(onThrow.kind, onThrow.where, std::current_exception()); });
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(StopAndRethrow onThrow, const Flags& flags, Call&& call) {
+        if (rejectApplicationDuringBorrow(onThrow.where)) throw std::logic_error("Application call during component borrow");
         return executeApplication(flags, call, [&] {
             if (std::this_thread::get_id() == owner_) stop(onThrow.where, std::current_exception());
             throw;
         });
     }
+private:
+    // Scope names are literals so recording the active local work needs no allocation.
+    class ComponentBorrow {
+    public:
+        ComponentBorrow(UiState& ui, std::string_view site)
+            : ui_(ui), previous_(std::exchange(ui.activeComponentBorrow_, site)) {}
+        ~ComponentBorrow() { ui_.activeComponentBorrow_ = previous_; }
+        ComponentBorrow(const ComponentBorrow&) = delete;
+        ComponentBorrow& operator=(const ComponentBorrow&) = delete;
+    private:
+        UiState& ui_;
+        std::string_view previous_;
+    };
+    // Only foundation-local steps receive a record. Results carry owned status and text.
+    template <class Read>
+    Result withComponentRead(const ComponentIdentity& identity, std::string_view site, Read&& read) {
+        static_assert(std::is_same_v<std::invoke_result_t<Read&, const Component&>, Result>);
+        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        ComponentBorrow borrow(*this, site);
+        return read(std::as_const(*find(identity.id_)));
+    }
+    template <class Write>
+    Result withComponentWrite(const ComponentIdentity& identity, std::string_view site, Write&& write) {
+        static_assert(std::is_same_v<std::invoke_result_t<Write&, Component&>, Result>);
+        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        ComponentBorrow borrow(*this, site);
+        return write(*find(identity.id_));
+    }
+    std::string_view activeComponentBorrow_;
+    bool rejectApplicationDuringBorrow(std::string_view callbackSite) {
+        if (!ownedByCallingThread(this) || activeComponentBorrow_.empty()) return false;
+#ifndef NDEBUG
+        const auto site = std::string(callbackSite) + " during component borrow at " + std::string(activeComponentBorrow_);
+        stop(StopReasonKind::internalError, site, {});
+#else
+        stop(StopReasonKind::internalError, callbackSite, {});
+#endif
+        return true;
+    }
+public:
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
@@ -815,6 +858,8 @@ private:
     bool dispatchingFrames_ = false;
     struct BoundAction { std::shared_ptr<Action> callback; StopReasonKind failureKind; };  // shared: a running action may bind another
     std::map<Id, BoundAction, std::less<>> actions_;
+    Result runButtonInvocation(const ComponentIdentity& identity, CallChannel channel);
+    Result executeBoundAction(BoundAction action);
     std::vector<std::pair<Id, std::string_view>> creating_;  // the ids CreationScope reserves with the type creating them, innermost last
     const std::shared_ptr<void>& componentLifetime(std::string_view id) const {
         const auto entry = components_.find(id);

@@ -21,6 +21,9 @@ foreach(row IN LISTS crosswalk)
 endforeach()
 # Cases added after the fixed legacy crosswalk.
 list(APPEND expected
+  application_calls.replacingButtonActionSemantically
+  application_calls.removingInvokedButton
+  application_calls.removingInvokedButtonSemantically
   components.confirmationMembershipControlsTextEditing
   components.plainConfirmationTextEditingParity
   components.richConfirmationTextEditingParity
