@@ -35,7 +35,12 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
     auto target = ui();
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
-    return detail::publicOperation(&state, [&] { return state.advanceFrameTime(advance); });
+    return detail::publicOperation(&state, [&] {
+        auto result = state.advanceFrameTime(advance);
+        if (result.status == Status::invalidValue)
+            return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
+        return result;
+    });
 }
 
 Result TestingSession::runFrame() noexcept {
@@ -52,7 +57,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
     return detail::publicOperation(&state, [&]() -> Result {
         using Clock = std::chrono::steady_clock;
         if (frameInterval <= Clock::duration::zero())
-            return {Status::invalidValue, u"Frame interval must be positive"};
+            return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
         if (auto result = state.advanceFrameTime({}); !result) return result;
         for (std::size_t frames = 0; ; ++frames) {
             auto pending = state.animating();
@@ -60,7 +65,11 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
             if (!*pending.get()) return {};
             if (frames == maxFrames) return {Status::busy, u"Frame limit reached with runnable work remaining"};
             if (frames != 0) {
-                if (auto result = state.advanceFrameTime(frameInterval); !result) return result;
+                if (auto result = state.advanceFrameTime(frameInterval); !result) {
+                    if (result.status == Status::invalidValue)
+                        return state.rejectUsage("TestingSession::runUntilIdle", std::move(result.message));
+                    return result;
+                }
             }
             if (auto result = state.dispatchFrames(); !result) return result;
         }

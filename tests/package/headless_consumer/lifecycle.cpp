@@ -82,6 +82,7 @@ void virtualTime() {
         return drawing.requestFrame();
     })), "Install a continuously rescheduled callback");
     check(bool(drawing.requestFrame()), "Request a frame");
+    check(session.runUntilIdle(1, 0ms).status == Status::invalidValue, "Reject a nonpositive frame interval");
     check(session.advanceTime(-1ms).status == Status::invalidValue, "Reject negative virtual time");
     check(bool(session.advanceTime(16ms)), "Advance the virtual clock");
     check(times.empty(), "Time advancement preserves the explicitly requested callback");
