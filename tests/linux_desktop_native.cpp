@@ -708,7 +708,7 @@ int main(int argc, char** argv) {
     if (argc != 3 && !rendererCase) {
         std::cerr << "Usage: isoduo_linux_desktop_native <wayland|x11|auto> "
                      "<faults|close|program|wrapper|low-version|locale|configured-locale|retained-item-painting"
-                     "|{fault-sweep|frames|ui-stop|page-exception|post-exception|close-exception"
+                     "|{fault-sweep|first-acquire-retry|frames|ui-stop|page-exception|post-exception|close-exception"
                      "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error"
                      "|layout-retained|layout-initially-invalid|focus-reveal} --render-backend {opengl|vulkan}>\n";
         return 2;
@@ -728,6 +728,19 @@ int main(int argc, char** argv) {
             config.renderBackend = test::rendererFaultSweep::renderBackend(argv[4]);
             if (mode == "fault-sweep") return test::rendererFaultSweep::run(config);
             if (!config.backend && !std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return 77;
+            if (mode == "first-acquire-retry") {
+                check(config.renderBackend == RenderBackendKind::vulkan, "First acquisition retry requires Vulkan");
+                for (const auto result : {VK_TIMEOUT, VK_NOT_READY}) {
+                    std::cout << "First acquire retry: " << (result == VK_TIMEOUT ? "timeout" : "not ready") << std::endl;
+                    using namespace test::rendererFaultSweep;
+                    paints(config, [result](auto& hooks) { hooks.acquireResultAtFrame = {1, result}; },
+                        [](const auto&, const auto&, const auto& hooks) {
+                            check(hooks.acquireResultAtFrame.frame == 0 && hooks.vulkanDrawAttempts > 1,
+                                  "The first acquisition defers and a later draw presents");
+                        }, PaintInjection::beforeRun);
+                }
+                return 0;
+            }
             if (mode == "ui-stop") return uiStop(config, StopScenario::command);
             if (mode == "page-exception") return uiStop(config, StopScenario::page);
             if (mode == "post-exception") return uiStop(config, StopScenario::post);

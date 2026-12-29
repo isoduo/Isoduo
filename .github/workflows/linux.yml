@@ -197,6 +197,22 @@ jobs:
         if: ${{ !cancelled() && steps.lifecycle_packages.outcome == 'success' }}
         continue-on-error: true
         run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxLifecycle.cmake
+      - name: Verify renderer trial reporting controls
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
+        run: cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererSessionReport.cmake
+      - name: Trial isolated Linux renderer sessions
+        id: renderer_session
+        if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
+        continue-on-error: true
+        run: cmake "-DPRESET=linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxRendererSession.cmake
+      - name: Upload renderer session trial verdicts
+        if: always() && steps.renderer_session.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-renderer-session-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/linux-${{ matrix.compiler }}-release/linux-renderer-session.tsv
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always() && steps.lifecycle.outcome != 'skipped'
         continue-on-error: true
