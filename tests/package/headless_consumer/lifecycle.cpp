@@ -84,16 +84,17 @@ void stoppedUi() {
     textConfig.id = "text";
     auto text = ui.addTextField(std::move(textConfig));
     check(borrowed && text, "Borrow running UI and add source field");
-    check(bool(text.get()->connectSource({
-        [&] {
-            if (failRead) throw std::runtime_error("source failed");
-            return std::u16string(u"ready");
-        },
-        [&](std::function<void()> callback) {
-            changed = std::move(callback);
-            return [] {};
-        }
-    })) && changed, "Install a public source and capture its notification");
+    isoduo::Source<std::u16string> source;
+    source.read = [&] {
+        if (failRead) throw std::runtime_error("source failed");
+        return std::u16string(u"ready");
+    };
+    source.subscribe = [&](std::function<void()> callback) -> std::function<void()> {
+        changed = std::move(callback);
+        return [] {};
+    };
+    check(bool(text.get()->connectSource(std::move(source))) && changed,
+          "Install a public source and capture its notification");
     failRead = true;
     changed();
     check(bool(ui.stopReason()), "The failed source read must stop the environment");
