@@ -53,6 +53,20 @@ private:
 class ComponentRead;
 class ComponentWrite;
 template <class T> class ReadConnection;
+// A fresh lookup may find a replacement. Resuming work needs an identity
+// issued from the original installed record.
+struct ComponentLookup {
+    std::string_view id;
+};
+class ComponentIdentity {
+    friend class UiState;
+    friend class ComponentRead;
+    friend class ComponentWrite;
+    ComponentIdentity(Id id, std::weak_ptr<void> lifetime)
+        : id_(std::move(id)), lifetime_(std::move(lifetime)) {}
+    Id id_;
+    std::weak_ptr<void> lifetime_;
+};
 // One public operation, declared once: its name, a validate step and an apply step. The executor (runOperation in
 // core_internal.hpp) is the only caller of the two steps. Validate takes
 // `Result (const ComponentRead&, const UsageError&)`, so it can only look, and apply takes `Result (ComponentWrite&)` (ADR
@@ -125,16 +139,17 @@ struct ValueDrag {
 
 class ComponentRead {
 public:
-    ComponentRead(UiState& ui, const Component& component) : ui_(ui), id_(component.id), kind_(component.kind) {}
+    ComponentRead(UiState& ui, const Component& component);
     // A component that is being created: the framework holds no record of it yet, so the layer reads the caller's.
     struct Unadded {};
-    ComponentRead(UiState& ui, const Component& component, Unadded) : ComponentRead(ui, component) { unadded_ = &component; }
+    ComponentRead(UiState& ui, const Component& component, Unadded)
+        : ui_(ui), unadded_(&component), kind_(component.kind) {}
     // ---- The component itself.
     // The component's record is the framework's: it moves when application code adds a component and goes when application
-    // code removes this one. So the layer keeps the id and looks the record up on every call: a reference it returned
-    // holds only until application code runs. A removed component reads as a disabled, read-only one without content.
+    // code removes this one. Resolve the original identity on each call. A reference holds only until application
+    // code runs. A removed component reads as a disabled, read-only one without content.
     const Component& component() const { return unadded_ ? *unadded_ : record(); }
-    const Id& id() const noexcept { return id_; }
+    const Id& id() const noexcept { return unadded_ ? unadded_->id : identity_->id_; }
     // The component's description now; nullopt when it no longer exists.
     std::optional<ComponentSnapshot> describe() const;
     // ---- What an operation may check before it changes anything. Each answers the Result the executor reports.
@@ -224,10 +239,11 @@ private:
     friend class ComponentWrite;
     InstanceState* instance() const;
     std::shared_ptr<const InstanceState> sharedState() const;
-    Component& record() const;  // by id_; a stand-in once the component is gone
+    bool hasInstance() const;
+    Component& record() const;  // a stand-in once the component is gone
     UiState& ui_;
     const Component* unadded_ = nullptr;
-    Id id_;
+    std::optional<ComponentIdentity> identity_;
     ComponentKind kind_;
     mutable std::shared_ptr<Component> removed_;  // the stand-in, made when first asked for
 };
@@ -376,5 +392,5 @@ private:
 };
 // The read layer of the component with this id, nullopt when there is none: for code that holds a UiState it cannot see
 // inside (layout.cpp) and so cannot make the layer itself. Defined in component_context.cpp.
-std::optional<ComponentRead> readOf(UiState& ui, std::string_view id);
+std::optional<ComponentRead> readOf(UiState& ui, ComponentLookup lookup);
 }

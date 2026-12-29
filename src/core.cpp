@@ -1116,8 +1116,8 @@ std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requ
     const Id id(requested);
     const auto* component = find(id);
     if (!component) return std::nullopt;
-    const std::weak_ptr<void> lifetime = componentLifetime(id);
-    const auto current = [&]() -> const Component* { return lifetime.expired() ? nullptr : find(id); };
+    const auto identity = identityOf(*component);
+    const auto current = [&]() -> const Component* { return sameInstance(identity) ? find(id) : nullptr; };
     ComponentSnapshot s;
     s.id = component->id; s.kind = component->kind; s.target = component->target; s.labelKind = component->labelKind;
     s.enabled = component->enabled; s.readOnly = component->readOnly;

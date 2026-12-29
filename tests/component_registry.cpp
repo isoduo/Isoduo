@@ -554,7 +554,7 @@ void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
     auto& ui = *uiOwner;
     auto field = test::requireValue(ui.addTextField({.id = "original", .value = u"hello"}));
     check(bool(field.focus()), "the field starts focused");
-    auto read = detail::readOf(detail::access(ui), "original");
+    auto read = detail::readOf(detail::access(ui), {"original"});
     check(read && read->focused() && read->text() == u"hello", "the context starts on the original field");
     check(read->focusable() && read->hasMenu(), "the field accepts focus and has a built-in menu");
     check(bool(ui.addContextMenu(field, {}, MenuMode::off)), "disable just the original field's menu");
@@ -598,7 +598,7 @@ void theLayerFindsItsRecordAgainAfterASourceAddsComponents() {
     auto& host = detail::access(ui);
     test::requireValue(ui.addTextField({.id = "original", .label = u"A label long enough to live on the heap"}));
     test::requireValue(ui.addTextField({.id = "written", .label = u"Another label long enough for the heap"}));
-    const auto read = detail::readOf(host, "original");
+    const auto read = detail::readOf(host, {"original"});
     detail::ComponentWrite write(host, *host.find("written"));
     ButtonAdder adder{ui};
     adder.armed = true;
@@ -794,7 +794,7 @@ void theLayerAnswersForARecordItsSourceRemoved() {
     auto& ui = *uiOwner;
     auto field = test::requireValue(ui.addTextField({.id = "original", .label = u"A label long enough to live on the heap"}));
     test::requireValue(ui.addButton({.id = "stays", .label = u"Stays"}));
-    const auto read = detail::readOf(detail::access(ui), "original");
+    const auto read = detail::readOf(detail::access(ui), {"original"});
     check(read && read->readSource(detail::InstalledRead<bool>([&] { return bool(field.remove()); }), "remove") == true,
           "the source removed the component");
     check(!detail::access(ui).find("original"), "the record is gone");

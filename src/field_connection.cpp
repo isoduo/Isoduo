@@ -19,14 +19,15 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
     if (!source.read) return;
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();  // the read below is application code, which may add components and move this one
-    const std::weak_ptr<void> lifetime = ui.componentLifetime(id);
+    const auto lifetime = component.lifetime();
+    if (lifetime.expired()) return;
     std::string_view site = FieldPolicy<Handle>::readSite;
     if constexpr (std::is_same_v<Handle, TextFieldHandle>)
         if (static_cast<const TextFieldState&>(*this).isRich()) site = FieldPolicy<Handle>::richReadSite;
     const auto read = source.read.hold();  // read may connect another source
     auto latest = ui.readSource(*read, site);
     // Checked before this record is touched again: read is application code.
-    if (!latest || lifetime.expired() || ui.removalPending(id)) return;
+    if (!latest || component.lifetime().expired() || ui.removalPending(id)) return;
     // A source connected during the read has already answered for itself; the replaced one's answer is dropped.
     if (source.read.hold() != read) return;
     if constexpr (requires { policy.refusal(*latest); }) {
@@ -59,7 +60,7 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
 template <class Value, class Handle, class Write>
 bool FieldConnection<Value, Handle, Write>::admits(const ComponentRead& component, Read& latest) const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        const auto& record = *UiState::foundationOf(component).find(component.id());
+        const auto& record = component.component();
         if (!static_cast<const TextFieldState&>(*this).isRich()) return validTextValue(record, latest.text);
         auto normalized = normalizeRichValue(std::move(latest), record.maxLength);
         if (!normalized) return false;
@@ -78,8 +79,7 @@ void FieldConnection<Value, Handle, Write>::follow(ComponentWrite& component) {
         auto& field = static_cast<TextFieldState&>(*this);
         if (field.composing()) return;  // text being composed is a draft too
         field.rememberSource();
-        const Id id = component.id();
-        UiState::foundationOf(component).replaceRich(id, field.latestValue());
+        component.replaceRich(field.latestValue());
     } else {
         this->value = shownFor(this->sourceValue);
         this->origin = this->sourceValue;
@@ -146,7 +146,7 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
     // The source's subscription and reads run application code that may add components, which moves this one.
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
-    auto changed = ui.sourceNotification(ui.componentLifetime(id), id, &UiState::fieldSourceChanged<Handle>);
+    auto changed = ui.sourceNotification(component.lifetime(), id, &UiState::fieldSourceChanged<Handle>);
     if (auto result = component.replaceSource(source, this->disconnect.get(), InstalledSource<Read>(std::move(next)),
                                               [&](auto& s) { return s.subscribe(changed); }); !result)
         return result;

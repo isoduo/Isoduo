@@ -244,7 +244,9 @@ ComponentPaint::RingShape ComponentPaint::focusRing(Rect outer, int ownRadius, C
 }
 Result commandKeyDown(ComponentWrite& component, KeyPress key) {
     auto& ui = UiState::foundationOf(component);
+    if (component.lifetime().expired()) return {Status::notFound, std::u16string(componentGone)};
     UiState::OperationScope operation(&ui);
+    if (component.lifetime().expired()) return {Status::notFound, std::u16string(componentGone)};
     if (key.repeat) return {};
     if (key.key == Key::enter) return ui.invoke(ui.focused());
     if (key.key == Key::space) ui.armKey(ui.focused());
@@ -252,9 +254,10 @@ Result commandKeyDown(ComponentWrite& component, KeyPress key) {
 }
 void commandPointerDown(ComponentWrite& component) {
     auto& ui = UiState::foundationOf(component);
+    if (component.lifetime().expired()) return;
     UiState::OperationScope operation(&ui);
     // A blur callback may have redirected focus since the press was targeted.
-    ui.armPointer(ui.focused());
+    if (!component.lifetime().expired()) ui.armPointer(ui.focused());
 }
 bool VerbContext::admits(Admission admission) const {
     return std::find(admissions.begin(), admissions.end(), admission) != admissions.end();
