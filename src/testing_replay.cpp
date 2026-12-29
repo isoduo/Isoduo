@@ -20,8 +20,9 @@ bool readNumber(std::string_view& line, unsigned& value) noexcept {
 std::string_view readLine(std::string_view& input) noexcept {
     const auto newline = input.find('\n');
     if (newline == input.npos) return {};
-    const auto line = input.substr(0, newline);
+    auto line = input.substr(0, newline);
     input.remove_prefix(newline + 1);
+    if (line.ends_with('\r')) line.remove_suffix(1);
     return line;
 }
 
@@ -150,8 +151,9 @@ TraceReplayResult replayTrace(std::string_view encoded, TraceReplayConfig config
     std::size_t count = 0;
     milliseconds tick{0};
     bool unavailable = false;
-    while (encoded != "end complete\n") {
+    while (true) {
         auto line = readLine(encoded);
+        if (line == "end complete" && encoded.empty()) break;
         if (line.empty() || count == records.size()) return {TraceReplayStatus::malformed, count};
         std::array<unsigned, 7> fields{};
         for (auto& field : fields) {

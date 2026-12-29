@@ -150,6 +150,20 @@ TEST(TraceReplay, ReproducesAcceptedAndDeniedSavesInFreshApplications) {
     }
 }
 
+TEST(TraceReplay, ReproducesWindowsLineEndings) {
+    std::string trace;
+    for (const char character : deniedTrace) {
+        if (character == '\n') trace += '\r';
+        trace += character;
+    }
+    std::shared_ptr<SettingsScenario> scenario;
+    const auto result = runSettings(trace, TraceFixture::settingsDenied, scenario);
+    ASSERT_EQ(result.status, TraceReplayStatus::matched) << result.sequence;
+    ASSERT_TRUE(scenario);
+    EXPECT_EQ(scenario->saves, 1);
+    EXPECT_TRUE(scenario->demo.isDirty());
+}
+
 TEST(TraceReplay, StopsBeforeTheNextCheckpoint) {
     const auto changed = replaced(deniedTrace, "5 0 4 1 0 1 1", "5 0 4 1 0 0 1");
     std::shared_ptr<SettingsScenario> scenario;
@@ -388,8 +402,10 @@ TEST(TraceReplay, ReproducesSettingsSidecar) {
         constexpr std::string_view marker = "testing_trace ";
         if (trace.starts_with(marker)) {
             const auto newline = trace.find('\n');
-            ASSERT_EQ(newline, marker.size() + 64);
-            const auto identity = trace.substr(marker.size(), 64);
+            ASSERT_NE(newline, trace.npos);
+            auto identity = trace.substr(marker.size(), newline - marker.size());
+            if (identity.ends_with('\r')) identity.remove_suffix(1);
+            ASSERT_EQ(identity.size(), 64u);
             ASSERT_EQ(identity.find_first_not_of("0123456789abcdef"), identity.npos);
             trace.remove_prefix(newline + 1);
         }
