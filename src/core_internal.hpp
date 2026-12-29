@@ -96,15 +96,15 @@ public:
             if (!result || !state_ || active_) return result;
             std::weak_ptr<void> lifetime;
             if (willCapture()) {
-                const auto component = state_->instances_.find(id);
-                if (component == state_->instances_.end()) return {Status::notFound, std::u16string(componentGone)};
-                lifetime = component->second.lifetime;
+                const auto component = state_->components_.find(id);
+                if (!component) return {Status::notFound, std::u16string(componentGone)};
+                lifetime = component->lifetime;
             }
             if (!enter()) return result;
             if (state_->stopped()) return {Status::failed, u"UI is stopped"};
-            const auto current = state_->instances_.find(id);
-            if (current == state_->instances_.end() ||
-                lifetime.owner_before(current->second.lifetime) || current->second.lifetime.owner_before(lifetime))
+            const auto current = state_->components_.find(id);
+            if (!current ||
+                lifetime.owner_before(current->lifetime) || current->lifetime.owner_before(lifetime))
                 return {Status::notFound, std::u16string(componentGone)};
             return validate();
         }
@@ -399,12 +399,12 @@ public:
     template <class Handle> Handle handleFor(std::string_view id) { return Handle(this, componentLifetime(id), std::string(id)); }
     // The state a component's type keeps for it; null when the component has none of this class.
     ComponentWrite::Instance writeInstance(std::string_view id) {
-        const auto entry = instances_.find(id);
-        return ComponentWrite::Instance(entry == instances_.end() ? nullptr : entry->second.state.get());
+        const auto entry = components_.find(id);
+        return ComponentWrite::Instance(!entry ? nullptr : entry->state.get());
     }
     ComponentRead::Instance readInstance(std::string_view id) const {
-        const auto entry = instances_.find(id);
-        return ComponentRead::Instance(entry == instances_.end() ? nullptr : entry->second.state.get());
+        const auto entry = components_.find(id);
+        return ComponentRead::Instance(!entry ? nullptr : entry->state.get());
     }
     template <class State> State* instanceState(std::string_view id) { return writeInstance(id).state<State>(); }
     template <class State> const State* instanceState(std::string_view id) const { return readInstance(id).state<State>(); }
@@ -816,27 +816,20 @@ private:
     bool dispatchingFrames_ = false;
     struct BoundAction { std::shared_ptr<Action> callback; StopReasonKind failureKind; };  // shared: a running action may bind another
     std::map<Id, BoundAction, std::less<>> actions_;
-    // One record per component, from its creation to its removal safe point: the token its handles watch and
-    // the state its type keeps for it.
-    struct ComponentInstance {
-        std::shared_ptr<void> lifetime = std::make_shared<int>(0);
-        std::shared_ptr<InstanceState> state;  // shared only with a source read under way (ComponentRead::readSource)
-    };
-    std::map<Id, ComponentInstance, std::less<>> instances_;
     std::vector<std::pair<Id, std::string_view>> creating_;  // the ids CreationScope reserves with the type creating them, innermost last
     const std::shared_ptr<void>& componentLifetime(std::string_view id) const {
-        const auto entry = instances_.find(id);
-        if (entry == instances_.end()) throw std::logic_error("Component has no instance record");
-        return entry->second.lifetime;
+        const auto entry = components_.find(id);
+        if (!entry) throw std::logic_error("Component has no instance record");
+        return entry->lifetime;
     }
     ComponentIdentity identityOf(const Component& component) const {
         return ComponentIdentity(component.id, componentLifetime(component.id));
     }
     bool sameInstance(const ComponentIdentity& identity) const {
         if (identity.lifetime_.expired()) return false;
-        const auto entry = instances_.find(identity.id_);
-        return entry != instances_.end() && !identity.lifetime_.owner_before(entry->second.lifetime) &&
-               !entry->second.lifetime.owner_before(identity.lifetime_);
+        const auto entry = components_.find(identity.id_);
+        return entry && !identity.lifetime_.owner_before(entry->lifetime) &&
+               !entry->lifetime.owner_before(identity.lifetime_);
     }
     // The one registration of a component created at run time: its record, with the state its type keeps, and
     // its place among the components. Returns the component's id.

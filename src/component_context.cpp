@@ -204,14 +204,14 @@ int ComponentRead::focusRingWidth(const Appearance& appearance, float scale) con
 }
 InstanceState* ComponentRead::instance() const {
     if (!hasInstance()) return nullptr;
-    const auto entry = ui_.instances_.find(id());
-    return entry == ui_.instances_.end() ? nullptr : entry->second.state.get();
+    const auto entry = ui_.components_.find(id());
+    return !entry ? nullptr : entry->state.get();
 }
 std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
     if (!hasInstance()) return nullptr;
-    const auto entry = ui_.instances_.find(id());
-    if (entry == ui_.instances_.end()) return nullptr;
-    return entry->second.state;
+    const auto entry = ui_.components_.find(id());
+    if (!entry) return nullptr;
+    return entry->state;
 }
 
 Result ComponentWrite::setError(std::u16string message) {

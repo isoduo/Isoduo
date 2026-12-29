@@ -166,10 +166,11 @@ detail::UiState::OperationScope::~OperationScope() noexcept(false) {
 }
 std::array<std::size_t, 9> detail::UiState::storageCounts() const {
     std::size_t members = 0;
-    for (const auto& [id, instance] : instances_)
-        members += PageModule::memberCount(ComponentRead::Instance(instance.state.get()));
+    components_.readById([&](const Id&, const ComponentStore::Record& record) {
+        members += PageModule::memberCount(ComponentRead::Instance(record.state.get()));
+    });
     return {components_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
-            tooltips_.size(), instances_.size(),
+            tooltips_.size(), components_.size(),
             confirmationGroups_.size(), pendingRemovals_.size()};
 }
 void detail::UiState::stop(std::string_view where, std::exception_ptr exception) noexcept {
@@ -293,7 +294,6 @@ void detail::UiState::commitRemovals() {
         std::erase(semanticOrder_, id);
         components_.retire(id);
         semanticInstances_.erase(id);
-        instances_.erase(id);
         retiring_.clear();
     }
     committingRemovals_ = false;
@@ -302,18 +302,16 @@ void detail::UiState::commitRemovals() {
 }
 Id detail::UiState::addInstance(Component component) {
     Id id = component.id;
-    ComponentInstance instance;
-    instance.state = componentType(component.kind).createState(component);
-    instances_.insert_or_assign(id, std::move(instance));
-    components_.insert(std::move(component));
+    auto state = componentType(component.kind).createState(component);
+    components_.insert(std::move(component), std::move(state));
     return id;
 }
 // The generic end of a type's state at the removal safe point: subscriptions first, then the state itself.
 void detail::UiState::releaseInstanceState(const Id& id) {
-    const auto entry = instances_.find(id);
-    if (entry == instances_.end()) return;
+    const auto entry = components_.find(id);
+    if (!entry) return;
     // Detached first: nothing the unsubscribe reaches can find a state that is going away.
-    if (auto state = std::move(entry->second.state))
+    if (auto state = std::move(entry->state))
         callApplication(Stop{"releaseInstanceState: unsubscribe"}, std::array<bool*, 0>{}, [&] { state->unsubscribe(); });
 }
 void detail::UiState::recordDiagnostic(const std::string& message) {
@@ -434,7 +432,6 @@ detail::UiState::UiState(std::vector<Component> components) : components_(std::m
         if (component.id.empty() || !ids.emplace(component.id, true).second)
             throw std::invalid_argument("Component IDs must be nonempty and unique");
         if (!validTextFlow(component)) throw std::invalid_argument("Invalid text alignment or spacing");
-        instances_.try_emplace(component.id);
         detail::componentType(component.kind).adopt(component);
     });
     components_.readInOrder([&](const Component& component) {
@@ -443,7 +440,7 @@ detail::UiState::UiState(std::vector<Component> components) : components_(std::m
     });
     // Only after every component is accepted: a refused construction leaves no subscription behind.
     components_.readInOrder([&](const Component& component) {
-        instances_.at(component.id).state = detail::componentType(component.kind).createState(component);
+        components_.find(component.id)->state = detail::componentType(component.kind).createState(component);
     });
 }
 bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) const {
@@ -452,9 +449,9 @@ bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) co
 }
 detail::UiState::~UiState() {
     lifetime_.reset();
-    for (auto& [id, instance] : instances_) instance.lifetime.reset();  // every handle expires before any unsubscribe
+    components_.expireLifetimes();  // every handle expires before any unsubscribe
     for (auto& disconnect : deferredDisconnects_) disconnect();
-    for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
+    while (auto state = components_.nextTeardownState()) state->unsubscribe();
 }
 std::optional<detail::PopupParts> detail::UiState::popupParts(std::string_view id) {
     auto* component = find(id);
@@ -555,8 +552,9 @@ Result detail::UiState::simulateFrame(FrameClock::duration advance) {
     return dispatchFrames();
 }
 bool detail::UiState::animationRunning() const {
-    return std::any_of(instances_.begin(), instances_.end(),
-                       [&](const auto& entry) { return sliderTransitionLive(entry.first); });
+    return components_.anyById([&](const Id& id, const ComponentStore::Record&) {
+        return sliderTransitionLive(id);
+    });
 }
 Query<bool> detail::UiState::animating() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
@@ -1398,14 +1396,17 @@ Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsi
 }
 void detail::UiState::endTextDrag() {
     OperationScope operation(this);
-    for (auto& [id, instance] : instances_)
+    components_.visitById([&](const Id& id, ComponentStore::Record&) {
         if (auto* field = textState(id)) field->endDrag();
+    });
 }
 Result detail::UiState::invocable(std::string_view id) const {
     if (auto result = available(id); !result) return result;
     if (dispatching_ || invoking_) return {Status::busy, u"An operation is already in progress"};
-    for (const auto& [key, instance] : instances_)
-        if (const auto* field = textState(key); field && field->composing()) return {Status::busy, u"Finish text composition first"};
+    if (components_.anyById([&](const Id& key, const ComponentStore::Record&) {
+        const auto* field = textState(key);
+        return field && field->composing();
+    })) return {Status::busy, u"Finish text composition first"};
     if (!actions_.contains(id)) return {Status::notSupported, u"Component does not support this action"};
     return {};
 }
