@@ -1,0 +1,52 @@
+name: Windows demo interaction trial
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-interaction:
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full'
+    continue-on-error: true
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GALLIUM_DRIVER: llvmpipe
+      MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
+      MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - name: Configure Release
+        run: cmake --preset windows-clang-cl-release -DISODUO_TEST_DEMO_INTERACTIONS=ON
+      - name: Build trial hosts and clients
+        run: cmake --build --preset windows-clang-cl-release --target isoduo_uia_demo_host isoduo_uia_demo_client --parallel 2
+      - name: Install application-local Mesa
+        run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
+      - name: Run first attempts
+        run: |
+          $report = Join-Path $PWD.Path 'build/Release/demo-interaction.xml'
+          if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report -ErrorAction Stop }
+          ctest --preset windows-clang-cl-release --no-tests=error -L '^demo-interaction-trial$' --output-on-failure --output-junit $report
+          $testExit = $LASTEXITCODE
+          ./.github/scripts/CheckDemoInteractionTrial.ps1 -Report $report -Revision $env:GITHUB_SHA -RunId $env:GITHUB_RUN_ID -Attempt $env:GITHUB_RUN_ATTEMPT -CTestExitCode $testExit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-interaction-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/Release/demo-interaction.xml
+            build/Release/demo-interaction-evidence.json
+            build/Release/Testing/Temporary/
+          if-no-files-found: error

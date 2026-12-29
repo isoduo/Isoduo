@@ -281,9 +281,15 @@ struct DemoTrial {
                 toggle && SUCCEEDED(toggle->get_CurrentToggleState(&before)) && SUCCEEDED(toggle->Toggle()) &&
                 SUCCEEDED(toggle->get_CurrentToggleState(&edited)) && edited != before, "edit notices");
         requestClose(route);
-        require(invoke(uia, root, L"app.close_dialog.cancel") && ownsWindow() &&
-                absent(uia, root, L"app.close_dialog") &&
-                SUCCEEDED(toggle->get_CurrentToggleState(&after)) && after == edited, "Cancel lost the edit");
+        require(invokeId(uia, root, L"app.close_dialog.cancel") == S_OK, "Cancel invocation failed");
+        require(ownsWindow(), "Cancel closed the original demo window");
+        HRESULT promptQuery = E_FAIL;
+        Element remaining;
+        remaining.Attach(findId(uia, root, L"app.close_dialog", &promptQuery));
+        require(promptQuery == S_OK, "Cancel prompt query failed");
+        require(!remaining, "Cancel left the save prompt open");
+        require(SUCCEEDED(toggle->get_CurrentToggleState(&after)), "Cancel edited value query failed");
+        require(after == edited, "Cancel lost the edit");
         requestClose(route);
         require(invoke(uia, root, L"app.close_dialog.discard"), "discard changes");
         // The disposable demo host fails on any save. Never send a cleanup close after discard.
