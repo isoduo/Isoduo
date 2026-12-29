@@ -28,7 +28,7 @@ template <> struct TypeModule<CheckboxHandle> {
         return Operation{"CheckboxHandle::toggle",
             [](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                if (!field(c).writable()) return usage(u"Connect an explicit write timing before editing");
+                if (!field(c).writable(c.hasGroupWriteTiming())) return usage(u"Connect an explicit write timing before editing");
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
@@ -121,7 +121,7 @@ public:
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot& s, std::vector<Admission>& out) const override {
         const auto* field = Module::connection(c);
-        if (!s.executing && (!field || field->writable())) out.push_back(Admission::activate);
+        if (!s.executing && (!field || field->writable(c.hasGroupWriteTiming()))) out.push_back(Admission::activate);
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         ComponentType::verbs(c, out);

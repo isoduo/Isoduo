@@ -789,13 +789,6 @@ private:
         if (!field) throw std::logic_error("Component has no field state");
         return *field;
     }
-    // Runs f on the connection of the field with this id, whichever confirmable kind (a ConfirmField alternative) it is.
-    template <class F> void withConnection(std::string_view id, F&& f) {
-        [&]<class... Handle>(std::variant<Handle...>*) {
-            auto visit = [&]<class One>() { if (auto* field = fieldOf<One>(id)) f(*field); };
-            (visit.template operator()<Handle>(), ...);
-        }(static_cast<ConfirmField*>(nullptr));
-    }
     // What textFlowOperation asks and does, by property: alignment, justification, line and paragraph spacing.
     Result checkTextFlow(std::string_view id, TextAlign align, const UsageError& usage) const;
     Result checkTextFlow(std::string_view id, JustifyMethod method, const UsageError& usage) const;

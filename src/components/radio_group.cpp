@@ -34,7 +34,7 @@ template <> struct TypeModule<RadioGroupHandle> {
                 const auto found = option(radio.policy.items, value);
                 if (found == radio.policy.items.end()) return usage(u"Unknown option");
                 if (!found->enabled) return {Status::disabled, u"Option is disabled"};
-                if (!radio.writable()) return usage(u"Connect an explicit write timing before editing");
+                if (!radio.writable(c.hasGroupWriteTiming())) return usage(u"Connect an explicit write timing before editing");
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
@@ -154,7 +154,7 @@ public:
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
         const auto* field = Module::connection(c);
         if (!field) return;
-        if (field->writable() && std::any_of(field->policy.items.begin(), field->policy.items.end(), [](const auto& option) { return option.enabled; }))
+        if (field->writable(c.hasGroupWriteTiming()) && std::any_of(field->policy.items.begin(), field->policy.items.end(), [](const auto& option) { return option.enabled; }))
             out.push_back(Admission::select);
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {

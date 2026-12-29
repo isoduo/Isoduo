@@ -1826,6 +1826,54 @@ void removingConfirmationButtonReleasesItsFields() {
           "Removed group releases the field for another connection");
 }
 
+void confirmationMembershipControlsTextEditing() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto field = test::requireValue(ui.addTextField({.id = "field"}));
+    auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    auto next = test::requireValue(ui.addButton({.id = "next"}));
+    std::u16string source = u"original";
+    std::function<void()> notify;
+    check(bool(field.connectSource({[&] { return source; }, [&](std::function<void()> changed) {
+        notify = std::move(changed);
+        return [] {};
+    }})), "Connect the field source");
+    auto tree = ui.semantics();
+    const auto editOff = [&] {
+        return !has(test::requireValue(field.describe()).verbs, Verb::setValue) &&
+            field.setValue(u"blocked").status == Status::invalidValue &&
+            !tree.perform({"field"}, Verb::setValue, std::u16string(u"blocked"));
+    };
+    const auto submit = [](const auto&) { return ConfirmationResult{}; };
+    const auto write = [](const auto&) { return Result{}; };
+    check(editOff(), "A read connection alone offers neither edit path");
+    check(bool(ui.connectConfirmation(button, {field}, submit)), "Connect the confirmation group");
+    check(has(test::requireValue(field.describe()).verbs, Verb::setValue) &&
+          bool(field.setValue(u"typed")) &&
+          bool(tree.perform({"field"}, Verb::setValue, std::u16string(u"semantic"))),
+          "Group timing enables typed and semantic edits");
+    check(ui.connectConfirmation(next, {field}, submit).status == Status::invalidValue &&
+          field.connectImmediate(write).status == Status::invalidValue &&
+          field.connectConfirmed(write).status == Status::invalidValue,
+          "A grouped field rejects all conflicting timings");
+    check(bool(button.remove()) && editOff(), "Dissolution withdraws both edit paths");
+    source = u"latest";
+    notify();
+    check(test::requireValue(field.draft()) == u"semantic" &&
+          test::requireValue(field.describe()).sourceConflict, "Dissolution preserves the draft and live source");
+    check(bool(ui.connectConfirmation(next, {field}, [&](const auto& changes) {
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.at(0));
+        check(change.value == u"semantic" && change.origin == u"original", "Regrouping preserves the draft origin");
+        return ConfirmationResult{};
+    })) && bool(next.invoke()), "Submit the preserved draft after regrouping");
+    check(bool(field.remove()), "Remove the grouped field");
+    field = test::requireValue(ui.addTextField({.id = "field"}));
+    check(bool(field.connectSource({[&] { return source; }, test::ignoreNotifications})) && editOff(),
+          "The replacement field inherits no write timing");
+    check(bool(field.connectImmediate(write)) && bool(field.setValue(u"standalone")),
+          "The replacement accepts standalone timing");
+}
+
 void repeatedRemovalReclaimsComponentStorage() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto tabs = ui.addTabs({.id = "tabs"}, {{{"page"}, u"Page", true, {}}}).value.value();
@@ -2059,6 +2107,7 @@ int main() {
         {"Text field operations after a renderer failure", textFieldOperationsAfterARendererFailure},
         {"G07 revalidate after focus callback", pointerDispatchRechecksARemovedFocusTarget},
         {"G07 removal releases confirmation connection", removingConfirmationButtonReleasesItsFields},
+        {"Confirmation membership controls text editing", confirmationMembershipControlsTextEditing},
         {"G07 bounded removal storage", repeatedRemovalReclaimsComponentStorage},
         {"General page membership", pageAcceptsNewMembersOfDifferentTypes},
         {"G07 deferred removal and stale identity", removalWaitsForActionAndStaleHandleStaysInvalid},
