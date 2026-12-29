@@ -186,7 +186,7 @@ jobs:
       - name: Run static analysis checks
         id: static
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
-        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape|cpp_diagnostics)'
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure -R '^(identifier_naming|empty_catch|exception_escape|cpp_diagnostics|linux_focus_layout_report$)'
       - name: Install virtual desktop trial tools
         id: lifecycle_packages
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}

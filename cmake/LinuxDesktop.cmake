@@ -96,6 +96,8 @@ if(ISODUO_BUILD_TESTS)
     set_tests_properties(linux_lifecycle_${protocol}_session PROPERTIES LABELS linux_lifecycle TIMEOUT 90)
   endforeach()
   include("${CMAKE_CURRENT_LIST_DIR}/LinuxFocusLayoutCases.cmake")
+  add_test(NAME linux_focus_layout_report COMMAND "${CMAKE_COMMAND}"
+    -P "${PROJECT_SOURCE_DIR}/tests/linux_focus_layout_report.cmake")
   foreach(protocol IN ITEMS x11 wayland)
     foreach(backend IN ITEMS opengl vulkan)
       foreach(mode IN LISTS linuxFocusLayoutCases)
