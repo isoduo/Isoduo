@@ -32,6 +32,11 @@ set(expected
   lib/cmake/Isoduo/IsoduoAppearanceWebTargets.cmake lib/cmake/Isoduo/IsoduoAppearanceWebTargets-${config_lower}.cmake
   lib/cmake/Isoduo/IsoduoAppearanceMaterialTargets.cmake lib/cmake/Isoduo/IsoduoAppearanceMaterialTargets-${config_lower}.cmake
   share/doc/Isoduo/LICENSE share/doc/Isoduo/THIRD_PARTY_NOTICES.txt)
+if(TESTING)
+  list(APPEND libraries testing)
+  list(APPEND expected include/isoduo/testing.hpp lib/cmake/Isoduo/IsoduoTestingTargets.cmake
+    lib/cmake/Isoduo/IsoduoTestingTargets-${config_lower}.cmake)
+endif()
 if(DESKTOP)
   list(APPEND libraries desktop diagnostics render freetype harfbuzz)
   list(APPEND expected include/isoduo/desktop.hpp include/isoduo/diagnostics.hpp include/isoduo/fonts.hpp include/isoduo/third_party_notices.hpp lib/cmake/Isoduo/IsoduoDesktopTargets.cmake lib/cmake/Isoduo/IsoduoDesktopTargets-${config_lower}.cmake lib/cmake/Isoduo/IsoduoDiagnosticsTargets.cmake lib/cmake/Isoduo/IsoduoDiagnosticsTargets-${config_lower}.cmake)

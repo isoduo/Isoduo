@@ -32,6 +32,7 @@
 namespace isoduo {
 class Desktop;
 struct RenderDiagnostic;
+class TestingSession;
 namespace detail {
 struct TextFieldWrite;
 // What callApplication does when application code throws (ADR 0022); every call site names one.
@@ -57,6 +58,7 @@ Result admitCreation(UiState& state, const Component& component, std::string_vie
 std::string_view creationTypeName(ComponentKind kind);
 // UI-thread-owned components addressed by logical IDs, never visual part paths.
 class UiState {
+    friend class isoduo::TestingSession;
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
     friend class HostClaim;
     friend bool ownedByCallingThread(const UiState*) noexcept;  // public_operation.hpp

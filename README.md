@@ -840,6 +840,29 @@ Request the components you use: `Core`, `AppearanceWeb`, `AppearanceMaterial`, `
 
 If you link Desktop, credit FreeType in your product documentation: show `isoduo::thirdPartyNotices()` in an About box or ship `THIRD_PARTY_NOTICES.txt`. The framework license is available as `Isoduo_LICENSE_FILE`. Source archives and headers are vendored under `third_party/` and verified by SHA256 at configure time; no network access or package manager is required to build.
 
+### Headless application tests
+
+Configure the Isoduo build with `-DISODUO_BUILD_TESTING=ON` and install it normally.
+This option defaults to OFF and works with `ISODUO_BUILD_TESTS=OFF` and
+`ISODUO_BUILD_DESKTOP=OFF`. In an application test project, use
+`find_package(Isoduo REQUIRED COMPONENTS Testing)` and link `Isoduo::Testing`.
+The module uses `Isoduo::Core` and works with any assertion library or with
+plain C++. The [standalone sample](examples/headless_testing) can be configured
+with `-DCMAKE_PREFIX_PATH=<install-prefix> -DCMAKE_BUILD_TYPE=Release`, built,
+and run with CTest.
+
+`isoduo::TestingSession::create()` owns a new UI on the calling thread.
+`TestingSession::borrow(ui)` uses the application's existing UI on its owner thread.
+Both return a query containing a unique session on success. Reuse the same
+page composition with the UI returned by `session->ui()`. Access and destroy
+the session on the UI thread. Destroying an owning session destroys the UI.
+Destroying a borrowed session detaches while the application keeps its UI and
+components. Keep pointers obtained from the session only while both the session
+and UI are alive. A stopped UI returns `Status::failed`, an expired borrow
+returns `Status::notFound`, and access from another thread returns
+`Status::wrongThread`. Use the existing public handles and semantic tree for
+actions and queries.
+
 ## Updating third-party dependencies
 
 1. Replace the relevant vendored archive or Khronos header under `third_party/`, retaining the exact upstream bytes. Review the new source and license files, including any added or changed license obligations.

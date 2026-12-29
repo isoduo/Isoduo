@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.25)
+project(IsoduoHeadlessContract LANGUAGES CXX)
+
+enable_testing()
+add_subdirectory("${EXAMPLE}" example)
+find_package(Isoduo REQUIRED COMPONENTS Testing)
+find_package(Threads REQUIRED)
+add_executable(headless_lifecycle lifecycle.cpp)
+target_link_libraries(headless_lifecycle PRIVATE Isoduo::Testing Threads::Threads)
+add_test(NAME headless_lifecycle COMMAND headless_lifecycle)
