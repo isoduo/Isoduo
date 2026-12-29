@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 // #83 word and paragraph selection: double click, triple click, drag by unit, Ctrl+arrow and Ctrl+Backspace/Delete,
 // through the public text handle, the pointer entry the host uses and the semantic layer. Expected ranges are worked
@@ -708,23 +709,26 @@ int main(int argc, char** argv) {
         static const test::Case unavailableCases[] = {
             {"unavailable_dictionary_selection_and_keyboard_use_per_character", unavailableDictionarySelectionAndKeyboardUsePerCharacter},
         };
-        return test::run("word_select_icu_unavailable", unavailableCases);
+        test::registerHeadlessCases("word_select_icu_unavailable", unavailableCases);
+        return test::runHeadless(argc, argv);
     }
 #endif
     const bool requireIcu = argc > 1 && std::strcmp(argv[1], "--require-icu") == 0;
-    if (requireIcu || (argc > 1 && std::strcmp(argv[1], "--icu") == 0)) {
-        if (!icuPresent()) {
-            std::cout << (requireIcu ? "FAIL" : "SKIPPED") << ": system ICU word breaking is unavailable\n";
-            return requireIcu ? 1 : 77;
-        }
-        static const test::Case icuCases[] = {
-            {"the_system_dictionary_always_breaks_between_scripts_and_around_punctuation", theSystemDictionaryAlwaysBreaksBetweenScriptsAndAroundPunctuation},
-#ifdef __linux__
-            {"the_linux_dictionary_drives_selection_and_keyboard_stops", theLinuxDictionaryDrivesSelectionAndKeyboardStops},
-#endif
-        };
-        return test::run("word_select_icu", icuCases);
+    const bool onlyIcu = requireIcu || (argc > 1 && std::strcmp(argv[1], "--icu") == 0);
+    if (onlyIcu && !icuPresent()) {
+        std::cout << (requireIcu ? "FAIL" : "SKIPPED") << ": system ICU word breaking is unavailable\n";
+        return requireIcu ? 1 : 77;
     }
+    static const test::Case icuCases[] = {
+        {"the_system_dictionary_always_breaks_between_scripts_and_around_punctuation", theSystemDictionaryAlwaysBreaksBetweenScriptsAndAroundPunctuation},
+#ifdef __linux__
+        {"the_linux_dictionary_drives_selection_and_keyboard_stops", theLinuxDictionaryDrivesSelectionAndKeyboardStops},
+#endif
+    };
+    test::registerHeadlessCases("word_select_icu", icuCases, [] {
+        if (!icuPresent()) GTEST_SKIP() << "system ICU word breaking is unavailable";
+    });
+    if (onlyIcu) return test::runHeadless(argc, argv);
     static const test::Case cases[] = {
         {"double_click_selects_the_word_and_the_space_after_it", doubleClickSelectsTheWordAndTheSpaceAfterIt},
         {"punctuation_and_spaces_stand_alone_and_the_end_selects_the_last_word", punctuationAndSpacesStandAloneAndTheEndSelectsTheLastWord},
@@ -757,5 +761,6 @@ int main(int argc, char** argv) {
         {"rich_text_words_select_through_the_styled_runs_and_keep_the_styles", richTextWordsSelectThroughTheStyledRunsAndKeepTheStyles},
         {"ctrl_backspace_over_a_styled_word_keeps_the_other_styles_and_undo_restores_them", ctrlBackspaceOverAStyledWordKeepsTheOtherStylesAndUndoRestoresThem},
     };
-    return test::run("word_select", cases);
+    test::registerHeadlessCases("word_select", cases);
+    return test::runHeadless(argc, argv);
 }

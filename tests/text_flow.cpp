@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 // #80 text alignment, line spacing and paragraph spacing through the public core, semantic and layout
 // seams, with a deterministic fake text backend. Expected values are worked out by hand in each case.
@@ -543,7 +544,7 @@ void aRunTimeChangeReflowsTheNextFrame() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {
         {"a label aligns each line inside its own width", aLabelAlignsEachLineInsideItsOwnWidth},
         {"line spacing multiplies the font line height", lineSpacingMultipliesTheFontLineHeightAndCentersTheGlyphs},
@@ -570,5 +571,6 @@ int main() {
         {"the input method anchors at the drawn caret", theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField},
         {"a run-time change reflows the next frame", aRunTimeChangeReflowsTheNextFrame},
     };
-    return test::run("text_flow", cases);
+    test::registerHeadlessCases("text_flow", cases);
+    return test::runHeadless(argc, argv);
 }

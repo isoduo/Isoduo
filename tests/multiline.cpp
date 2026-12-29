@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 // #79 multi-line text fields through the public core and layout seams, with a deterministic
 // fake text backend. Expected values are worked out by hand in each case.
@@ -731,7 +732,7 @@ void compositionWrapsAndTheCandidatePositionFollowsTheCaretLine() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {
         {"multiline values allow LF and reject CR", multilineValuesAllowLineFeedAndRejectCarriageReturn},
         {"semantic and typed set_value share the rule", semanticAndTypedSetValueShareTheLineFeedRule},
@@ -771,5 +772,6 @@ int main() {
         {"a click past a wrapped line end stays on that line", aClickPastAWrappedLineEndStaysOnThatLine},
         {"composition wraps and the candidate follows the caret line", compositionWrapsAndTheCandidatePositionFollowsTheCaretLine},
     };
-    return test::run("multiline", cases);
+    test::registerHeadlessCases("multiline", cases);
+    return test::runHeadless(argc, argv);
 }

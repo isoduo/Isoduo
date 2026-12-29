@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Component outlines (#86): which palette color draws the edge that identifies a component.
 // One generic driver walks every component kind x appearance x theme variant and asserts the paint
 // seam (ComponentPaint) colors; the expectations are a table of the ticket's rules, not a re-run of the code.
@@ -233,7 +234,7 @@ void anOverrideOfOutlineReachesThePaintedEdges() {
     check(!test::requireValue(webAppearance().palette()).outline.r || test::requireValue(webAppearance().palette()).outline != custom, "built-in value is untouched");
 }
 }
-int main() {
+int main(int argc, char** argv) {
     static const test::Case cases[] = {
         {"enabled_components_draw_outline_where_the_edge_identifies_them", enabledComponentsDrawOutlineWhereTheEdgeIdentifiesThem},
         {"disabled_components_draw_the_light_border_instead_of_the_outline", disabledComponentsDrawTheLightBorderInsteadOfTheOutline},
@@ -244,5 +245,6 @@ int main() {
         {"progress_track_follows_whether_a_value_is_shown", progressTrackFollowsWhetherAValueIsShown},
         {"an_override_of_outline_reaches_the_painted_edges", anOverrideOfOutlineReachesThePaintedEdges},
     };
-    return test::run("outline", cases);
+    test::registerHeadlessCases("outline", cases);
+    return test::runHeadless(argc, argv);
 }

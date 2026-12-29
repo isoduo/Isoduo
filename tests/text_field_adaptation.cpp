@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Appearance adaptation of the text field (ADR 0023). An appearance decides where the label, the editor, the description and
 // the error of a text field go, while editing, caret hits, selection, input-method composition and the semantic tree stay the
 // type's. The test appearances exist in this file or the shared adaptation fixture, registered for the length of a case.
@@ -496,5 +497,6 @@ int main(int argc, char** argv) {
         {"compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition", compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition},
         {"compactDensityMayNotDropARole", compactDensityMayNotDropARole},
     };
-    return test::run("text_field_adaptation", cases);
+    test::registerHeadlessCases("text_field_adaptation", cases);
+    return test::runHeadless(argc, argv);
 }

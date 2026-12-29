@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Appearance adaptation of the radio group (ADR 0023, #312) and the checkbox (#313). An appearance can arrange the parts of
 // a radio group (here: the indicator on the right of the option text) or of a checkbox (here: the box on the right of the
 // label text) while selection, keys, focus, hover and the semantic tree stay the type's. The test appearances exist in
@@ -760,5 +761,6 @@ int main(int argc, char** argv) {
         {"compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked", compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAndChecked},
         {"compactDensityMayNotDropTheCheckboxLabel", compactDensityMayNotDropTheCheckboxLabel},
     };
-    return test::run("appearance_adaptation", cases);
+    test::registerHeadlessCases("appearance_adaptation", cases);
+    return test::runHeadless(argc, argv);
 }

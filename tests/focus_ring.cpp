@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Focus ring (#90): every component draws its focus indicator as one closed rounded frame whose
 // thickness, radius, color and visibility the code controls.
 //
@@ -584,7 +585,7 @@ void neverLeavesTheSemanticLayerAndTheFocusTooltipAlone() {
     (void)subscription;
 }
 }
-int main() {
+int main(int argc, char** argv) {
     static const test::Case cases[] = {
         {"option_ring_follows_enabled_focus_target", optionRingFollowsEnabledFocusTarget},
         {"ring_width_and_radius_accept_their_bounds_and_refuse_the_rest", ringWidthAndRadiusAcceptTheirBoundsAndRefuseTheRest},
@@ -605,5 +606,6 @@ int main() {
         {"never_wins_over_keyboard_cues_and_keys_and_editable_text", neverWinsOverKeyboardCuesAndKeysAndEditableText},
         {"never_leaves_the_semantic_layer_and_the_focus_tooltip_alone", neverLeavesTheSemanticLayerAndTheFocusTooltipAlone},
     };
-    return test::run("focus_ring", cases);
+    test::registerHeadlessCases("focus_ring", cases);
+    return test::runHeadless(argc, argv);
 }

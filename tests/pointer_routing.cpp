@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Pointer routing that the Windows and Linux desktop hosts share (src/pointer_routing.hpp): context-menu
 // pointer actions, opening a menu at a point and scrollbar thumb presses and drags. Expected values are
 // worked out by hand from the fixtures' geometry.
@@ -197,7 +198,7 @@ void anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {
         {"command press follows focus after blur", commandPressFollowsFocusAfterBlur},
         {"the open menu takes every pointer action", menuTakesEveryPointerActionWhileOpen},
@@ -206,5 +207,6 @@ int main() {
         {"an open dialog blocks the page scrollbar under its components", anOpenDialogBlocksThePageScrollbarUnderItsComponents},
         {"an open dropdown panel takes the press only for its own scrollbar", anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar},
     };
-    return test::run("pointer routing", cases);
+    test::registerHeadlessCases("pointer_routing", cases);
+    return test::runHeadless(argc, argv);
 }

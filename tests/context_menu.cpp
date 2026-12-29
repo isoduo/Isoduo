@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 #include "component_type.hpp"
 // Context menu (#85) through the public core interface: attach, open, query, keyboard, execute,
@@ -829,7 +830,7 @@ void queuedTextEventsIdentifyOriginalFields() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::cout << std::unitbuf;
     static const test::Case cases[] = {
         {"attach modes: append, replace, off", attachModesAppendReplaceAndOff},
@@ -858,5 +859,6 @@ int main() {
         {"keyboard moves, skips lines and wraps", keyboardMovesSkipsLinesAndWraps},
         {"quick keys run unique and cycle shared letters", quickKeysRunUniqueAndCycleSharedLetters},
     };
-    return test::run("context_menu", cases);
+    test::registerHeadlessCases("context_menu", cases);
+    return test::runHeadless(argc, argv);
 }

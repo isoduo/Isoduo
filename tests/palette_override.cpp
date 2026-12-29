@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Palette overrides for the built-in appearances (#78): behavior through Ui, SemanticTree and the paint seam.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
@@ -356,7 +357,7 @@ void theSemanticLayerReadsTheEffectivePaletteReadOnly() {
     check(status == Status::wrongThread, "the semantic read needs the UI thread");
 }
 }
-int main() {
+int main(int argc, char** argv) {
     static const test::Case cases[] = {
         {"contrast_ratio_matches_wcag_reference_values", contrastRatioMatchesWcagReferenceValues},
         {"builtin_palettes_pass_the_contrast_rules", builtinPalettesPassTheContrastRules},
@@ -375,5 +376,6 @@ int main() {
         {"a_multiline_field_paints_with_the_overridden_palette", aMultilineFieldPaintsWithTheOverriddenPalette},
         {"the_semantic_layer_reads_the_effective_palette_read_only", theSemanticLayerReadsTheEffectivePaletteReadOnly},
     };
-    return test::run("palette_override", cases);
+    test::registerHeadlessCases("palette_override", cases);
+    return test::runHeadless(argc, argv);
 }

@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "presentation_matrix.hpp"
 #include "x04_drivers.hpp"
 #include "isoduo/semantics.hpp"
@@ -3111,7 +3112,7 @@ void presentationCombinationMatrix() {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
     const test::Case cases[] = {
         {"Showcase drawing motion", showcaseDrawingMotion},
         {"MX01 presentation matrix", presentationCombinationMatrix},
@@ -3232,23 +3233,19 @@ int main() {
         {"AC11 keyboard reaches every entry and semantics answer", keyboardReachesEveryEntryAndSemanticsAnswer},
         {"AC12 both appearances give same results", bothAppearancesGiveSameResults},
     };
-    int failed = 0;
+    const test::Case compactCases[] = {
+        {"DN03 F01", allFiveFieldsApplyOnce},
+        {"DN03 L02", v02EmptySingleAndNavigation},
+        {"DN03 P02", dialogConfinesInputAndConfirmsOnce},
+    };
     for (const auto* each : {&webAppearance(), &materialAppearance()}) {
-        appearance = each;
-        ids = editForm::defaultIds();
-        failed |= test::run(each == &webAppearance() ? "edit_form (web, shipped IDs)" : "edit_form (material, shipped IDs)", cases);
-        ids = alternateIds();
-        failed |= test::run(each == &webAppearance() ? "edit_form (web, alternate IDs)" : "edit_form (material, alternate IDs)", cases);
+        const bool web = each == &webAppearance();
+        test::registerHeadlessCases(web ? "edit_form_web_shipped" : "edit_form_material_shipped", cases,
+            [each] { appearance = each; ids = editForm::defaultIds(); behaviorDensity = Density::standard; });
+        test::registerHeadlessCases(web ? "edit_form_web_alternate" : "edit_form_material_alternate", cases,
+            [each] { appearance = each; ids = alternateIds(); behaviorDensity = Density::standard; });
+        test::registerHeadlessCases(web ? "edit_form_web_compact" : "edit_form_material_compact", compactCases,
+            [each] { appearance = each; ids = editForm::defaultIds(); behaviorDensity = Density::compact; });
     }
-    behaviorDensity = Density::compact;
-    for (const auto* each : {&webAppearance(), &materialAppearance()}) {
-        appearance = each; ids = editForm::defaultIds();
-        const test::Case compactCases[] = {
-            {"DN03 F01", allFiveFieldsApplyOnce},
-            {"DN03 L02", v02EmptySingleAndNavigation},
-            {"DN03 P02", dialogConfinesInputAndConfirmsOnce},
-        };
-        failed |= test::run("compact behavior", compactCases);
-    }
-    return failed;
+    return test::runHeadless(argc, argv);
 }

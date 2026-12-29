@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 // Pointer hover (#74): palette values, the presentation switch, the hover target state machine,
 // the paint seam (PaintRole::hover) and the typed / semantic simulation entries.
 #include "isoduo/core.hpp"
@@ -932,7 +933,7 @@ void presentationHasAHoverSwitchOnByDefault() {
     check(bool(ui.setPresentation(settings)) && repaints == 1, "switching back on repaints");
 }
 }
-int main() {
+int main(int argc, char** argv) {
     static const test::Case cases[] = {
         {"hover_overlay_values_are_the_proposed_ones", hoverOverlayValuesAreTheProposedOnes},
         {"hover_roles_are_named_palette_roles", hoverRolesAreNamedPaletteRoles},
@@ -970,5 +971,6 @@ int main() {
         {"the_semantic_layer_queries_and_simulates_hover_like_the_typed_entry", theSemanticLayerQueriesAndSimulatesHoverLikeTheTypedEntry},
         {"hover_is_invisible_to_the_semantic_tree_and_its_events", hoverIsInvisibleToTheSemanticTreeAndItsEvents},
     };
-    return test::run("hover", cases);
+    test::registerHeadlessCases("hover", cases);
+    return test::runHeadless(argc, argv);
 }

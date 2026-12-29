@@ -1,3 +1,4 @@
+#include "headless_google_test.hpp"
 #include "core_internal.hpp"
 #include "vertical.hpp"
 #include "check.hpp"
@@ -446,7 +447,7 @@ void theScrollPositionFollowsTheContentWhenItShrinks() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     static const test::Case cases[] = {
         {"han_fullwidth_and_emoji_stay_upright", hanFullwidthAndEmojiStayUpright},
         {"latin_words_and_sentences_rotate_as_one_run", latinWordsAndSentencesRotateAsOneRun},
@@ -483,5 +484,6 @@ int main() {
         {"paragraph_spacing_separates_paragraphs_not_columns_of_one_paragraph", paragraphSpacingSeparatesParagraphsNotColumnsOfOneParagraph},
         {"the_three_properties_leave_a_horizontal_label_to_the_horizontal_rules", theThreePropertiesLeaveAHorizontalLabelToTheHorizontalRules},
     };
-    return test::run("vertical", cases);
+    test::registerHeadlessCases("vertical", cases);
+    return test::runHeadless(argc, argv);
 }
