@@ -216,6 +216,26 @@ the matrix keys, comparison results and difference images on failure.
 | PM01-PM05 and PF01-PF05, `perf_instrumentation` and report fixtures | Check startup, list and typing samples, warmup separation, ten-second idle with no paints or presents, CPU budget and detection of the injected 20 ms delay. | Rechecking deterministic calculations and delay detection where proven | Measure showcase and demo on idle hardware at the specified 1080p and 4K workloads. Label offscreen measurements separately. Smoke runs omit acceptance timing. |
 | UT01 | Require a completed trial record for each appearance. | None | The author judges appearance, interaction and usability. |
 
+### DG03 Windows diagnostic output trial
+
+In an x64 Visual Studio developer environment, configure separate build
+directories with the `windows-clang-cl-debug` and `windows-clang-cl-release`
+presets and `-DISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT=ON`. Build
+`isoduo_windows_diagnostic_output`, `isoduo_diagnostic_queue_tests` and
+`isoduo_diagnostics_tests` in each directory. Run the following with the
+matching configuration and build directory.
+
+```text
+ctest --test-dir <build-dir> -C <Debug-or-Release> --no-tests=error --output-on-failure -V -R "^(windows_diagnostic_(output|observer)|diagnostic_queue|diagnostics)$"
+```
+
+The capture checks require one matching Unicode diagnostic in Debug and zero
+in Release, with a working observer confirmed in both. The observer checks
+inject missing and duplicate Debug records, a Release leak and a missing
+handshake. Record first-attempt results and elapsed time for both configurations
+against the tested revision. Keep real device resets and RenderDoc inspection
+as separate trials.
+
 ## Release candidates only
 
 [Release](../.github/workflows/release.yml) currently checks eligibility and
