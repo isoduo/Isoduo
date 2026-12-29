@@ -6,13 +6,16 @@ user with a short writable local temporary directory.
 
 ```sh
 cmake --workflow --preset linux-clang-release
-cmake -DBUILD_DIR=build/linux-clang-release -P cmake/ci/TestLinuxAtSpi.cmake
+cmake -DPRESET=linux-clang-release -P cmake/ci/TestLinuxAtSpi.cmake
 ```
 
 The CMake entry runs ten cases serially and checks the fresh JUnit
 inventory for each backend and scenario. Repeat for `linux-gcc-release`.
-The report records the run's SHA and compiler configuration in the
-command output. An unavailable display or AT-SPI service in a case
+Use `-DBUILD_DIR=<path>` with the preset for an out-of-tree build.
+Configure from a clean Git checkout at the revision being tested.
+The report records the validated SHA and compiler configuration, along
+with the run ID and attempt on GitHub Actions.
+An unavailable display or AT-SPI service in a case
 that requires it leaves the inventory incomplete.
 
 The client discovers the host through the real session accessibility
