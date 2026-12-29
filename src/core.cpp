@@ -226,9 +226,9 @@ std::function<void()> detail::UiState::sourceNotification(
     std::weak_ptr<void> lifetime, Id id, std::function<bool()> current, void (*changed)(ComponentWrite&)) {
     // The id is shared, so that a run keeps it without allocating.
     return [this, owner = owner_, lifetime = std::move(lifetime), id = std::make_shared<const Id>(std::move(id)),
-            changed, current = current ? std::make_shared<const std::function<bool()>>(std::move(current)) : nullptr] {
+            changed, current = std::make_shared<const std::function<bool()>>(std::move(current))] {
         if (std::this_thread::get_id() != owner || lifetime.expired() || stopped()) return;
-        if (current && !(*current)()) return;
+        if (!(*current)()) return;
         // Application code run from here on may overwrite or clear this function, which destroys what it captured:
         // only these copies are read below.
         UiState& ui = *this;
@@ -242,7 +242,7 @@ std::function<void()> detail::UiState::sourceNotification(
                 OperationScope operation(&ui);
                 // Semantic capture can replace the source or remove the component.
                 if (ui.operations_.admission(*kept, ui.stopped(), &alive) != Status::ok ||
-                    (stillCurrent && !(*stillCurrent)())) return;
+                    !(*stillCurrent)()) return;
                 auto* component = ui.find(*kept);
                 if (!component) throw std::logic_error("Component has no record");
                 ComponentWrite write(ui, *component);
