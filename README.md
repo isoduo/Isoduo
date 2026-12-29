@@ -1,6 +1,6 @@
 # Isoduo
 
-Isoduo is a C++20 framework for desktop applications. The public API is still evolving.
+Isoduo is a C++20 framework for desktop applications. The public API continues to evolve.
 
 Code: [isoduo/Isoduo](https://github.com/isoduo/Isoduo).
 Report bugs and request features in [Isoduo Issues](https://github.com/isoduo/Isoduo/issues).
