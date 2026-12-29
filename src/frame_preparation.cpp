@@ -15,9 +15,13 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
     active = true;
 
     const auto stopped = [&] { return !host.claimed() || bool(host.ui_.stopReason()); };
-    if (stopped()) {
+    const auto discard = [&] {
         deferredTime.reset();
         redrawPending = false;
+        transitionPending = false;
+    };
+    if (stopped()) {
+        discard();
         return {FrameDisposition::stopped};
     }
     auto state = host.hostInput();
@@ -30,9 +34,11 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
     const auto interrupted = [&] {
         if (stopped()) {
             result.disposition = FrameDisposition::stopped;
-            redrawPending = false;
-        } else if (paused()) result.disposition = FrameDisposition::paused;
-        else return false;
+            discard();
+            return true;
+        }
+        if (!paused()) return false;
+        result.disposition = FrameDisposition::paused;
         deferredTime.reset();
         return true;
     };

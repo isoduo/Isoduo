@@ -106,6 +106,10 @@ bool UiState::hasFrameRequests() const {
     return anyDrawing([](const Id&, const DrawingAreaState& area) { return area.requested(); });
 }
 
+void UiState::discardFrameRequests() noexcept {
+    eachDrawing([](const Id&, DrawingAreaState& area) { area.admitted = area.request = 0; });
+}
+
 bool UiState::framesReady() const {
     if (stopped() || windowHidden_ || rendererFailed_) return false;
     return anyDrawing([&](const Id& id, const DrawingAreaState& area) {

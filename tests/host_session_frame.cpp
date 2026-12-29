@@ -21,13 +21,16 @@ struct Session {
     DrawingAreaHandle area = test::requireValue(ui.addDrawingArea({.id = "area", .label = u"Area"}));
     std::optional<DrawingAreaHandle> other;
     std::optional<SliderHandle> slider;
+    std::optional<LabelHandle> label;
     std::function<void()> observeLayout;
+    int areaHeight = 20;
     detail::HostSession host{window, claim, ui, webAppearance(), measure,
                             [this] {
         if (observeLayout) observeLayout();
-        std::vector<layout::Node> items{layout::drawingArea(area, 20)};
+        std::vector<layout::Node> items{layout::drawingArea(area, areaHeight)};
         if (other) items.push_back(layout::drawingArea(*other, 20));
         if (slider) items.push_back(layout::component(*slider));
+        if (label) items.push_back(layout::component(*label));
         return layout::column(std::move(items), 0, 0);
     }, scroll};
 
@@ -223,6 +226,164 @@ void lastTransitionHandsOffItsEndpoint() {
     const auto idle = session.host.prepareFrame();
     check(idle.disposition == Disposition::complete && !idle.scheduleFrame, "Idle preparation does not draw or schedule");
 }
+
+void stopDiscardsAnUnfinishedFrameAndRequests() {
+    using Opportunity = detail::HostSession::FrameOpportunity;
+    Session session;
+    int calls = 0;
+    check(bool(session.area.onFrame([&](const FrameInfo&) {
+        ++calls;
+        return session.area.requestFrame();
+    })) && bool(session.area.requestFrame()), "Queue a callback and continuation");
+    const auto dispatch = session.host.prepareFrame(true, false, Opportunity::dispatch);
+    check(dispatch.disposition == Disposition::awaitingPaint && dispatch.scheduleFrame && calls == 1,
+          "The timer leaves unfinished paint and a continuation");
+
+    session.window.client.width -= 1;
+    session.observeLayout = [] { throw std::runtime_error("page stopped during paint"); };
+    const auto paint = session.host.prepareFrame(false, false, Opportunity::paint);
+    check(paint.disposition == Disposition::stopped && !paint.time && !paint.scheduleFrame &&
+          session.ui.stopReason() && calls == 1, "A stop in resumed layout prevents handoff or scheduling");
+    session.window.obscured = true;
+    check(!session.host.nextDeadline(false), "A stopped UI does not schedule a later visibility check");
+    check(!session.claim.state().hasFrameRequests(), "A stopped UI cancels its outstanding frame request");
+    const auto next = session.host.prepareFrame(true);
+    check(next.disposition == Disposition::stopped && !next.time && !next.scheduleFrame && calls == 1,
+          "Later native paint still reports the stop");
+}
+
+void nestedPaintLeavesOneHandoff() {
+    using Opportunity = detail::HostSession::FrameOpportunity;
+    Session session;
+    Session other;
+    const auto sample = session.window.time;
+    other.window.time += std::chrono::seconds(1);
+    int calls = 0;
+    int otherCalls = 0;
+    check(bool(other.area.onFrame([&](const FrameInfo& frame) {
+        ++otherCalls;
+        check(frame.time == other.window.time, "The other environment uses its own clock");
+        return Result{};
+    })) && bool(other.area.requestFrame()), "Request a frame in the other environment");
+    check(bool(session.area.onFrame([&](const FrameInfo&) {
+        ++calls;
+        const auto nested = session.host.prepareFrame(true, false, Opportunity::paint);
+        check(nested.disposition == Disposition::busy && !nested.time && !nested.scheduleFrame,
+              "A nested paint leaves the current preparation in charge");
+        const auto independent = other.host.prepareFrame(true);
+        check(independent.disposition == Disposition::draw && independent.time == other.window.time && otherCalls == 1,
+              "The other environment can hand off while the callback runs");
+        return Result{};
+    })) && bool(session.area.requestFrame()), "Request the callback that receives nested paint");
+
+    const auto dispatch = session.host.prepareFrame(false, false, Opportunity::dispatch);
+    check(dispatch.disposition == Disposition::awaitingPaint && !dispatch.scheduleFrame && calls == 1,
+          "Dispatch retains the redraw requested by nested paint");
+    session.window.time += std::chrono::seconds(2);
+    const auto paint = session.host.prepareFrame(false, false, Opportunity::paint);
+    check(paint.disposition == Disposition::draw && paint.time == sample && !paint.scheduleFrame && calls == 1,
+          "Later paint hands off the retained redraw at the original sample");
+    const auto idle = session.host.prepareFrame();
+    check(idle.disposition == Disposition::complete && !idle.scheduleFrame && calls == 1,
+          "A satisfied redraw does not cause another handoff");
+}
+
+void callbackLayoutPassYieldsWithAnInvalidation() {
+    Session session;
+    int layouts = 0;
+    session.observeLayout = [&] {
+        if (++layouts == 2) session.host.invalidateLayout();
+    };
+    session.host.invalidateLayout();
+    check(bool(session.area.onFrame([&](const FrameInfo&) {
+        check(layouts == 1, "Initial layout runs before dispatch");
+        session.areaHeight = 40;
+        session.host.invalidateLayout();
+        return Result{};
+    })) && bool(session.area.requestFrame()), "Request a layout change from the callback");
+
+    const auto first = session.host.prepareFrame();
+    const auto* placement = session.host.frame().find(session.area);
+    check(first.disposition == Disposition::draw && first.scheduleFrame && layouts == 2 &&
+          placement && placement->bounds.h == 40, "One post-callback layout shows the change and leaves work scheduled");
+    const auto next = session.host.prepareFrame();
+    check(next.disposition == Disposition::draw && !next.scheduleFrame && layouts == 3,
+          "The next frame consumes the invalidation from the final layout pass");
+}
+
+void sourceReadRetiresAComponentFromTheFrame() {
+    Session session;
+    const auto retired = test::requireValue(session.ui.addDrawingArea({.id = "retired", .label = u"Retired"}));
+    session.other = retired;
+    session.label = test::requireValue(session.ui.addLabel({.id = "reader", .label = u"Reader"}));
+    session.host.arrange();
+    check(session.host.frame().find(retired), "The last layout placed the area");
+    int retiredDraws = 0;
+    int survivingDraws = 0;
+    check(bool(retired.onDraw([&](const DrawingEnvironment&) { ++retiredDraws; return Result{}; })) &&
+          bool(session.area.onDraw([&](const DrawingEnvironment&) { ++survivingDraws; return Result{}; })),
+          "Request drawing from both areas during the next layout");
+    bool removed = false;
+    check(bool(session.label->connectSource([&] {
+        if (!removed) removed = bool(retired.remove());
+        return std::u16string(u"Current label");
+    })), "Install the source that retires the area during layout");
+    check(!removed, "The area is live until layout reads the source");
+    const auto prepared = session.host.prepareFrame();
+    check(removed && prepared.disposition == Disposition::draw && session.host.frame().find(session.area) &&
+          !session.host.frame().find(retired) && retiredDraws == 0 && survivingDraws == 1,
+          "Layout still hands off surviving content after reentrant retirement");
+}
+
+void failedCallbackCancelsOnlyItsContinuation() {
+    Session session;
+    int calls = 0;
+    const auto diagnostics = session.ui.diagnostics().size();
+    check(bool(session.area.onFrame([&](const FrameInfo&) {
+        ++calls;
+        if (auto next = session.area.requestFrame(); !next) return next;
+        if (auto redraw = session.area.requestRedraw(); !redraw) return redraw;
+        return Result{Status::failed, u"Application declined the frame"};
+    })) && bool(session.area.requestFrame()), "Request the callback that returns failure");
+    const auto frame = session.host.prepareFrame();
+    check(frame.disposition == Disposition::draw && !frame.scheduleFrame && !session.ui.stopReason() &&
+          session.ui.diagnostics().size() == diagnostics + 1, "Report failure once and preserve the redraw");
+    const auto next = session.host.prepareFrame();
+    check(next.disposition == Disposition::complete && !next.scheduleFrame && calls == 1 &&
+          session.ui.diagnostics().size() == diagnostics + 1, "The failed callback's continuation is canceled");
+}
+
+void stopDuringInitialLayoutSkipsDispatch() {
+    Session session;
+    int calls = 0;
+    int layouts = 0;
+    check(bool(session.area.onFrame([&](const FrameInfo&) { ++calls; return Result{}; })) &&
+          bool(session.area.requestFrame()), "Queue a callback ahead of initial layout");
+    session.host.invalidateLayout();
+    session.observeLayout = [&] { ++layouts; throw std::runtime_error("initial layout stopped"); };
+    const auto frame = session.host.prepareFrame(true);
+    check(frame.disposition == Disposition::stopped && !frame.scheduleFrame && !frame.time &&
+          session.ui.stopReason() && layouts == 1 && calls == 0, "Initial layout stop skips dispatch and handoff");
+}
+
+void thrownCallbackSkipsLaterCallbacksAndLayout() {
+    Session session;
+    const auto other = test::requireValue(session.ui.addDrawingArea({.id = "other", .label = u"Other"}));
+    session.other = other;
+    session.host.arrange();
+    int calls = 0;
+    int layouts = 0;
+    session.observeLayout = [&] { ++layouts; };
+    check(bool(session.area.onFrame([&](const FrameInfo&) -> Result {
+        session.host.invalidateLayout();
+        throw std::runtime_error("frame callback stopped");
+    })) && bool(session.area.requestFrame()) &&
+          bool(other.onFrame([&](const FrameInfo&) { ++calls; return Result{}; })) && bool(other.requestFrame()),
+          "Queue the throwing callback before another eligible callback");
+    const auto frame = session.host.prepareFrame();
+    check(frame.disposition == Disposition::stopped && !frame.scheduleFrame && !frame.time &&
+          session.ui.stopReason() && calls == 0 && layouts == 0, "A throw stops dispatch before later callbacks or layout");
+}
 }
 
 int main() {
@@ -233,6 +394,13 @@ int main() {
         {"callbacks_can_continue_without_drawing", callbacksCanContinueWithoutDrawing},
         {"requests_share_one_nondecreasing_sample", requestsShareOneNondecreasingSample},
         {"last_transition_hands_off_its_endpoint", lastTransitionHandsOffItsEndpoint},
+        {"stop_discards_an_unfinished_frame_and_requests", stopDiscardsAnUnfinishedFrameAndRequests},
+        {"nested_paint_leaves_one_handoff", nestedPaintLeavesOneHandoff},
+        {"callback_layout_pass_yields_with_an_invalidation", callbackLayoutPassYieldsWithAnInvalidation},
+        {"source_read_retires_a_component_from_the_frame", sourceReadRetiresAComponentFromTheFrame},
+        {"failed_callback_cancels_only_its_continuation", failedCallbackCancelsOnlyItsContinuation},
+        {"stop_during_initial_layout_skips_dispatch", stopDuringInitialLayoutSkipsDispatch},
+        {"thrown_callback_skips_later_callbacks_and_layout", thrownCallbackSkipsLaterCallbacksAndLayout},
     };
     return test::run("host_session_frame", cases);
 }
