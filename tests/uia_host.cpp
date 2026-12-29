@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "axe_windows_host.hpp"
 #include "desktop_host.hpp"
 #include "edit_form.hpp"
 #include "core_internal.hpp"
@@ -30,6 +31,7 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_GETOBJECT && static_cast<LONG>(l) == UiaRootObjectId) ++rootRequests;
     if (msg == WM_APP + 80) {
         switch (w) {
+        case 76: return static_cast<LRESULT>(activeForm->handles.pauseIndicator.invoke().status);
         case 75: return static_cast<LRESULT>(activeForm->handles.chart.enable(l != 0).status);
         case 2: return static_cast<LRESULT>(activeForm->handles.tabs.activate({"v03"}).status);
         case 3: return static_cast<LRESULT>(activeForm->handles.dialogTemporary.remove().status);
@@ -68,7 +70,7 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
             switch (l) {
             case 0: return name && !test::requireValue(name).hidden && region && !test::requireValue(region).expanded;
             case 1: return name && !test::requireValue(name).hidden && region && test::requireValue(region).expanded;
-            case 2: return item20 && !test::requireValue(item20).hidden && !item21;
+            case 2: return item20 && !test::requireValue(item20).hidden && item21.status == isoduo::Status::notFound;
             case 3: return progress && !test::requireValue(progress).hidden && dialog && !test::requireValue(dialog);
             case 4: return progress && !test::requireValue(progress).hidden && dialog && test::requireValue(dialog);
             default: return 0;
@@ -206,6 +208,7 @@ int wmain(int argc, wchar_t** argv) {
             }).detach();
         }
         const int result = host.run();
+        returnAxeForeground(host.window(), argc, argv);
         return host.rendererFailed() ? static_cast<int>(isoduo::Status::rendererFailed) : result;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -1,4 +1,5 @@
 ﻿#include "check.hpp"
+#include "axe_windows_host.hpp"
 #include "uia_demo_messages.hpp"
 #include "desktop_host.hpp"
 #include "core_internal.hpp"
@@ -9,16 +10,19 @@
 namespace {
 settingsDemo::Demo* active = nullptr;
 WNDPROC originalProc = nullptr;
+LRESULT matchesPage(settingsDemo::Demo& demo, WPARAM step) {
+    constexpr const char* pages[] = {"general", "items", "appearance", "about", "items", "items", "general", "appearance"};
+    const auto page = demo.nav.selected();
+    const auto item = demo.itemDialog.isOpen();
+    const auto deletion = demo.deleteDialog.isOpen();
+    const auto close = demo.closeDialog.isOpen();
+    const auto font = demo.ui.semantics().get({"appearance.font"});
+    if (step > 7 || !page || !item || !deletion || !close || !font) return -1;
+    return page.get()->id == pages[step] && *item.get() == (step == 4) && *deletion.get() == (step == 5) &&
+           *close.get() == (step == 6) && font.get()->expanded == (step == 7);
+}
 LRESULT CALLBACK testProc(HWND window, UINT message, WPARAM w, LPARAM l) {
-    if (message == uiaDemo::messageExpectPage) {
-        const char* pages[] = {"general", "items", "appearance", "about", "items", "items", "general", "appearance"};
-        if (w > 7 || !active->nav.selected() || test::requireValue(active->nav.selected()).id != pages[w]) return 0;
-        if (w == 4) return active->itemDialog.isOpen().value.value_or(false);
-        if (w == 5) return active->deleteDialog.isOpen().value.value_or(false);
-        if (w == 6) return active->closeDialog.isOpen().value.value_or(false);
-        if (w == 7) return test::requireValue(active->ui.semantics().get({"appearance.font"})).expanded;
-        return 1;
-    }
+    if (message == uiaDemo::messageExpectPage) return matchesPage(*active, w);
     if (message == uiaDemo::messageNavigate) {
         if (w > 7) return 1;
         const char* pages[] = {"general", "items", "appearance", "about", "items", "items", "general", "appearance"};
@@ -77,6 +81,15 @@ int wmain(int argc, wchar_t** argv) {
             name.append(number.begin(), number.end()); info.fonts.push_back({name, name});
         }
         settingsDemo::Demo demo(std::move(info));
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--check-axe-states") {
+            test::check(bool(demo.nav.select({"items"})), "Items navigation failed");
+            test::check(matchesPage(demo, 1) == 1, "Items page missing");
+            test::check(bool(demo.itemsAdd.invoke()), "Items dialog failed to open");
+            test::check(matchesPage(demo, 4) == 1, "Items dialog missing");
+            std::cout << "Items dialog open and observed\n";
+            test::check(matchesPage(demo, 1) == 0, "Items dialog also counted as the plain Items page");
+            return 0;
+        }
         int saves = 0; demo.onSave([&](const auto&) { ++saves; return std::u16string{}; });
         const auto& appearance = argc > 1 && std::wstring_view(argv[1]) == L"material" ? isoduo::materialAppearance() : isoduo::webAppearance();
         isoduo::DesktopConfig options; options.title = argc > 1 && std::wstring_view(argv[1]) == L"material" ? u"Isoduo Settings Demo — Material-inspired" : u"Isoduo Settings Demo — Minimal Web";
@@ -87,6 +100,7 @@ int wmain(int argc, wchar_t** argv) {
         active = &demo; originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(host.window(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(testProc)));
         ShowWindow(host.window(), SW_SHOWNOACTIVATE); UpdateWindow(host.window());
         auto result = host.run();
+        returnAxeForeground(host.window(), argc, argv);
         return saves == 0 ? result : 1;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

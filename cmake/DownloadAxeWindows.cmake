@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.25)
+if(NOT IS_DIRECTORY "$ENV{RUNNER_TEMP}")
+  message(FATAL_ERROR "Axe.Windows requires RUNNER_TEMP")
+endif()
+set(name AxeWindowsCLI-2.4.2.zip)
+if(NOT DEFINED URL)
+  set(URL "https://github.com/microsoft/axe-windows/releases/download/v2.4.2/${name}")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/ci/VerifiedDownload.cmake")
+verified_download("${URL}" "$ENV{RUNNER_TEMP}/${name}"
+  aeca43f41c89b3ffb1db84011539e609ecd7cb3badd6e78fada2ada327d10a64 1)
