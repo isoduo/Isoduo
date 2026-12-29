@@ -66,6 +66,22 @@ file(APPEND "${work}/CTestTestfile.cmake"
   "set_tests_properties(skipped PROPERTIES SKIP_RETURN_CODE 1)\n")
 expect_rejection("First CTest run failed" "-DCASE=skipped")
 
+# A discovered test can carry the primary label without using the project
+# registration helper.
+file(APPEND "${work}/CTestTestfile.cmake"
+  "set_tests_properties(legacy PROPERTIES LABELS linux_sanitizers)\n"
+  "set_tests_properties(Button.fixture PROPERTIES LABELS primary_core)\n")
+expect_rejection("Required CTest case missing from selection: Button.fixture"
+  "-DLABEL=^linux_sanitizers$" "-DREQUIRED_LABEL=^primary_core$")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${work}"
+  "-DREPORT_DIR=${work}/combined" "-DLABEL=^(primary_core|linux_sanitizers)$"
+  "-DREQUIRED_LABEL=^primary_core$" "-DREQUIRED_CASES=legacy"
+  -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${work}/combined/first.xml" combined)
+if(NOT combined MATCHES "name=\"Button.fixture\"[^>]*status=\"run\"")
+  message(FATAL_ERROR "Expected the independently registered primary case to run")
+endif()
+
 set(ENV{GITHUB_SHA} "ae53a686c9e8fddcf1d4b11483d275bb869ab6e3")
 set(ENV{GITHUB_RUN_ATTEMPT} "1")
 set(stamp "${work}/source-revision.txt")

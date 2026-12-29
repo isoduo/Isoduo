@@ -16,6 +16,9 @@ set(isoduo_sanitizer_environment
   "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=1:external_symbolizer_path=${ISODUO_LLVM_SYMBOLIZER}"
   "LSAN_OPTIONS=exitcode=1")
 
+file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/SanitizerEnvironment.cmake"
+  CONTENT "set(CTEST_ENVIRONMENT [==[@isoduo_sanitizer_environment@]==])\n" @ONLY)
+
 function(isoduo_register_sanitizer_probes)
   find_package(Threads REQUIRED)
   add_executable(isoduo_linux_sanitizer_probe tests/linux_sanitizer_probe.cpp)

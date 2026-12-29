@@ -57,7 +57,9 @@ From the revision named in the CI report, run:
 ```sh
 cmake --preset linux-clang-sanitizers
 cmake --build build/linux-clang-sanitizers
-ctest --test-dir build/linux-clang-sanitizers --no-tests=error --output-on-failure -L '^linux_sanitizers$'
+cmake -DBUILD_DIR="$PWD/build/linux-clang-sanitizers" \
+  -DREPORT_DIR="$PWD/build/linux-clang-sanitizers/report" \
+  -P cmake/ci/RunLinuxSanitizers.cmake
 ```
 
 CI retains the original symbolized results, per-case timings and reproduction
