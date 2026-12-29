@@ -1,5 +1,5 @@
-#include <gtest/gtest.h>
-﻿#include "isoduo/core.hpp"
+﻿#include <gtest/gtest.h>
+#include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
