@@ -30,6 +30,15 @@
       }
     },
     {
+      "name": "linux-clang-sanitizers",
+      "inherits": "linux-clang-debug",
+      "cacheVariables": {
+        "ISODUO_LINUX_SANITIZERS": "ON",
+        "CMAKE_C_FLAGS_DEBUG": "-O1",
+        "CMAKE_CXX_FLAGS_DEBUG": "-O1"
+      }
+    },
+    {
       "name": "linux-clang-debug-core",
       "inherits": "linux-clang-debug",
       "cacheVariables": {
