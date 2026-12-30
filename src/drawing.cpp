@@ -66,8 +66,9 @@ void UiState::arrangeDrawing(const Placement& placement, const Appearance& appea
     const DipSize size{bounds.w / scale, bounds.h / scale};
 
     auto update = [&](std::string_view site, auto&& local) {
-        return withComponentWrite(identity, site, [&](Component& component) -> Result {
-            auto* area = writeInstance(component.id).state<DrawingAreaState>();
+        return withComponentWrite(identity, site, [&](ComponentStore::Record& component) -> Result {
+            ComponentWrite::Instance instance(component.state.get());
+            auto* area = instance.state<DrawingAreaState>();
             if (!area) throw std::logic_error("Placed component has no drawing area state");
             local(component, *area);
             return {};
@@ -170,8 +171,9 @@ Result UiState::dispatchFrames() {
         if (stopped()) break;
         const auto& id = identity.id_;
         std::shared_ptr<DrawingAreaState::Frame> callback;
-        if (!withComponentWrite(identity, "dispatchFrames: decide request", [&](Component& component) -> Result {
-            auto* area = writeInstance(component.id).state<DrawingAreaState>();
+        if (!withComponentWrite(identity, "dispatchFrames: decide request", [&](ComponentStore::Record& component) -> Result {
+            ComponentWrite::Instance instance(component.state.get());
+            auto* area = instance.state<DrawingAreaState>();
             if (!area || !area->admittedFrame(ticket)) return {};
             if (windowHidden_ || rendererFailed_ || !semanticBounds_.contains(id))
                 area->deferFrame();
@@ -186,8 +188,9 @@ Result UiState::dispatchFrames() {
         if (stopped()) break;
         if (result && !*result) {
             // A failed callback withdraws any continuation of this area, even after callback replacement.
-            withComponentWrite(identity, "dispatchFrames: discard failed continuation", [&](Component& component) -> Result {
-                if (auto* area = writeInstance(component.id).state<DrawingAreaState>()) area->discardRequest();
+            withComponentWrite(identity, "dispatchFrames: discard failed continuation", [&](ComponentStore::Record& component) -> Result {
+                ComponentWrite::Instance instance(component.state.get());
+                if (auto* area = instance.state<DrawingAreaState>()) area->discardRequest();
                 return {};
             });
             recordDiagnostic(id + " frame callback failed");

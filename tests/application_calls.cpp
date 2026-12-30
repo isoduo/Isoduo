@@ -16,9 +16,25 @@
 // A stopped UI refuses every public operation, so the in-progress flags are only observable from inside.
 namespace isoduo::detail {
 struct ApplicationCallProbe {
-    static bool textSubmitting(Ui& ui, const char* id) { return access(ui).textState(id)->submitting; }
-    static bool checkboxSubmitting(Ui& ui, const char* id) { return access(ui).fieldAt<CheckboxHandle>(id).submitting; }
-    static bool listSubmitting(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).submitting; }
+    template <class Handle, class Read>
+    static auto readField(Ui& ui, const char* id, Read read) {
+        const auto context = readOf(access(ui), {id});
+        if (!context) throw std::logic_error("Component has no record");
+        std::optional<std::invoke_result_t<Read, const ConnectionOf<Handle>&>> value;
+        const auto result = context->inspectInstance("Check field state", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            value.emplace(read(detail::fieldAt<Handle>(instance)));
+            return {};
+        });
+        if (!result) throw std::logic_error("Component has no field state");
+        return *value;
+    }
+    template <class Handle>
+    static bool submitting(Ui& ui, const char* id) {
+        return readField<Handle>(ui, id, [](const auto& field) { return field.submitting; });
+    }
+    static bool textSubmitting(Ui& ui, const char* id) { return submitting<TextFieldHandle>(ui, id); }
+    static bool checkboxSubmitting(Ui& ui, const char* id) { return submitting<CheckboxHandle>(ui, id); }
+    static bool listSubmitting(Ui& ui, const char* id) { return submitting<ListHandle>(ui, id); }
     static bool invoking(Ui& ui) { return access(ui).invoking_; }
     static std::string executing(Ui& ui) { return access(ui).executing_; }
     static bool dialogTransitioning(Ui& ui) { return access(ui).dialogTransitioning_; }
@@ -31,7 +47,9 @@ struct ApplicationCallProbe {
         });
         return switching;
     }
-    static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).policy.items.size(); }
+    static std::size_t listSize(Ui& ui, const char* id) {
+        return readField<ListHandle>(ui, id, [](const auto& field) { return field.policy.items.size(); });
+    }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
     static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }
     static std::size_t pendingFocus(Ui& ui) { return access(ui).pendingFocus_.size(); }

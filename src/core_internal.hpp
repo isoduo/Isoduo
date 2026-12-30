@@ -400,17 +400,6 @@ public:
     }
     // The typed handle of the component with this id, which must exist.
     template <class Handle> Handle handleFor(std::string_view id) { return Handle(this, componentLifetime(id), std::string(id)); }
-private:
-    // The state a component's type keeps for it; null when the component has none of this class.
-    ComponentWrite::Instance writeInstance(std::string_view id) {
-        const auto entry = components_.find(id);
-        return ComponentWrite::Instance(!entry ? nullptr : entry->state.get());
-    }
-    ComponentRead::Instance readInstance(std::string_view id) const {
-        const auto entry = components_.find(id);
-        return ComponentRead::Instance(!entry ? nullptr : entry->state.get());
-    }
-public:
     // A pointer press arms its component with the row under the press (and that row's value); the release over the
     // same component then reaches pointerUp of its type. A key press arms the component for the release of Space.
     void armPointer(const Id& id, std::optional<std::size_t> option = std::nullopt, std::optional<OptionValue> value = std::nullopt) {
@@ -651,12 +640,22 @@ private:
         const ComponentRead::Instance instance(record->state.get());
         return read(instance, record->readOnly);
     }
+    template <class Read, class Field = TextFieldState>
+    Result inspectTextField(std::string_view id, std::string_view site, Read&& read) const {
+        const auto* component = find(id);
+        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        return inspectOriginalInstance(identityOf(*component), site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto* field = Field::from(instance);
+            if (!field) return {Status::invalidValue, u"Component is not a text field"};
+            return read(*field);
+        });
+    }
     template <class Cleanup>
     void cleanUpInstance(const ComponentIdentity& identity, std::string_view site, Cleanup&& cleanup) {
         static_assert(std::is_same_v<std::invoke_result_t<Cleanup&, ComponentWrite::Instance&>, void>);
         if (!sameInstance(identity)) return;
         const auto borrow = borrowComponent(site);
-        auto instance = writeInstance(identity.id_);
+        ComponentWrite::Instance instance(components_.find(identity.id_)->state.get());
         cleanup(instance);
     }
     template <class Cleanup>
@@ -673,10 +672,10 @@ private:
     }
     template <class Write>
     Result withComponentWrite(const ComponentIdentity& identity, std::string_view site, Write&& write) {
-        static_assert(std::is_same_v<std::invoke_result_t<Write&, Component&>, Result>);
+        static_assert(std::is_same_v<std::invoke_result_t<Write&, ComponentStore::Record&>, Result>);
         if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
         const auto borrow = borrowComponent(site);
-        return write(*find(identity.id_));
+        return write(*components_.find(identity.id_));
     }
     bool rejectApplicationDuringBorrow(std::string_view callbackSite) {
         if (!ownedByCallingThread(this)) return false;
@@ -771,8 +770,6 @@ private:
     // semantic capture, whose snapshot readers are application code that may remove it.
     // The state of a text field, in its instance record until the removal safe point; null for any other component.
     // Defined in core.cpp, where the state is complete.
-    TextFieldState* textState(std::string_view id);
-    const TextFieldState* textState(std::string_view id) const;
     // Which page of which paged component (tabs, a navigation list) holds a component: the owner's id and the page's index.
     // The pages themselves are the owner's instance state (components/pages.hpp); the foundation keeps only this membership.
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
@@ -842,21 +839,6 @@ private:
     Id activeDialog_;
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
-    // Each field module names its connection in FieldKind. Null when the component has none.
-    template <class Handle> auto* fieldOf(std::string_view id) {
-        if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-            return textState(id);
-        } else {
-            auto* state = writeInstance(id).state<FieldInstance<ConnectionOf<Handle>>>();
-            return state ? &state->connection : nullptr;
-        }
-    }
-    // The same for a component known to have it; a missing one is an internal framework error.
-    template <class Handle> auto& fieldAt(std::string_view id) {
-        auto* field = fieldOf<Handle>(id);
-        if (!field) throw std::logic_error("Component has no field state");
-        return *field;
-    }
     // What textFlowOperation asks and does, by property: alignment, justification, line and paragraph spacing.
     Result checkTextFlow(std::string_view id, TextAlign align, const UsageError& usage) const;
     Result checkTextFlow(std::string_view id, JustifyMethod method, const UsageError& usage) const;
@@ -985,7 +967,6 @@ private:
     bool notifyingFocus_ = false;
     Result writable(std::string_view id, std::string_view usageOperation = {});
     Result richWritable(std::string_view id, std::string_view usageOperation = {});
-    Result replaceSelection(std::string_view id, std::u16string_view insertion);
     Result replaceSelection(const ComponentIdentity& identity, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(const ComponentIdentity& identity, unsigned first, unsigned last, std::u16string_view insertion,
