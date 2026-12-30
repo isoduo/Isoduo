@@ -291,12 +291,12 @@ controlled failure and runner cost are pending.
 
 ## Release candidates only
 
-[Release](../.github/workflows/release.yml) currently checks eligibility and
-the Windows and Linux source archives before drafting. It has no candidate
-stress gate. The following are **private runs today**. Under #163 only a
-manual Release dispatch on `main` would select them, pinned to its full
-candidate SHA. Ordinary or forced PRs, archive checks alone, pushes, tags,
-scheduled runs, fallback and manual full verification cannot supply them.
+[Release](../.github/workflows/release.yml) checks eligibility and both source
+archives before drafting. A manual dispatch on `main` also runs the clipboard
+and UIA stress suites against its full SHA. They are advisory until promotion,
+see the [release stress gate](release-stress-gate.md). Ordinary or forced PRs,
+archive checks alone, pushes, tags, scheduled runs, fallback and manual full
+verification cannot supply them. Keep the private runs until promotion.
 
 | Ordinary coverage | Candidate expectation and evidence | Repeat eligible for retirement | Remaining work |
 | --- | --- | --- | --- |
