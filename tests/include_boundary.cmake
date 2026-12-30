@@ -73,10 +73,11 @@ endforeach()
 # The native adapters can translate deadlines and compositor callbacks into frame
 # opportunities. Sampling UI time and dispatching application callbacks belong to
 # HostSession, including when an adapter already has access to UiState.
+# The compiler enforces that (frame_ownership.cmake); these names catch the public clock source too.
 function(native_preparation_use source out)
   string(REGEX REPLACE "//[^\n]*" "" code "${source}")
   string(REGEX MATCH
-    "(^|[^A-Za-z0-9_])(HostFrame|withFrameTime|dispatchFrames|advanceFrameTime|framesReady|beginAnimationFrame|transitionFramePending|FramePreparation)([^A-Za-z0-9_]|$)"
+    "(^|[^A-Za-z0-9_])(HostFrame|withFrameTime|dispatchFrames|advanceFrameTime|framesReady|animationTime|beginAnimationFrame|transitionFramePending|FramePreparation)([^A-Za-z0-9_]|$)"
     violation "${code}")
   set("${out}" "${CMAKE_MATCH_2}" PARENT_SCOPE)
 endfunction()
