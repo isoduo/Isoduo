@@ -1,6 +1,7 @@
 #include <isoduo/testing_gtest.hpp>
 #include <isoduo/layout.hpp>
 #include <gtest/gtest-spi.h>
+#include "fixed_measure.hpp"
 
 namespace {
 using namespace isoduo;
@@ -37,17 +38,6 @@ TEST(TestingAssertions, SemanticText) {
         "target \"missing\": status notFound, text actual unavailable");
 }
 
-class FixedTextMeasure : public TextMeasure {
-    TextRun measureText(std::u16string_view text, int) override {
-        TextRun run;
-        for (unsigned offset = 0; offset <= text.size(); ++offset)
-            run.stops.emplace_back(offset, static_cast<float>(offset) * 8);
-        run.width = run.stops.back().second;
-        return run;
-    }
-    int measureLineHeight(int pixels) override { return pixels; }
-};
-
 TEST(TestingAssertions, VisibilityAndEnabledState) {
     auto created = TestingSession::create();
     ASSERT_TRUE(created);
@@ -61,7 +51,7 @@ TEST(TestingAssertions, VisibilityAndEnabledState) {
     ASSERT_TRUE(button.get()->enable(false));
     EXPECT_TRUE(isEnabled(session, u"Save", false));
 
-    FixedTextMeasure measure;
+    FixedMeasure measure{8};
     ScrollState scroll;
     auto frame = arrange(layout::component(*button.get()), ui, webAppearance(), measure, 640, 480, 1, scroll);
     ASSERT_TRUE(frame.result);

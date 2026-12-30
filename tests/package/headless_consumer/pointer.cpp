@@ -1,6 +1,7 @@
 #include <isoduo/testing.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include "fixed_measure.hpp"
 
 using namespace isoduo;
 
@@ -11,20 +12,10 @@ void check(bool passed, const char* message) {
     std::exit(1);
 }
 
-class Measure final : public TextMeasure {
-    TextRun measureText(std::u16string_view text, int pixels) override {
-        TextRun run;
-        for (unsigned index = 0; index <= text.size(); ++index)
-            run.stops.emplace_back(index, static_cast<float>(index) * pixels / 2);
-        run.width = run.stops.back().second;
-        return run;
-    }
-    int measureLineHeight(int pixels) override { return pixels; }
-};
 }
 
 void occlusionAndEvents() {
-    Measure measure;
+    FixedMeasure measure;
     auto created = TestingSession::create();
     check(bool(created), "Create a testing session");
     auto& session = **created.get();
@@ -83,7 +74,7 @@ void occlusionAndEvents() {
 }
 
 void scrollAndVisibility() {
-    Measure measure;
+    FixedMeasure measure;
     ScrollState scrolling;
     auto created = TestingSession::create();
     check(bool(created), "Create scroll testing session");
@@ -110,7 +101,7 @@ void scrollAndVisibility() {
 }
 
 void expiredPointerBorrow() {
-    Measure measure;
+    FixedMeasure measure;
     auto created = Ui::create();
     check(bool(created), "Create application-owned UI");
     auto attached = TestingSession::borrow(**created.get());
@@ -140,7 +131,7 @@ InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
             return {Status::ok, {}, u"\u8CBC\u4E0A"};
         }
     };
-    Measure measure;
+    FixedMeasure measure;
     InputCounts counts;
     std::u16string value;
     auto clipboard = std::make_unique<Paste>();
@@ -209,7 +200,7 @@ InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
 
 
 void rejectedCallsAreDiagnosed() {
-    Measure measure;
+    FixedMeasure measure;
     auto created = TestingSession::create();
     check(bool(created), "Create a session for rejected calls");
     auto& session = **created.get();

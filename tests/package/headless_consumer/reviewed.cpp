@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include "fixed_measure.hpp"
 
 namespace {
 using namespace isoduo;
@@ -24,17 +25,6 @@ template<class T> T requireValue(Query<T> query) {
 }
 
 // Only the input page uses fixed metrics. CPU rendering uses the pinned scene font.
-class PointerMeasure final : public TextMeasure {
-    TextRun measureText(std::u16string_view text, int pixels) override {
-        TextRun run;
-        for (unsigned offset = 0; offset <= text.size(); ++offset)
-            run.stops.emplace_back(offset, static_cast<float>(offset) * pixels / 2);
-        run.width = run.stops.back().second;
-        return run;
-    }
-    int measureLineHeight(int pixels) override { return pixels; }
-};
-
 enum class Scene { showcase, motion, settings };
 enum class Language { english, chinese, mixed };
 
@@ -86,7 +76,7 @@ void render(const Row& row, std::string_view mode, const fs::path& references, c
     int volume = 20;
     std::function<void()> volumeChanged;
     // The model and pointer measurement outlive the session and its callbacks.
-    PointerMeasure measure;
+    FixedMeasure measure;
     auto session = requireValue(TestingSession::create());
     auto& ui = *requireValue(session->ui());
     auto presentation = ui.presentation();
