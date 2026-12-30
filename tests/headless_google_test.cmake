@@ -42,7 +42,10 @@ endfunction()
 
 add_test(NAME headless_case_inventory COMMAND "${CMAKE_COMMAND}"
   "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DCONFIG=$<CONFIG>"
-  "-DTARGET_SYSTEM=${CMAKE_SYSTEM_NAME}" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}"
+  "-DTARGET_SYSTEM=${CMAKE_SYSTEM_NAME}" "-DDESKTOP=${ISODUO_BUILD_DESKTOP}" "-DTESTING=${ISODUO_BUILD_TESTING}"
+  "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+  "-DLATER=${PROJECT_SOURCE_DIR}/tests/case_inventory_later.tsv"
+  "-DCOMPONENT=${PROJECT_SOURCE_DIR}/tests/component_case_inventory.tsv"
   "-DADDITIONS=${PROJECT_SOURCE_DIR}/tests/headless_case_additions.tsv"
   "-DINVENTORY=${PROJECT_SOURCE_DIR}/tests/headless_case_inventory.tsv"
   -P "${PROJECT_SOURCE_DIR}/tests/headless_case_inventory.cmake")

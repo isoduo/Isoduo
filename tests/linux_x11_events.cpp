@@ -9,6 +9,7 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <cstdlib>
+#include <string_view>
 
 using namespace isoduo;
 using detail::LinuxWindow;
@@ -532,6 +533,11 @@ TEST(LinuxX11Events, eventsForOtherWindowsAreIgnored) {
 }
 
 int main(int argc, char** argv) {
+    // The case inventory lists the cases without any of the setup below.
+    if (argc == 2 && std::string_view(argv[1]) == "--gtest_list_tests") {
+        testing::InitGoogleTest(&argc, argv);
+        return RUN_ALL_TESTS();
+    }
     if (!std::getenv("ISODUO_ISOLATED_X11")) {
         std::cout << "Run through CTest (tests/xvfb_session.cmake): this test rewrites the X server's resources\n";
         return 1;

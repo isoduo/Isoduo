@@ -2,6 +2,7 @@
 #include "isoduo/desktop.hpp"
 #include "check.hpp"
 #include <cstdlib>
+#include <string_view>
 
 using namespace isoduo;
 
@@ -58,6 +59,11 @@ TEST(LinuxDesktopStartup, bothDisplayVariables) {
 }
 
 int main(int argc, char** argv) {
+    // The case inventory lists the cases without any of the setup below.
+    if (argc == 2 && std::string_view(argv[1]) == "--gtest_list_tests") {
+        testing::InitGoogleTest(&argc, argv);
+        return RUN_ALL_TESTS();
+    }
     // The other desktop is live in a private session. A fallback would now
     // succeed, unlike the fixture in which both displays are unavailable.
     if (argc == 2 && std::string_view(argv[1]) == "--opposite") {
