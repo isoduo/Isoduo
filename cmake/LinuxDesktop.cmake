@@ -241,6 +241,25 @@ if(ISODUO_BUILD_TESTS)
   add_executable(isoduo_desktop_post_tests tests/desktop_post.cpp)
   isoduo_target(isoduo_desktop_post_tests)
   target_link_libraries(isoduo_desktop_post_tests PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb isoduo_gmock_main)
+  if(ISODUO_THREAD_SANITIZER)
+    # Both cases call Desktop::post from a worker thread, under a private X server.
+    foreach(entry post_to_ui_thread:postedWorkRunsOnTheDesktopThread
+                  post_rejection_from_worker:emptyWorkerPostRejection)
+      string(REPLACE ":" ";" entry "${entry}")
+      list(GET entry 0 name)
+      list(GET entry 1 case)
+      add_test(NAME tsan_${name} COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:isoduo_desktop_post_tests>"
+        "-DARGUMENT=--gtest_filter=DesktopPost.${case}" -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
+      isoduo_thread_sanitizer_case(tsan_${name})
+      # Without a session bus there is no accessibility bridge. Its GDBus thread lives in an
+      # uninstrumented GLib, where ThreadSanitizer cannot see the locks and reports false races.
+      # llvmpipe's raster threads run inside uninstrumented Mesa and cause the same false
+      # reports, so render on the calling thread.
+      set_property(TEST tsan_${name} APPEND PROPERTY ENVIRONMENT
+        "DBUS_SESSION_BUS_ADDRESS=disabled:" "LP_NUM_THREADS=0")
+    endforeach()
+  endif()
   add_executable(isoduo_linux_failure_prompt tests/linux_failure_prompt.cpp)
   isoduo_target(isoduo_linux_failure_prompt)
   target_include_directories(isoduo_linux_failure_prompt PRIVATE src)

@@ -219,7 +219,32 @@ foreach(mode valid incomplete wrong-run wrong-case truncated invalid oversized m
   elseif(EXISTS "${sidecar}" OR summary MATCHES "testing_trace.txt")
     message(FATAL_ERROR "Invalid or stale trace was published / ${mode}")
   endif()
+  # A trace that should exist and does not is stated next to the case result.
+  set(wrong-run "invalid")
+  set(wrong-case "invalid")
+  set(truncated "truncated")
+  set(invalid "invalid")
+  set(oversized "larger than 4096 bytes")
+  set(missing-marker "no matching run marker")
+  if(mode MATCHES "^(valid|incomplete)$")
+    if(summary MATCHES "Synthetic trace: unavailable")
+      message(FATAL_ERROR "Published trace also reported unavailable / ${mode}")
+    endif()
+  elseif(NOT summary MATCHES "testing_trace` / fail [^\n]*\n  - Synthetic trace: unavailable [(]${${mode}}[)]\n")
+    message(FATAL_ERROR "Unreported trace problem / ${mode}:\n${summary}")
+  endif()
 endforeach()
+
+# The note leaves the verdict alone: a passing case without a trace still passes.
+file(WRITE "${work}/CTestTestfile.cmake" "add_test(testing_trace \"${CMAKE_COMMAND}\" -E true)\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${work}"
+  "-DREPORT_DIR=${work}/trace-results" "-DCASE=testing_trace" "-DCONFIGURATION=fixture-release"
+  -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake"
+  RESULT_VARIABLE result)
+file(READ "${work}/trace-results/summary.md" summary)
+if(NOT result EQUAL 0 OR NOT summary MATCHES "Synthetic trace: unavailable [(]not written[)]")
+  message(FATAL_ERROR "Expected a passing verdict and a missing trace note:\n${summary}")
+endif()
 
 # Package steps run several named tests, leave the shared install fixture to
 # its own step, never repeat a package test and keep CTest's skip behavior.

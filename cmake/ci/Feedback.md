@@ -298,7 +298,23 @@ Changed-line coverage divides covered added or edited executable lines by all
 added or edited executable lines in the measured diff. Zero applicable lines
 produce `not_applicable`. A changed product file without an LLVM source map
 produces `unavailable`. A stale build, a failed or skipped required case, or a
-case with missing or foreign profile data fails collection in every stage.
+case with missing or foreign profile data fails collection in every stage. So
+does a diff without the expected `a/` and `b/` prefixes. The collector uses
+`git diff-tree`, so personal `diff.*` settings do not change its input.
+
+LLVM records no line data for comments, declarations or code that the
+preprocessor removed. In a measured file, the policy reads the source to tell
+them apart. A changed code line in an `#if`, `#else` or `#elif` branch is
+`unavailable` when no line of that branch, including nested branches, has a
+record. This covers Windows-only code in the Linux measurement and debug-only
+code such as `#ifndef NDEBUG` blocks in the Release measurement. Under
+`enforce`, a change to either fails until a configuration measures it. Comments,
+directives and code outside conditional branches without a record stay not
+applicable.
+
+The rule has two limits. A compiled branch that holds only declarations is also
+`unavailable`. An uninstantiated template outside a conditional branch has no
+record and counts as not applicable, so reviewers must check new templates.
 
 The repository variable `ISODUO_COVERAGE_STAGE` controls rollout.
 
@@ -307,6 +323,25 @@ The repository variable `ISODUO_COVERAGE_STAGE` controls rollout.
 | `baseline` (default) | Retain measurements so reviewers can establish the core baseline. |
 | `advisory` | Show the 90% verdict in review reports once baseline results have been reviewed. |
 | `enforce` | Require at least 90% on applicable changed executable lines. Unavailable changed-line evidence fails the gate. |
+
+### Hosted baseline
+
+The baseline comes from the `LLVM core coverage` job of a `Linux` run for a push
+to `main`. Its job summary and `summary.md` in the
+`llvm-core-coverage-<sha>-<attempt>` artifact give the product line, function and
+branch totals. The artifact also keeps `coverage.info` and `coverage.txt`.
+
+Artifacts expire, so publish the baseline by adding one row below in a pull
+request. The reviewer opens the linked run and checks that it succeeded on
+`main`, measured the named commit and configuration, and reports these totals.
+Do not record a local measurement. Set the variable to `advisory` only after
+the first row is merged. Add a row when the compiler, configuration or product
+scope changes.
+
+| Commit | Hosted run | Configuration | Lines | Functions | Branches |
+| --- | --- | --- | --- | --- | --- |
+
+No hosted baseline has been recorded yet.
 
 Switch stages after reviewing representative changes in the measured
 configuration. Review changes to desktop-specific sources with their platform

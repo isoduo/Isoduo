@@ -58,6 +58,11 @@ endif()
 ]=])
 fixture_git(add -- .)
 fixture_git(commit -qm head)
+# Personal Git settings must not change which lines the policy sees.
+fixture_git(config diff.noprefix true)
+fixture_git(config diff.interHunkContext 20)
+fixture_git(config color.diff always)
+file(WRITE "${source}/.git/info/attributes" "*.cpp -diff\n")
 
 function(build_fixture instrument divert_profile skip_case)
   execute_process(COMMAND "${CMAKE_COMMAND}" -G Ninja -S "${source}" -B "${build}"
@@ -92,6 +97,13 @@ file(READ "${lcov}" coverage)
 if(NOT profile_count EQUAL 2 OR coverage MATCHES "SF:[^\n]*(/tests/|/third_party/|generated\\.cpp)"
     OR NOT coverage MATCHES "BRDA:" OR NOT coverage MATCHES "FNDA:")
   message(FATAL_ERROR "Expected distinct profiles and product-only coverage")
+endif()
+
+# A hosted baseline is copied from these totals.
+file(GLOB summary "${root}/reports/*/summary.md")
+file(READ "${summary}" totals)
+if(NOT totals MATCHES "Product totals: lines [0-9]+/[0-9]+ [(][0-9]+[.][0-9]%[)], functions 1/1 [(]100[.]0%[)], branches 2/2 [(]100[.]0%[)]")
+  message(FATAL_ERROR "Expected product totals in the summary:\n${totals}")
 endif()
 
 # Keep the complete run's profiles on disk throughout the negative runs.

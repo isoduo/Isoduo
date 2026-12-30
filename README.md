@@ -70,25 +70,45 @@ skipped fails the reporting step.
 
 ## Linux ThreadSanitizer trial
 
-Use the separate `linux-clang-tsan` preset for headless concurrency checks.
+Use the separate `linux-clang-tsan` preset for concurrency checks. It builds
+the desktop library, so it needs the Linux desktop packages and `xvfb`.
 
 ```sh
 cmake --preset linux-clang-tsan
-cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests
+cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests isoduo_diagnostic_queue_tests isoduo_desktop_post_tests
 ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
 ```
 
 The controls exercise the same two-thread workload with and without atomic
 synchronization. Both must pass before the framework cases run. The framework
-cases cover competing host claims and enforcement of UI-thread ownership.
+cases cover competing host claims, enforcement of UI-thread ownership, renderer
+diagnostics pushed from other threads while the owner drains the queue, and
+`Desktop::post` from a worker thread, including a rejected empty post. The post
+cases run under a private X11 server and without a session bus, so they do not
+cover the accessibility bridge. They also render without llvmpipe's worker
+threads.
 Runner memory-layout errors in the controls are reported separately from
 the expected race. The CI artifact includes per-case timing, report output
 and the build revision. Use those timings to evaluate the cost on the same
 runner before making the trial a required check.
 
-The preset covers headless tests. Native desktop posting, graphics drivers,
-and third-party libraries that were built without instrumentation are outside
-its coverage. Keep UI operations on their owning thread.
+Wayland posting, graphics driver threads, Windows posting and UI Automation
+threads, and system libraries built without instrumentation are outside this
+coverage. Keep UI operations on their owning thread.
+
+While it is a trial, a failure leaves the workflow green. The verification
+verdict table lists it as `thread_sanitizer` / `trial`. Promote the job to a
+required check after all of these hold:
+
+- 20 consecutive hosted runs of the job on `main` and pull requests, over at
+  least 14 days, pass with the current case list.
+- None of those runs needed a rerun, a suppression or a timeout change, and
+  none reported a runner incompatibility.
+- The slowest of those runs takes at most 20 of the job's 25 minutes.
+
+Promotion removes `continue-on-error` and marks the check as required in the
+verification plan. A real race report is a defect to fix. It restarts the
+count, as does adding a workload.
 
 ## Linux native desktop build
 
@@ -1073,8 +1093,9 @@ activity are outside the fixture recipes.
 The Linux Clang core job associates the settings denial sidecar with its
 `testing_trace` result in `first.xml`. The core report summary lists the
 sidecar filename and completeness only when the first result contains the
-matching run marker. Diagnostic retries leave that sidecar and first verdict
-in place. Keep run artifacts in the report directory outside Git.
+matching run marker. Otherwise it states why the trace is unavailable, without
+changing the case verdict. Diagnostic retries leave that sidecar and first
+verdict in place. Keep run artifacts in the report directory outside Git.
 
 #### Replay a synthetic scenario
 

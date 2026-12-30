@@ -364,6 +364,11 @@ if(ISODUO_BUILD_DESKTOP)
       "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}" "-DCONFIG=$<CONFIG>"
       "-DWINDOWS_OUTPUT=$<BOOL:${ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT}>"
       -P "${PROJECT_SOURCE_DIR}/tests/documented_diagnostic_selection.cmake")
+    if(ISODUO_THREAD_SANITIZER)
+      add_test(NAME tsan_diagnostic_queue COMMAND isoduo_diagnostic_queue_tests
+        --gtest_filter=DiagnosticQueue.producersOnOtherThreads)
+      isoduo_thread_sanitizer_case(tsan_diagnostic_queue)
+    endif()
     if(WIN32)
       option(ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT "Enable the Windows diagnostic output trial" OFF)
       if(ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT)
