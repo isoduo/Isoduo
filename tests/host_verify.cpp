@@ -227,8 +227,21 @@ void atlasNative(const Appearance& appearance, Report& report) {
         "font-size invalidation produces the 24 DIP reference");
 }
 
+bool focusFixtureWindow(HWND window) {
+    DWORD process = 0;
+    if (GetWindowThreadProcessId(window, &process) != GetCurrentThreadId() ||
+        process != GetCurrentProcessId()) return false;
+    // Let focus notifications finish before dispatching the synthetic pointer press.
+    if (GetFocus() != window) SetFocus(window);
+    return GetFocus() == window;
+}
+
 void presentationBeforeInput(const Appearance& appearance, Report& report) {
     Fixture f(appearance, true);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("PS09", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& h = f.form.handles;
     h.name.focus(); h.name.select(1, 1); f.settle();
     auto settings = f.form.ui.presentation(); settings.textSize = 28;
@@ -1752,6 +1765,10 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report, 
 // tests/host_session_pointer.cpp; this proves the messages reach them and the menu is painted.
 void contextMenuNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("CM-open-on-release", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& ui = f.form.ui;
     auto& core = detail::access(ui);
     const std::string field = f.ids.name;
@@ -1809,15 +1826,22 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     };
     withShift([&] { f.post(WM_SYSKEYDOWN, VK_F10, keyLparam(VK_F10, false, false)); f.host.pump(); });
     f.post(WM_SYSKEYUP, VK_F10, keyLparam(VK_F10, false, true) | (1LL << 29)); f.host.pump(); f.settle();
-    const bool shiftF10 = open();
+    if (!open() || core.focused() != field) {
+        report.check("CM-shift-f10-alt-f10", false, "Shift+F10 did not open the field menu before Alt");
+        return;
+    }
     f.post(WM_SYSKEYDOWN, VK_MENU, keyLparam(VK_MENU, false, false) | (1LL << 29)); f.host.pump(); f.settle();
     const bool altClosed = !open();
     const auto altUp = SendMessageW(f.host.window(), WM_SYSKEYUP, VK_MENU, keyLparam(VK_MENU, false, true) | (1LL << 29));
     withShift([&] { f.post(WM_SYSKEYDOWN, VK_F10, keyLparam(VK_F10, false, false)); f.host.pump(); });
+    if (!open() || core.focused() != field) {
+        report.check("CM-shift-f10-alt-f10", false, "Shift+F10 did not reopen the field menu before F10");
+        return;
+    }
     f.post(WM_SYSKEYDOWN, VK_F10, keyLparam(VK_F10, false, false)); f.host.pump(); f.settle();
     const bool f10Closed = !open();
-    report.check("CM-shift-f10-alt-f10", shiftF10 && altClosed && altUp == 0 && f10Closed,
-                 std::string("Shift+F10 opens=") + (shiftF10 ? "yes" : "NO") + ", Alt closes=" + (altClosed ? "yes" : "NO") + ", Alt release swallowed=" + (altUp == 0 ? "yes" : "NO") + ", F10 closes=" + (f10Closed ? "yes" : "NO"));
+    report.check("CM-shift-f10-alt-f10", altClosed && altUp == 0 && f10Closed,
+                 std::string("Shift+F10 opens both times, Alt closes=") + (altClosed ? "yes" : "NO") + ", Alt release swallowed=" + (altUp == 0 ? "yes" : "NO") + ", F10 closes=" + (f10Closed ? "yes" : "NO"));
     // 5. Space runs the highlighted item and its character does not type into the field.
     core.select(field, 0, 5); f.settle();
     const auto beforeText = core.text(field);
