@@ -246,9 +246,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& arranged, 
         }
         auto semantics = state.describe(item.id);
         if (!admitted(item) || !semantics || (!frame.modal && !semantics->expanded)) continue;
-        if (item.dropdownPanel &&
-            (!state.popupOpen(item.id) || item.optionStart > semantics->items.size() ||
-             item.options.size() > semantics->items.size() - item.optionStart)) continue;
+        if (item.dropdownPanel && !state.popupOpen(item.id)) continue;
         paint(item, *semantics);
         if (admitted(item) && item.dropdownPanel && state.popupOpen(item.id)) for (const auto& region : frame.regions) {
             if (!region.thumb.h || !state.ownsPopupScroll(item, region)) continue;
