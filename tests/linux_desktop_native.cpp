@@ -15,6 +15,7 @@
 #include <atomic>
 #include <barrier>
 #include <clocale>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <thread>
@@ -45,7 +46,17 @@ void checkStartup(const CreateResult& result) {
     }
     check(result.status == Status::ok && !!result.desktop, "Native desktop opens");
 }
-enum class StopScenario { command, page, post, close, renderer, firstCause, eventDispatch, openGLDebug };
+void checkFrameBackend(Desktop& host, const DesktopConfig& config) {
+    const auto* window = host.nativeWindow();
+    const auto caps = host.capabilities();
+    check(window && window->display && (!config.backend || window->backend == *config.backend) &&
+          (window->backend == DesktopBackendKind::wayland ? window->surface != nullptr : window->windowId != 0) &&
+          caps.renderBackend == config.renderBackend && !caps.renderer.empty(),
+          "The requested desktop and renderer are active");
+    std::cout << "Backend " << (window->backend == DesktopBackendKind::wayland ? "wayland" : "x11") << '\n'
+              << "Renderer " << utf8FromUtf16(caps.renderer) << " / " << utf8FromUtf16(caps.version) << '\n';
+}
+enum class StopScenario { command, page, post, close, renderer, firstCause, eventDispatch, openGLDebug, frame };
 
 // Failure reporting spec, cases 2-1, 2-2, 2-5, 3-2 and 3-5 (Q11).
 int uiStop(DesktopConfig config, StopScenario scenario) {
@@ -55,6 +66,12 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     const bool invokesCommand = scenario == StopScenario::command || scenario == StopScenario::firstCause;
     const bool dispatchError = scenario == StopScenario::eventDispatch;
     const bool openGLDebug = scenario == StopScenario::openGLDebug;
+    const bool frameStop = scenario == StopScenario::frame;
+    DrawingAreaHandle firstArea, nextArea;
+    if (frameStop) {
+        firstArea = test::requireValue(ui.addDrawingArea({.id = "first", .label = u"First"}));
+        nextArea = test::requireValue(ui.addDrawingArea({.id = "next", .label = u"Next"}));
+    }
     if (openGLDebug) config.debugContext = DebugContext::on;
     constexpr auto commandMessage = "posted button command failed";
     if (invokesCommand)
@@ -76,6 +93,10 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     case StopScenario::openGLDebug:
         where = "OpenGL debug callback";
         message = "Injected OpenGL debug callback failure";
+        break;
+    case StopScenario::frame:
+        where = "dispatchFrames: frame callback";
+        message = "frame callback failed";
         break;
     }
 
@@ -112,7 +133,8 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
         }
     };
 
-    bool pageCalled = false;
+    bool pageCalled = false, frameCalled = false, layoutAfterFrame = false;
+    bool presentedAfterStop = false;
     RendererTestHooks hooks;
     if (dispatchError) hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::linuxEventDispatch;
     if (scenario == StopScenario::renderer) {
@@ -124,6 +146,10 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
         if (scenario == StopScenario::page) {
             check(desktop && bool(desktop->post(fallbackClose)), "Queue later work from the page");
             throw std::runtime_error(message);
+        }
+        if (frameStop) {
+            layoutAfterFrame |= frameCalled;
+            return layout::column({layout::drawingArea(firstArea, 20), layout::drawingArea(nextArea, 20)}, 0, 0);
         }
         return layout::component(button);
     }, scroll, config, dispatchError || openGLDebug || scenario == StopScenario::renderer ? &hooks : nullptr);
@@ -153,13 +179,29 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     }
     if (scenario == StopScenario::post)
         check(bool(desktop->post([&] { throw std::runtime_error(message); })), "Post throwing work");
+    if (frameStop) {
+        check(bool(firstArea.onFrame([&](const FrameInfo&) -> Result {
+            frameCalled = true;
+            nextArea.enable(false);
+            throw std::runtime_error(message);
+        })) && bool(nextArea.onFrame([&](const FrameInfo&) {
+            laterWork = true;
+            return Result{};
+        })), "Register the throwing callback and later frame work");
+        check(bool(firstArea.requestFrame()) && bool(nextArea.requestFrame()), "Queue callbacks in acceptance order");
+        LinuxDesktopTest::observeFrames(*desktop, [&](const Frame&, const ClientGeometry&) {
+            presentedAfterStop |= frameCalled;
+        });
+    }
     if (scenario == StopScenario::close || dispatchError) LinuxDesktopTest::queueCloseRequest(*desktop);
-    if (scenario != StopScenario::page && scenario != StopScenario::renderer && !openGLDebug)
+    if (scenario != StopScenario::page && scenario != StopScenario::renderer && !openGLDebug && !frameStop)
         check(bool(desktop->post(fallbackClose)), "Post fallback close");
     std::jthread fallback;
     if (openGLDebug) {
         hooks.internalErrorOnce = RendererTestHooks::InternalErrorSite::openGLDebugCallback;
         hooks.misuseOnce = true;
+    }
+    if (openGLDebug || frameStop) {
         fallback = std::jthread([&](std::stop_token stop) {
             std::condition_variable_any wake;
             std::mutex mutex;
@@ -171,6 +213,8 @@ int uiStop(DesktopConfig config, StopScenario scenario) {
     const auto result = desktop->run();
     if (scenario == StopScenario::page) check(pageCalled, "The desktop called page to arrange a frame");
     if (invokesCommand) check(command == Status::failed, "The button command failed");
+    if (frameStop)
+        check(frameCalled && !layoutAfterFrame && !presentedAfterStop, "The frame stop skips final layout and presentation");
     check(result.status == Status::failed, "The desktop reports the UI stop");
     check(stops.size() == 1 && windowAliveAtDiagnostic && onOwner,
           "One stop diagnostic arrives on the UI thread while the window exists");
@@ -382,7 +426,122 @@ int focusReveal(DesktopConfig config) {
     return 0;
 }
 
+int pauseDuringFrameLayout(DesktopConfig config) {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    ScrollState scroll;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
+    auto peer = test::requireValue(ui.addDrawingArea({.id = "peer", .label = u"Peer"}));
+    Desktop* host = nullptr;
+    bool hideDuringLayout = false, paused = false;
+    auto opened = Desktop::create(ui, webAppearance(), [&] {
+        if (std::exchange(hideDuringLayout, false)) {
+            LinuxDesktopTest::setVisible(*host, false);
+            paused = true;
+            host->post([&] { host->close(); });
+        }
+        return layout::column({layout::drawingArea(area, 20), layout::drawingArea(peer, 20)}, 0, 0);
+    }, scroll, config);
+    if (config.renderBackend == RenderBackendKind::vulkan && opened.failure &&
+        (opened.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         opened.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(opened);
+    host = opened.desktop.get();
+    checkFrameBackend(*host, config);
+    int calls = 0, draws = 0, presents = 0;
+    check(bool(area.onFrame([&](const FrameInfo&) {
+        ++calls;
+        hideDuringLayout = true;
+        return peer.enable(false);
+    })), "Register the layout-changing frame callback");
+    check(bool(area.onDraw([&](const DrawingEnvironment&) {
+        if (paused) ++draws;
+        return Result{};
+    })), "Register the drawing callback");
+    LinuxDesktopTest::observeFrames(*host, [&](const Frame&, const ClientGeometry&) {
+        if (paused) ++presents;
+    });
+    check(bool(area.requestFrame()), "Request the frame that hides during relayout");
+    check(host->run().status == Status::ok, "The closed window exits normally");
+    check(calls == 1 && paused, "The frame callback leads to a layout pass that hides the window");
+    check(draws == 0 && presents == 0, "Hiding during final layout skips drawing and presentation");
+    return 0;
+}
+
+int frameHandoff(DesktopConfig config) {
+    using namespace std::chrono_literals;
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    ScrollState scroll;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
+    auto slider = test::requireValue(ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}));
+    int volume = 45;
+    check(bool(slider.connectSource({[&] { return volume; }, test::ignoreNotifications})) &&
+          bool(slider.connectImmediate([&](const Change<SliderHandle>& change) {
+              volume = change.value;
+              return Result{};
+          })), "Connect the slider");
+    int height = 20;
+    auto opened = Desktop::create(ui, webAppearance(), [&] {
+        return layout::column({layout::drawingArea(area, height), layout::component(slider)}, 0, 0);
+    }, scroll, config);
+    if (config.renderBackend == RenderBackendKind::vulkan && opened.failure &&
+        (opened.failure->kind == StartupFailureKind::renderBackendUnavailable ||
+         opened.failure->kind == StartupFailureKind::contextVersion)) return 77;
+    checkStartup(opened);
+    auto& host = *opened.desktop;
+    checkFrameBackend(host, config);
+    check(bool(access(ui).setSystemMotion(MotionPreference::noPreference)), "Enable system motion for the controlled transition");
+    std::chrono::steady_clock::time_point now{};
+    access(ui).animationTime([&] { return now; });
+    int calls = 0, initialPaints = 0, endpointPaints = 0;
+    check(bool(area.onDraw([](const DrawingEnvironment& env) {
+        return env.fillRect({0, 0, 10, 10}, {17, 83, 197});
+    })), "Register identifiable drawing content");
+    check(bool(area.onFrame([&](const FrameInfo& frame) {
+        ++calls;
+        check(frame.time == now, "The callback uses the current controlled time");
+        if (calls == 1) {
+            height = 60;
+            check(bool(slider.focus()) && bool(access(ui).keyDown({.key = Key::right})), "Start a slider transition");
+            now += 200ms;
+            check(bool(area.requestRedraw()), "Request redraw alongside a continuation");
+            return area.requestFrame();
+        }
+        check(calls == 2 && initialPaints == 1, "One draw handoff precedes the continuation");
+        return Result{};
+    })) && bool(area.requestFrame()), "Request the first frame");
+    LinuxDesktopTest::observePaint(host, [&](const Frame& frame, const DrawList& list) {
+        if (!calls) return; // Native mapping may paint before the callback becomes eligible.
+        const auto* indicator = frame.find(area);
+        const auto* placedSlider = frame.find(slider);
+        check(indicator && indicator->bounds.h == 60 && placedSlider, "Present the callback's updated layout");
+        check(std::ranges::any_of(list.commands, [](const DrawCommand& command) {
+            return command.type == DrawCommand::Type::fill &&
+                   command.color.r == 17 && command.color.g == 83 && command.color.b == 197;
+        }), "Present the drawing area's ink");
+        const auto track = placedSlider->sliderTrack;
+        const auto expected = track.x + static_cast<int>(std::lround(track.w * (calls == 1 ? 0.45 : 0.50)));
+        bool sliderGroup = false, thumb = false;
+        for (const auto& command : list.commands) {
+            if (command.type == DrawCommand::Type::beginGroup) sliderGroup = command.owner == "volume";
+            if (command.type == DrawCommand::Type::endGroup) sliderGroup = false;
+            if (sliderGroup && command.type == DrawCommand::Type::rounded &&
+                command.rect.x + command.rect.w / 2 == expected &&
+                command.rect.y == track.y + (track.h - command.rect.h) / 2)
+                thumb = true;
+        }
+        check(thumb, "Present the thumb at the original sample and then at its endpoint");
+        if (calls == 1) ++initialPaints;
+        else if (++endpointPaints == 1) check(bool(host.close()), "Close after presenting the endpoint");
+    });
+    check(host.run().status == Status::ok && calls == 2 && volume == 50 && initialPaints == 1 && endpointPaints == 1,
+          "Present the two sampled frames in order");
+    return 0;
+}
+
 int applicationFrames(DesktopConfig config) {
+    using namespace std::chrono_literals;
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
     auto draft = test::requireValue(ui.addTextField({.id = "draft", .value = u"Saved value"}));
@@ -398,7 +557,8 @@ int applicationFrames(DesktopConfig config) {
     RendererTestHooks hooks;
     if (config.renderBackend == RenderBackendKind::vulkan) hooks.submitResultAtFrame = {1, -2};
     else hooks.errorAtFrame = 1;
-    int calls = 0, presents = 0, recovery = 0;
+    std::chrono::steady_clock::time_point now{};
+    int calls = 0, presents = 0, recovery = 0, recoveredRequests = 0;
     config.onRendererFailed = [&](Desktop& host, const RendererFailure&) {
         check(calls == 1 && !test::requireValue(ui.animating()), "Failed presentation pauses the continuation");
         check(presents == 0, "The failed first frame is not presented");
@@ -407,7 +567,9 @@ int applicationFrames(DesktopConfig config) {
         check(host.rebuildRenderer().status == Status::failed && host.rendererFailed(),
               "A controlled rebuild failure leaves the renderer failed");
         check(rendererFailurePreservesDraft(draft, u"Unsaved edit"), "Failed rebuild leaves the draft read-only");
+        check(recoveredRequests == 0, "The queued peer request has not run during failure");
         check(area.cancelFrame() && area.requestFrame(), "Accept cancellation and requests during failure");
+        now += 1s;
         check(bool(host.rebuildRenderer()), "Rebuild after the callback already ran");
         check(draft.draft().value == u"Unsaved edit" && bool(draft.setValue(u"Recovered edit")),
               "Successful rebuild preserves the draft and restores editing");
@@ -422,15 +584,15 @@ int applicationFrames(DesktopConfig config) {
     }
     checkStartup(opened);
     auto& host = *opened.desktop;
-    check(host.nativeWindow() && (!config.backend || host.nativeWindow()->backend == *config.backend),
-          "The native window uses the requested desktop backend");
-    const auto caps = host.capabilities();
-    check(caps.renderBackend == config.renderBackend && !caps.renderer.empty(), "The desktop uses the requested renderer");
-    std::cout << "Renderer " << utf8FromUtf16(caps.renderer) << " / " << utf8FromUtf16(caps.version) << '\n';
+    checkFrameBackend(host, config);
     check(ui.simulateFrame({}).status == Status::notSupported, "Desktop owns frame time");
-    using namespace std::chrono_literals;
-    std::chrono::steady_clock::time_point now{};
     access(ui).animationTime([&] { return now; });
+    check(bool(spacer.onFrame([&](const FrameInfo& frame) {
+        check(recovery == 1 && frame.time.time_since_epoch() == 1s,
+              "The pending request runs at fresh time after successful rebuild");
+        ++recoveredRequests;
+        return Result{};
+    })), "Register a peer request that will remain pending through recovery");
     int quietStart = 0, lastPresentCount = -1, scrollFrame = 0, compositorWaits = 0;
     bool shortWait = false, resumed = false, idle = false;
     std::jthread idleProbe;
@@ -444,6 +606,7 @@ int applicationFrames(DesktopConfig config) {
     bool ordered = true, clipped = false;
     area.onFrame([&](const FrameInfo& frame) {
         ++calls;
+        if (calls == 1) check(bool(spacer.requestFrame()), "Queue a request before the first submission fails");
         ordered = ordered && frame.time >= previous;
         previous = frame.time;
         // Native map/expose traffic can submit during startup. Require four consecutive
@@ -470,7 +633,7 @@ int applicationFrames(DesktopConfig config) {
             return Result{};
         }
         if (scrollFrame && calls == scrollFrame + 2) {
-            resumed = resumed && frame.time == now && now.time_since_epoch() == 3s;
+            resumed = resumed && frame.time == now && now.time_since_epoch() == 4s;
             return area.requestFrame();
         }
         if (scrollFrame && calls == scrollFrame + 3) {
@@ -502,6 +665,7 @@ int applicationFrames(DesktopConfig config) {
     check(idle, "Ten seconds idle after the last frame request");
     check(!wayland || (compositorWaits > 0 && !shortWait), "Wayland waits for compositor release without a 16ms timer");
     check(scrollFrame && calls == scrollFrame + 3 && recovery == 1, "Resume the continuation after explicit rebuild");
+    check(recoveredRequests == 1, "Deliver the preserved peer request exactly once");
     check(ordered, "Ordered times and no submissions for callback-only frames");
     check(clipped, "Scrolling out pauses the request");
     check(resumed, "Visibility restoration runs the callback at the advanced time");
@@ -721,7 +885,8 @@ int main(int argc, char** argv) {
                      "<faults|close|program|wrapper|low-version|locale|configured-locale|retained-item-painting"
                      "|{fault-sweep|first-acquire-retry|frames|ui-stop|page-exception|post-exception|close-exception"
                      "|renderer-exception|first-cause-exception|event-dispatch-error|opengl-debug-error"
-                     "|layout-retained|layout-initially-invalid|focus-reveal} --render-backend {opengl|vulkan}>\n";
+                     "|layout-retained|layout-initially-invalid|focus-reveal|pause-during-frame-layout"
+                     "|frame-handoff|frame-stop} --render-backend {opengl|vulkan}>\n";
         return 2;
     }
     try {
@@ -762,6 +927,9 @@ int main(int argc, char** argv) {
             if (mode == "layout-retained") return layoutUsageError(config, false);
             if (mode == "layout-initially-invalid") return layoutUsageError(config, true);
             if (mode == "focus-reveal") return focusReveal(config);
+            if (mode == "pause-during-frame-layout") return pauseDuringFrameLayout(config);
+            if (mode == "frame-handoff") return frameHandoff(config);
+            if (mode == "frame-stop") return uiStop(config, StopScenario::frame);
             if (mode == "opengl-debug-error" && config.renderBackend == RenderBackendKind::openGL)
                 return uiStop(config, StopScenario::openGLDebug);
             check(mode == "frames", "Unknown renderer verification mode");

@@ -210,6 +210,20 @@ std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
     return entry->state;
 }
 
+Result ComponentRead::inspectInstance(std::string_view site,
+        const std::function<Result(const Instance&, bool readOnly)>& inspect) const {
+    if (!hasInstance()) return missingComponent();
+    const UiState::ComponentBorrow borrow(ui_, site);
+    return inspect(Instance(instance()), record().readOnly);
+}
+Result ComponentWrite::updateInstance(std::string_view site, const std::function<Result(Instance&)>& update) {
+    if (!identity_) return missingComponent();
+    return ui_.withComponentWrite(*identity_, site, [&](Component&) {
+        Instance current(instance());
+        return update(current);
+    });
+}
+
 Result ComponentWrite::setError(std::u16string message) {
     if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
@@ -264,36 +278,25 @@ std::uint64_t ComponentWrite::nextFrameRequest() {
 Result ComponentWrite::commitReplacement(unsigned first, unsigned last, unsigned length, std::u16string next,
                                          const std::vector<StyleSpan>* inserted, std::optional<Selection> undoSelection) {
     if (!hasInstance()) return missingComponent();
-    const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.commitReplacement(target, *field, first, last, length, std::move(next), inserted, undoSelection);
+    return ui_.commitReplacement(*identity_, first, last, length, std::move(next), inserted, undoSelection);
 }
 Result ComponentWrite::replaceRange(unsigned first, unsigned last, std::u16string_view insertion,
                                     const std::vector<StyleSpan>* inserted) {
     if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return missingComponent();
-    const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.replaceRange(target, *field, first, last, insertion, inserted);
+    return ui_.replaceRange(*identity_, first, last, insertion, inserted);
 }
 Result ComponentWrite::commitStyle(std::vector<StyleSpan> spans) {
     if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return missingComponent();
     const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.commitStyle(target, *field, std::move(spans));
+    return ui_.commitStyle(target, std::move(spans));
 }
 Result ComponentWrite::writeSelection(ClipboardAction action) {
     if (!hasInstance()) return missingComponent();
-    const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.writeSelection(target, *field, action);
+    return ui_.writeSelection(*identity_, action);
 }
 Result ComponentWrite::pasteClipboard() {
     if (!hasInstance()) return missingComponent();

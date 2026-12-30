@@ -8,6 +8,18 @@ if(DEFINED ADDITIONS)
     "list_page.focusUsesReplacementSelection\tAll\tFocus uses replacement selection"
     "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections")
   foreach(name IN ITEMS
+      cut_rechecks_selection_after_clipboard_write
+      paste_rechecks_intent_after_clipboard_reads
+      rich_writer_accepts_only_submitted_styles
+      failed_clipboard_start_preserves_nested_request
+      cursor_relayout_preserves_nested_editing
+      measurement_does_not_settle_obsolete_styled_lines
+      clipboard_continuation_rechecks_read_only
+      source_read_keeps_nested_draft_and_latest_value
+      completed_text_write_survives_notification_failure)
+    list(APPEND crosswalk "richtext.${name}\tAll\t${name}")
+  endforeach()
+  foreach(name IN ITEMS
       callback_layout_pass_yields_with_an_invalidation
       canceling_during_pause_keeps_redraw
       deferred_paint_keeps_redraw_and_continuation

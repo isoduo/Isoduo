@@ -147,9 +147,11 @@ template <> struct TypeModule<TextFieldHandle> {
                 return {};
             },
             [forward](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                text.travel(forward);
-                return text.writeDraft(c);
+                if (auto access = c.updateInstance("TextFieldHandle: travel", [forward](ComponentWrite::Instance& instance) -> Result {
+                        TextFieldState::from(instance)->travel(forward);
+                        return {};
+                    }); !access) return access;
+                return TextFieldState::writeDraft(c);
             }};
     }
     // `insertion` and `next` keep the normalized text and the resulting value from validation to apply. They start empty,

@@ -58,8 +58,13 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
     if (interrupted()) return result;
 
     const bool resuming = deferredTime.has_value();
-    const auto sample = resuming ? *deferredTime : host.window_.now();
-    if (!resuming && opportunity != FrameOpportunity::singlePass) host.paceFrame(sample);
+    auto sample = deferredTime;
+    if (!resuming) {
+        const auto now = host.window_.now();
+        host.paceFrame(now);
+        // Single-pass hosts use the installed animation clock. Native deadlines use the window clock.
+        if (opportunity != FrameOpportunity::singlePass) sample = now;
+    }
     state.withFrameTime(sample, [&](Clock::time_point time) {
         if (!resuming) {
             // A transition that moved in the last frame still needs its endpoint drawn.
