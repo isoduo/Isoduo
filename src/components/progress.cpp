@@ -22,10 +22,8 @@ template <> struct TypeModule<ProgressHandle> {
                 return {};
             },
             [&source](ComponentWrite& c) -> Result {
-                auto* state = c.state<State>();
-                if (!state) throw std::logic_error("Component has no progress state");
-                if (auto result = state->connection.replace(c, std::move(source), "ProgressHandle::connectSource: unsubscribe"); !result)
-                    return result;
+                if (auto result = ReadConnection<int>::replaceDisplay(c, std::move(source),
+                        "ProgressHandle::connectSource: unsubscribe", &State::connection); !result) return result;
                 c.invalidate();
                 return {};
             }};
@@ -39,10 +37,16 @@ public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {ComponentState::normal}); }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        const auto* state = c.state<Module::State>();
-        if (!state) return;
+        ReadConnection<int>::Reader reader;
+        const auto inspected = c.inspectInstance("Progress::describe", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto* state = instance.state<Module::State>();
+            if (!state) return {Status::notFound, {}};
+            reader = state->connection.hold();
+            return {};
+        });
+        if (!inspected) return;
         s.readOnly = true;
-        if (const auto read = state->connection.read(c, "Progress::describe: read").value) {
+        if (const auto read = reader.read(c, "Progress::describe: read").value) {
             int displayed = std::clamp(*read, 0, 100);
             s.numericValue = displayed;
             s.value = numberText(displayed) + u"%";

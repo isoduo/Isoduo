@@ -1016,16 +1016,56 @@ void labelReadReplacingItsSource() {
         check(test::requireValue(label.describe()).value == u"new", "The new source takes effect afterwards");
     }
 }
+void growDisplayFixture(Ui& ui);
 void progressReadReplacingItsSource() {
     Replacing replacing;
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     const auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
     check(bool(progress.connectSource({replacing.answering(10), test::ignoreNotifications})), "Connect");
-    replacing.replace = [&] { check(bool(progress.connectSource(constantSource(90))), "Reconnect inside read"); };
+    replacing.replace = [&] {
+        growDisplayFixture(ui);
+        check(bool(progress.connectSource(constantSource(90))), "Reconnect inside read");
+    };
     replacing.armed = true;
     check(test::requireValue(progress.describe()).numericValue == 10, "The read in progress answers");
     replacing.expectSurvived("The progress bar's running read outlives its replacement");
     check(test::requireValue(progress.describe()).numericValue == 90, "The new source takes effect afterwards");
+}
+void growDisplayFixture(Ui& ui) {
+    for (int i = 0; i != 32; ++i)
+        test::requireValue(ui.addLabel({.id = "extra" + std::to_string(i)}));
+}
+void displayReadKeepsOriginalInstance() {
+    int reads = 0, newReads = 0, cancellations = 0, repaints = 0;
+    std::function<void()> obsolete;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = test::requireValue(ui.addLabel({.id = "display"}));
+    Result removal;
+    Source<std::u16string> source{[&] {
+        ++reads;
+        growDisplayFixture(ui);
+        removal = original.remove();
+        return std::u16string(u"before");
+    }, [&](std::function<void()> notify) -> std::function<void()> {
+        obsolete = std::move(notify);
+        return [&] { ++cancellations; };
+    }};
+    check(bool(original.connectSource(std::move(source))), "connect the original display");
+    check(reads == 0, "connecting does not read the display");
+    check(original.describe().status == Status::notFound && removal && reads == 1 &&
+          cancellations == 1, "one on-demand read can grow the UI and remove its original");
+    const auto replacement = test::requireValue(ui.addLabel({.id = "display"}));
+    check(bool(replacement.connectSource([&] { ++newReads; return std::u16string(u"after"); })),
+          "connect the display reusing the ID");
+    detail::access(ui).onInvalidate([&] { ++repaints; });
+    obsolete();
+    check(original.describe().status == Status::notFound && newReads == 0 && repaints == 0,
+          "old handles and notifications cannot reach the replacement");
+    check(test::requireValue(replacement.describe()).value == u"after" && newReads == 1,
+          "the fresh handle performs one read of the replacement");
+    owner.reset();
+    check(cancellations == 1, "the original subscription was canceled exactly once");
 }
 // Every path on which a list reads its source.
 void listReadReplacingItsSource() {
@@ -2017,6 +2057,7 @@ int main() {
         {"slider: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>},
         {"dropdown: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>},
         {"list: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>},
+        {"displayReadKeepsOriginalInstance", displayReadKeepsOriginalInstance},
         {"#340 a label read that replaces its source", labelReadReplacingItsSource},
         {"#340 a progress read that replaces its source", progressReadReplacingItsSource},
         {"#340 a list read that replaces its source", listReadReplacingItsSource},

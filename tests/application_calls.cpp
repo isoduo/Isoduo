@@ -20,13 +20,8 @@ struct ApplicationCallProbe {
     static bool listSubmitting(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).submitting; }
     static bool invoking(Ui& ui) { return access(ui).invoking_; }
     static std::string executing(Ui& ui) { return access(ui).executing_; }
-    static bool dialogTransitioning(Ui& ui, const char* id) {
-        return access(ui).dialogs_.at(id).transitioning && access(ui).dialogTransitioning_;
-    }
-    static bool anyDialogTransitioning(Ui& ui, const char* id) {
-        return access(ui).dialogs_.at(id).transitioning || access(ui).dialogTransitioning_;
-    }
-    static bool switching(Ui& ui, const char* id) { return access(ui).instanceState<PagesState>(id)->switching; }
+    static bool dialogTransitioning(Ui& ui) { return access(ui).dialogTransitioning_; }
+    static bool switching(Ui& ui, const char* id) { return !access(ui).instanceState<PagesState>(id)->switching.expired(); }
     static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).policy.items.size(); }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
     static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }
@@ -317,7 +312,7 @@ void dialogResult() {
     auto opener = test::requireValue(ui->addButton({.id = "opener"}));
     bool duringCall = false;
     auto dialog = test::requireValue(ui->addDialog("dialog", {inside}, inside, opener, [&](bool) {
-        duringCall = Probe::dialogTransitioning(*ui, "dialog");
+        duringCall = Probe::dialogTransitioning(*ui);
         failWrite();
     }));
     check(bool(dialog.open(opener)), "Open the dialog");
@@ -325,7 +320,7 @@ void dialogResult() {
     check(result.status == Status::failed && result.message == u"Dialog result failed", "Settle reports the failed callback");
     check(duringCall, "The result callback runs with the dialog in transition");
     checkStopped(*ui, "settleDialog: result callback");
-    check(!Probe::anyDialogTransitioning(*ui, "dialog"), "No dialog remains in transition");
+    check(!Probe::dialogTransitioning(*ui), "No dialog remains in transition");
 }
 
 void pageChange() {

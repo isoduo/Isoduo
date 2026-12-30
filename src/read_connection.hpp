@@ -1,6 +1,7 @@
 #pragma once
 
 #include "component_context.hpp"
+#include <stdexcept>
 
 namespace isoduo::detail {
 // The current installation is owned by the component. A read may outlive that
@@ -62,6 +63,35 @@ public:
             [&] { install(next); });
         if (current) *current = next->current;
         return result;
+    }
+
+    template <class State>
+    static Result replaceDisplay(ComponentWrite& component, Source<T> source, std::string_view site,
+                                 ReadConnection State::* member) {
+        auto next = std::make_shared<Installation>(std::move(source.read));
+        std::shared_ptr<Installation> retired;
+        const auto publish = [&](std::function<void()>& disconnect, std::function<void()>& previous) {
+            return component.completeSourceInstallation(site, [&](ComponentWrite::Instance& instance) -> Result {
+                auto* state = instance.template state<State>();
+                if (!state) throw std::logic_error("Component has no display state");
+                auto& connection = state->*member;
+                previous = std::exchange(connection.disconnect_, std::move(disconnect));
+                retired = std::move(connection.installed_);
+                if (retired) retired->current = false;
+                connection.install(next);
+                return {};
+            });
+        };
+        if (!source.subscribe) {
+            std::function<void()> bare, previous;
+            if (auto result = publish(bare, previous); !result) return result;
+            return component.unsubscribe(std::move(previous), site);
+        }
+        auto notify = component.sourceNotification([installation = std::weak_ptr<Installation>(next)] {
+            const auto held = installation.lock();
+            return held && held->current;
+        }, nullptr);
+        return component.replaceSubscription([&] { return source.subscribe(std::move(notify)); }, publish);
     }
 
     // The component lifecycle invokes this at its existing cleanup boundary.

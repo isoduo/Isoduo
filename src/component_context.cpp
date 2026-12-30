@@ -138,8 +138,9 @@ std::u16string ComponentRead::text() const {
     if (!hasInstance()) return {};
     return ui_.text(id());
 }
-std::u16string ComponentRead::labelTargetError() const {
+std::optional<std::u16string> ComponentRead::labelTargetError() const {
     if (!hasInstance()) return {};
+    const UiState::ComponentBorrow borrow(ui_, "Label::targetError");
     const auto* label = ui_.find(id());
     if (!label || label->kind != ComponentKind::label || label->labelKind != LabelKind::error) return {};
     const auto shown = ui_.errors_.find(label->target);
@@ -449,9 +450,25 @@ bool ComponentWrite::runApplication(std::string_view where, const std::function<
     if (!hasInstance()) return false;
     return bool(ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call));
 }
+Result ComponentWrite::completeSourceInstallation(std::string_view site, const std::function<Result(Instance&)>& publish) {
+    if (ui_.stopped()) return {Status::failed, {}};
+    if (!hasInstance()) return missingComponent();
+    const UiState::ComponentBorrow borrow(ui_, site);
+    Instance current(instance());
+    return publish(current);
+}
 Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
                                            const std::function<std::function<void()>()>& subscribe,
                                            const std::function<void()>& install) {
+    return replaceSubscription(subscribe, [&](std::function<void()>& next, std::function<void()>& previous) -> Result {
+        if (!hasInstance()) return missingComponent();
+        previous = std::exchange(disconnect, std::move(next));
+        install();
+        return {};
+    });
+}
+Result ComponentWrite::replaceSubscription(const std::function<std::function<void()>()>& subscribe,
+        const std::function<Result(std::function<void()>&, std::function<void()>&)>& publish) {
     if (!hasInstance()) return missingComponent();
     // Reserve cleanup ownership before subscribe can synchronously stop the UI.
     std::list<std::function<void()>> subscription(1);
@@ -462,12 +479,11 @@ Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
         if (subscription.front()) ui_.deferredDisconnects_.splice(ui_.deferredDisconnects_.end(), subscription);
         return {Status::failed, {}};
     }
-    if (!hasInstance()) {
+    std::function<void()> previous;
+    if (auto admitted = publish(subscription.front(), previous); !admitted) {
         auto canceled = unsubscribe(std::move(subscription.front()), "replaceSource: unsubscribe");
-        return canceled ? missingComponent() : canceled;
+        return canceled ? admitted : canceled;
     }
-    auto previous = std::exchange(disconnect, std::move(subscription.front()));
-    install();
     // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
     if (auto canceled = unsubscribe(std::move(previous), "replaceSource: unsubscribe"); !canceled)
         return canceled;
