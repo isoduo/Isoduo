@@ -144,7 +144,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cpu-reference-clang-cl-${{ matrix.config }}-${{ github.run_attempt }}
-          path: build/${{ matrix.config }}-core/package-contract/headless-consumer/golden/same/comparison/*.png
+          path: |
+            build/${{ matrix.config }}-core/package-contract/headless-consumer/golden/same/comparison/*.png
+            build/${{ matrix.config }}-core/package-contract/headless-consumer/reviewed/*-same/first/comparison/*.png
+            build/${{ matrix.config }}-core/package-contract/headless-consumer/reviewed/*-same/first/before-resize/*.png
+            build/${{ matrix.config }}-core/package-contract/headless-consumer/reviewed/*-same/second/comparison/*.png
+            build/${{ matrix.config }}-core/package-contract/headless-consumer/reviewed/*-same/second/before-resize/*.png
           if-no-files-found: ignore
       - name: Check standalone Release consumers
         id: consumers
@@ -244,7 +249,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cpu-reference-windows-${{ github.run_attempt }}
-          path: build/windows-cl-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+          path: |
+            build/windows-cl-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+            build/windows-cl-release-core/package-contract/headless-consumer/reviewed/*-same/first/comparison/*.png
+            build/windows-cl-release-core/package-contract/headless-consumer/reviewed/*-same/first/before-resize/*.png
+            build/windows-cl-release-core/package-contract/headless-consumer/reviewed/*-same/second/comparison/*.png
+            build/windows-cl-release-core/package-contract/headless-consumer/reviewed/*-same/second/before-resize/*.png
           if-no-files-found: ignore
       - name: Check tracked line endings
         id: endings
