@@ -913,13 +913,15 @@ nonfatal checks and `ASSERT_TRUE` for fatal checks.
 
 ```cpp
 using namespace isoduo::testing;
-EXPECT_TRUE(hasText(session, {"save"}, u"Save"));
-EXPECT_TRUE(hasText(session, {"save"}, u"Cancel", false));
+EXPECT_TRUE(hasName(session, {"save"}, u"Save"));
+EXPECT_TRUE(hasText(session, {"display_name"}, u"Ada"));
 ASSERT_TRUE(isVisible(session, u"Save"));
 EXPECT_TRUE(isEnabled(session, u"Save", false));
 ```
 
-Text checks compare the semantic name by node reference. State checks resolve
+`hasText` compares a node's value: what a text field holds, what a label shows
+or what a dropdown has selected. `hasName` compares its semantic name, which is
+how you check a button caption. Both take a node reference. State checks resolve
 one exact semantic name and compare its snapshot flag to the expected boolean.
 A missing or ambiguous target fails even when the expected state is false.
 

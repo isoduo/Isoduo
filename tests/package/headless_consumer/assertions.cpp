@@ -6,17 +6,35 @@ namespace {
 using namespace isoduo;
 using namespace isoduo::testing;
 
-TEST(TestingAssertions, SemanticText) {
+TEST(TestingAssertions, SemanticName) {
     auto created = TestingSession::create();
     ASSERT_TRUE(created);
     auto& session = **created.get();
     auto& ui = **session.ui().get();
     ASSERT_TRUE(ui.addButton({.id = "save", .label = u"Save"}));
 
-    EXPECT_TRUE(hasText(session, {"save"}, u"Save"));
-    EXPECT_TRUE(hasText(session, {"save"}, u"Cancel", false));
-    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasText(session, {"save"}, u"Cancel")),
-        "target \"save\": status ok, text actual u\"Save\", expected u\"Cancel\"");
+    EXPECT_TRUE(hasName(session, {"save"}, u"Save"));
+    EXPECT_TRUE(hasName(session, {"save"}, u"Cancel", false));
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasName(session, {"save"}, u"Cancel")),
+        "target \"save\": status ok, name actual u\"Save\", expected u\"Cancel\"");
+}
+
+TEST(TestingAssertions, SemanticText) {
+    auto created = TestingSession::create();
+    ASSERT_TRUE(created);
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    auto field = ui.addTextField({.id = "name", .label = u"Display name"});
+    ASSERT_TRUE(field);
+    ASSERT_TRUE(field.get()->connectSource({[] { return std::u16string(u"Ada"); },
+                                            [](std::function<void()>) { return [] {}; }}));
+
+    EXPECT_TRUE(hasText(session, {"name"}, u"Ada"));
+    EXPECT_TRUE(hasName(session, {"name"}, u"Display name"));
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasText(session, {"name"}, u"Ada", false)),
+        "target \"name\": status ok, text actual u\"Ada\", expected anything except u\"Ada\"");
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasText(session, {"missing"}, u"Ada", false)),
+        "target \"missing\": status notFound, text actual unavailable");
 }
 
 class FixedTextMeasure : public TextMeasure {
