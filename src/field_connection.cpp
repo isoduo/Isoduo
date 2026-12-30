@@ -39,40 +39,65 @@ void refreshListSource(ComponentWrite& component) {
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& component, bool connecting) {
     UiState& ui = UiState::foundationOf(component);
-    const Id id = component.id();  // the read below is application code, which may add components and move this one
-    const auto lifetime = component.lifetime();
-    if (lifetime.expired()) return;
-    std::string_view site = FieldPolicy<Handle>::readSite;
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>)
-        if (static_cast<const TextFieldState&>(*this).isRich()) site = FieldPolicy<Handle>::richReadSite;
-    auto [latest, current] = source.read(component, site);
-    if (!current || !latest || lifetime.expired() || ui.removalPending(id)) return;
-    if constexpr (requires { policy.refusal(*latest); }) {
-        if (const auto refusal = policy.refusal(*latest); !refusal.empty()) {
-            if (!errorBeforeRefusal) {
-                const auto shown = ui.errors_.find(id);
-                errorBeforeRefusal = shown == ui.errors_.end() ? std::u16string() : shown->second;
+    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        ReadConnection<RichText>::Reader read;
+        auto site = FieldPolicy<Handle>::readSite;
+        if (!component.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& text = *TextFieldState::from(instance);
+                read = text.source.hold();
+                if (text.isRich()) site = FieldPolicy<Handle>::richReadSite;
+                return {};
+            })) return;
+        auto [latest, current] = read.read(component, site);
+        if (!latest || !current) return;
+
+        bool repaint = connecting;
+        if (component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+                auto& text = *TextFieldState::from(instance);
+                if (!read.matches(text.source) || !text.admits(component, *latest)) return {};
+                const bool follow = (!text.connected || text.sourceMatches()) && !text.submitting && !text.composing();
+                text.receive(std::move(*latest));
+                text.connected = true;
+                if (follow) {
+                    text.rememberSource();
+                    text.refresh(text.latestValue());
+                }
+                repaint = true;
+                return {};
+            }) && repaint) component.invalidate();
+    } else {
+        const Id id = component.id();  // the read below is application code, which may add components and move this one
+        const auto lifetime = component.lifetime();
+        if (lifetime.expired()) return;
+        auto [latest, current] = source.read(component, FieldPolicy<Handle>::readSite);
+        if (!current || !latest || lifetime.expired() || ui.removalPending(id)) return;
+        if constexpr (requires { policy.refusal(*latest); }) {
+            if (const auto refusal = policy.refusal(*latest); !refusal.empty()) {
+                if (!errorBeforeRefusal) {
+                    const auto shown = ui.errors_.find(id);
+                    errorBeforeRefusal = shown == ui.errors_.end() ? std::u16string() : shown->second;
+                }
+                ui.setError(id, std::u16string(refusal));
+                if (ui.invalidate_) ui.invalidate_();
+                return;
             }
-            ui.setError(id, std::u16string(refusal));
-            if (ui.invalidate_) ui.invalidate_();
+            if (errorBeforeRefusal) {
+                ui.setError(id, std::move(*errorBeforeRefusal));
+                errorBeforeRefusal.reset();
+            }
+        }
+        if (!admits(component, *latest)) {
+            // Clearing connected can remove a conflict mark or disable editing in the open menu.
+            // A later notification with unusable text leaves both alone.
+            if (connecting && ui.invalidate_) ui.invalidate_();
             return;
         }
-        if (errorBeforeRefusal) {
-            ui.setError(id, std::move(*errorBeforeRefusal));
-            errorBeforeRefusal.reset();
-        }
+        [[maybe_unused]] const bool changed = reconcile(component, std::move(*latest));
+        // A value the user did not move to shows at once.
+        if constexpr (std::is_same_v<Handle, SliderHandle>)
+            if (changed) ui.sliderLand(id);
+        if (ui.invalidate_) ui.invalidate_();
     }
-    if (!admits(component, *latest)) {
-        // Clearing connected can remove a conflict mark or disable editing in the open menu.
-        // A later notification with unusable text leaves both alone.
-        if (connecting && ui.invalidate_) ui.invalidate_();
-        return;
-    }
-    [[maybe_unused]] const bool changed = reconcile(component, std::move(*latest));
-    // A value the user did not move to shows at once.
-    if constexpr (std::is_same_v<Handle, SliderHandle>)
-        if (changed) ui.sliderLand(id);
-    if (ui.invalidate_) ui.invalidate_();
 }
 template <class Value, class Handle, class Write>
 bool FieldConnection<Value, Handle, Write>::admits(const ComponentRead& component, Read& latest) const {
@@ -113,13 +138,10 @@ template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::writeDraft(ComponentWrite& component) {
     // The write-back runs application code that may add components, which moves this one: keep its own copy of the id.
     UiState& ui = UiState::foundationOf(component);
-    const Id id = component.id();
     UiState::OperationScope operation(&ui);
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        if (this->immediate && !this->submitting)
-            return ui.submitField(id, static_cast<TextFieldState&>(*this), *this->immediate.hold(), false);
-    }
-    return ui.notify();
+        return ui.submitField(component, false);
+    } else return ui.notify();
 }
 // Without a draft the field follows the source; a draft, or a write in progress, is kept. Answers whether the value this
 // connection shows changed; never for a text field, whose edit session holds it.
@@ -176,6 +198,11 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
                 field->connection.connected = false;
                 return {};
             })) refreshListSource(component);
+    } else if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+        if (component.updateInstance(FieldPolicy<Handle>::sourceConnection, [](ComponentWrite::Instance& instance) -> Result {
+                TextFieldState::from(instance)->connected = false;
+                return {};
+            })) sourceChanged(component, true);
     } else {
         this->connected = false;
         sourceChanged(component, true);
@@ -257,7 +284,7 @@ Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& compo
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        return ui.submitField(id, static_cast<TextFieldState&>(*this), *confirmed.hold(), true);
+        return ui.submitField(component, true);
     } else {
         Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
         const auto installation = source.installation();
@@ -284,16 +311,43 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
     UiState& ui = UiState::foundationOf(component);
     const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        auto& field = static_cast<TextFieldState&>(*this);
-        auto latest = field.latestValue();
-        const bool wasSubmitting = submitting;
-        submitting = true;
-        auto result = field.isRich() ? ui.setRichValue(id, latest) : ui.setValue(id, latest.text);
-        submitting = wasSubmitting;
-        if (result) {
-            field.acceptValue(std::move(latest));
-            ui.setError(id, u"");
-        }
+        RichText latest;
+        std::shared_ptr<const void> installation;
+        bool rich = false;
+        bool wasSubmitting = false;
+        constexpr auto site = "TextFieldHandle::useLatest";
+        if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+                auto& field = *TextFieldState::from(instance);
+                latest = field.latestValue();
+                rich = field.isRich();
+                installation = field.source.installation();
+                wasSubmitting = std::exchange(field.submitting, true);
+                return {};
+            }); !access) return access;
+
+        const auto result = [&] {
+            struct Finish {
+                UiState& ui;
+                ComponentWrite& component;
+                bool previous;
+                ~Finish() {
+                    if (component.lifetime().expired()) return;
+                    const UiState::ComponentBorrow borrow(ui, "useLatest: finish edit");
+                    if (auto* instance = component.state<TextFieldState::Instance>())
+                        instance->connection.submitting = previous;
+                }
+            } finish{ui, component, wasSubmitting};
+            return rich ? ui.setRichValue(id, latest) : ui.setValue(id, latest.text);
+        }();
+        if (!result) return result;
+        bool current = false;
+        component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+            auto& field = *TextFieldState::from(instance);
+            current = field.source.installation() == installation;
+            if (current) field.acceptValue(std::move(latest));
+            return {};
+        });
+        if (current) ui.setError(id, u"");
         return result;
     } else {
         if constexpr (std::is_same_v<Handle, DropdownHandle>) {

@@ -1253,17 +1253,30 @@ Result detail::UiState::writable(std::string_view id, TextFieldState*& field, st
     return {};
 }
 // Every content change funnels through here so history, value mirror and notification agree.
-Result detail::UiState::replaceSelection(std::string_view id, TextFieldState& field, std::u16string_view insertion) {
-    OperationScope operation(this);
-    return replaceRange(id, field, field.editing().begin(), field.editing().end(), insertion, nullptr);
+Result detail::UiState::replaceSelection(std::string_view id, std::u16string_view insertion) {
+    const Id target(id);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(target); !access) return access;
+    if (auto access = componentAdmission(target); !access) return access;
+    const auto identity = identityOf(*find(target));
+    unsigned first = 0, last = 0;
+    if (auto access = withComponentRead(identity, "replaceSelection", [&](const Component&) -> Result {
+            const auto& session = std::as_const(*this).textState(target)->editing();
+            first = session.begin();
+            last = session.end();
+            return {};
+        }); !access) return access;
+    return replaceRange(identity, first, last, insertion, nullptr);
 }
-Result detail::UiState::replaceRange(std::string_view id, TextFieldState& field, unsigned first, unsigned last, std::u16string_view insertion,
-                                      const std::vector<StyleSpan>* insertedSpans) {
-    OperationScope operation(this);
-    auto next = field.editing().text;
-    next.replace(first, last - first, insertion);
-    if (auto valid = validateTextValue(id, next, {}); !valid) return valid;
-    return commitReplacement(id, field, first, last, static_cast<unsigned>(insertion.size()), std::move(next), insertedSpans);
+Result detail::UiState::replaceRange(const ComponentIdentity& identity, unsigned first, unsigned last,
+                                    std::u16string_view insertion, const std::vector<StyleSpan>* insertedSpans) {
+    std::u16string next;
+    if (auto access = withComponentRead(identity, "replaceRange", [&](const Component&) -> Result {
+            next = std::as_const(*this).textState(identity.id_)->editing().text;
+            next.replace(first, last - first, insertion);
+            return validateTextValue(identity.id_, next, {});
+        }); !access) return access;
+    return commitReplacement(identity, first, last, static_cast<unsigned>(insertion.size()), std::move(next), insertedSpans);
 }
 Result detail::UiState::validateTextValue(std::string_view id, std::u16string_view value, std::string_view usageOperation) {
     const auto& component = *find(id);
@@ -1274,12 +1287,18 @@ Result detail::UiState::validateTextValue(std::string_view id, std::u16string_vi
     if (!usageOperation.empty()) return rejectUsage(usageOperation, std::move(message), id);
     return {Status::invalidValue, std::move(message)};
 }
-Result detail::UiState::commitReplacement(std::string_view id, TextFieldState& field, unsigned first, unsigned last, unsigned length,
+Result detail::UiState::commitReplacement(const ComponentIdentity& identity, unsigned first, unsigned last, unsigned length,
                                           std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                                           std::optional<Selection> undoSelection) {
-    if (!field.applyReplacement(first, last, length, std::move(next), insertedSpans, undoSelection)) return {};
-    ComponentWrite write(*this, *find(id));
-    return field.writeDraft(write);
+    bool changed = false;
+    if (auto access = withComponentWrite(identity, "commitReplacement", [&](Component&) -> Result {
+            auto& field = *textState(identity.id_);
+            changed = field.applyReplacement(first, last, length, std::move(next), insertedSpans, undoSelection);
+            return {};
+        }); !access) return access;
+    if (!changed) return {};
+    ComponentWrite write(*this, *find(identity.id_));
+    return TextFieldState::writeDraft(write);
 }
 bool detail::UiState::isRich(std::string_view id) const {
     auto* state = textState(id);
@@ -1306,7 +1325,7 @@ Result detail::UiState::textInput(std::u16string_view text) {
     if (!validSingleLine(text, text.size())) return {Status::invalidValue, u"Invalid typed text"};
     TextFieldState* field = nullptr;
     if (auto result = writable(focus_, field); !result) return result;
-    return replaceSelection(focus_, *field, text);
+    return replaceSelection(focus_, text);
 }
 Query<std::u16string> pasteAsSingleLine(std::u16string_view text) noexcept {
     return detail::publicOperation(nullptr, [&] {
@@ -1339,17 +1358,27 @@ const TextFieldView* detail::UiState::fieldView(std::string_view id) const {
     return state ? state->view() : nullptr;
 }
 void detail::UiState::settleLines(std::string_view id, TextFieldView& view, int textSize, int width) {
-    OperationScope operation(this);
-    auto* state = textState(id);
-    if (state && !view.lines.empty()) state->settleLines(view, textSize, width, layoutRevision_);
+    const auto* component = find(id);
+    if (!component || view.lines.empty()) return;
+    withComponentWrite(identityOf(*component), "settleLines", [&](Component&) -> Result {
+        if (auto* state = textState(id)) state->settleLines(view, textSize, width, layoutRevision_);
+        return {};
+    });
 }
 ScrollState& detail::UiState::lineScroll(const Id& id) { return fieldAt<TextFieldHandle>(id).lineScroll(); }
 bool detail::UiState::scrollLinesTo(std::string_view id, unsigned first) {
-    OperationScope operation(this);
-    auto* state = textState(id);
-    if (!state || !state->scrollLinesTo(first)) return false;
-    if (invalidate_) invalidate_();
-    return true;
+    const Id target(id);
+    OperationScope operation(this, true);
+    if (!operation.beginForComponent(target)) return false;
+    const auto* component = find(target);
+    if (!component) return false;
+    bool changed = false;
+    withComponentWrite(identityOf(*component), "scrollLinesTo", [&](Component&) -> Result {
+        if (auto* state = textState(target)) changed = state->scrollLinesTo(first);
+        return {};
+    });
+    if (changed && invalidate_) invalidate_();
+    return changed;
 }
 // ---- Words, paragraphs and multi-click (#83) --------------------------------------------------
 std::vector<unsigned> detail::UiState::wordUnitBoundaries(std::string_view id) const {
@@ -1497,6 +1526,7 @@ Result detail::UiState::moveFocus(Id next) {
         // The write-back is application code: it may have removed the component that was about to take the focus.
         if (!next.empty() && removalPending(next)) return {Status::notFound, std::u16string(componentGone)};
     }
+    ++textSession_;
     auto previous = std::exchange(focus_, std::move(next));
     refreshTooltips();
     if (auto* component = find(focus_)) {
@@ -1530,6 +1560,7 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
         TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
         pendingClipboard_.reset();
+        ++textSession_;
         composing_ = focus_;
     }
     fieldAt<TextFieldHandle>(composing_).updateComposition(std::move(preedit), caret);
@@ -1548,7 +1579,7 @@ Result detail::UiState::compositionCommit(std::u16string_view text, unsigned bef
     if (before > session.begin() || after > session.text.size() - session.end())
         return {Status::invalidValue, u"Input method replacement exceeds the surrounding text"};
     if (text.empty() && !before && !after) return {};
-    return replaceRange(target, *field, session.begin() - before, session.end() + after, text, nullptr);
+    return replaceRange(identityOf(*find(target)), session.begin() - before, session.end() + after, text, nullptr);
 }
 Result detail::UiState::compositionCancel() {
     OperationScope operation(this);
@@ -1698,7 +1729,7 @@ Result detail::UiState::editKey(KeyPress key) {
         if (session.begin() == session.end())
             editor.select(session.selection.caret, field->wordStop(session.selection.caret, forward, dictionary()));
         if (session.begin() == session.end()) return {};
-        return replaceSelection(focus_, *field, u"");
+        return replaceSelection(focus_, u"");
     }
     if (key.ctrl) {
         if (key.letter == u'Z') return travel(focus_, key.shift);
@@ -1728,7 +1759,7 @@ Result detail::UiState::editKey(KeyPress key) {
         if (!find(focus_)->multiline) return {};
         TextFieldState* field = nullptr;
         if (auto result = writable(focus_, field); !result) return result;
-        return replaceSelection(focus_, *field, u"\n");
+        return replaceSelection(focus_, u"\n");
     }
     case Key::backspace:
     case Key::del: {
@@ -1743,24 +1774,41 @@ Result detail::UiState::editKey(KeyPress key) {
 }
 // The lines cursor keys move over: the last arrange's when they still describe the text, else a fresh
 // arrange from the host, else the hard lines alone (no wrapping, one pixel per column).
-TextFieldView detail::UiState::verticalView(const Id& id) {
-    auto& field = fieldAt<TextFieldHandle>(id);
-    if (!field.hasCurrentLines(layoutRevision_) && relayout_) relayout_();
-    return field.verticalView(layoutRevision_, find(id)->visibleLines);
+Result detail::UiState::moveCursor(
+    const Id& id, const std::function<bool(TextFieldState&, const TextFieldView&)>& move) {
+    const Id target(id);
+    OperationScope operation(this);
+    if (auto access = available(target); !access) return access;
+    const auto identity = identityOf(*find(target));
+    TextIntent intent{identity};
+    bool needsLayout = false;
+    if (auto access = withComponentRead(identity, "moveCursor: capture", [&](const Component&) -> Result {
+            const auto& field = *std::as_const(*this).textState(target);
+            captureTextIntent(intent, field);
+            needsLayout = !field.hasCurrentLines(layoutRevision_);
+            return {};
+        }); !access) return access;
+    if (auto relayout = relayout_; relayout && needsLayout) (*relayout)();
+    if (auto access = continueTextIntent(intent, false); !access) return access;
+    bool repaint = false;
+    auto result = withComponentWrite(identity, "moveCursor: apply", [&](Component& record) -> Result {
+        auto& field = *textState(target);
+        repaint = move(field, field.verticalView(layoutRevision_, record.visibleLines));
+        return {};
+    });
+    if (repaint && invalidate_) invalidate_();
+    return result;
 }
 Result detail::UiState::moveLineEdge(const Id& id, bool end, bool shift) {
-    OperationScope operation(this);
-    auto view = verticalView(id);
-    if (removalPending(id)) return {Status::notFound, std::u16string(componentGone)};  // the relayout runs application code
-    fieldAt<TextFieldHandle>(id).moveLineEdge(view, end, shift);
-    return {};
+    return moveCursor(id, [=](TextFieldState& field, const TextFieldView& view) {
+        field.moveLineEdge(view, end, shift);
+        return false;
+    });
 }
 Result detail::UiState::moveLines(const Id& id, int direction, unsigned count, bool shift) {
-    OperationScope operation(this);
-    auto view = verticalView(id);
-    if (removalPending(id)) return {Status::notFound, std::u16string(componentGone)};  // as above
-    if (fieldAt<TextFieldHandle>(id).moveLines(view, direction, count, shift) && invalidate_) invalidate_();
-    return {};
+    return moveCursor(id, [=](TextFieldState& field, const TextFieldView& view) {
+        return field.moveLines(view, direction, count, shift);
+    });
 }
 Result detail::UiState::keyUp(Key key) {
     OperationScope operation(this);
@@ -1802,6 +1850,7 @@ Result detail::UiState::pointerUp(std::string_view id, std::optional<std::size_t
 void detail::UiState::cancelInput() {
     OperationScope operation(this);
     pendingClipboard_.reset();
+    ++textSession_;
     keyArmed_.clear();
     cancelPointer();
 }

@@ -312,7 +312,7 @@ Result detail::UiState::deleteSelection(std::string_view id) {
     TextFieldState* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
     if (field->editing().begin() == field->editing().end()) return {};
-    return replaceSelection(id, *field, u"");
+    return replaceSelection(id, u"");
 }
 Query<MenuSnapshot> detail::UiState::menuInfo() {
     if (!menu_) return {Status::hidden, u"Context menu is closed", std::nullopt};

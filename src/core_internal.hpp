@@ -483,7 +483,7 @@ public:
     void bindAppearance(const Appearance* appearance) { boundAppearance_ = appearance; }
     const Appearance* boundAppearance() const { return boundAppearance_; }
     void onInvalidate(std::function<void()> callback) { invalidate_ = std::move(callback); }
-    void onRelayout(std::function<void()> callback) { relayout_ = std::move(callback); }
+    void onRelayout(std::function<void()> callback) { relayout_ = shareForReplacement(std::move(callback)); }
     void setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight);
     // Sideways scrolling of vertical writing. `state` belongs to the component and lives until its removal; the offset
     // counts pixels from the start of the text (right edge). A label that does not scroll is not focusable.
@@ -529,8 +529,8 @@ public:
     Result pasteClipboard(std::string_view id);  // Ctrl+V: styles come along when the clipboard holds a matching payload
     Result copy(std::string_view id);  // writes the selection to the clipboard
     Result cut(std::string_view id);
-    void setClipboard(Clipboard* clipboard) { pendingClipboard_.reset(); clipboard_ = clipboard; }
-    void setAsyncClipboard(AsyncClipboard* clipboard) { pendingClipboard_.reset(); asyncClipboard_ = clipboard; }
+    void setClipboard(Clipboard* clipboard) { pendingClipboard_.reset(); ++clipboardGeneration_; clipboard_ = clipboard; }
+    void setAsyncClipboard(AsyncClipboard* clipboard) { pendingClipboard_.reset(); ++clipboardGeneration_; asyncClipboard_ = clipboard; }
     Result completeClipboard(ClipboardDelivery delivery);
     // IME composition targets the field focused when it starts. Preedit stays separate from
     // committed text; one commit is one undo entry; editing keys and commands wait while composing.
@@ -916,17 +916,24 @@ private:
     std::optional<OptionValue> pointerOptionValue_;
     Clipboard* clipboard_ = nullptr;
     AsyncClipboard* asyncClipboard_ = nullptr;
+    struct TextIntent {
+        ComponentIdentity identity;
+        std::uint64_t revision = 0, selectionChanges = 0, session = 0;
+    };
+    void captureTextIntent(TextIntent& intent, const TextFieldState& field) const;
+    Result continueTextIntent(const TextIntent& intent, bool editing);
+    std::uint64_t textSession_ = 0;
+    std::uint64_t clipboardGeneration_ = 0;
     struct PendingClipboard {
         std::uint64_t request;
         ClipboardAction action;
         Id target;
-        std::weak_ptr<void> lifetime;
-        std::uint64_t revision, selectionChanges;
+        TextIntent intent;
     };
     std::optional<PendingClipboard> pendingClipboard_;
     std::uint64_t nextClipboardRequest_ = 0;
-    Result beginClipboard(std::string_view id, TextFieldState& field, ClipboardAction action, ClipboardData data = {});
-    Result writeSelection(std::string_view id, TextFieldState& field, ClipboardAction action);
+    Result beginClipboard(TextIntent intent, ClipboardAction action, bool rich, ClipboardData data = {});
+    Result writeSelection(const ComponentIdentity& identity, ClipboardAction action);
     Result applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload);
     std::shared_ptr<const WordBreaker> wordBreaker_;
     const WordBreaker& dictionary() const { return wordBreaker_ ? *wordBreaker_ : systemIcuBreaker(); }
@@ -943,21 +950,21 @@ private:
     bool notifyingFocus_ = false;
     Result writable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
     Result richWritable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
-    Result replaceSelection(std::string_view id, TextFieldState& field, std::u16string_view insertion);
+    Result replaceSelection(std::string_view id, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
-    Result replaceRange(std::string_view id, TextFieldState& field, unsigned first, unsigned last, std::u16string_view insertion,
+    Result replaceRange(const ComponentIdentity& identity, unsigned first, unsigned last, std::u16string_view insertion,
                         const std::vector<StyleSpan>* insertedSpans);
     Result validateTextValue(std::string_view id, std::u16string_view value, std::string_view usageOperation);
-    Result commitReplacement(std::string_view id, TextFieldState& field, unsigned first, unsigned last, unsigned length,
+    Result commitReplacement(const ComponentIdentity& identity, unsigned first, unsigned last, unsigned length,
                              std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                              std::optional<Selection> undoSelection = {});
-    Result commitStyle(std::string_view id, TextFieldState& field, std::vector<StyleSpan> spans);
-    Result submitField(std::string_view id, TextFieldState& field, const TextFieldWrite& write, bool command);
+    Result commitStyle(std::string_view id, std::vector<StyleSpan> spans);
+    Result submitField(ComponentWrite& component, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out
     // again on demand registers onRelayout so keys typed faster than frames never see stale lines.
-    TextFieldView verticalView(const Id& id);
+    Result moveCursor(const Id& id, const std::function<bool(TextFieldState&, const TextFieldView&)>& move);
     // Bumped by every property that changes how text lines up (alignment, justification, spacing, the
     // justify-as-left setting): the lines cursor keys use are stale until an arrange sees the new value.
     unsigned layoutRevision_ = 0;
@@ -965,7 +972,8 @@ private:
     Result moveLineEdge(const Id& id, bool end, bool shift);
     Result notify();
     ReplaceableCallback<std::function<void()>> changed_;  // a running callback may replace or clear itself
-    std::function<void()> invalidate_, relayout_;
+    std::function<void()> invalidate_;
+    std::shared_ptr<std::function<void()>> relayout_;
     struct TextScroll { ScrollState* state; int maximum, lineHeight; bool horizontal = false; };
     std::map<std::string, TextScroll, std::less<>> textScrolls_;
     std::function<void(const Id&, const Id&)> focusMoved_;
