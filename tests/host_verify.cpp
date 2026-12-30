@@ -1965,6 +1965,10 @@ void multilineNative(const Appearance& appearance, Report& report, const std::fi
     DesktopConfig options; options.title = u"Isoduo multi-line verification";
     DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(note)}, 12, 12); }, scroll, options, true, true);
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("ML-setup", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     host.forceScale(1.f);
     host.clientSize(600, 400);
     host.pump(); host.paint();
@@ -2180,6 +2184,10 @@ void wordSelectNative(const Appearance& appearance, Report& report) {
     DesktopConfig options; options.title = u"Isoduo word selection verification";
     DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(fieldHandle)}, 12, 12); }, scroll, options, true, true);
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("WS-setup", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     host.forceScale(1.f);
     host.clientSize(600, 400);
     host.pump(); host.paint();
@@ -2249,6 +2257,10 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
     DesktopConfig options; options.title = u"Isoduo justified text verification";
     DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(sample), layout::component(note)}, 12, 12); }, scroll, options, true, true);
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("JU-setup", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     host.forceScale(1.f);
     host.clientSize(560, 460);
     host.pump(); host.paint();
@@ -2729,6 +2741,10 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
     for (bool alternate : {false, true}) for (auto size : {std::pair{960, 720}, std::pair{640, 480}})
         for (float scale : {1.f, 1.5f}) {
             Fixture f(appearance, true, alternate);
+            if (!focusFixtureWindow(f.host.window())) {
+                report.check("X02-setup", false, "Fixture window did not acquire keyboard focus");
+                continue;
+            }
             auto& h = f.form.handles;
             f.host.forceScale(scale); f.host.clientSize(size.first, size.second); f.settle();
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
@@ -3652,6 +3668,10 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
     for (bool alternate : {false, true}) for (auto size : {std::pair{960, 720}, std::pair{640, 480}})
         for (float scale : {1.f, 1.5f}) {
             Fixture f(appearance, true, alternate);
+            if (!focusFixtureWindow(f.host.window())) {
+                report.check("X04-setup", false, "Fixture window did not acquire keyboard focus");
+                continue;
+            }
             f.x04Size(size.first, size.second, scale); f.host.observePaint(true);
             auto reveal = [&](const std::string& id) {
                 f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, id); f.host.paint();
