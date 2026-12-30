@@ -990,30 +990,35 @@ void transitionAdvancesFrameByFrame() {
     timed.step();
     check(timed.session.animationDue(), "The first frame of a transition is due at once");
     timed.session.arrange();
-    check(timed.session.beginAnimationFrame(), "The frame advances the transition");
-    check(timed.session.layoutNeeded(), "A transition frame needs a new layout");
+    const auto first = timed.session.prepareFrame();
+    check(first.disposition == detail::HostSession::FrameDisposition::draw, "The frame advances the transition");
+    check(!timed.session.layoutNeeded(), "A transition frame hands off current layout");
     const double start = timed.thumb();
     check(timed.wait() == milliseconds(16), "The session reports when the next frame is due");
     timed.advance(15);
     check(!timed.session.animationDue(), "The next frame is not due yet");
     timed.advance(1);
     check(timed.session.animationDue(), "The next frame is due at the reported time");
-    check(timed.session.beginAnimationFrame(), "The second frame advances the transition");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "The second frame advances the transition");
     check(timed.thumb() > start, "The thumb moved with the fake time");
     timed.advance(200);
     timed.session.arrange();
     check(!timed.claim.state().animationRunning() && timed.session.animationDue(), "The landed position is still undrawn");
-    check(timed.session.beginAnimationFrame(), "One more frame draws the landed position");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "One more frame draws the landed position");
     check(!timed.session.animationDue() && !timed.wait(), "A finished transition schedules nothing");
     timed.session.arrange();
-    check(!timed.session.beginAnimationFrame() && !timed.session.layoutNeeded(), "A still frame keeps its layout");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::complete &&
+          !timed.session.layoutNeeded(), "A still frame keeps its layout");
 }
 
 void pacedWindowGetsNoFrameTime() {
     Timed timed;
     timed.window.paced = true;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The frame advances the transition");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "The frame advances the transition");
     check(timed.session.animationDue(), "The window system decides when the next frame is drawn");
     check(!timed.wait(), "The session reports no frame time to a paced window");
 }
@@ -1021,16 +1026,20 @@ void pacedWindowGetsNoFrameTime() {
 void applicationFrameRequestIsScheduled() {
     Timed timed;
     check(!timed.session.animationDue() && !timed.wait(), "No frame is wanted yet");
+    check(bool(timed.area.onFrame([&](const FrameInfo&) { return timed.area.requestFrame(); })),
+          "Continue the callback without changing the layout");
     check(bool(timed.area.requestFrame()), "Request a frame");
     check(timed.session.animationDue() && timed.wait() == milliseconds(0), "The requested frame is due");
-    check(!timed.session.beginAnimationFrame(), "A frame request alone is no transition");
-    check(timed.wait() == milliseconds(16), "An unanswered request is retried after one frame interval");
+    const auto frame = timed.session.prepareFrame();
+    check(frame.disposition == detail::HostSession::FrameDisposition::complete && frame.scheduleFrame,
+          "A callback can continue without drawing");
+    check(timed.wait() == milliseconds(16), "The continuation is due after one frame interval");
 }
 
 void stoppedAnimationsScheduleNothing() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     timed.session.stopAnimations();
     check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
     check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");
@@ -1055,7 +1064,7 @@ void coveredWindowIsLookedAtAgain() {
 void firedTimerCountsAsReached() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     const auto next = timed.session.nextDeadline(false);
     check(next.has_value(), "The next frame has a time");
     timed.advance(10);  // a native timer may fire before the window's clock gets there
@@ -1070,15 +1079,19 @@ void firedTimerCountsAsReached() {
 }
 
 void transitionFramesAreToldApartFromRequests() {
+    using Disposition = detail::HostSession::FrameDisposition;
     Timed timed;
-    check(bool(timed.area.requestFrame()) && !timed.session.transitionFramePending(), "A request alone draws nothing");
+    check(bool(timed.area.requestFrame()), "Queue one callback");
+    check(timed.session.prepareFrame().disposition == Disposition::complete, "A request alone draws nothing");
     timed.step();
-    check(timed.session.transitionFramePending(), "A running transition has to be drawn");
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    const auto running = timed.session.prepareFrame();
+    check(running.disposition == Disposition::draw, "A running transition has to be drawn");
+    check(running.scheduleFrame, "The transition runs");
     timed.advance(200);
     timed.session.arrange();
-    check(timed.session.transitionFramePending(), "The landed position still has to be drawn");
-    check(timed.session.beginAnimationFrame() && !timed.session.transitionFramePending(), "Then nothing is left to draw");
+    const auto endpoint = timed.session.prepareFrame();
+    check(endpoint.disposition == Disposition::draw, "The landed position still has to be drawn");
+    check(!endpoint.scheduleFrame, "Then nothing is left to draw");
 }
 }
 
@@ -1301,7 +1314,7 @@ void rendererFailureAbandonsTheDrag() {
 void rendererFailureLandsAnimations() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     failRenderer(timed.claim, timed.session);
     check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
     check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");

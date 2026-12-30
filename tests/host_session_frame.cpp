@@ -436,10 +436,10 @@ void callbackLayoutPassYieldsWithAnInvalidation() {
 
     const auto first = session.host.prepareFrame();
     const auto* placement = session.host.frame().find(session.area);
-    check(first.disposition == Disposition::draw && first.scheduleFrame && layouts == 2 &&
+    check(first.disposition == Disposition::draw && first.scheduleFrame && first.redrawNextFrame && layouts == 2 &&
           placement && placement->bounds.h == 40, "One post-callback layout shows the change and leaves work scheduled");
     const auto next = session.host.prepareFrame();
-    check(next.disposition == Disposition::draw && !next.scheduleFrame && layouts == 3,
+    check(next.disposition == Disposition::draw && !next.scheduleFrame && !next.redrawNextFrame && layouts == 3,
           "The next frame consumes the invalidation from the final layout pass");
 }
 

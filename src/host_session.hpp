@@ -129,16 +129,18 @@ public:
         FrameDisposition disposition = FrameDisposition::complete;
         bool scheduleFrame = false;
         std::optional<Clock::time_point> time = std::nullopt;
+        bool redrawNextFrame = false;
     };
     enum class FrameOpportunity { singlePass, dispatch, paint, verificationPaint };
     // Dispatch may leave one frame awaiting paint. Paint resumes it at the original sample.
     // Redraw indicates an outstanding native paint.
-    // At a draw handoff, reuse the returned sample when generating the draw list.
+    // At a draw handoff, use drawPreparedFrame to generate the draw list at the same sample.
     // The caller uses scheduleFrame to rearm native pacing.
     // An explicit verification paint can exercise rendering on a hidden test window.
     // The UI still considers that window hidden when admitting frame callbacks.
     PreparedFrame prepareFrame(bool redraw = false, bool hidden = false,
                                FrameOpportunity opportunity = FrameOpportunity::singlePass);
+    void drawPreparedFrame(const PreparedFrame& frame, const std::function<void()>& draw);
     // Native visibility can change during application code or between dispatch and paint.
     void setFrameHidden(bool hidden);
     bool preparingFrame() const { return preparation_.active; }
@@ -154,11 +156,6 @@ public:
     // True when a running transition or an application frame request wants a frame by then.
     bool animationDue() const { return animationDue(window_.now()); }
     bool animationDue(Clock::time_point reached) const;
-    // True when the next frame has to be drawn, not just offered to the application's frame callbacks.
-    bool transitionFramePending() const;
-    // The host is about to draw. True when this frame advances a transition, including the frame that lands it;
-    // the layout is then out of date.
-    bool beginAnimationFrame();
     // Lands every running transition and forgets the pending frame time.
     void stopAnimations();
 
@@ -231,7 +228,6 @@ private:
     std::pair<int, int> textDragPoint_{};
     Id sliderDrag_;
     std::optional<ThumbGrab> thumbDrag_;
-    bool transitionPending_ = false;  // the last frame left a transition running
     Clock::time_point nextFrameAt_;
     Id imeField_;               // the target's field; empty without a target
     std::uint64_t imeTarget_ = 0;
