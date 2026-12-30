@@ -51,8 +51,9 @@ void LayoutPanel::setScrollableText(std::string id, ScrollState& state, int maxi
 void LayoutPanel::bindFrameOwner(Frame& frame) noexcept { ui_.bindFrameOwner(frame); }
 void LayoutPanel::frameVisibility(std::map<Id, bool, std::less<>> visibility) { ui_.frameVisibility(std::move(visibility)); }
 void LayoutPanel::semanticFrame(const Frame& frame) { ui_.semanticFrame(frame); }
-void LayoutPanel::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
+bool LayoutPanel::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
     ui_.arrangeDrawing(placement, appearance, scale, measure);
+    return !ui_.stopped();
 }
 void LayoutPanel::hoverRefresh(const Frame& frame) { ui_.hoverRefresh(frame); }
 void LayoutPanel::sliderTrackRefresh(const Frame& frame) { ui_.sliderTrackRefresh(frame); }

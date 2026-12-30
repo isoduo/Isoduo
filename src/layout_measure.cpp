@@ -5,10 +5,10 @@ namespace isoduo::detail {
 template<class Body> std::invoke_result_t<Body&> LayoutMeasure::invoke(const char* where, Body&& body) {
     if (!ui_) return body();
     if (ui_->stopped()) throw std::logic_error("Measurement on a stopped UI");
-    if (measure_.framework_) return body();
-    auto result = ui_->callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
+    auto result = measure_.framework_ ? body()
+        : ui_->callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body).value();
     if (ui_->stopped()) throw std::logic_error("UI stopped during measurement");
-    return std::move(*result);
+    return result;
 }
 TextRun LayoutMeasure::measure(std::u16string_view text, int pixels) {
     return invoke("TextMeasure::measure", [&] { return measure_.measureText(text, pixels); });
