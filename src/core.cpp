@@ -2741,31 +2741,35 @@ Query<Color> detail::UiState::semanticTextColor(const NodeRef& ref, std::string_
 }
 std::vector<NodeSnapshot> detail::UiState::semanticSnapshot() {
     std::vector<NodeSnapshot> nodes;
-    struct Child {
-        NodeRef ref;
+    enum class ChildKind { overlay, component, tooltip };
+    struct ChildIdentity {
+        ChildKind kind{ChildKind::overlay};
         std::optional<ComponentIdentity> identity;
-        std::optional<ComponentIdentity> tooltipSource;
     };
     auto visit = [&](auto&& self, std::vector<NodeRef> refs, const ComponentSnapshot* owner) -> void {
         // Resolve the sibling identities before the first sibling can run application code.
-        std::vector<Child> children;
+        std::vector<ChildIdentity> children;
         children.reserve(refs.size());
-        for (auto& ref : refs) {
+        for (const auto& ref : refs) {
             const auto* component = find(ref.id);
-            Child child{std::move(ref), {}, {}};
-            if (component) child.identity = identityOf(*component);
-            else if (const auto overlay = overlayIds.find(child.ref.id);
+            auto& child = children.emplace_back();
+            if (component) {
+                child.kind = ChildKind::component;
+                child.identity = identityOf(*component);
+            } else if (const auto overlay = overlayIds.find(ref.id);
                      overlay != overlayIds.end() && overlay->second == "tooltip") {
+                child.kind = ChildKind::tooltip;
                 const auto tip = std::find_if(tooltipIds.begin(), tooltipIds.end(),
-                    [&](const auto& entry) { return entry.second == child.ref.id; });
+                    [&](const auto& entry) { return entry.second == ref.id; });
                 if (tip != tooltipIds.end())
-                    if (const auto* source = find(tip->first)) child.tooltipSource = identityOf(*source);
+                    if (const auto* source = find(tip->first)) child.identity = identityOf(*source);
             }
-            children.push_back(std::move(child));
         }
-        for (const auto& [ref, identity, tooltipSource] : children) {
+        for (std::size_t index = 0; index < refs.size(); ++index) {
+            const auto& ref = refs[index];
+            const auto& [kind, identity] = children[index];
             if (stopped()) return;
-            if (identity) {
+            if (kind == ChildKind::component) {
                 if (!sameInstance(*identity) || removalPending(ref.id)) continue;
                 if (ref.item && owner) {
                     auto node = semanticNode(ref, *identity, *owner);
@@ -2780,7 +2784,7 @@ std::vector<NodeSnapshot> detail::UiState::semanticSnapshot() {
                 nodes.push_back(std::move(*node.get()));
                 self(self, std::move(descendants), &*description);
             } else if (!find(ref.id)) {
-                if (tooltipSource && !sameInstance(*tooltipSource)) continue;
+                if (kind == ChildKind::tooltip && identity && !sameInstance(*identity)) continue;
                 auto node = semanticGet(ref);
                 if (!node) continue;
                 auto descendants = menuChildren(ref);
