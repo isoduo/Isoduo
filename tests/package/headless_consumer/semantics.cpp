@@ -149,6 +149,64 @@ void semanticActionAdmission() {
           "Fresh snapshot action reads the replacement's name and invokes it once");
 }
 
+void semanticMenuReplacement() {
+    using namespace isoduo;
+    auto created = TestingSession::create();
+    check(bool(created), "Create menu test session");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    int calls = 0;
+    auto first = ui.addButton(component("first"));
+    auto second = ui.addButton(component("second"));
+    check(first && second, "Create two menu owners");
+    auto attachment = ui.addContextMenu(*first.get(), {
+        {.id = "run", .label = u"Run", .action = [&](const MenuContext&) { ++calls; return Result{}; }}
+    });
+    check(attachment && ui.addContextMenu(*second.get(), {{.id = "other", .label = u"Other"}}),
+          "Attach menus to both owners");
+    auto firstId = menuNodeId("first");
+    auto secondId = menuNodeId("second");
+    check(firstId && secondId, "Resolve both menu IDs");
+    using Kind = SemanticEventKind;
+    using Transition = std::pair<Kind, std::uint64_t>;
+    std::vector<Transition> transitions;
+    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.kind == Kind::menuOpened || event.kind == Kind::menuClosed)
+            transitions.emplace_back(event.kind, event.instance.value_or(0));
+    });
+    check(bool(subscription), "Observe queued menu transitions");
+
+    check(bool(ui.openContextMenu(*first.get())), "Open the first menu");
+    const NodeRef item{*firstId.get(), OptionValue{"run"}};
+    auto prior = session.node(item);
+    check(bool(prior), "Capture the first menu item");
+    check(bool(ui.openContextMenu(*first.get())), "Open again on the same live owner");
+    auto refreshed = session.node(item);
+    check(refreshed && refreshed.get()->instance == prior.get()->instance,
+          "Refreshing a menu on the same owner retains semantic identity");
+    check(bool(ui.openContextMenu(*second.get())), "Replace the first menu with the second");
+    auto middle = session.node({*secondId.get()});
+    check(middle && session.node(item).status == Status::notFound, "Only the second menu is available");
+    check(bool(ui.openContextMenu(*first.get())), "Replace the second menu with the first");
+    auto current = session.node(item);
+    check(bool(current), "Resolve the reopened item");
+    check(session.perform(*prior.get(), Verb::invoke).status == Status::notFound && calls == 0,
+          "A replaced popup's snapshot cannot invoke the reopened menu item");
+    check(current.get()->instance != prior.get()->instance, "The reopened menu has a fresh instance");
+    check(bool(session.perform(*current.get(), Verb::invoke)) && calls == 1,
+          "The current menu item invokes its action once");
+    check(session.node(item).status == Status::notFound && bool(attachment.get()->items()),
+          "Invocation closes the popup and leaves its attachment available");
+
+    check(transitions.empty(), "Menu events wait for dispatch");
+    ui.semantics().dispatchEvents();
+    check(transitions == std::vector<Transition>{
+              {Kind::menuOpened, prior.get()->instance}, {Kind::menuClosed, prior.get()->instance},
+              {Kind::menuOpened, middle.get()->instance}, {Kind::menuClosed, middle.get()->instance},
+              {Kind::menuOpened, current.get()->instance}, {Kind::menuClosed, current.get()->instance}},
+          "Queued transitions identify each popup in order");
+}
+
 class FixedTextMeasure : public isoduo::TextMeasure {
     isoduo::TextRun measureText(std::u16string_view text, int) override {
         isoduo::TextRun run;
@@ -210,5 +268,6 @@ void semanticIdentityAcrossLayout() {
 int main() {
     semanticQueries();
     semanticActionAdmission();
+    semanticMenuReplacement();
     semanticIdentityAcrossLayout();
 }

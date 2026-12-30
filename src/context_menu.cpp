@@ -129,6 +129,11 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     if (item)
         if (auto r = type.checkMenuItem(ComponentRead(*this, *component), *item); !r) return r;
     const Id target(id);
+    // Reopening on the same owner refreshes the menu. Switching owners retires the old popup.
+    if (menu_ && menu_->target != target) {
+        semanticInstances_.erase(detail::makeMenuNodeId(menu_->target));
+        semanticMenuRows_.clear();
+    }
     menu_.reset();
     closePopup();
     if (focusable(*component)) {
