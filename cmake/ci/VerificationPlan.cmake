@@ -143,6 +143,7 @@ function(ordinary_checks)
   plan_check(primary_core core linux-clang-release-core core)
   plan_check(remaining_core core linux-clang-release-core core)
   plan_check(sanitizers linux linux-clang-sanitizers linux)
+  plan_check(thread_sanitizer linux linux-clang-tsan linux ordinary trial)
   foreach(preset IN ITEMS linux-clang-release-core linux-gcc-release-core windows-clang-cl-release-core
                           windows-clang-cl-debug-core windows-cl-release-core)
     plan_check(static_analysis static-analysis "${preset}" analysis)

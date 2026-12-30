@@ -27,10 +27,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install desktop build and virtual display packages
+        run: cmake -DDESKTOP=ON -DRENDER_TESTS=ON -P cmake/ci/InstallLinuxPackages.cmake
       - name: Configure ThreadSanitizer
         run: cmake --preset linux-clang-tsan
       - name: Build instrumented workloads
-        run: cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests --parallel 2
+        run: cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests isoduo_diagnostic_queue_tests isoduo_desktop_post_tests --parallel 2
       - name: Run ThreadSanitizer workloads
         run: ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
       - name: Verify ThreadSanitizer case results
@@ -44,6 +46,13 @@ jobs:
             build/linux-clang-tsan/tsan.xml
             build/linux-clang-tsan/Testing/Temporary/LastTest.log
             build/linux-clang-tsan/source-revision.txt
+      # The job stays green while it is a trial. The verdict table shows its result.
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: linux-clang-tsan
+          checks: |
+            linux-clang-tsan ${{ job.status }} thread_sanitizer
   build:
     name: Linux ${{ matrix.compiler }}
     runs-on: ubuntu-24.04

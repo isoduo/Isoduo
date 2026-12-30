@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 #include "diagnostic_queue.hpp"
 #include "check.hpp"
+#include <atomic>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 using namespace isoduo;
 using namespace isoduo::detail;
@@ -67,11 +70,39 @@ void disableThrowingReceiver() {
     test::check(throwingCalls == 1, "Disable the receiver across queued and core diagnostics");
     test::check(disabledMessages == 1, "Report that the throwing receiver was disabled exactly once");
 }
+
+void producersOnOtherThreads() {
+    constexpr int producerCount = 4, eventsPerProducer = 2000;
+    std::size_t delivered = 0, omitted = 0;
+    std::atomic<std::size_t> direct{0};
+    std::atomic<int> producing{producerCount};
+    DiagnosticQueue queue([&](const RenderDiagnostic& event) {
+        ++delivered;
+        omitted += event.omittedBefore;
+    }, nullptr);
+    queue.setOutput([&](const std::wstring&) { ++direct; });
+    std::vector<std::thread> producers;
+    for (int producer = 0; producer < producerCount; ++producer)
+        producers.emplace_back([&] {
+            for (int event = 0; event < eventsPerProducer; ++event) queue.push({});
+            --producing;
+        });
+    while (producing != 0) queue.drain();
+    for (auto& producer : producers) producer.join();
+    queue.drain();
+    // Every event is delivered, counted as omitted, or written while delivering.
+    test::check(delivered + omitted + direct == producerCount * eventsPerProducer,
+                "Account for every diagnostic pushed from another thread");
+}
 }
 
 // Legacy case: bounded diagnostic delivery
 TEST(DiagnosticQueue, boundedDelivery) {
     boundedDelivery();
+}
+
+TEST(DiagnosticQueue, producersOnOtherThreads) {
+    producersOnOtherThreads();
 }
 
 // Legacy case: default diagnostic output

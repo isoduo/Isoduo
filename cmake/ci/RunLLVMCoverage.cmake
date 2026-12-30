@@ -196,8 +196,36 @@ execute_process(COMMAND "${cov}" export -format=lcov "-instr-profile=${run}/cove
   -check-binary-ids ${object_args} ${tracked} OUTPUT_FILE "${run}/coverage.info" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${cov}" report "-instr-profile=${run}/coverage.profdata"
   -check-binary-ids ${object_args} ${tracked} OUTPUT_FILE "${run}/coverage.txt" COMMAND_ERROR_IS_FATAL ANY)
+# Totals of the measured product files. A hosted baseline is copied from these.
+file(STRINGS "${run}/coverage.info" counters REGEX "^(LF|LH|FNF|FNH|BRF|BRH):[0-9]+")
+foreach(key LF LH FNF FNH BRF BRH)
+  set(sum_${key} 0)
+endforeach()
+foreach(counter IN LISTS counters)
+  string(REGEX MATCH "^([A-Z]+):([0-9]+)" counter "${counter}")
+  math(EXPR sum_${CMAKE_MATCH_1} "${sum_${CMAKE_MATCH_1}} + ${CMAKE_MATCH_2}")
+endforeach()
+function(share out hit found)
+  set(text "${hit}/${found}")
+  if(found GREATER 0)
+    math(EXPR tenths "${hit} * 1000 / ${found}")
+    math(EXPR whole "${tenths} / 10")
+    math(EXPR tenth "${tenths} % 10")
+    string(APPEND text " (${whole}.${tenth}%)")
+  endif()
+  set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+share(line_share ${sum_LH} ${sum_LF})
+share(function_share ${sum_FNH} ${sum_FNF})
+share(branch_share ${sum_BRH} ${sum_BRF})
+file(APPEND "${run}/summary.md"
+  "Product totals: lines ${line_share}, functions ${function_share}, branches ${branch_share}\n\n")
+# Plumbing ignores diff.* settings such as noprefix. The options override the
+# attributes and environment that would still change which lines appear.
+unset(ENV{GIT_DIFF_OPTS})
 execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SOURCE_DIR}" -c core.quotePath=false
-  diff --no-ext-diff --no-textconv --no-color --find-renames --unified=0
+  diff-tree -r -p --text --no-ext-diff --no-textconv --no-color --find-renames --unified=0
+  --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/
   --output-indicator-new=> "${base}" "${head}" -- src include/isoduo
   OUTPUT_FILE "${run}/diff" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${SOURCE_DIR}" "-DSTAGE=${STAGE}"

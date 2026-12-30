@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 # CTest can succeed with skipped tests or a partially populated label.
 set(expected tsan_synchronized tsan_race core_regressions
+  tsan_diagnostic_queue tsan_post_to_ui_thread tsan_post_rejection_from_worker
   host_claim.HostClaim.exclusiveHost
   host_claim.HostClaim.rendererFailureEndsWithHost
   host_claim.HostClaim.inputAndWindowStateEndWithHost

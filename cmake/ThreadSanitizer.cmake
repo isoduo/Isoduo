@@ -15,6 +15,13 @@ add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
 add_link_options(-fsanitize=thread)
 
 enable_testing()
+
+# A gtest filter that selects nothing still exits successfully.
+function(isoduo_thread_sanitizer_case name)
+  set_tests_properties(${name} PROPERTIES TIMEOUT 60 LABELS thread_sanitizer
+    ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1:exitcode=66"
+    FAIL_REGULAR_EXPRESSION "PASSED  \\] 0 tests" FIXTURES_REQUIRED tsan_runtime)
+endfunction()
 find_package(Threads REQUIRED)
 add_executable(isoduo_tsan_control tests/tsan_control.cpp)
 target_compile_features(isoduo_tsan_control PRIVATE cxx_std_20)
