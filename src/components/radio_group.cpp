@@ -177,7 +177,7 @@ public:
     // none (appearance_adaptation.hpp). What the framework owns stays here: it checks the parts the adaptation answered with,
     // and it draws each option's focus ring and hover from the option's area, which an adaptation cannot leave out.
     void arrange(ComponentLayout& c) const override {
-        const auto semantics = *c.read().describe();
+        const auto semantics = c.describe();
         adaptationOr(c.appearance, baseRadioGroupAdaptation()).arrange(c, semantics);
         checkParts(c, semantics);
     }

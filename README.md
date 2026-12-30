@@ -37,11 +37,36 @@ unshare --user --map-current-user --net env -u DISPLAY -u WAYLAND_DISPLAY cmake 
 `word_select` exercises the portable selection and fallback behavior. `word_select_icu`
 uses the installed system dictionary and skips when it is unavailable. To require
 that the real dictionary cases run, invoke `isoduo_word_select_tests --require-icu`.
+On Linux, the `word_select_icu_unavailable` CTest case uses a process-local fixture
+to exercise fallback with the ICU entry points unavailable.
 Linux Core builds and installed consumers need only the platform dynamic loader.
 Dictionary mode optionally loads the system ICU runtime (`libicuuc.so.60` through
 `libicuuc.so.99`, or `libicuuc.so` with unversioned exports) and its CJK break data.
 Ubuntu 26.04 provides these through `libicu78`. Core needs no ICU development
 package, and can build and run offline with or without the runtime.
+
+## Linux sanitizer checks
+
+Use Linux Clang with its sanitizer runtimes, LLVM's symbolizer, the native
+desktop development dependencies below, and `dbus-run-session`. The
+sanitizer job runs the primary headless suite and three AT-SPI callback
+lifetime cases. The AT-SPI cases use private D-Bus sessions and require no
+display. Three isolated probes require fatal, symbolized diagnostics from
+ASan, UBSan and LSan.
+
+From the revision named in the CI report, run:
+
+```sh
+cmake --preset linux-clang-sanitizers
+cmake --build build/linux-clang-sanitizers
+cmake -DBUILD_DIR="$PWD/build/linux-clang-sanitizers" \
+  -DREPORT_DIR="$PWD/build/linux-clang-sanitizers/report" \
+  -P cmake/ci/RunLinuxSanitizers.cmake
+```
+
+CI retains the original symbolized results, per-case timings and reproduction
+commands in the sanitizer report artifact. A required case that is absent or
+skipped fails the reporting step.
 
 ## Linux native desktop build
 
@@ -242,6 +267,12 @@ list.connectImmediate([&](const isoduo::Change<isoduo::ListHandle>& change) {
 title.connectSource([&] { return u"Templates"; });                      // text changes only through the screen
 clock.connectSource({[&] { return now_text(); }, subscribe_to_clock});  // a notification repaints
 ```
+
+If the source reconnects during the successful selection read that prepares `ListHandle::select()` or
+`ListHandle::setItems()`, the pending operation returns `Status::busy`. It leaves the items and candidate as
+the nested calls left them and skips the write callback. The application can start a separate operation after
+the call returns to use the new source. If the write callback has already started, it finishes once and the
+operation reports its result under the usual failure and removal rules.
 
 Every handle kind (`TextFieldHandle`, `ButtonHandle`, ..., `DialogHandle`, `TooltipHandle`, `ContextMenuHandle`) compares with `==` against handles of its own kind: two handles are equal when they control the same thing now. Two default-constructed handles are equal and differ from every real one; a button removed and created again under the same id gives a different handle (the old one keeps answering `notFound`); the same id in another `Ui` is a different handle; a context menu attached again to a recreated target is the same handle, since the old handle controls the new attachment. Comparing handles of two kinds (`TextFieldHandle == CheckboxHandle`) does not compile, and `ComponentHandle` and `ConfirmField` compare through their alternatives. Handles have no hash.
 
@@ -711,17 +742,36 @@ private window station. It requires Windows Secondary Logon to start the local
 worker and fails if it cannot establish isolation. The `serialized_contract`
 test checks the same rich-text wire round trip without Windows.
 
-Run `ctest --test-dir <build-dir> --output-on-failure -R "^(public_api_failure|subscription_termination|desktop_stop_admission_.*)$"`
+Run `ctest --test-dir <build-dir> --output-on-failure -R "^(public_api_failure(_allocation)?[.].*|subscription_termination|desktop_stop_admission_.*)$"`
 for the helper exception contracts. A core-only build exercises helper faults and subscription cleanup.
 A desktop build adds font catalog faults and custom appearance repaint tests on both renderers. Run the
 desktop cases on Windows and in native GNOME Wayland and Xfce/Xorg sessions. The demos exercise successful
 appearance and font resolution. The CTests inject allocation failures and throwing callbacks.
-`public_api_failure` runs its allocation fault cases in Debug and Release.
+The `public_api_failure_allocation` cases run in Debug and Release. To reproduce
+one case, use its exact CTest name:
+
+```sh
+ctest --test-dir <build-dir> --output-on-failure -R "^public_api_failure_allocation[.]Layout_builder_allocation_failure$"
+```
+
+Use `ctest --test-dir <build-dir> -N` to list the names discovered for the
+configured platform.
+
+## Verify read connections
+
+`field_connection` exercises early and stale notifications, semantic capture, nested replacement, in-flight reads
+and writes, and cleanup through public handles. It covers both label connection forms, progress and all field kinds.
+`list_page` checks the focus candidate and the next keyboard action after reconnection. `removals`,
+`public_api_failure` and `subscription_termination` cover removal and failure cleanup.
+`public_core_contract` compiles and runs the core consumer. `component_registry` compiles the ownership checks,
+and `include_boundary` checks the component modules' include paths.
 
 ## Rerun the button test
 
-The AC06 button case runs under GoogleTest and GoogleMock. Other component cases
-still run together as `components`. Both belong to the CTest `primary_core` label.
+Component, registry, handle, removal, snapshot, option, semantic, field
+connection and application callback cases are individually discoverable under
+the CTest `primary_core` label, alongside the AC06 GoogleMock button pilot.
+The [case crosswalk](tests/component_case_inventory.tsv) maps the legacy names.
 After building a core preset, select the button alone or run the archive check
 from a committed Release checkout. Substitute the corresponding Windows or GCC
 preset as needed.
@@ -745,7 +795,7 @@ and parallelism at both revisions. Prebuild Core and both appearances. Time
 building `isoduo_components_tests` before migration and both
 `isoduo_components_tests` and `isoduo_button_tests` after it, including the
 first GoogleMock build. Compare repeated CTest runs of `^components$` before
-and `^(components|Button[.]buttonActivatesOncePerPress)$` after. Keep timing
+and `^(components[.]|Button[.]buttonActivatesOncePerPress$)` after. Keep timing
 records outside the repository.
 
 ## Continuous integration
@@ -856,6 +906,23 @@ Pass a snapshot from the same UI to `perform` with the desired semantic verb.
 The semantic tree applies the action's normal admission rules and rejects
 snapshots of removed or replaced instances.
 
+For GoogleTest, include `<isoduo/testing_gtest.hpp>` and link your test to
+`Isoduo::Testing` and `GTest::gtest` from your application's GoogleTest setup.
+The adapter returns GoogleTest assertion results, so use `EXPECT_TRUE` for
+nonfatal checks and `ASSERT_TRUE` for fatal checks.
+
+```cpp
+using namespace isoduo::testing;
+EXPECT_TRUE(hasText(session, {"save"}, u"Save"));
+EXPECT_TRUE(hasText(session, {"save"}, u"Cancel", false));
+ASSERT_TRUE(isVisible(session, u"Save"));
+EXPECT_TRUE(isEnabled(session, u"Save", false));
+```
+
+Text checks compare the semantic name by node reference. State checks resolve
+one exact semantic name and compare its snapshot flag to the expected boolean.
+A missing or ambiguous target fails even when the expected state is false.
+
 The [standalone sample](examples/headless_testing) can be configured
 with `-DCMAKE_PREFIX_PATH=<install-prefix> -DCMAKE_BUILD_TYPE=Release`, built,
 and run with CTest.
@@ -887,6 +954,90 @@ tooltip deadline remains after the budget, it returns `Status::busy` with a
 frame limit diagnostic.
 Requests for areas outside the current layout wait until those areas are
 visible. A UI with a desktop host continues to use the host's timeline.
+
+#### Synthetic scenario traces
+
+`TestingTrace` is an opt-in journal in `Isoduo::Testing`. A fixture records
+its operation requests, result statuses, service responses and checkpoints
+using the versioned event and token enums. Record inputs before calling the
+session and outcomes after it returns. Record a delivery inside the existing
+fixture callback. Use the results and snapshots the fixture already checks.
+Session calls and ordinary applications do not record events.
+
+Version 1 starts from a fresh fixture at virtual tick zero. The settings
+recipes construct a default Settings Demo, borrow its UI, set `general.name`
+to the synthetic draft or a blank, and invoke `app.save`. The save substitute
+accepts or denies the write according to the recipe. The editor recipe creates
+the session-owned editor and drawing area with the Web appearance, fixed
+measurement, and a 320 × 240 physical-pixel viewport at scale 1. Its clipboard
+substitute returns the fixture paste token when the scripted shortcut requests
+it. The frame callback records delivery after the fixture advances by 16 ms.
+See the [settings fixture](tests/testing_trace.cpp) and
+[editor fixture](tests/package/headless_consumer/pointer.cpp) for setup and
+checkpoint definitions.
+
+Each line records the zero-based sequence, elapsed virtual milliseconds,
+event, fixture token, status and two event-specific boolean flags. A click's
+flags indicate a hit on the requested target and capture. Settings checkpoints
+record dirty and modal-blocked state for Save, and open and focused state for
+the error dialog. The trace holds at most 64 events and 60,000 milliseconds.
+Exceeding either limit preserves the prefix and marks it incomplete.
+Use `unavailable` when an input has no equivalent fixture token. Raw text,
+clipboard values, paths, semantic labels and diagnostic strings are outside
+the format. Native input, IME, real clipboard, external I/O and wall-clock
+activity are outside the fixture recipes.
+
+The Linux Clang core job associates the settings denial sidecar with its
+`testing_trace` result in `first.xml`. The core report summary lists the
+sidecar filename and completeness only when the first result contains the
+matching run marker. Diagnostic retries leave that sidecar and first verdict
+in place. Keep run artifacts in the report directory outside Git.
+
+#### Replay a synthetic scenario
+
+`replayTrace` in `Isoduo::Testing` reads the version 1 payload from
+`TestingTrace::encode()`. The application supplies the recipe and supported
+step sequence, plus a factory that builds a fresh compatible scenario at
+virtual tick zero. The recipe includes the fixture's initial state, viewport,
+appearance and measurement where applicable. The factory reports incompatible
+setup by returning an empty driver.
+
+The replay driver maps aliases to synthetic values and public testing calls.
+It observes actual statuses, checkpoints and frame delivery times. Application
+service substitutes request the next recorded response from the replay
+context at the point of the call. Use local synthetic responses and return a
+safe failure when the context rejects a service request. Keep callbacks
+synchronous and finish the current public call before the driver returns.
+
+Replay validates the complete payload and scenario sequence before creating the
+fixture. It admits at most 4,096 bytes, 64 records and 60 seconds of virtual
+time. Incomplete and unsupported journals, unavailable tokens and setup
+mismatches have separate admission information from a reproduced application
+failure. A rejected time advance has no reproducible argument in version 1.
+The first divergence reports the zero-based sequence and safe expected and
+actual observations where available. No subsequent replay command runs.
+
+In an `ISODUO_BUILD_TESTING=ON` build, reproduce the Settings Demo denial case
+with the core report's downloaded `testing_trace.txt`. In PowerShell, set
+`$env:ISODUO_REPLAY_TRACE = '<path-to-testing_trace.txt>'`, then run:
+
+```sh
+ctest --test-dir <build> --no-tests=error --output-on-failure --timeout 30 -R '^TraceReplay[.]ReproducesSettingsSidecar$'
+```
+
+Use `-C <configuration>` for a multi-configuration build. Unset
+`ISODUO_REPLAY_TRACE` to use the built-in denial fixture. The same primary core
+selection also runs the passing save and isolated editor scenarios.
+
+For a regression where the first mismatch is the Save checkpoint's dirty
+flag, create a fresh Settings Demo with its substitute returning a denial.
+Borrow its UI with `TestingSession`, set `general.name` to a valid synthetic
+draft, and invoke `app.save`. Assert that the substitute receives one save
+and `Demo::isDirty()` stays true. Keep the expected behavior independent of
+the captured observation. A generator could draft calls for known tokens, but
+it cannot recover redacted inputs, construct an unknown application fixture,
+infer service policy, or decide the correct assertion. Replay and the
+regression example require no generator.
 
 ## Updating third-party dependencies
 
@@ -958,3 +1109,25 @@ Confirm a suspected slowdown on comparable reruns before enabling a timing
 gate. Timing classifications remain advisory. The workload reports measure
 application operations. CI feedback-time targets measure how soon contributors
 receive test results.
+
+### Linux ThreadSanitizer trial
+
+Use the separate `linux-clang-tsan` preset for headless concurrency checks.
+
+```sh
+cmake --preset linux-clang-tsan
+cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests
+ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
+```
+
+The controls exercise the same two-thread workload with and without atomic
+synchronization. Both must pass before the framework cases run. The framework
+cases cover competing host claims and enforcement of UI-thread ownership.
+Runner memory-layout errors in the controls are reported separately from
+the expected race. The CI artifact includes per-case timing, report output
+and the build revision. Use those timings to evaluate the cost on the same
+runner before making the trial a required check.
+
+The preset covers headless tests. Native desktop posting, graphics drivers,
+and third-party libraries that were built without instrumentation are outside
+its coverage. Keep UI operations on their owning thread.

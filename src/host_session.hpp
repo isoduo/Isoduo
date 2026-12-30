@@ -106,7 +106,8 @@ public:
     void invalidate();
     // A press, move or release of the left or right button. A press or right click on a list row leaves
     // the scroll alone.
-    void pointer(const PointerInput& input);
+    using PointerFilter = std::function<bool(const Placement*, std::optional<std::size_t>)>;
+    void pointer(const PointerInput& input, const PointerFilter* filter = nullptr);
     void wheel(const WheelInput& input);
     // The pointer left the window. A held drag keeps its hover.
     void pointerLeft();
@@ -124,16 +125,26 @@ public:
 
     // Makes the window's time the UI's tooltip and animation clock. Releasing the claim removes it.
     void startClocks();
-    enum class FrameDisposition { complete, draw, paused, stopped, busy };
+    enum class FrameDisposition { complete, draw, paused, stopped, busy, awaitingPaint };
     struct PreparedFrame {
         FrameDisposition disposition = FrameDisposition::complete;
         bool scheduleFrame = false;
         std::optional<Clock::time_point> time = std::nullopt;
+        bool redrawNextFrame = false;
     };
-    // Prepares one frame at a native frame opportunity. Redraw indicates an outstanding native paint.
-    // At a draw handoff, reuse the returned sample when generating the draw list.
+    enum class FrameOpportunity { singlePass, dispatch, paint, verificationPaint };
+    // Dispatch may leave one frame awaiting paint. Paint resumes it at the original sample.
+    // Redraw indicates an outstanding native paint.
+    // At a draw handoff, use drawPreparedFrame to generate the draw list at the same sample.
     // The caller uses scheduleFrame to rearm native pacing.
-    PreparedFrame prepareFrame(bool redraw = false, bool hidden = false);
+    // An explicit verification paint can exercise rendering on a hidden test window.
+    // The UI still considers that window hidden when admitting frame callbacks.
+    PreparedFrame prepareFrame(bool redraw = false, bool hidden = false,
+                               FrameOpportunity opportunity = FrameOpportunity::singlePass);
+    void drawPreparedFrame(const PreparedFrame& frame, const std::function<void()>& draw);
+    // Native visibility can change during application code or between dispatch and paint.
+    void setFrameHidden(bool hidden);
+    bool preparingFrame() const { return preparation_.active; }
     // The next time the host has to act; empty when only a native event can bring more work. A hidden window
     // draws no frames, but its tooltip delays still expire. A covered window with a frame request is looked at
     // again after a while. A host that also needs the time it asked at passes it as now.
@@ -146,11 +157,6 @@ public:
     // True when a running transition or an application frame request wants a frame by then.
     bool animationDue() const { return animationDue(window_.now()); }
     bool animationDue(Clock::time_point reached) const;
-    // True when the next frame has to be drawn, not just offered to the application's frame callbacks.
-    bool transitionFramePending() const;
-    // The host is about to draw. True when this frame advances a transition, including the frame that lands it;
-    // the layout is then out of date.
-    bool beginAnimationFrame();
     // Lands every running transition and forgets the pending frame time.
     void stopAnimations();
 
@@ -175,10 +181,14 @@ public:
 
 private:
     struct FramePreparation {
-        PreparedFrame prepare(HostSession& host, bool redraw, bool hidden);
+        PreparedFrame prepare(HostSession& host, bool redraw, bool hidden, FrameOpportunity opportunity);
+        void discardDeferredFrame() { deferredTime.reset(); }
+        std::optional<Clock::time_point> deferredTime;
         bool active = false;
         bool redrawPending = false;
         bool transitionPending = false;
+        bool windowHidden = false;
+        bool interruptedByPause = false;
     };
     FramePreparation preparation_;
 
@@ -188,11 +198,12 @@ private:
     // False once the host has let go of the UI, which application code run by an event can make it do.
     bool claimed() const { return claim_.status() == Status::ok; }
     bool wantsFrame() const;
+    void paceFrame(Clock::time_point now);
     // Input and IME may already have arranged the state that is about to be used.
     void arrangeIfNeeded();
     // Acts on one pointer event. True when it pressed or right clicked something already visible: an option of a component,
     // or a list (pressNeedsNoReveal).
-    bool routePointer(const PointerInput& input);
+    bool routePointer(const PointerInput& input, const PointerFilter* filter);
     void dragText(int x, int y, std::uint64_t now);
     void clearDrag();
     void capture();
@@ -218,7 +229,6 @@ private:
     std::pair<int, int> textDragPoint_{};
     Id sliderDrag_;
     std::optional<ThumbGrab> thumbDrag_;
-    bool transitionPending_ = false;  // the last frame left a transition running
     Clock::time_point nextFrameAt_;
     Id imeField_;               // the target's field; empty without a target
     std::uint64_t imeTarget_ = 0;

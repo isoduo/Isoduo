@@ -32,6 +32,7 @@ file(WRITE "${work}/CTestTestfile.cmake"
   "add_test(Button.fixture \"${CMAKE_COMMAND}\" -P \"${work}/once.cmake\")\n")
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${work}"
   "-DREPORT_DIR=${work}/results" "-DCASE=Button.fixture"
+  "-DCTEST_ENVIRONMENT=ISODUO_REPORT_FIXTURE=instrumented;ISODUO_REPORT_SYMBOLIZER=/path with spaces"
   -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake"
   RESULT_VARIABLE result)
 if(result EQUAL 0 OR NOT EXISTS "${work}/results/first.xml"
@@ -45,7 +46,7 @@ if(NOT first MATCHES "status=\"fail\"" OR NOT retry MATCHES "status=\"run\""
     OR NOT first MATCHES "Expected activation count 1, actual 0"
     OR first MATCHES "name=\"legacy\"" OR retry MATCHES "name=\"legacy\""
     OR NOT failure_summary MATCHES "Expected activation count 1, actual 0"
-    OR NOT failure_summary MATCHES "Reproduce:")
+    OR NOT failure_summary MATCHES "Reproduce: `cmake -E env 'ISODUO_REPORT_FIXTURE=instrumented' 'ISODUO_REPORT_SYMBOLIZER=/path with spaces' ctest")
   message(FATAL_ERROR "Expected one selected failure and a passing diagnostic retry")
 endif()
 
@@ -60,16 +61,41 @@ function(expect_rejection expected)
 endfunction()
 
 expect_rejection("selection did not resolve" "-DCASE=Button.missing")
+expect_rejection("Required CTest case missing from selection: Button.fixture"
+  "-DCASE=legacy" "-DREQUIRED_CASES=Button.fixture")
 file(APPEND "${work}/CTestTestfile.cmake"
   "add_test(skipped \"${CMAKE_COMMAND}\" -E false)\n"
   "set_tests_properties(skipped PROPERTIES SKIP_RETURN_CODE 1)\n")
 expect_rejection("First CTest run failed" "-DCASE=skipped")
 
+# A discovered test can carry the primary label without using the project
+# registration helper.
+file(APPEND "${work}/CTestTestfile.cmake"
+  "set_tests_properties(legacy PROPERTIES LABELS linux_sanitizers)\n"
+  "set_tests_properties(Button.fixture PROPERTIES LABELS primary_core)\n")
+expect_rejection("Required CTest case missing from selection: Button.fixture"
+  "-DLABEL=^linux_sanitizers$" "-DREQUIRED_LABEL=^primary_core$")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${work}"
+  "-DREPORT_DIR=${work}/combined" "-DLABEL=^(primary_core|linux_sanitizers)$"
+  "-DREQUIRED_LABEL=^primary_core$" "-DREQUIRED_CASES=legacy"
+  -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${work}/combined/first.xml" combined)
+if(NOT combined MATCHES "name=\"Button.fixture\"[^>]*status=\"run\"")
+  message(FATAL_ERROR "Expected the independently registered primary case to run")
+endif()
+
 set(ENV{GITHUB_SHA} "ae53a686c9e8fddcf1d4b11483d275bb869ab6e3")
 set(ENV{GITHUB_RUN_ATTEMPT} "1")
 set(stamp "${work}/source-revision.txt")
 file(WRITE "${stamp}" "commit=1c0e2f30d7540d47ba54d8821f993fdbe1658132\ndirty=false\n")
+file(MAKE_DIRECTORY "${work}/negative")
+foreach(stale testing_trace.pending testing_trace.txt)
+  file(WRITE "${work}/negative/${stale}" "TRACE_PRIVATE_STALE")
+endforeach()
 expect_rejection("Stale or unclean build" "-DCASE=legacy")
+if(EXISTS "${work}/negative/testing_trace.pending" OR EXISTS "${work}/negative/testing_trace.txt")
+  message(FATAL_ERROR "Stale trace survived rejected build identity")
+endif()
 file(REMOVE "${stamp}")
 expect_rejection("Missing CTest build source revision" "-DCASE=legacy")
 file(WRITE "${stamp}" "commit=$ENV{GITHUB_SHA}\n")
@@ -128,3 +154,69 @@ unset(ENV{INCOMPLETE_RESULT})
 
 file(APPEND "${work}/CTestTestfile.cmake" "add_test(legacy \"${CMAKE_COMMAND}\" -E true)\n")
 expect_rejection("Duplicate CTest name" "-DCASE=Button.fixture")
+
+# Associate a synthetic trace only with the matching first result. The retry
+# succeeds and must not receive a trace destination.
+set(ENV{GITHUB_SHA} "ae53a686c9e8fddcf1d4b11483d275bb869ab6e3")
+set(ENV{GITHUB_RUN_ATTEMPT} "2")
+set(ENV{GITHUB_RUN_ID} "1234")
+file(WRITE "${stamp}" "commit=$ENV{GITHUB_SHA}\ndirty=false\n")
+file(WRITE "${work}/trace.cmake" [=[
+if("$ENV{ISODUO_TEST_TRACE_PATH}" STREQUAL "")
+  return()
+endif()
+set(token "$ENV{ISODUO_TEST_TRACE_TOKEN}")
+set(payload "testing_trace ${token}\nisoduo-trace 1 0\n0 0 2 1 0 0 0\nend complete\n")
+if(MODE STREQUAL "wrong-run")
+  string(REPLACE "${token}" "old" payload "${payload}")
+elseif(MODE STREQUAL "wrong-case")
+  string(REPLACE "testing_trace" "other_case" payload "${payload}")
+elseif(MODE STREQUAL "truncated")
+  string(REPLACE "end complete\n" "" payload "${payload}")
+elseif(MODE STREQUAL "invalid")
+  string(REPLACE "0 0 2 1 0 0 0" "0 0 2 1 0 0 TRACE_PRIVATE" payload "${payload}")
+elseif(MODE STREQUAL "oversized")
+  string(REPEAT "TRACE_PRIVATE" 512 padding)
+  string(APPEND payload "${padding}")
+elseif(MODE STREQUAL "incomplete")
+  string(REPLACE "end complete" "end incomplete" payload "${payload}")
+endif()
+file(WRITE "$ENV{ISODUO_TEST_TRACE_PATH}" "${payload}")
+if(NOT MODE STREQUAL "missing-marker")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "isoduo-trace testing_trace ${token}")
+endif()
+message(FATAL_ERROR "Synthetic assertion failure")
+]=])
+foreach(mode valid incomplete wrong-run wrong-case truncated invalid oversized missing-marker)
+  file(WRITE "${work}/CTestTestfile.cmake"
+    "add_test(testing_trace \"${CMAKE_COMMAND}\" -DMODE=${mode} -P \"${work}/trace.cmake\")\n")
+  set(trace_dir "${work}/trace-results")
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${work}"
+    "-DREPORT_DIR=${trace_dir}" "-DCASE=testing_trace" "-DCONFIGURATION=fixture-release"
+    -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake"
+    RESULT_VARIABLE result)
+  if(result EQUAL 0)
+    message(FATAL_ERROR "Trace handling lost the first failure / ${mode}")
+  endif()
+  file(READ "${trace_dir}/first.xml" first)
+  file(READ "${trace_dir}/retry.xml" retry)
+  file(READ "${trace_dir}/summary.md" summary)
+  if(NOT first MATCHES "status=\"fail\"" OR NOT retry MATCHES "status=\"run\""
+      OR retry MATCHES "isoduo-trace testing_trace"
+      OR "${first}${summary}" MATCHES "TRACE_PRIVATE"
+      OR EXISTS "${trace_dir}/testing_trace.pending")
+    message(FATAL_ERROR "Incorrect trace attempt or unsafe output / ${mode}")
+  endif()
+  set(sidecar "${trace_dir}/testing_trace.txt")
+  if(mode MATCHES "^(valid|incomplete)$")
+    if(NOT EXISTS "${sidecar}" OR NOT summary MATCHES "testing_trace.txt")
+      message(FATAL_ERROR "Missing matching trace / ${mode}")
+    endif()
+    file(READ "${sidecar}" trace)
+    if(trace MATCHES "TRACE_PRIVATE" OR (mode STREQUAL "incomplete" AND NOT summary MATCHES "incomplete"))
+      message(FATAL_ERROR "Incorrect trace contents or completeness / ${mode}")
+    endif()
+  elseif(EXISTS "${sidecar}" OR summary MATCHES "testing_trace.txt")
+    message(FATAL_ERROR "Invalid or stale trace was published / ${mode}")
+  endif()
+endforeach()

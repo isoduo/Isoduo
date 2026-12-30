@@ -360,39 +360,39 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         const bool retryingFirstFrame = retryAt && pacesFrames();
         retryAt = 0;
         auto& state = access(ui);
-        UiState::HostFrame clock(state);
         WorkScope work(painting);
         try {
-            arrangeIfNeeded();
-            if (ui.stopReason()) return;
-            state.dispatchFrames();
-            if (closing || hidden || recovery.failed() || ui.stopReason()) return;
-            const bool transitionFrame = hostSession.beginAnimationFrame();
-            if (!dirty && !transitionFrame) {
-                if (state.framesReady() && config.backend == DesktopBackendKind::wayland) {
+            const auto prepared = hostSession.prepareFrame(std::exchange(dirty, false), hidden,
+                                                           HostSession::FrameOpportunity::singlePass);
+            if (closing) return;
+            using Disposition = HostSession::FrameDisposition;
+            if (prepared.disposition == Disposition::complete) {
+                if (prepared.scheduleFrame && pacesFrames()) {
                     window->requestFrame();
                     window->deferFrame();
                 }
                 return;
             }
-            dirty = false;
-            arrangeIfNeeded();
-            if (ui.stopReason()) return;
+            if (prepared.disposition != Disposition::draw) return;
+            // A handoff satisfies redraws through the final layout. Keep work raised by that layout.
+            dirty = prepared.redrawNextFrame;
             const auto listStart = measureFrame ? PerfClock::now() : PerfClock::time_point{};
             const auto [width, height, scale] = hostSession.geometry();
             prepareAtlas(scale);
             RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::displayList);
             std::optional<RecordingCanvas> recording;
             try {
-                recording.emplace(width, height, state.effectivePalette(appearance).background);
-                paintDesktop(*recording, hostSession.frame(), scale, focused, ui, appearance, text, measure);
+                hostSession.drawPreparedFrame(prepared, [&] {
+                    recording.emplace(width, height, state.effectivePalette(appearance).background);
+                    paintDesktop(*recording, hostSession.frame(), scale, focused, ui, appearance, text, measure);
+                });
             } catch (...) {
                 // A failed application callback has already recorded the first stop reason.
                 claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
                 return;
             }
             const auto& canvas = *recording;
-            if (closing || ui.stopReason()) return;
+            if (closing || hidden || recovery.failed() || ui.stopReason()) return;
             // A first-buffer retry can already have a callback queued for
             // the commit that attaches the buffer.
             if (!retryingFirstFrame || window->prepareFrame()) window->requestFrame();
@@ -489,7 +489,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             return;
         case Kind::visibility:
             hidden = !event.visible;
-            claim.state().setWindowHidden(hidden);
+            hostSession.setFrameHidden(hidden);
             claim.state().windowActive(focused && !hidden);
             if (hidden) hostSession.cancelPointer();
             invalidateFrame();

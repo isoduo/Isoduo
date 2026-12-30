@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Layout and scrolling as every desktop host gets them: a HostSession on a fake window. The real-window tests keep
 // only the translation of native messages into these calls.
 #include "check.hpp"
@@ -579,32 +580,170 @@ void scrolledOutDrawingAreaWaitsForItsFrame() {
           "Scrolled back into view, the pending request is due");
     check(calls == 0, "The session itself runs no frame callback");
 }
+
+enum class ClippedRequest { reveal, cancel, remove };
+
+void prepareClippedDrawingArea(ClippedRequest action) {
+    using Disposition = detail::HostSession::FrameDisposition;
+    World world;
+    auto area = test::requireValue(world.ui.addDrawingArea({.id = "indicator", .label = u"Indicator"}));
+    auto other = test::requireValue(world.ui.addDrawingArea({.id = "tall", .label = u"Tall"}));
+    int areaCalls = 0, otherCalls = 0;
+    bool removed = false;
+    world.page = [&] {
+        std::vector<layout::Node> items;
+        if (!removed) items.push_back(layout::drawingArea(area, 20));
+        items.push_back(layout::drawingArea(other, 1600));
+        return layout::scroll(layout::column(std::move(items), 0, 0));
+    };
+    check(bool(area.onFrame([&](const FrameInfo&) { ++areaCalls; return Result{}; })) &&
+          bool(other.onFrame([&](const FrameInfo&) {
+              ++otherCalls;
+              return other.requestRedraw();
+          })) && bool(other.onDraw([](const DrawingEnvironment&) { return Result{}; })),
+          "Install callbacks for the two drawing areas");
+    world.session.startClocks();
+    world.session.arrange();
+    world.claim.state().onInvalidate([&] { world.session.invalidate(); });
+    const auto visible = [&](const DrawingAreaHandle& handle) {
+        const auto* placement = world.session.frame().find(handle);
+        if (!placement) return false;
+        const auto shown = intersect(placement->clip, placement->bounds);
+        return shown.w > 0 && shown.h > 0;
+    };
+    check(world.session.frame().result && visible(area) && visible(other), "Both areas start visible");
+    check(bool(area.requestFrame()) && bool(other.requestFrame()), "Queue work for both areas before scrolling");
+    world.wheel(10, 10, -100);
+    check(world.session.frame().result && world.scroll.offset == 100 && !visible(area) && visible(other),
+          "Scroll only the short area out of view");
+    const auto clipped = world.session.prepareFrame();
+    check(clipped.disposition == Disposition::draw && !clipped.scheduleFrame &&
+          areaCalls == 0 && otherCalls == 1, "The visible area draws while the clipped request waits");
+
+    check(bool(other.requestFrame()), "Queue the visible area's next request before changing the clipped area");
+    if (action == ClippedRequest::cancel) check(bool(area.cancelFrame()), "Cancel the clipped request");
+    if (action == ClippedRequest::remove) {
+        check(bool(area.remove()), "Remove the area while its request is clipped");
+        removed = true;
+    }
+    world.wheel(10, 10, 100);
+    check(world.session.frame().result && world.scroll.offset == 0 && visible(other) &&
+          visible(area) == !removed, "Reveal the top of the page again");
+    const auto revealed = world.session.prepareFrame();
+    check(revealed.disposition == Disposition::draw && !revealed.scheduleFrame &&
+          otherCalls == 2 && areaCalls == (action == ClippedRequest::reveal ? 1 : 0),
+          "Only the remaining requests run when the top is visible again");
+    const auto idle = world.session.prepareFrame();
+    check(idle.disposition == Disposition::complete && !idle.scheduleFrame,
+          "No request remains after the revealed frame");
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"rejected_first_layout_leaves_nothing_to_hit", rejectedFirstLayoutLeavesNothingToHit},
-        {"retained_layout_stays_clickable_until_the_page_is_corrected", retainedLayoutStaysClickableUntilThePageIsCorrected},
-        {"resize_after_a_deep_scroll_settles_in_the_first_frame", resizeAfterADeepScrollSettlesInTheFirstFrame},
-        {"dropdown_panel_scrolls_by_wheel_and_thumb", dropdownPanelScrollsByWheelAndThumb},
-        {"list_scrolls_by_wheel_and_thumb_and_clamps_when_it_shrinks", listScrollsByWheelAndThumbAndClampsWhenItShrinks},
-        {"end_reveals_its_row_through_both_viewports_and_the_wheel_moves_on",
-         endRevealsItsRowThroughBothViewportsAndTheWheelMovesOn},
-        {"sideways_label_starts_at_the_text_start_and_follows_wheels_and_thumb",
-         sidewaysLabelStartsAtTheTextStartAndFollowsWheelsAndThumb},
-        {"multiline_field_follows_typing_wheel_and_thumb", multilineFieldFollowsTypingWheelAndThumb},
-        {"menu_flips_at_the_corner_and_scrolls_in_a_small_window", menuFlipsAtTheCornerAndScrollsInASmallWindow},
-        {"tab_scrolls_the_bottom_button_into_a_short_dialog_and_enter_presses_it",
-         tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt},
-        {"wheel_scrolls_a_dialog_to_its_end_where_a_click_presses_the_bottom_button",
-         wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton},
-        {"dialog_scrollbar_is_drawn_on_the_panel_it_belongs_to", dialogScrollbarIsDrawnOnThePanelItBelongsTo},
-        {"larger_text_keeps_the_focused_dialog_button_in_view", largerTextKeepsTheFocusedDialogButtonInView},
-        {"reopening_a_dialog_starts_at_its_top", reopeningADialogStartsAtItsTop},
-        {"scrolling_the_page_closes_an_open_dropdown", scrollingThePageClosesAnOpenDropdown},
-        {"open_dialog_keeps_the_page_still", openDialogKeepsThePageStill},
-        {"scrolling_hides_the_tooltip_and_restarts_its_delay", scrollingHidesTheTooltipAndRestartsItsDelay},
-        {"scrolled_out_drawing_area_waits_for_its_frame", scrolledOutDrawingAreaWaitsForItsFrame},
-    };
-    return test::run("host_session_scrolling", cases);
+void clippingDefersARequest() { prepareClippedDrawingArea(ClippedRequest::reveal); }
+void cancelingAClippedRequestPreventsDispatch() { prepareClippedDrawingArea(ClippedRequest::cancel); }
+void removingAClippedAreaPreventsDispatch() { prepareClippedDrawingArea(ClippedRequest::remove); }
+}
+
+// Legacy case: rejected_first_layout_leaves_nothing_to_hit
+TEST(HostSessionScrolling, rejectedFirstLayoutLeavesNothingToHit) {
+    rejectedFirstLayoutLeavesNothingToHit();
+}
+
+// Legacy case: retained_layout_stays_clickable_until_the_page_is_corrected
+TEST(HostSessionScrolling, retainedLayoutStaysClickableUntilThePageIsCorrected) {
+    retainedLayoutStaysClickableUntilThePageIsCorrected();
+}
+
+// Legacy case: resize_after_a_deep_scroll_settles_in_the_first_frame
+TEST(HostSessionScrolling, resizeAfterADeepScrollSettlesInTheFirstFrame) {
+    resizeAfterADeepScrollSettlesInTheFirstFrame();
+}
+
+// Legacy case: dropdown_panel_scrolls_by_wheel_and_thumb
+TEST(HostSessionScrolling, dropdownPanelScrollsByWheelAndThumb) {
+    dropdownPanelScrollsByWheelAndThumb();
+}
+
+// Legacy case: list_scrolls_by_wheel_and_thumb_and_clamps_when_it_shrinks
+TEST(HostSessionScrolling, listScrollsByWheelAndThumbAndClampsWhenItShrinks) {
+    listScrollsByWheelAndThumbAndClampsWhenItShrinks();
+}
+
+// Legacy case: end_reveals_its_row_through_both_viewports_and_the_wheel_moves_on
+TEST(HostSessionScrolling, endRevealsItsRowThroughBothViewportsAndTheWheelMovesOn) {
+    endRevealsItsRowThroughBothViewportsAndTheWheelMovesOn();
+}
+
+// Legacy case: sideways_label_starts_at_the_text_start_and_follows_wheels_and_thumb
+TEST(HostSessionScrolling, sidewaysLabelStartsAtTheTextStartAndFollowsWheelsAndThumb) {
+    sidewaysLabelStartsAtTheTextStartAndFollowsWheelsAndThumb();
+}
+
+// Legacy case: multiline_field_follows_typing_wheel_and_thumb
+TEST(HostSessionScrolling, multilineFieldFollowsTypingWheelAndThumb) {
+    multilineFieldFollowsTypingWheelAndThumb();
+}
+
+// Legacy case: menu_flips_at_the_corner_and_scrolls_in_a_small_window
+TEST(HostSessionScrolling, menuFlipsAtTheCornerAndScrollsInASmallWindow) {
+    menuFlipsAtTheCornerAndScrollsInASmallWindow();
+}
+
+// Legacy case: tab_scrolls_the_bottom_button_into_a_short_dialog_and_enter_presses_it
+TEST(HostSessionScrolling, tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt) {
+    tabScrollsTheBottomButtonIntoAShortDialogAndEnterPressesIt();
+}
+
+// Legacy case: wheel_scrolls_a_dialog_to_its_end_where_a_click_presses_the_bottom_button
+TEST(HostSessionScrolling, wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton) {
+    wheelScrollsADialogToItsEndWhereAClickPressesTheBottomButton();
+}
+
+// Legacy case: dialog_scrollbar_is_drawn_on_the_panel_it_belongs_to
+TEST(HostSessionScrolling, dialogScrollbarIsDrawnOnThePanelItBelongsTo) {
+    dialogScrollbarIsDrawnOnThePanelItBelongsTo();
+}
+
+// Legacy case: larger_text_keeps_the_focused_dialog_button_in_view
+TEST(HostSessionScrolling, largerTextKeepsTheFocusedDialogButtonInView) {
+    largerTextKeepsTheFocusedDialogButtonInView();
+}
+
+// Legacy case: reopening_a_dialog_starts_at_its_top
+TEST(HostSessionScrolling, reopeningADialogStartsAtItsTop) {
+    reopeningADialogStartsAtItsTop();
+}
+
+// Legacy case: scrolling_the_page_closes_an_open_dropdown
+TEST(HostSessionScrolling, scrollingThePageClosesAnOpenDropdown) {
+    scrollingThePageClosesAnOpenDropdown();
+}
+
+// Legacy case: open_dialog_keeps_the_page_still
+TEST(HostSessionScrolling, openDialogKeepsThePageStill) {
+    openDialogKeepsThePageStill();
+}
+
+// Legacy case: scrolling_hides_the_tooltip_and_restarts_its_delay
+TEST(HostSessionScrolling, scrollingHidesTheTooltipAndRestartsItsDelay) {
+    scrollingHidesTheTooltipAndRestartsItsDelay();
+}
+
+// Legacy case: scrolled_out_drawing_area_waits_for_its_frame
+TEST(HostSessionScrolling, scrolledOutDrawingAreaWaitsForItsFrame) {
+    scrolledOutDrawingAreaWaitsForItsFrame();
+}
+
+// Legacy case: clipping_defers_a_request
+TEST(HostSessionScrolling, clippingDefersARequest) {
+    clippingDefersARequest();
+}
+
+// Legacy case: canceling_a_clipped_request_prevents_dispatch
+TEST(HostSessionScrolling, cancelingAClippedRequestPreventsDispatch) {
+    cancelingAClippedRequestPreventsDispatch();
+}
+
+// Legacy case: removing_a_clipped_area_prevents_dispatch
+TEST(HostSessionScrolling, removingAClippedAreaPreventsDispatch) {
+    removingAClippedAreaPreventsDispatch();
 }

@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "test_component.hpp"
 #include "test_probe.hpp"
@@ -829,44 +830,154 @@ void insideRequiresTheWholeRectToLieWithinTheOuterOne() {
     test::check(!test::inside({15, 0, 0, 5}, outer) && !test::inside({0, 15, 5, 0}, outer), "A zero-area rect beyond the outer one is outside");
     test::check(!test::inside({-1, 0, 4, 4}, outer) && !test::inside({0, -1, 4, 4}, outer) && !test::inside({8, 0, 4, 4}, outer) && !test::inside({0, 8, 4, 4}, outer), "A rect crossing any edge is outside");
 }
-int main() {
-    const test::Case cases[] = {{"test::inside rejects a zero-area rect beyond the outer one", insideRequiresTheWholeRectToLieWithinTheOuterOne},
-        {"frame input failure contracts", frameInputDistinguishesMissUsageAndInternalFailure},
-        {"thumb position rounding", thumbPositionRoundsAndClamps},
-        {"modal long dropdown", modalLongDropdown}, {"long dropdown viewport", longDropdownViewport},
-        {"multiple dialog layout", multipleDialogLayout},
-        {"#307 dialog that fits has no scroll region and keeps its placement", dialogThatFitsHasNoScrollRegionAndKeepsItsPlacement},
-        {"#307 dialog taller than the window scrolls inside the panel", dialogContentTallerThanTheWindowScrollsInsideThePanel},
-        {"#307 dialog content with its own scroll gets no second region", dialogContentThatScrollsItselfGetsNoSecondScrollRegion},
-        {"Appearance controls component words and geometry", appearanceControlsComponentWordsAndGeometry},
-        {"G11 reveal cross-page error", crossPageErrorIsRevealedInFirstFrame},
-        {"C09 only active page is drawn", inactivePageMembersDoNotPaintOrHit},
-        {"B03 nested reveal", nestedScrollRevealsTheListTarget},
-        {"R02 list keyboard row reveal and clipped hit", listRevealsTheKeyboardRowAndClipsHits},
-        {"N06 assembled layout with long text and type size", assembledLayoutHandlesLongTextAndLargerType},
-        {"B04 popup topmost hit and placement", dropdownPopupOverlapsAndUsesTopmostHit},
-        {"R05 dropdown states are readable", dropdownStatesAreReadableWithoutColor},
-        {"B04 stack and popup edge placement", stackAndPopupEdgesFollowPaintOrder},
-        {"C07 slider track and drag", sliderTrackAndDragShareGeometry},
-        {"C05 radio pointer geometry", radioOptionsShareGeometryWithPointerInput},
-        {"Measurement can grow storage and retire an earlier component", measureCanGrowStorageAndRemoveAnEarlierComponent},
-        {"Registered component reaches layout, hit and input", registeredComponentReachesLayoutHitAndInput},
-        {"#206 1-4 invalid nested scroll height", layoutRejectsInvalidScrollHeight},
-        {"#206 1-4 invalid vertical text height", layoutRejectsInvalidVerticalHeight},
-        {"#206 1-5 removed component reference", layoutRejectsRemovedComponent},
-        {"Arrange reports an internal failure", arrangeReportsInternalFailure},
-        {"Layout rejects foreign and expired handles", layoutRejectsForeignOrExpiredHandles},
-        {"AC05 long label wraps and pushes following components down", longLabelWrapsAndPushesFollowingComponentsDown},
-        {"AC05 Latin words wrap at spaces", latinWordsWrapAtSpaces},
-        {"Disabled button cue fits narrow bounds", disabledButtonCueFitsNarrowBounds},
-        {"B01 command kinds are placed like buttons", commandKindsArePlacedLikeButtons},
-        {"AC12 field roles stay with their field in both appearances", fieldRolesStayWithTheirFieldInBothAppearances},
-        {"AC13 narrow window moves results below", narrowWindowMovesResultsBelow},
-        {"AC13 scrolling reveals focus and clips hits", scrollingRevealsFocusAndClipsHits},
-        {"R06 resize after deep scroll settles in the first frame", resizeAfterDeepScrollSettlesInTheFirstFrame},
-        {"AC08 pointer hits map to the painted caret positions", pointerHitsMapToThePaintedCaretPositions},
-        {"an unfocused field keeps its first text across a text size change", anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange},
-        {"AC04 long text keeps caret visible and reset clears offset", longTextKeepsCaretVisibleAndResetClearsOffset},
-    };
-    return test::run("layout", cases);
+TEST(layout, test_inside_rejects_a_zero_area_rect_beyond_the_outer_one) {
+    insideRequiresTheWholeRectToLieWithinTheOuterOne();
+}
+
+TEST(layout, frame_input_failure_contracts) {
+    frameInputDistinguishesMissUsageAndInternalFailure();
+}
+
+TEST(layout, thumb_position_rounding) {
+    thumbPositionRoundsAndClamps();
+}
+
+TEST(layout, modal_long_dropdown) {
+    modalLongDropdown();
+}
+
+TEST(layout, long_dropdown_viewport) {
+    longDropdownViewport();
+}
+
+TEST(layout, multiple_dialog_layout) {
+    multipleDialogLayout();
+}
+
+TEST(layout, 307_dialog_that_fits_has_no_scroll_region_and_keeps_its_placement) {
+    dialogThatFitsHasNoScrollRegionAndKeepsItsPlacement();
+}
+
+TEST(layout, 307_dialog_taller_than_the_window_scrolls_inside_the_panel) {
+    dialogContentTallerThanTheWindowScrollsInsideThePanel();
+}
+
+TEST(layout, 307_dialog_content_with_its_own_scroll_gets_no_second_region) {
+    dialogContentThatScrollsItselfGetsNoSecondScrollRegion();
+}
+
+TEST(layout, Appearance_controls_component_words_and_geometry) {
+    appearanceControlsComponentWordsAndGeometry();
+}
+
+TEST(layout, G11_reveal_cross_page_error) {
+    crossPageErrorIsRevealedInFirstFrame();
+}
+
+TEST(layout, C09_only_active_page_is_drawn) {
+    inactivePageMembersDoNotPaintOrHit();
+}
+
+TEST(layout, B03_nested_reveal) {
+    nestedScrollRevealsTheListTarget();
+}
+
+TEST(layout, R02_list_keyboard_row_reveal_and_clipped_hit) {
+    listRevealsTheKeyboardRowAndClipsHits();
+}
+
+TEST(layout, N06_assembled_layout_with_long_text_and_type_size) {
+    assembledLayoutHandlesLongTextAndLargerType();
+}
+
+TEST(layout, B04_popup_topmost_hit_and_placement) {
+    dropdownPopupOverlapsAndUsesTopmostHit();
+}
+
+TEST(layout, R05_dropdown_states_are_readable) {
+    dropdownStatesAreReadableWithoutColor();
+}
+
+TEST(layout, B04_stack_and_popup_edge_placement) {
+    stackAndPopupEdgesFollowPaintOrder();
+}
+
+TEST(layout, C07_slider_track_and_drag) {
+    sliderTrackAndDragShareGeometry();
+}
+
+TEST(layout, C05_radio_pointer_geometry) {
+    radioOptionsShareGeometryWithPointerInput();
+}
+
+TEST(layout, Measurement_can_grow_storage_and_retire_an_earlier_component) {
+    measureCanGrowStorageAndRemoveAnEarlierComponent();
+}
+
+TEST(layout, Registered_component_reaches_layout_hit_and_input) {
+    registeredComponentReachesLayoutHitAndInput();
+}
+
+TEST(layout, 206_1_4_invalid_nested_scroll_height) {
+    layoutRejectsInvalidScrollHeight();
+}
+
+TEST(layout, 206_1_4_invalid_vertical_text_height) {
+    layoutRejectsInvalidVerticalHeight();
+}
+
+TEST(layout, 206_1_5_removed_component_reference) {
+    layoutRejectsRemovedComponent();
+}
+
+TEST(layout, Arrange_reports_an_internal_failure) {
+    arrangeReportsInternalFailure();
+}
+
+TEST(layout, Layout_rejects_foreign_and_expired_handles) {
+    layoutRejectsForeignOrExpiredHandles();
+}
+
+TEST(layout, AC05_long_label_wraps_and_pushes_following_components_down) {
+    longLabelWrapsAndPushesFollowingComponentsDown();
+}
+
+TEST(layout, AC05_Latin_words_wrap_at_spaces) {
+    latinWordsWrapAtSpaces();
+}
+
+TEST(layout, Disabled_button_cue_fits_narrow_bounds) {
+    disabledButtonCueFitsNarrowBounds();
+}
+
+TEST(layout, B01_command_kinds_are_placed_like_buttons) {
+    commandKindsArePlacedLikeButtons();
+}
+
+TEST(layout, AC12_field_roles_stay_with_their_field_in_both_appearances) {
+    fieldRolesStayWithTheirFieldInBothAppearances();
+}
+
+TEST(layout, AC13_narrow_window_moves_results_below) {
+    narrowWindowMovesResultsBelow();
+}
+
+TEST(layout, AC13_scrolling_reveals_focus_and_clips_hits) {
+    scrollingRevealsFocusAndClipsHits();
+}
+
+TEST(layout, R06_resize_after_deep_scroll_settles_in_the_first_frame) {
+    resizeAfterDeepScrollSettlesInTheFirstFrame();
+}
+
+TEST(layout, AC08_pointer_hits_map_to_the_painted_caret_positions) {
+    pointerHitsMapToThePaintedCaretPositions();
+}
+
+TEST(layout, an_unfocused_field_keeps_its_first_text_across_a_text_size_change) {
+    anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange();
+}
+
+TEST(layout, AC04_long_text_keeps_caret_visible_and_reset_clears_offset) {
+    longTextKeepsCaretVisibleAndResetClearsOffset();
 }

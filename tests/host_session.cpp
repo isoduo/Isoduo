@@ -1,4 +1,6 @@
+#include <gtest/gtest.h>
 #include "check.hpp"
+#include "adaptation_fixture.hpp"
 #include "core_internal.hpp"
 #include "desktop_paint.hpp"
 #include "fake_measure.hpp"
@@ -990,30 +992,35 @@ void transitionAdvancesFrameByFrame() {
     timed.step();
     check(timed.session.animationDue(), "The first frame of a transition is due at once");
     timed.session.arrange();
-    check(timed.session.beginAnimationFrame(), "The frame advances the transition");
-    check(timed.session.layoutNeeded(), "A transition frame needs a new layout");
+    const auto first = timed.session.prepareFrame();
+    check(first.disposition == detail::HostSession::FrameDisposition::draw, "The frame advances the transition");
+    check(!timed.session.layoutNeeded(), "A transition frame hands off current layout");
     const double start = timed.thumb();
     check(timed.wait() == milliseconds(16), "The session reports when the next frame is due");
     timed.advance(15);
     check(!timed.session.animationDue(), "The next frame is not due yet");
     timed.advance(1);
     check(timed.session.animationDue(), "The next frame is due at the reported time");
-    check(timed.session.beginAnimationFrame(), "The second frame advances the transition");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "The second frame advances the transition");
     check(timed.thumb() > start, "The thumb moved with the fake time");
     timed.advance(200);
     timed.session.arrange();
     check(!timed.claim.state().animationRunning() && timed.session.animationDue(), "The landed position is still undrawn");
-    check(timed.session.beginAnimationFrame(), "One more frame draws the landed position");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "One more frame draws the landed position");
     check(!timed.session.animationDue() && !timed.wait(), "A finished transition schedules nothing");
     timed.session.arrange();
-    check(!timed.session.beginAnimationFrame() && !timed.session.layoutNeeded(), "A still frame keeps its layout");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::complete &&
+          !timed.session.layoutNeeded(), "A still frame keeps its layout");
 }
 
 void pacedWindowGetsNoFrameTime() {
     Timed timed;
     timed.window.paced = true;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The frame advances the transition");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "The frame advances the transition");
     check(timed.session.animationDue(), "The window system decides when the next frame is drawn");
     check(!timed.wait(), "The session reports no frame time to a paced window");
 }
@@ -1021,16 +1028,20 @@ void pacedWindowGetsNoFrameTime() {
 void applicationFrameRequestIsScheduled() {
     Timed timed;
     check(!timed.session.animationDue() && !timed.wait(), "No frame is wanted yet");
+    check(bool(timed.area.onFrame([&](const FrameInfo&) { return timed.area.requestFrame(); })),
+          "Continue the callback without changing the layout");
     check(bool(timed.area.requestFrame()), "Request a frame");
     check(timed.session.animationDue() && timed.wait() == milliseconds(0), "The requested frame is due");
-    check(!timed.session.beginAnimationFrame(), "A frame request alone is no transition");
-    check(timed.wait() == milliseconds(16), "An unanswered request is retried after one frame interval");
+    const auto frame = timed.session.prepareFrame();
+    check(frame.disposition == detail::HostSession::FrameDisposition::complete && frame.scheduleFrame,
+          "A callback can continue without drawing");
+    check(timed.wait() == milliseconds(16), "The continuation is due after one frame interval");
 }
 
 void stoppedAnimationsScheduleNothing() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     timed.session.stopAnimations();
     check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
     check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");
@@ -1055,7 +1066,7 @@ void coveredWindowIsLookedAtAgain() {
 void firedTimerCountsAsReached() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     const auto next = timed.session.nextDeadline(false);
     check(next.has_value(), "The next frame has a time");
     timed.advance(10);  // a native timer may fire before the window's clock gets there
@@ -1070,15 +1081,19 @@ void firedTimerCountsAsReached() {
 }
 
 void transitionFramesAreToldApartFromRequests() {
+    using Disposition = detail::HostSession::FrameDisposition;
     Timed timed;
-    check(bool(timed.area.requestFrame()) && !timed.session.transitionFramePending(), "A request alone draws nothing");
+    check(bool(timed.area.requestFrame()), "Queue one callback");
+    check(timed.session.prepareFrame().disposition == Disposition::complete, "A request alone draws nothing");
     timed.step();
-    check(timed.session.transitionFramePending(), "A running transition has to be drawn");
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    const auto running = timed.session.prepareFrame();
+    check(running.disposition == Disposition::draw, "A running transition has to be drawn");
+    check(running.scheduleFrame, "The transition runs");
     timed.advance(200);
     timed.session.arrange();
-    check(timed.session.transitionFramePending(), "The landed position still has to be drawn");
-    check(timed.session.beginAnimationFrame() && !timed.session.transitionFramePending(), "Then nothing is left to draw");
+    const auto endpoint = timed.session.prepareFrame();
+    check(endpoint.disposition == Disposition::draw, "The landed position still has to be drawn");
+    check(!endpoint.scheduleFrame, "Then nothing is left to draw");
 }
 }
 
@@ -1301,7 +1316,7 @@ void rendererFailureAbandonsTheDrag() {
 void rendererFailureLandsAnimations() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     failRenderer(timed.claim, timed.session);
     check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
     check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");
@@ -1418,6 +1433,133 @@ int removeAtEachReadOfAHostFrame(Shown shown, Remover remover) {
     }
 }
 
+void staleFrameDoesNotReadAReplacement() {
+    World world;
+    const auto original = test::requireValue(world.ui.addLabel({.id = "reused", .value = u"Original"}));
+    world.more.push_back([original] { return layout::component(original); });
+    world.session.arrange();
+    const Frame retained = world.session.frame();
+    check(retained.find(original), "The retained frame contains the original label");
+    check(bool(original.remove()), "Retire the original label");
+    const auto replacement = test::requireValue(world.ui.addLabel({.id = "reused", .value = u"Replacement"}));
+    int reads = 0;
+    check(bool(replacement.connectSource({[&] { ++reads; return std::u16string(u"Replacement"); },
+                                         test::ignoreNotifications})), "Connect the replacement source");
+    reads = 0;
+    detail::Text text;
+    detail::ShapedMeasure shaped(text);
+    detail::RecordingCanvas canvas(600, 400, {0, 0, 0});
+    detail::paintDesktop(canvas, retained, 1.f, true, world.ui, webAppearance(), text, shaped);
+    check(reads == 0, "A stale placement never reads the replacement source");
+    check(std::none_of(canvas.list.commands.begin(), canvas.list.commands.end(), [](const auto& command) {
+        return command.type == detail::DrawCommand::Type::beginGroup && command.owner == "reused";
+    }), "A stale placement contributes no paint group");
+}
+
+void staleFrameDoesNotHitAReplacement() {
+    World world;
+    const auto original = test::requireValue(world.ui.addButton({.id = "reused", .label = u"Original"}));
+    world.buttons.push_back(original);
+    world.session.arrange();
+    const Frame retained = world.session.frame();
+    const auto* item = retained.find(original);
+    check(item, "The original button was arranged");
+    const int x = item->bounds.x + 1, y = item->bounds.y + 1;
+    check(test::hitAt(retained, x, y) == item, "The original geometry can be hit while live");
+    check(bool(original.remove()), "Retire the original button");
+    const auto replacement = test::requireValue(world.ui.addButton({.id = "reused", .label = u"Replacement"}));
+    check(retained.hit(x, y).status == Status::notFound, "Old geometry cannot be hit after identifier reuse");
+    world.buttons = {replacement};
+    world.session.arrange();
+    const auto& fresh = world.session.frame();
+    check(fresh.find(replacement) && test::hitAt(fresh, x, y) == fresh.find(replacement),
+          "A fresh arrangement can hit the replacement");
+}
+
+void appearanceRetirementSkipsPaintAndKeepsOrder() {
+    World world;
+    for (const auto* id : {"earlier", "current", "after", "last"}) {
+        const auto label = test::requireValue(world.ui.addLabel({.id = id, .value = u"Label"}));
+        world.more.push_back([label] { return layout::component(label); });
+    }
+    world.session.arrange();
+    const Frame retained = world.session.frame();
+    struct ReentrantLook : test::Look {
+        ReentrantLook() : Look("Reentrant paint") {}
+        mutable int palettes = 0;
+        std::function<void()> change;
+        Palette onPalette() const override {
+            if (++palettes == 3) change();
+            return Look::onPalette();
+        }
+    } look;
+    look.change = [&] {
+        check(bool(std::get<LabelHandle>(retained.items[0].component).remove()), "Retire the earlier label");
+        check(bool(std::get<LabelHandle>(retained.items[1].component).remove()), "Retire the current label");
+        for (int i = 0; i < 64; ++i)
+            test::requireValue(world.ui.addLabel({.id = "new" + std::to_string(i), .label = u"New"}));
+    };
+    detail::Text text;
+    detail::ShapedMeasure shaped(text);
+    detail::RecordingCanvas canvas(600, 400, {0, 0, 0});
+    detail::paintDesktop(canvas, retained, 1.f, true, world.ui, look, text, shaped);
+    check(look.palettes == 5 && !world.ui.stopReason(), "Painting continues through the surviving placements");
+    std::vector<Id> painted;
+    for (const auto& command : canvas.list.commands)
+        if (command.type == detail::DrawCommand::Type::beginGroup) painted.push_back(command.owner);
+    check(painted == std::vector<Id>{"earlier", "after", "last"}, "The current label contributes no paint and the order is retained");
+}
+
+void appearanceMutationKeepsSurvivingArrangement() {
+    auto ui = test::createUi();
+    const auto earlier = test::requireValue(ui->addButton({.id = "earlier", .label = u"Earlier"}));
+    const auto current = test::requireValue(ui->addButton({.id = "current", .label = u"Current"}));
+    const auto after = test::requireValue(ui->addButton({.id = "after", .label = u"After"}));
+    const auto last = test::requireValue(ui->addButton({.id = "last", .label = u"Last"}));
+    const auto root = layout::column({layout::component(earlier), layout::component(current),
+                                      layout::component(after), layout::component(last)}, 0, 0);
+    struct ReentrantLook : test::Look {
+        ReentrantLook() : Look("Reentrant arrangement") {}
+        mutable int heights = 0;
+        std::function<void()> change;
+        int onButtonHeight(int line, float scale) const override {
+            if (++heights == 2 && change) change();
+            return Look::onButtonHeight(line, scale);
+        }
+    } look;
+    test::FakeMeasure measure;
+    ScrollState scroll;
+    const auto control = arrange(root, *ui, look, measure, 600, 400, 1.f, scroll);
+    check(control.result && control.items.size() == 4, "The control arranges four buttons");
+    look.heights = 0;
+    look.change = [&] {
+        check(bool(earlier.remove()) && bool(current.remove()), "Retire the earlier and current buttons");
+        for (int i = 0; i < 64; ++i)
+            test::requireValue(ui->addButton({.id = "new" + std::to_string(i), .label = u"New"}));
+    };
+    const auto frame = arrange(root, *ui, look, measure, 600, 400, 1.f, scroll);
+    check(frame.result && look.heights == 4 && frame.items.size() == 4, "Pending removal allows safe completion");
+    for (std::size_t i = 2; i < frame.items.size(); ++i) {
+        check(frame.items[i].id == control.items[i].id && frame.items[i].bounds == control.items[i].bounds,
+              "Survivors retain their order and geometry");
+    }
+}
+
+void measurementStopEndsArrangement() {
+    auto ui = test::createUi();
+    const auto label = test::requireValue(ui->addLabel({.id = "label", .value = u"Label"}));
+    const auto reader = test::requireValue(ui->addLabel({.id = "reader", .label = u"Reader"}));
+    check(bool(reader.connectSource({[]() -> std::u16string { throw std::runtime_error("Read failed"); },
+                                    test::ignoreNotifications})), "Connect the on-demand reader");
+    test::CallingMeasure measure;
+    int calls = 0;
+    measure.call = [&] { if (++calls == 1) (void)reader.describe(); };
+    ScrollState scroll;
+    const auto frame = arrange(layout::component(label), *ui, webAppearance(), measure, 600, 400, 1.f, scroll);
+    check(frame.result.status == Status::failed && ui->stopReason(), "The failed source stops the arrangement");
+    check(calls == 1, "Measurement stops calling application code after the environment stops");
+}
+
 constexpr Shown everyShown[] = {Shown::field, Shown::scrollbar, Shown::menu, Shown::tooltip};
 
 // A frame may list a component that a source read has removed since.
@@ -1432,77 +1574,377 @@ void sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing() {
         check(removeAtEachReadOfAHostFrame(shown, Remover::captureReader) >= 4, "Each capture reads the source");
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"arrange_updates_the_frame", arrangeUpdatesTheFrame},
-        {"rejected_layout_keeps_the_frame", rejectedLayoutKeepsTheFrame},
-        {"throwing_page_stops_the_ui", throwingPageStopsTheUi},
-        {"layout_is_needed_after_a_change", layoutIsNeededAfterAChange},
-        {"arrange_page_leaves_the_frame", arrangePageLeavesTheFrame},
-        {"arrange_page_takes_another_scroll_state", arrangePageTakesAnotherScrollState},
-        {"click_runs_the_button", clickRunsTheButton},
-        {"text_drag_selects", textDragSelects},
-        {"text_drag_scrolls_on_the_hosts_clock", textDragScrollsOnTheHostsClock},
-        {"slider_drag_follows_the_pointer", sliderDragFollowsThePointer},
-        {"slider_release_targets_the_slider_that_started_the_drag", sliderReleaseTargetsTheSliderThatStartedTheDrag},
-        {"touch_neither_hovers_nor_highlights", touchNeitherHoversNorHighlights},
-        {"move_with_the_button_up_drags_nothing", moveWithTheButtonUpDragsNothing},
-        {"scrollbar_drag_scrolls_the_page", scrollbarDragScrollsThePage},
-        {"wheel_scrolls_the_page", wheelScrollsThePage},
-        {"right_click_and_click_run_a_menu_row", rightClickAndClickRunAMenuRow},
-        {"press_outside_the_menu_only_closes_it", pressOutsideTheMenuOnlyClosesIt},
-        {"cancel_pointer_abandons_the_press", cancelPointerAbandonsThePress},
-        {"leave_keeps_hover_only_during_a_drag", leaveKeepsHoverOnlyDuringADrag},
-        {"held_presses_capture_the_pointer", heldPressesCaptureThePointer},
-        {"press_on_a_list_row_drops_the_pending_reveal", pressOnAListRowDropsThePendingReveal},
-        {"press_on_an_option_of_a_cut_off_radio_group_selects_it", pressOnAnOptionOfACutOffRadioGroupSelectsIt},
-        {"press_on_a_cut_off_groups_label_still_reveals_it", pressOnACutOffGroupsLabelStillRevealsIt},
-        {"tab_to_a_cut_off_radio_group_scrolls_it_into_view", tabToACutOffRadioGroupScrollsItIntoView},
-        {"right_click_on_an_option_of_a_cut_off_radio_group_drops_the_reveal", rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal},
-        {"press_on_an_option_of_a_cut_off_navigation_list_selects_it", pressOnAnOptionOfACutOffNavigationListSelectsIt},
-        {"press_on_a_tab_below_a_title_selects_it", pressOnATabBelowATitleSelectsIt},
-        {"text_drag_start_survives_the_reveal_of_a_multiline_field", textDragStartSurvivesTheRevealOfAMultilineField},
-        {"reveal_scrolls_the_target_into_view_once", revealScrollsTheTargetIntoViewOnce},
-        {"reveal_asked_for_during_layout_waits_for_the_next_one", revealAskedForDuringLayoutWaitsForTheNextOne},
-        {"layout_keeps_its_own_copy_of_the_target", layoutKeepsItsOwnCopyOfTheTarget},
-        {"focus_moved_by_input_is_scrolled_into_view", focusMovedByInputIsScrolledIntoView},
-        {"tab_to_an_off_screen_field_scrolls_it_into_view", tabToAnOffScreenFieldScrollsItIntoView},
-        {"input_that_keeps_focus_keeps_the_scroll", inputThatKeepsFocusKeepsTheScroll},
-        {"row_cursor_key_scrolls_its_row_into_view", rowCursorKeyScrollsItsRowIntoView},
-        {"key_that_closes_the_host_ends_the_key_event", keyThatClosesTheHostEndsTheKeyEvent},
-        {"page_that_closes_the_host_ends_the_wheel_and_the_drag", pageThatClosesTheHostEndsTheWheelAndTheDrag},
-        {"press_scrolls_the_pressed_component_into_view", pressScrollsThePressedComponentIntoView},
-        {"focus_moved_by_a_click_handler_is_scrolled_into_view", focusMovedByAClickHandlerIsScrolledIntoView},
-        {"focus_moved_by_code_is_scrolled_into_view_once", focusMovedByCodeIsScrolledIntoViewOnce},
-        {"focus_revealed_by_input_is_not_followed_again", focusRevealedByInputIsNotFollowedAgain},
-        {"pointer_acts_on_a_current_frame", pointerActsOnACurrentFrame},
-        {"tooltip_appears_at_the_reported_time", tooltipAppearsAtTheReportedTime},
-        {"hidden_window_keeps_tooltip_times_only", hiddenWindowKeepsTooltipTimesOnly},
-        {"transition_advances_frame_by_frame", transitionAdvancesFrameByFrame},
-        {"paced_window_gets_no_frame_time", pacedWindowGetsNoFrameTime},
-        {"application_frame_request_is_scheduled", applicationFrameRequestIsScheduled},
-        {"stopped_animations_schedule_nothing", stoppedAnimationsScheduleNothing},
-        {"ime_target_follows_focus", imeTargetFollowsFocus},
-        {"ime_edits_reach_the_target", imeEditsReachTheTarget},
-        {"ime_edit_for_an_earlier_target_is_dropped", imeEditForAnEarlierTargetIsDropped},
-        {"ime_deletes_around_the_selection_in_utf8_bytes", imeDeletesAroundTheSelectionInUtf8Bytes},
-        {"finishing_commits_the_composition", finishingCommitsTheComposition},
-        {"canceling_discards_the_composition", cancelingDiscardsTheComposition},
-        {"press_finishes_the_composition", pressFinishesTheComposition},
-        {"losing_the_target_cancels_the_composition", losingTheTargetCancelsTheComposition},
-        {"menu_or_missing_placement_leaves_no_target", menuOrMissingPlacementLeavesNoTarget},
-        {"inactive_window_has_no_target", inactiveWindowHasNoTarget},
-        {"composition_dropped_by_the_ui_starts_a_new_target", compositionDroppedByTheUiStartsANewTarget},
-        {"covered_window_is_looked_at_again", coveredWindowIsLookedAtAgain},
-        {"fired_timer_counts_as_reached", firedTimerCountsAsReached},
-        {"transition_frames_are_told_apart_from_requests", transitionFramesAreToldApartFromRequests},
-        {"renderer_failure_cancels_the_composition", rendererFailureCancelsTheComposition},
-        {"renderer_failure_leaves_an_idle_input_method_alone", rendererFailureLeavesAnIdleInputMethodAlone},
-        {"renderer_failure_abandons_the_drag", rendererFailureAbandonsTheDrag},
-        {"renderer_failure_lands_animations", rendererFailureLandsAnimations},
-        {"renderer_failure_stops_timers_and_drops_the_frame", rendererFailureStopsTimersAndDropsTheFrame},
-        {"#337 a source removes a component while arranging or painting", sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing},
-        {"#337 a source removes a component during a semantic capture", sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing},
-    };
-    return test::run("host_session", cases);
+// Legacy case: arrange_updates_the_frame
+TEST(HostSession, arrangeUpdatesTheFrame) {
+    arrangeUpdatesTheFrame();
+}
+
+// Legacy case: rejected_layout_keeps_the_frame
+TEST(HostSession, rejectedLayoutKeepsTheFrame) {
+    rejectedLayoutKeepsTheFrame();
+}
+
+// Legacy case: throwing_page_stops_the_ui
+TEST(HostSession, throwingPageStopsTheUi) {
+    throwingPageStopsTheUi();
+}
+
+// Legacy case: layout_is_needed_after_a_change
+TEST(HostSession, layoutIsNeededAfterAChange) {
+    layoutIsNeededAfterAChange();
+}
+
+// Legacy case: arrange_page_leaves_the_frame
+TEST(HostSession, arrangePageLeavesTheFrame) {
+    arrangePageLeavesTheFrame();
+}
+
+// Legacy case: arrange_page_takes_another_scroll_state
+TEST(HostSession, arrangePageTakesAnotherScrollState) {
+    arrangePageTakesAnotherScrollState();
+}
+
+// Legacy case: click_runs_the_button
+TEST(HostSession, clickRunsTheButton) {
+    clickRunsTheButton();
+}
+
+// Legacy case: text_drag_selects
+TEST(HostSession, textDragSelects) {
+    textDragSelects();
+}
+
+// Legacy case: text_drag_scrolls_on_the_hosts_clock
+TEST(HostSession, textDragScrollsOnTheHostsClock) {
+    textDragScrollsOnTheHostsClock();
+}
+
+// Legacy case: slider_drag_follows_the_pointer
+TEST(HostSession, sliderDragFollowsThePointer) {
+    sliderDragFollowsThePointer();
+}
+
+// Legacy case: slider_release_targets_the_slider_that_started_the_drag
+TEST(HostSession, sliderReleaseTargetsTheSliderThatStartedTheDrag) {
+    sliderReleaseTargetsTheSliderThatStartedTheDrag();
+}
+
+// Legacy case: touch_neither_hovers_nor_highlights
+TEST(HostSession, touchNeitherHoversNorHighlights) {
+    touchNeitherHoversNorHighlights();
+}
+
+// Legacy case: move_with_the_button_up_drags_nothing
+TEST(HostSession, moveWithTheButtonUpDragsNothing) {
+    moveWithTheButtonUpDragsNothing();
+}
+
+// Legacy case: scrollbar_drag_scrolls_the_page
+TEST(HostSession, scrollbarDragScrollsThePage) {
+    scrollbarDragScrollsThePage();
+}
+
+// Legacy case: wheel_scrolls_the_page
+TEST(HostSession, wheelScrollsThePage) {
+    wheelScrollsThePage();
+}
+
+// Legacy case: right_click_and_click_run_a_menu_row
+TEST(HostSession, rightClickAndClickRunAMenuRow) {
+    rightClickAndClickRunAMenuRow();
+}
+
+// Legacy case: press_outside_the_menu_only_closes_it
+TEST(HostSession, pressOutsideTheMenuOnlyClosesIt) {
+    pressOutsideTheMenuOnlyClosesIt();
+}
+
+// Legacy case: cancel_pointer_abandons_the_press
+TEST(HostSession, cancelPointerAbandonsThePress) {
+    cancelPointerAbandonsThePress();
+}
+
+// Legacy case: leave_keeps_hover_only_during_a_drag
+TEST(HostSession, leaveKeepsHoverOnlyDuringADrag) {
+    leaveKeepsHoverOnlyDuringADrag();
+}
+
+// Legacy case: held_presses_capture_the_pointer
+TEST(HostSession, heldPressesCaptureThePointer) {
+    heldPressesCaptureThePointer();
+}
+
+// Legacy case: press_on_a_list_row_drops_the_pending_reveal
+TEST(HostSession, pressOnAListRowDropsThePendingReveal) {
+    pressOnAListRowDropsThePendingReveal();
+}
+
+// Legacy case: press_on_an_option_of_a_cut_off_radio_group_selects_it
+TEST(HostSession, pressOnAnOptionOfACutOffRadioGroupSelectsIt) {
+    pressOnAnOptionOfACutOffRadioGroupSelectsIt();
+}
+
+// Legacy case: press_on_a_cut_off_groups_label_still_reveals_it
+TEST(HostSession, pressOnACutOffGroupsLabelStillRevealsIt) {
+    pressOnACutOffGroupsLabelStillRevealsIt();
+}
+
+// Legacy case: tab_to_a_cut_off_radio_group_scrolls_it_into_view
+TEST(HostSession, tabToACutOffRadioGroupScrollsItIntoView) {
+    tabToACutOffRadioGroupScrollsItIntoView();
+}
+
+// Legacy case: right_click_on_an_option_of_a_cut_off_radio_group_drops_the_reveal
+TEST(HostSession, rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal) {
+    rightClickOnAnOptionOfACutOffRadioGroupDropsTheReveal();
+}
+
+// Legacy case: press_on_an_option_of_a_cut_off_navigation_list_selects_it
+TEST(HostSession, pressOnAnOptionOfACutOffNavigationListSelectsIt) {
+    pressOnAnOptionOfACutOffNavigationListSelectsIt();
+}
+
+// Legacy case: press_on_a_tab_below_a_title_selects_it
+TEST(HostSession, pressOnATabBelowATitleSelectsIt) {
+    pressOnATabBelowATitleSelectsIt();
+}
+
+// Legacy case: text_drag_start_survives_the_reveal_of_a_multiline_field
+TEST(HostSession, textDragStartSurvivesTheRevealOfAMultilineField) {
+    textDragStartSurvivesTheRevealOfAMultilineField();
+}
+
+// Legacy case: reveal_scrolls_the_target_into_view_once
+TEST(HostSession, revealScrollsTheTargetIntoViewOnce) {
+    revealScrollsTheTargetIntoViewOnce();
+}
+
+// Legacy case: reveal_asked_for_during_layout_waits_for_the_next_one
+TEST(HostSession, revealAskedForDuringLayoutWaitsForTheNextOne) {
+    revealAskedForDuringLayoutWaitsForTheNextOne();
+}
+
+// Legacy case: layout_keeps_its_own_copy_of_the_target
+TEST(HostSession, layoutKeepsItsOwnCopyOfTheTarget) {
+    layoutKeepsItsOwnCopyOfTheTarget();
+}
+
+// Legacy case: focus_moved_by_input_is_scrolled_into_view
+TEST(HostSession, focusMovedByInputIsScrolledIntoView) {
+    focusMovedByInputIsScrolledIntoView();
+}
+
+// Legacy case: tab_to_an_off_screen_field_scrolls_it_into_view
+TEST(HostSession, tabToAnOffScreenFieldScrollsItIntoView) {
+    tabToAnOffScreenFieldScrollsItIntoView();
+}
+
+// Legacy case: input_that_keeps_focus_keeps_the_scroll
+TEST(HostSession, inputThatKeepsFocusKeepsTheScroll) {
+    inputThatKeepsFocusKeepsTheScroll();
+}
+
+// Legacy case: row_cursor_key_scrolls_its_row_into_view
+TEST(HostSession, rowCursorKeyScrollsItsRowIntoView) {
+    rowCursorKeyScrollsItsRowIntoView();
+}
+
+// Legacy case: key_that_closes_the_host_ends_the_key_event
+TEST(HostSession, keyThatClosesTheHostEndsTheKeyEvent) {
+    keyThatClosesTheHostEndsTheKeyEvent();
+}
+
+// Legacy case: page_that_closes_the_host_ends_the_wheel_and_the_drag
+TEST(HostSession, pageThatClosesTheHostEndsTheWheelAndTheDrag) {
+    pageThatClosesTheHostEndsTheWheelAndTheDrag();
+}
+
+// Legacy case: press_scrolls_the_pressed_component_into_view
+TEST(HostSession, pressScrollsThePressedComponentIntoView) {
+    pressScrollsThePressedComponentIntoView();
+}
+
+// Legacy case: focus_moved_by_a_click_handler_is_scrolled_into_view
+TEST(HostSession, focusMovedByAClickHandlerIsScrolledIntoView) {
+    focusMovedByAClickHandlerIsScrolledIntoView();
+}
+
+// Legacy case: focus_moved_by_code_is_scrolled_into_view_once
+TEST(HostSession, focusMovedByCodeIsScrolledIntoViewOnce) {
+    focusMovedByCodeIsScrolledIntoViewOnce();
+}
+
+// Legacy case: focus_revealed_by_input_is_not_followed_again
+TEST(HostSession, focusRevealedByInputIsNotFollowedAgain) {
+    focusRevealedByInputIsNotFollowedAgain();
+}
+
+// Legacy case: pointer_acts_on_a_current_frame
+TEST(HostSession, pointerActsOnACurrentFrame) {
+    pointerActsOnACurrentFrame();
+}
+
+// Legacy case: tooltip_appears_at_the_reported_time
+TEST(HostSession, tooltipAppearsAtTheReportedTime) {
+    tooltipAppearsAtTheReportedTime();
+}
+
+// Legacy case: hidden_window_keeps_tooltip_times_only
+TEST(HostSession, hiddenWindowKeepsTooltipTimesOnly) {
+    hiddenWindowKeepsTooltipTimesOnly();
+}
+
+// Legacy case: transition_advances_frame_by_frame
+TEST(HostSession, transitionAdvancesFrameByFrame) {
+    transitionAdvancesFrameByFrame();
+}
+
+// Legacy case: paced_window_gets_no_frame_time
+TEST(HostSession, pacedWindowGetsNoFrameTime) {
+    pacedWindowGetsNoFrameTime();
+}
+
+// Legacy case: application_frame_request_is_scheduled
+TEST(HostSession, applicationFrameRequestIsScheduled) {
+    applicationFrameRequestIsScheduled();
+}
+
+// Legacy case: stopped_animations_schedule_nothing
+TEST(HostSession, stoppedAnimationsScheduleNothing) {
+    stoppedAnimationsScheduleNothing();
+}
+
+// Legacy case: ime_target_follows_focus
+TEST(HostSession, imeTargetFollowsFocus) {
+    imeTargetFollowsFocus();
+}
+
+// Legacy case: ime_edits_reach_the_target
+TEST(HostSession, imeEditsReachTheTarget) {
+    imeEditsReachTheTarget();
+}
+
+// Legacy case: ime_edit_for_an_earlier_target_is_dropped
+TEST(HostSession, imeEditForAnEarlierTargetIsDropped) {
+    imeEditForAnEarlierTargetIsDropped();
+}
+
+// Legacy case: ime_deletes_around_the_selection_in_utf8_bytes
+TEST(HostSession, imeDeletesAroundTheSelectionInUtf8Bytes) {
+    imeDeletesAroundTheSelectionInUtf8Bytes();
+}
+
+// Legacy case: finishing_commits_the_composition
+TEST(HostSession, finishingCommitsTheComposition) {
+    finishingCommitsTheComposition();
+}
+
+// Legacy case: canceling_discards_the_composition
+TEST(HostSession, cancelingDiscardsTheComposition) {
+    cancelingDiscardsTheComposition();
+}
+
+// Legacy case: press_finishes_the_composition
+TEST(HostSession, pressFinishesTheComposition) {
+    pressFinishesTheComposition();
+}
+
+// Legacy case: losing_the_target_cancels_the_composition
+TEST(HostSession, losingTheTargetCancelsTheComposition) {
+    losingTheTargetCancelsTheComposition();
+}
+
+// Legacy case: menu_or_missing_placement_leaves_no_target
+TEST(HostSession, menuOrMissingPlacementLeavesNoTarget) {
+    menuOrMissingPlacementLeavesNoTarget();
+}
+
+// Legacy case: inactive_window_has_no_target
+TEST(HostSession, inactiveWindowHasNoTarget) {
+    inactiveWindowHasNoTarget();
+}
+
+// Legacy case: composition_dropped_by_the_ui_starts_a_new_target
+TEST(HostSession, compositionDroppedByTheUiStartsANewTarget) {
+    compositionDroppedByTheUiStartsANewTarget();
+}
+
+// Legacy case: covered_window_is_looked_at_again
+TEST(HostSession, coveredWindowIsLookedAtAgain) {
+    coveredWindowIsLookedAtAgain();
+}
+
+// Legacy case: fired_timer_counts_as_reached
+TEST(HostSession, firedTimerCountsAsReached) {
+    firedTimerCountsAsReached();
+}
+
+// Legacy case: transition_frames_are_told_apart_from_requests
+TEST(HostSession, transitionFramesAreToldApartFromRequests) {
+    transitionFramesAreToldApartFromRequests();
+}
+
+// Legacy case: renderer_failure_cancels_the_composition
+TEST(HostSession, rendererFailureCancelsTheComposition) {
+    rendererFailureCancelsTheComposition();
+}
+
+// Legacy case: renderer_failure_leaves_an_idle_input_method_alone
+TEST(HostSession, rendererFailureLeavesAnIdleInputMethodAlone) {
+    rendererFailureLeavesAnIdleInputMethodAlone();
+}
+
+// Legacy case: renderer_failure_abandons_the_drag
+TEST(HostSession, rendererFailureAbandonsTheDrag) {
+    rendererFailureAbandonsTheDrag();
+}
+
+// Legacy case: renderer_failure_lands_animations
+TEST(HostSession, rendererFailureLandsAnimations) {
+    rendererFailureLandsAnimations();
+}
+
+// Legacy case: renderer_failure_stops_timers_and_drops_the_frame
+TEST(HostSession, rendererFailureStopsTimersAndDropsTheFrame) {
+    rendererFailureStopsTimersAndDropsTheFrame();
+}
+
+// Legacy case: A stale frame does not read a replacement
+TEST(HostSession, staleFrameDoesNotReadAReplacement) {
+    staleFrameDoesNotReadAReplacement();
+}
+
+// Legacy case: A stale frame does not hit a replacement
+TEST(HostSession, staleFrameDoesNotHitAReplacement) {
+    staleFrameDoesNotHitAReplacement();
+}
+
+// Legacy case: Appearance retirement skips paint and keeps order
+TEST(HostSession, appearanceRetirementSkipsPaintAndKeepsOrder) {
+    appearanceRetirementSkipsPaintAndKeepsOrder();
+}
+
+// Legacy case: Appearance mutation keeps surviving arrangement
+TEST(HostSession, appearanceMutationKeepsSurvivingArrangement) {
+    appearanceMutationKeepsSurvivingArrangement();
+}
+
+// Legacy case: Measurement stop ends arrangement
+TEST(HostSession, measurementStopEndsArrangement) {
+    measurementStopEndsArrangement();
+}
+
+// Legacy case: #337 a source removes a component while arranging or painting
+TEST(HostSession, sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing) {
+    sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing();
+}
+
+// Legacy case: #337 a source removes a component during a semantic capture
+TEST(HostSession, sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing) {
+    sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing();
+}
+
+int main(int argc, char** argv) {
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

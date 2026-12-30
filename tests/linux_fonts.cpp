@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "isoduo/fonts.hpp"
 #include "check.hpp"
 #include "text.hpp"
@@ -74,12 +75,22 @@ void missingCharacter() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"System catalog resolves local, fallback and unavailable fonts", resolveFixture},
-        {"The resolved fallback reaches shaped text", shapeFallback},
-        {"Real style faces and synthetic styles stay in the chosen family", facesAndSynthesis},
-        {"An absent code point draws a colored box and reports once", missingCharacter},
-    };
-    return test::run("Linux system fonts", cases);
+// Legacy case: System catalog resolves local, fallback and unavailable fonts
+TEST(LinuxFonts, resolveFixture) {
+    resolveFixture();
+}
+
+// Legacy case: The resolved fallback reaches shaped text
+TEST(LinuxFonts, shapeFallback) {
+    shapeFallback();
+}
+
+// Legacy case: Real style faces and synthetic styles stay in the chosen family
+TEST(LinuxFonts, facesAndSynthesis) {
+    facesAndSynthesis();
+}
+
+// Legacy case: An absent code point draws a colored box and reports once
+TEST(LinuxFonts, missingCharacter) {
+    missingCharacter();
 }

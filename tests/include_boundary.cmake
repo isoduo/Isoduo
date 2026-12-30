@@ -21,12 +21,15 @@ if(moduleCount LESS 13)
 endif()
 
 # Follows the includes of `path` (relative to SOURCE_DIR); `chain` is how the check got there.
-function(check_includes path chain)
-  get_property(checked GLOBAL PROPERTY checkedFiles)
+function(check_includes path chain confirmation)
+  if(confirmation AND path MATCHES "^src/(components/|field_connection\\.hpp$|rich_text\\.hpp$)")
+    message(FATAL_ERROR "Confirmation groups reach concrete field code:\n  ${chain}")
+  endif()
+  get_property(checked GLOBAL PROPERTY "checkedFiles${confirmation}")
   if(path IN_LIST checked)
     return()
   endif()
-  set_property(GLOBAL APPEND PROPERTY checkedFiles "${path}")
+  set_property(GLOBAL APPEND PROPERTY "checkedFiles${confirmation}" "${path}")
   file(READ "${SOURCE_DIR}/${path}" content)
   string(REGEX REPLACE "//[^\n]*" "" content "${content}")
   if(content MATCHES "(class|struct)[ \t\n]+UiState[ \t\n]*(final[ \t\n]*)?[:{]")
@@ -45,7 +48,7 @@ function(check_includes path chain)
       set(included "${base}/${name}")
       if(EXISTS "${SOURCE_DIR}/${included}")
         cmake_path(NORMAL_PATH included)
-        check_includes("${included}" "${chain} -> ${included}")
+        check_includes("${included}" "${chain} -> ${included}" "${confirmation}")
         break()
       endif()
     endforeach()
@@ -56,7 +59,38 @@ foreach(path IN LISTS restrictedFiles)
   if(NOT EXISTS "${SOURCE_DIR}/${path}")
     message(FATAL_ERROR "Restricted file is missing: ${path}")
   endif()
-  check_includes("${path}" "${path}")
+  check_includes("${path}" "${path}" FALSE)
+endforeach()
+
+foreach(path IN ITEMS src/confirmation_groups.hpp src/confirmation_groups.cpp)
+  check_includes("${path}" "${path}" TRUE)
+endforeach()
+
+# The native adapters can translate deadlines and compositor callbacks into frame
+# opportunities. Sampling UI time and dispatching application callbacks belong to
+# HostSession, including when an adapter already has access to UiState.
+function(native_preparation_use source out)
+  string(REGEX REPLACE "//[^\n]*" "" code "${source}")
+  string(REGEX MATCH
+    "(^|[^A-Za-z0-9_])(HostFrame|withFrameTime|dispatchFrames|advanceFrameTime|framesReady|beginAnimationFrame|transitionFramePending|FramePreparation)([^A-Za-z0-9_]|$)"
+    violation "${code}")
+  set("${out}" "${CMAKE_MATCH_2}" PARENT_SCOPE)
+endfunction()
+
+native_preparation_use("UiState::HostFrame pendingSample(state, now);" forbiddenSample)
+native_preparation_use("state.dispatchFrames();" forbiddenDispatch)
+native_preparation_use("retryAt = now; if (window->prepareFrame()) window->requestFrame();" nativePacing)
+if(NOT forbiddenSample STREQUAL "HostFrame" OR NOT forbiddenDispatch STREQUAL "dispatchFrames" OR nativePacing)
+  message(FATAL_ERROR "Native frame preparation boundary rejected a pacing control or accepted an ownership violation")
+endif()
+
+foreach(path IN ITEMS src/desktop_host.cpp src/desktop_host.hpp src/desktop_linux.cpp
+                      src/linux_window.hpp src/linux_wayland.cpp src/linux_x11.cpp)
+  file(READ "${SOURCE_DIR}/${path}" source)
+  native_preparation_use("${source}" violation)
+  if(violation)
+    message(FATAL_ERROR "Native adapter takes over frame preparation: ${path} uses ${violation}")
+  endif()
 endforeach()
 
 # A module hands the foundation its whole handle (*this); it never reads the handle's Ui pointer itself (ADR 0024). The

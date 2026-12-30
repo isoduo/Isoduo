@@ -18,6 +18,32 @@ env:
   PREVIEW_FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:full' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
 
 jobs:
+  thread-sanitizer:
+    name: Linux ThreadSanitizer trial
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure ThreadSanitizer
+        run: cmake --preset linux-clang-tsan
+      - name: Build instrumented workloads
+        run: cmake --build build/linux-clang-tsan --target isoduo_tsan_control isoduo_host_claim_tests isoduo_tests --parallel 2
+      - name: Run ThreadSanitizer workloads
+        run: ctest --test-dir build/linux-clang-tsan -L thread_sanitizer --no-tests=error --output-on-failure --output-junit tsan.xml
+      - name: Verify ThreadSanitizer case results
+        run: cmake -DREPORT=build/linux-clang-tsan/tsan.xml -P cmake/ci/VerifyThreadSanitizerCases.cmake
+      - name: Upload ThreadSanitizer report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-clang-tsan-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/linux-clang-tsan/tsan.xml
+            build/linux-clang-tsan/Testing/Temporary/LastTest.log
+            build/linux-clang-tsan/source-revision.txt
   build:
     name: Linux ${{ matrix.compiler }}
     runs-on: ubuntu-24.04
@@ -47,7 +73,12 @@ jobs:
       - name: Configure core
         env:
           ISODUO_BENCHMARK_BASELINE_DIR: ${{ vars.ISODUO_BENCHMARK_BASELINE_DIR }}
-        run: cmake --preset linux-${{ matrix.compiler }}-release-core -DISODUO_BUILD_BENCHMARKS=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }} "-DISODUO_BENCHMARK_BASELINE_DIR=$ISODUO_BENCHMARK_BASELINE_DIR" -DISODUO_BENCHMARK_MACHINE_CLASS=github-ubuntu-24.04-${{ runner.arch }}
+        run: >-
+          cmake --preset linux-${{ matrix.compiler }}-release-core
+          -DISODUO_BUILD_TESTING=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }}
+          -DISODUO_BUILD_BENCHMARKS=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }}
+          "-DISODUO_BENCHMARK_BASELINE_DIR=$ISODUO_BENCHMARK_BASELINE_DIR"
+          -DISODUO_BENCHMARK_MACHINE_CLASS=github-ubuntu-24.04-${{ runner.arch }}
       - name: Build ${{ matrix.compiler == 'clang' && 'Clang' || 'GCC' }} core
         id: core_build
         run: cmake --build --preset linux-${{ matrix.compiler }}-release-core
@@ -81,7 +112,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cpu-reference-linux-${{ matrix.compiler }}-${{ github.run_attempt }}
-          path: build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+          path: |
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/golden/same/comparison/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/first/comparison/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/first/before-resize/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/second/comparison/*.png
+            build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/second/before-resize/*.png
           if-no-files-found: ignore
       - name: Keep core results and component benchmark reports
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
@@ -116,6 +152,39 @@ jobs:
             ${{ matrix.compiler == 'clang' && format('linux-clang-release-core {0} remaining_core text-integrity', steps.remaining.outcome) || '' }}
             ${{ matrix.compiler == 'gcc' && format('linux-gcc-release-core {0} core', steps.gcc.outcome) || '' }}
             linux-${{ matrix.compiler }}-release-core ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_contract
+
+  sanitizers:
+    name: Linux Clang sanitizers
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install sanitizer and desktop dependencies
+        run: cmake -DDESKTOP=ON -DSANITIZERS=ON -P cmake/ci/InstallLinuxPackages.cmake
+      - name: Configure ASan, UBSan and LSan
+        run: cmake --preset linux-clang-sanitizers
+      - name: Build instrumented tests
+        run: cmake --build build/linux-clang-sanitizers --parallel 2
+      - name: Run sanitizer probes, headless tests and AT-SPI lifetime cases
+        id: sanitizer_tests
+        run: >-
+          cmake -DBUILD_DIR=build/linux-clang-sanitizers
+          "-DREPORT_DIR=${{ runner.temp }}/linux-sanitizers"
+          -P cmake/ci/RunLinuxSanitizers.cmake
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.sanitizer_tests.outcome != 'skipped'
+        with:
+          name: linux-sanitizers-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-sanitizers/
+          if-no-files-found: error
+      - uses: ./.github/actions/report-checks
+        if: always() && github.event_name != 'push'
+        with:
+          producer: linux-clang-sanitizers
+          checks: |
+            linux-clang-sanitizers ${{ steps.sanitizer_tests.outcome }} sanitizers
 
   analysis:
     name: Static analysis / linux-${{ matrix.compiler }}-release-core
@@ -185,7 +254,10 @@ jobs:
       - name: Run desktop checks without a display
         id: display_independent
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
-        run: cmake "-DPRESET=linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxDisplayIndependent.cmake
+        run: |
+          ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --output-on-failure \
+            -R '^(component_case_inventory|headless_case_inventory|public_api_failure_allocation[.]Font_catalog_and_resolution_allocation_failure)$'
+          cmake "-DPRESET=linux-${{ matrix.compiler }}-release" -P cmake/ci/TestLinuxDisplayIndependent.cmake
       - name: Run the X11 event translation tests
         id: events
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -193,7 +265,7 @@ jobs:
       - name: Run the Wayland window listener tests
         id: window
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
-        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_window$'
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_window[.]'
       - name: Run the X11 clipboard event tests
         id: x_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -201,7 +273,7 @@ jobs:
       - name: Run the Wayland clipboard event tests
         id: wl_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
-        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_clipboard_events$'
+        run: ctest --test-dir build/linux-${{ matrix.compiler }}-release --no-tests=error --verbose -R '^wayland_clipboard_events[.]'
       - name: Run the clipboard repaint tests
         id: repaint
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -323,8 +395,50 @@ jobs:
             linux-${{ matrix.compiler }}-release ${{ steps.lifecycle.outcome }} linux_lifecycle
             linux-${{ matrix.compiler }}-release ${{ steps.atspi_inventory.outcome }} linux_atspi_inventory
             linux-${{ matrix.compiler }}-release ${{ steps.atspi.outcome }} linux_atspi
+            linux-${{ matrix.compiler }}-release ${{ steps.native_clipboard.outcome }} linux_clipboard_transfer
+            linux-${{ matrix.compiler }}-release ${{ steps.renderer_session.outcome }} linux_renderer_session
+            linux-${{ matrix.compiler }}-release ${{ steps.focus_layout.outcome }} linux_focus_layout
             linux-${{ matrix.compiler }}-release ${{ steps.x_clipboard.outcome }} linux_x11_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.wl_clipboard.outcome }} wayland_clipboard_events
             linux-${{ matrix.compiler }}-release ${{ steps.repaint.outcome }} linux_x11_clipboard_repaint wayland_clipboard_repaint
             linux-${{ matrix.compiler }}-release ${{ steps.sweep.outcome }} renderer_fault_sweep_opengl renderer_fault_sweep_vulkan
             linux-${{ matrix.compiler }}-release ${{ steps.static.outcome }} static_analysis
+
+  coverage:
+    name: LLVM core coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install LLVM coverage tools
+        run: cmake -DCOVERAGE=ON -P cmake/ci/InstallLinuxPackages.cmake
+      - name: Configure instrumented Clang core
+        run: cmake --preset linux-clang-release-core -DISODUO_LLVM_COVERAGE=ON -DISODUO_INSTALL=OFF
+      - name: Build instrumented Clang core
+        run: cmake --build --preset linux-clang-release-core
+      - name: Exercise coverage collection and policy
+        run: ctest --preset linux-clang-release-core --no-tests=error -R '^(llvm_coverage_driver|llvm_coverage_icu_unavailable|changed_coverage_policy)$' --output-on-failure
+      - name: Measure coverage
+        env:
+          COVERAGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          COVERAGE_STAGE: ${{ vars.ISODUO_COVERAGE_STAGE || 'baseline' }}
+        run: >-
+          cmake "-DSOURCE_DIR=${{ github.workspace }}"
+          "-DBUILD_DIR=${{ github.workspace }}/build/linux-clang-release-core"
+          "-DREPORT_DIR=${{ runner.temp }}/llvm-coverage"
+          "-DBASE=$COVERAGE_BASE"
+          "-DSTAGE=$COVERAGE_STAGE"
+          -DPARALLEL=2 -P cmake/ci/RunLLVMCoverage.cmake
+      - name: Keep coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llvm-core-coverage-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/llvm-coverage/*/summary.md
+            ${{ runner.temp }}/llvm-coverage/*/coverage.info
+            ${{ runner.temp }}/llvm-coverage/*/coverage.txt
+            ${{ runner.temp }}/llvm-coverage/*/tests.xml
+            ${{ runner.temp }}/llvm-coverage/*/diff

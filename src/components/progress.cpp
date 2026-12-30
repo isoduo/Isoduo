@@ -56,7 +56,7 @@ public:
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<ProgressHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        auto semantic = *c.read().describe();
+        auto semantic = c.describe();
         auto title = semantic.name + (semantic.value.empty() ? u"" : u": " + semantic.value);
         p.lines = block(c.measure, title, p.textSize, c.width);
         int y = heightOf(p.lines) + scaled(c.scale, c.presentation().gapSmall);

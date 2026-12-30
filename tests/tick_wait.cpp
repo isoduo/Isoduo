@@ -1,5 +1,6 @@
 // The wait loop of the native verification tool, run on a scripted millisecond clock.
 #include "check.hpp"
+#include <gtest/gtest.h>
 #include "tick_wait.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -16,7 +17,6 @@ void deadlinePassesAfterTheCheck() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {{"the deadline passes after the check", deadlinePassesAfterTheCheck}};
-    return test::run("tick_wait", cases);
+TEST(tick_wait, the_deadline_passes_after_the_check) {
+    deadlinePassesAfterTheCheck();
 }

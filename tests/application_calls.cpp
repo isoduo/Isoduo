@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The failure boundary around framework calls into application code (ADR 0022), for the field write-backs and the
 // event callbacks: what the public handles answer after application code throws, and that every in-progress flag is
 // lowered again.
@@ -227,31 +228,76 @@ void buttonAction() {
     check(!Probe::invoking(*ui) && Probe::executing(*ui).empty(), "No action remains in progress");
 }
 
-void replacingButtonAction() {
+void replacingButtonAction(bool semantic) {
     auto ui = test::createUi();
     auto button = test::requireValue(ui->addButton({.id = "go"}));
+    const auto invoke = [&] { return semantic ? ui->semantics().perform({"go"}, Verb::invoke) : button.invoke(); };
     auto lifetime = std::make_shared<int>(0);
     std::weak_ptr<int> running = lifetime;
     int replacementCalls = 0;
     bool retained = false;
+    bool executing = false;
+    Status nested = Status::ok;
     check(bool(button.bind([&, lifetime = std::move(lifetime), invocations = 0]() mutable {
         ++*lifetime;
         if (++invocations == 1) return Result{};
         auto* const observed = &retained;
         auto* const calls = &replacementCalls;
         const auto observer = running;
+        executing = test::requireValue(button.executing());
+        nested = invoke().status;
         const bool replaced = bool(button.bind([calls] {
             ++*calls;
             return Result{};
         }));
         if (auto live = observer.lock()) *observed = *live == 2;
-        return replaced ? Result{} : Result{Status::failed, {}};
+        return replaced && button.enable(false) ? Result{Status::ok, u"completed"} : Result{Status::failed, {}};
     })), "Bind the original action");
-    check(bool(button.invoke()), "The first invocation preserves the original action's state");
-    check(bool(button.invoke()), "The original action completes");
+    check(bool(invoke()), "The first invocation preserves the original action's state");
+    const auto completed = invoke();
+    check(completed.status == Status::ok && completed.message == u"completed",
+          "The original action keeps its result after disabling its button");
     check(retained && running.expired(), "The original capture lives through replacement and until return");
-    check(replacementCalls == 0, "Replacing the action does not invoke it");
-    check(bool(button.invoke()) && replacementCalls == 1, "The next invocation runs the replacement once");
+    check(nested == Status::busy && executing && !test::requireValue(button.executing()),
+          "Nested invocation rejects while the outer command is executing");
+    check(invoke().status == Status::disabled && replacementCalls == 0,
+          "The disabled button rejects invocation without running the replacement");
+    check(bool(button.enable(true)) && bool(invoke()) && replacementCalls == 1,
+          "Reenabling the button admits the replacement once");
+}
+
+void removingInvokedButton(bool semantic) {
+    auto ui = test::createUi();
+    auto button = test::requireValue(ui->addButton({.id = "go"}));
+    const auto oldInstance = test::requireValue(ui->semantics().get({"go"})).instance;
+    const auto invoke = [&] { return semantic ? ui->semantics().perform({"go"}, Verb::invoke) : button.invoke(); };
+    int originalCalls = 0;
+    Status nestedTyped = Status::ok;
+    Status nestedSemantic = Status::ok;
+    check(bool(button.bind([&] {
+        ++originalCalls;
+        if (auto removed = button.remove(); !removed) return removed;
+        nestedTyped = button.invoke().status;
+        nestedSemantic = ui->semantics().perform({"go"}, Verb::invoke).status;
+        return Result{Status::ok, u"removed"};
+    })), "Bind the self-removing action");
+    const auto completed = invoke();
+    check(completed.status == Status::ok && completed.message == u"removed" && originalCalls == 1,
+          "The retired button's command keeps its completed result");
+    check(nestedTyped == Status::notFound && nestedSemantic == Status::notFound,
+          "Pending removal refuses nested invocation through either channel");
+    check(!ui->stopReason() && ui->semantics().get({"go"}).status == Status::notFound,
+          "Removal retires the node without stopping the UI");
+
+    auto replacement = test::requireValue(ui->addButton({.id = "go"}));
+    int replacementCalls = 0;
+    check(bool(replacement.bind([&] { ++replacementCalls; return Result{}; })), "Bind the new instance");
+    check(test::requireValue(ui->semantics().get({"go"})).instance != oldInstance,
+          "The replacement receives a new semantic instance number");
+    check(button.invoke().status == Status::notFound && replacementCalls == 0,
+          "The original handle cannot run the new command");
+    check(bool(ui->semantics().perform({"go"}, Verb::invoke)) && replacementCalls == 1,
+          "A fresh semantic request runs the replacement once");
 }
 
 // An action the framework binds itself records its own stop reason.
@@ -362,30 +408,30 @@ void semanticSubscriber() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"contained call", containedCall},
-        {"stopping call", stoppingCall},
-        {"answered call", answeredCall},
-        {"void call", voidCall},
-        {"stop reason of call", stopReasonOfCall},
-        {"rethrown call", rethrownCall},
-        {"immediate write", immediateWrite},
-        {"text immediate write", textImmediateWrite},
-        {"text confirmed write", [] { textConfirmedWrite(false); }},
-        {"rich text confirmed write", [] { textConfirmedWrite(true); }},
-        {"field confirmed write", fieldConfirmedWrite},
-        {"list selection", listSelection},
-        {"confirmation group", confirmationGroup},
-        {"button action", buttonAction},
-        {"button action replaces itself", replacingButtonAction},
-        {"framework action", frameworkAction},
-        {"dialog result", dialogResult},
-        {"page change", pageChange},
-        {"list items", listItems},
-        {"focus notification", focusNotification},
-        {"motion notification", motionNotification},
-        {"semantic subscriber", semanticSubscriber},
-    };
-    return test::run("application_calls", cases);
+namespace {
+TEST(application_calls, containedCall) { containedCall(); }
+TEST(application_calls, stoppingCall) { stoppingCall(); }
+TEST(application_calls, answeredCall) { answeredCall(); }
+TEST(application_calls, voidCall) { voidCall(); }
+TEST(application_calls, stopReasonOfCall) { stopReasonOfCall(); }
+TEST(application_calls, rethrownCall) { rethrownCall(); }
+TEST(application_calls, immediateWrite) { immediateWrite(); }
+TEST(application_calls, textImmediateWrite) { textImmediateWrite(); }
+TEST(application_calls, textConfirmedWrite_false) { textConfirmedWrite(false); }
+TEST(application_calls, textConfirmedWrite_true) { textConfirmedWrite(true); }
+TEST(application_calls, fieldConfirmedWrite) { fieldConfirmedWrite(); }
+TEST(application_calls, listSelection) { listSelection(); }
+TEST(application_calls, confirmationGroup) { confirmationGroup(); }
+TEST(application_calls, buttonAction) { buttonAction(); }
+TEST(application_calls, replacingButtonAction) { replacingButtonAction(false); }
+TEST(application_calls, replacingButtonActionSemantically) { replacingButtonAction(true); }
+TEST(application_calls, removingInvokedButton) { removingInvokedButton(false); }
+TEST(application_calls, removingInvokedButtonSemantically) { removingInvokedButton(true); }
+TEST(application_calls, frameworkAction) { frameworkAction(); }
+TEST(application_calls, dialogResult) { dialogResult(); }
+TEST(application_calls, pageChange) { pageChange(); }
+TEST(application_calls, listItems) { listItems(); }
+TEST(application_calls, focusNotification) { focusNotification(); }
+TEST(application_calls, motionNotification) { motionNotification(); }
+TEST(application_calls, semanticSubscriber) { semanticSubscriber(); }
 }

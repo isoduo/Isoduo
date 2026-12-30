@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Palette overrides for the built-in appearances (#78): behavior through Ui, SemanticTree and the paint seam.
 #include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
@@ -356,24 +357,66 @@ void theSemanticLayerReadsTheEffectivePaletteReadOnly() {
     check(status == Status::wrongThread, "the semantic read needs the UI thread");
 }
 }
-int main() {
-    static const test::Case cases[] = {
-        {"contrast_ratio_matches_wcag_reference_values", contrastRatioMatchesWcagReferenceValues},
-        {"builtin_palettes_pass_the_contrast_rules", builtinPalettesPassTheContrastRules},
-        {"builtin_outline_meets_three_to_one_on_every_surface", builtinOutlineMeetsThreeToOneOnEverySurface},
-        {"without_overrides_every_palette_is_the_builtin_value", withoutOverridesEveryPaletteIsTheBuiltinValue},
-        {"overriding_web_light_accent_changes_only_that_combination", overridingWebLightAccentChangesOnlyThatCombination},
-        {"every_palette_role_is_overridable_and_isolated", everyPaletteRoleIsOverridableAndIsolated},
-        {"role_helpers_reject_unknown_roles_and_wrong_kinds", roleHelpersRejectUnknownRolesAndWrongKinds},
-        {"each_contrast_rule_has_a_passing_and_a_failing_case", eachContrastRuleHasAPassingAndAFailingCase},
-        {"rejection_message_reports_the_actual_ratio", rejectionMessageReportsTheActualRatio},
-        {"invalid_entries_are_rejected_and_keep_the_active_list", invalidEntriesAreRejectedAndKeepTheActiveList},
-        {"replacing_and_clearing_the_list_takes_effect_immediately", replacingAndClearingTheListTakesEffectImmediately},
-        {"off_thread_calls_report_wrong_thread", offThreadCallsReportWrongThread},
-        {"a_custom_appearance_is_never_overridden", aCustomAppearanceIsNeverOverridden},
-        {"painting_uses_the_overridden_colors_for_the_current_combination", paintingUsesTheOverriddenColorsForTheCurrentCombination},
-        {"a_multiline_field_paints_with_the_overridden_palette", aMultilineFieldPaintsWithTheOverriddenPalette},
-        {"the_semantic_layer_reads_the_effective_palette_read_only", theSemanticLayerReadsTheEffectivePaletteReadOnly},
-    };
-    return test::run("palette_override", cases);
+TEST(palette_override, contrast_ratio_matches_wcag_reference_values) {
+    contrastRatioMatchesWcagReferenceValues();
+}
+
+TEST(palette_override, builtin_palettes_pass_the_contrast_rules) {
+    builtinPalettesPassTheContrastRules();
+}
+
+TEST(palette_override, builtin_outline_meets_three_to_one_on_every_surface) {
+    builtinOutlineMeetsThreeToOneOnEverySurface();
+}
+
+TEST(palette_override, without_overrides_every_palette_is_the_builtin_value) {
+    withoutOverridesEveryPaletteIsTheBuiltinValue();
+}
+
+TEST(palette_override, overriding_web_light_accent_changes_only_that_combination) {
+    overridingWebLightAccentChangesOnlyThatCombination();
+}
+
+TEST(palette_override, every_palette_role_is_overridable_and_isolated) {
+    everyPaletteRoleIsOverridableAndIsolated();
+}
+
+TEST(palette_override, role_helpers_reject_unknown_roles_and_wrong_kinds) {
+    roleHelpersRejectUnknownRolesAndWrongKinds();
+}
+
+TEST(palette_override, each_contrast_rule_has_a_passing_and_a_failing_case) {
+    eachContrastRuleHasAPassingAndAFailingCase();
+}
+
+TEST(palette_override, rejection_message_reports_the_actual_ratio) {
+    rejectionMessageReportsTheActualRatio();
+}
+
+TEST(palette_override, invalid_entries_are_rejected_and_keep_the_active_list) {
+    invalidEntriesAreRejectedAndKeepTheActiveList();
+}
+
+TEST(palette_override, replacing_and_clearing_the_list_takes_effect_immediately) {
+    replacingAndClearingTheListTakesEffectImmediately();
+}
+
+TEST(palette_override, off_thread_calls_report_wrong_thread) {
+    offThreadCallsReportWrongThread();
+}
+
+TEST(palette_override, a_custom_appearance_is_never_overridden) {
+    aCustomAppearanceIsNeverOverridden();
+}
+
+TEST(palette_override, painting_uses_the_overridden_colors_for_the_current_combination) {
+    paintingUsesTheOverriddenColorsForTheCurrentCombination();
+}
+
+TEST(palette_override, a_multiline_field_paints_with_the_overridden_palette) {
+    aMultilineFieldPaintsWithTheOverriddenPalette();
+}
+
+TEST(palette_override, the_semantic_layer_reads_the_effective_palette_read_only) {
+    theSemanticLayerReadsTheEffectivePaletteReadOnly();
 }

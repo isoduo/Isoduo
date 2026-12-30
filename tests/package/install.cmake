@@ -34,7 +34,7 @@ set(expected
   share/doc/Isoduo/LICENSE share/doc/Isoduo/THIRD_PARTY_NOTICES.txt)
 if(TESTING)
   list(APPEND libraries testing)
-  list(APPEND expected include/isoduo/testing.hpp lib/cmake/Isoduo/IsoduoTestingTargets.cmake
+  list(APPEND expected include/isoduo/testing.hpp include/isoduo/testing_gtest.hpp lib/cmake/Isoduo/IsoduoTestingTargets.cmake
     lib/cmake/Isoduo/IsoduoTestingTargets-${config_lower}.cmake share/doc/Isoduo/LICENSE-LodePNG.txt)
 endif()
 if(DESKTOP OR TESTING)

@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.25)
+set(fixture "${CMAKE_CURRENT_BINARY_DIR}/headless-inventory-fixture")
+file(MAKE_DIRECTORY "${fixture}")
+file(WRITE "${fixture}/expected.tsv" "example.first\tAll\tFirst\nexample.second\tAll\tSecond\n")
+function(check_inventory diagnostic)
+  file(WRITE "${fixture}/CTestTestfile.cmake" "")
+  foreach(name IN LISTS ARGN)
+    file(APPEND "${fixture}/CTestTestfile.cmake"
+      "add_test(${name} \"${CMAKE_COMMAND}\" -E true)\n"
+      "set_tests_properties(${name} PROPERTIES LABELS primary_core)\n")
+  endforeach()
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${fixture}"
+    "-DINVENTORY=${fixture}/expected.tsv" -P "${CMAKE_CURRENT_LIST_DIR}/headless_case_inventory.cmake"
+    RESULT_VARIABLE result ERROR_VARIABLE error)
+  if(diagnostic STREQUAL "")
+    if(NOT result EQUAL 0)
+      message(FATAL_ERROR "Complete inventory failed: ${error}")
+    endif()
+  elseif(result EQUAL 0 OR NOT error MATCHES "${diagnostic}")
+    message(FATAL_ERROR "Expected '${diagnostic}', got exit ${result}: ${error}")
+  endif()
+endfunction()
+check_inventory("" example.first example.second)
+check_inventory("Missing: example.second" example.first)
+check_inventory("Duplicate discovered case: example.first" example.first example.second example.first)

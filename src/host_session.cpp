@@ -238,18 +238,18 @@ void HostSession::editIme(ImeEdit edit) {
     invalidate();
 }
 
-void HostSession::pointer(const PointerInput& input) {
+void HostSession::pointer(const PointerInput& input, const PointerFilter* filter) {
     if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
     // The commit writes the field, which is application code: it can close the host.
     if (!claimed()) return;
     const Id focusBefore = hostInput().focused();
-    const bool needsNoReveal = routePointer(input);
+    const bool needsNoReveal = routePointer(input, filter);
     afterInput(focusBefore);
     // Revealing the pressed component would move its option before the release and redirect the click.
     if (needsNoReveal) dropReveal();
 }
 
-bool HostSession::routePointer(const PointerInput& input) {
+bool HostSession::routePointer(const PointerInput& input, const PointerFilter* filter) {
     auto state = hostInput();
     arrangeIfNeeded();
     if (ui_.stopReason()) return false;
@@ -267,6 +267,7 @@ bool HostSession::routePointer(const PointerInput& input) {
     }
     if (input.action == PointerAction::release && !std::exchange(leftPressed_, false)) return false;
     if (state.menuOpen()) {
+        if (filter) { cancelPointer(); return false; }
         if (input.touch && input.action == PointerAction::move) return false;
         if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
         return false;
@@ -322,6 +323,7 @@ bool HostSession::routePointer(const PointerInput& input) {
             if (!goesOn()) return pressNoReveal;
             hitTest();
         }
+        if (filter && !(*filter)(hit, option)) { cancelPointer(); return false; }
         if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
         const auto& type = componentType(hit->kind);
         pressNoReveal = pressNeedsNoReveal(hit->kind, option);
@@ -348,6 +350,7 @@ bool HostSession::routePointer(const PointerInput& input) {
         }
         return pressNoReveal;
     } else if (input.action == PointerAction::release) {
+        if (filter && !(*filter)(hit, option)) { cancelPointer(); return false; }
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
         if (const Id held = sliderDrag_; !held.empty()) {
             state.sliderPointer(held, input.x);
@@ -376,6 +379,7 @@ void HostSession::startClocks() {
 }
 
 std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hidden, Clock::time_point now) {
+    if (ui_.stopReason() || !claimed()) return std::nullopt;
     std::optional<Clock::time_point> next;
     const auto earlier = [&next](Clock::time_point due) { if (!next || due < *next) next = due; };
     const Clock::time_point current{wholeMilliseconds(now)};
@@ -394,6 +398,7 @@ std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hid
 }
 
 void HostSession::runDueTimers(Clock::time_point reached) {
+    if (ui_.stopReason() || !claimed()) return;
     // The host looks at the window when this time arrives; the next look gets a new time.
     if (nextLookAt_ && *nextLookAt_ <= reached) nextLookAt_.reset();
     // Tooltips compare their delays with their own reading of the clock, so one that is early stays hidden.
@@ -403,33 +408,29 @@ void HostSession::runDueTimers(Clock::time_point reached) {
 }
 
 bool HostSession::wantsFrame() const {
+    if (ui_.stopReason() || !claimed()) return false;
     const auto state = hostInput();
-    return transitionPending_ || state.animationRunning() || state.framesReady();
+    return preparation_.transitionPending || state.animationRunning() || state.framesReady();
 }
 
 bool HostSession::animationDue(Clock::time_point reached) const {
     return wantsFrame() && (window_.pacesFrames() || reached >= nextFrameAt_);
 }
 
-bool HostSession::transitionFramePending() const { return transitionPending_ || hostInput().animationRunning(); }
-
-bool HostSession::beginAnimationFrame() {
-    const bool running = hostInput().animationRunning();
-    const bool transition = transitionPending_ || running;
-    transitionPending_ = running;
-    nextFrameAt_ = Clock::time_point(wholeMilliseconds(window_.now())) + frameInterval;
-    if (transition) invalidateLayout();
-    return transition;
+void HostSession::paceFrame(Clock::time_point now) {
+    nextFrameAt_ = Clock::time_point(wholeMilliseconds(now)) + frameInterval;
 }
 
 void HostSession::stopAnimations() {
-    transitionPending_ = false;
+    preparation_.transitionPending = false;
     nextFrameAt_ = {};
     nextLookAt_.reset();
     hostInput().finishAnimations();
 }
 
 void HostSession::rendererFailed() {
+    preparation_.discardDeferredFrame();
+    preparation_.interruptedByPause = preparation_.active;
     cancelComposition(); // an input method that is not composing is left alone
     stopAnimations();
     stopDragScroll();

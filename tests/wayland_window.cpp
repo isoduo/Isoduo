@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The Wayland host window's listeners (linux_wayland.cpp) against events a test sends from its own compositor
 // (no compositor runs). The fixture is tests/wayland_compositor_fixture.hpp; wayland_ime.cpp covers text input.
 #include "wayland_compositor_fixture.hpp"
@@ -779,44 +780,176 @@ void removedOutputStopsCounting() {
 }
 }
 
-int main() {
-    const test::Case cases[]{
-        {"keys need a keymap", keysNeedAKeymap},
-        {"keyboard focus is reported", keyboardFocusIsReported},
-        {"press and release carry text and serial", pressAndReleaseCarryTextAndSerial},
-        {"modifiers change the key", modifiersChangeTheKey},
-        {"held key repeats", heldKeyRepeats},
-        {"repeat waits for its delay", repeatWaitsForItsDelay},
-        {"repeat stops", repeatStops},
-        {"pointer position keeps its precision", pointerPositionKeepsItsPrecision},
-        {"buttons carry shift and serial", buttonsCarryShiftAndSerial},
-        {"scroll is sent at the frame", scrollIsSentAtTheFrame},
-        {"scroll carries the remainder", scrollCarriesTheRemainder},
-        {"discrete steps replace the distance", discreteStepsReplaceTheDistance},
-        {"value120 replaces the distance", value120ReplacesTheDistance},
-        {"scroll is scaled and shifted", scrollIsScaledAndShifted},
-        {"leaving drops scroll", leavingDropsScroll},
-        {"keyboard comes and goes", keyboardComesAndGoes},
-        {"pointer comes and goes", pointerComesAndGoes},
-        {"initial configure sizes the window", initialConfigureSizesTheWindow},
-        {"size applies at the surface configure", sizeAppliesAtTheSurfaceConfigure},
+// Legacy case: keys need a keymap
+TEST(WaylandWindow, keysNeedAKeymap) {
+    keysNeedAKeymap();
+}
+
+// Legacy case: keyboard focus is reported
+TEST(WaylandWindow, keyboardFocusIsReported) {
+    keyboardFocusIsReported();
+}
+
+// Legacy case: press and release carry text and serial
+TEST(WaylandWindow, pressAndReleaseCarryTextAndSerial) {
+    pressAndReleaseCarryTextAndSerial();
+}
+
+// Legacy case: modifiers change the key
+TEST(WaylandWindow, modifiersChangeTheKey) {
+    modifiersChangeTheKey();
+}
+
+// Legacy case: held key repeats
+TEST(WaylandWindow, heldKeyRepeats) {
+    heldKeyRepeats();
+}
+
+// Legacy case: repeat waits for its delay
+TEST(WaylandWindow, repeatWaitsForItsDelay) {
+    repeatWaitsForItsDelay();
+}
+
+// Legacy case: repeat stops
+TEST(WaylandWindow, repeatStops) {
+    repeatStops();
+}
+
+// Legacy case: pointer position keeps its precision
+TEST(WaylandWindow, pointerPositionKeepsItsPrecision) {
+    pointerPositionKeepsItsPrecision();
+}
+
+// Legacy case: buttons carry shift and serial
+TEST(WaylandWindow, buttonsCarryShiftAndSerial) {
+    buttonsCarryShiftAndSerial();
+}
+
+// Legacy case: scroll is sent at the frame
+TEST(WaylandWindow, scrollIsSentAtTheFrame) {
+    scrollIsSentAtTheFrame();
+}
+
+// Legacy case: scroll carries the remainder
+TEST(WaylandWindow, scrollCarriesTheRemainder) {
+    scrollCarriesTheRemainder();
+}
+
+// Legacy case: discrete steps replace the distance
+TEST(WaylandWindow, discreteStepsReplaceTheDistance) {
+    discreteStepsReplaceTheDistance();
+}
+
+// Legacy case: value120 replaces the distance
+TEST(WaylandWindow, value120ReplacesTheDistance) {
+    value120ReplacesTheDistance();
+}
+
+// Legacy case: scroll is scaled and shifted
+TEST(WaylandWindow, scrollIsScaledAndShifted) {
+    scrollIsScaledAndShifted();
+}
+
+// Legacy case: leaving drops scroll
+TEST(WaylandWindow, leavingDropsScroll) {
+    leavingDropsScroll();
+}
+
+// Legacy case: keyboard comes and goes
+TEST(WaylandWindow, keyboardComesAndGoes) {
+    keyboardComesAndGoes();
+}
+
+// Legacy case: pointer comes and goes
+TEST(WaylandWindow, pointerComesAndGoes) {
+    pointerComesAndGoes();
+}
+
+// Legacy case: initial configure sizes the window
+TEST(WaylandWindow, initialConfigureSizesTheWindow) {
+    initialConfigureSizesTheWindow();
+}
+
+// Legacy case: size applies at the surface configure
+TEST(WaylandWindow, sizeAppliesAtTheSurfaceConfigure) {
+    sizeAppliesAtTheSurfaceConfigure();
+}
+
 #ifdef XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION
-        {"suspension hides the window", suspensionHidesTheWindow},
-        {"discarded frame keeps its geometry change", discardedFrameKeepsItsGeometryChange},
+
+// Legacy case: suspension hides the window
+TEST(WaylandWindow, suspensionHidesTheWindow) {
+    suspensionHidesTheWindow();
+}
+
+// Legacy case: discarded frame keeps its geometry change
+TEST(WaylandWindow, discardedFrameKeepsItsGeometryChange) {
+    discardedFrameKeepsItsGeometryChange();
+}
+
 #endif
-        {"ping is answered", pingIsAnswered},
-        {"frame done clears the callback", frameDoneClearsTheCallback},
-        {"resized frame without caret asks for nothing", resizedFrameWithoutCaretAsksForNothing},
-        {"surface takes the largest output scale", surfaceTakesTheLargestOutputScale},
-        {"preferred integer scale wins", preferredIntegerScaleWins},
-        {"output scale applies at done", outputScaleAppliesAtDone},
-        {"surface without buffer scale stays at one", surfaceWithoutBufferScaleStaysAtOne},
-        {"fractional scale wins", fractionalScaleWins},
-        {"first viewport destination asks for a frame", firstViewportDestinationAsksForAFrame},
-        {"fractional scaling needs both globals", fractionalScalingNeedsBothGlobals},
-        {"globals are bound at supported versions", globalsAreBoundAtSupportedVersions},
-        {"older globals keep their version or are skipped", olderGlobalsKeepTheirVersionOrAreSkipped},
-        {"removed output stops counting", removedOutputStopsCounting},
-    };
-    return test::run("wayland_window", cases);
+
+// Legacy case: ping is answered
+TEST(WaylandWindow, pingIsAnswered) {
+    pingIsAnswered();
+}
+
+// Legacy case: frame done clears the callback
+TEST(WaylandWindow, frameDoneClearsTheCallback) {
+    frameDoneClearsTheCallback();
+}
+
+// Legacy case: resized frame without caret asks for nothing
+TEST(WaylandWindow, resizedFrameWithoutCaretAsksForNothing) {
+    resizedFrameWithoutCaretAsksForNothing();
+}
+
+// Legacy case: surface takes the largest output scale
+TEST(WaylandWindow, surfaceTakesTheLargestOutputScale) {
+    surfaceTakesTheLargestOutputScale();
+}
+
+// Legacy case: preferred integer scale wins
+TEST(WaylandWindow, preferredIntegerScaleWins) {
+    preferredIntegerScaleWins();
+}
+
+// Legacy case: output scale applies at done
+TEST(WaylandWindow, outputScaleAppliesAtDone) {
+    outputScaleAppliesAtDone();
+}
+
+// Legacy case: surface without buffer scale stays at one
+TEST(WaylandWindow, surfaceWithoutBufferScaleStaysAtOne) {
+    surfaceWithoutBufferScaleStaysAtOne();
+}
+
+// Legacy case: fractional scale wins
+TEST(WaylandWindow, fractionalScaleWins) {
+    fractionalScaleWins();
+}
+
+// Legacy case: first viewport destination asks for a frame
+TEST(WaylandWindow, firstViewportDestinationAsksForAFrame) {
+    firstViewportDestinationAsksForAFrame();
+}
+
+// Legacy case: fractional scaling needs both globals
+TEST(WaylandWindow, fractionalScalingNeedsBothGlobals) {
+    fractionalScalingNeedsBothGlobals();
+}
+
+// Legacy case: globals are bound at supported versions
+TEST(WaylandWindow, globalsAreBoundAtSupportedVersions) {
+    globalsAreBoundAtSupportedVersions();
+}
+
+// Legacy case: older globals keep their version or are skipped
+TEST(WaylandWindow, olderGlobalsKeepTheirVersionOrAreSkipped) {
+    olderGlobalsKeepTheirVersionOrAreSkipped();
+}
+
+// Legacy case: removed output stops counting
+TEST(WaylandWindow, removedOutputStopsCounting) {
+    removedOutputStopsCounting();
 }

@@ -51,10 +51,8 @@ std::optional<int> UiState::sliderDragX(std::string_view id) const {
 // code, undo, a semantic or UIA set, the data source) leaves it stale and the thumb is drawn at the new value at once.
 bool UiState::sliderTransitionLive(std::string_view id) const {
     if (!animations_.active(id)) return false;
-    const auto* component = find(id);
-    const auto entry = instances_.find(id);
-    if (!component || entry == instances_.end()) return false;
-    return componentType(component->kind).transitionLive(entry->second.state.get());
+    const auto* component = components_.find(id);
+    return component && componentType(component->kind).transitionLive(component->state.get());
 }
 std::optional<double> UiState::sliderAnimatedRatio(std::string_view id) const {
     if (!sliderTransitionLive(id)) return std::nullopt;

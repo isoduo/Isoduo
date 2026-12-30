@@ -1,16 +1,100 @@
 #include <isoduo/testing.hpp>
+#include <locale>
+#include <sstream>
 #include "core_internal.hpp"
+#include "host_session.hpp"
+#include <cmath>
 #include "public_operation.hpp"
 
 namespace isoduo {
+
+void TestingTrace::record(TraceEvent event, TraceToken token, Status status,
+                          bool first, bool second) noexcept {
+    if (incomplete_) return;
+    if (count_ == capacity ||
+        static_cast<unsigned>(event) > static_cast<unsigned>(TraceEvent::frameDelivered) ||
+        static_cast<unsigned>(token) > static_cast<unsigned>(TraceToken::clock) ||
+        static_cast<unsigned>(status) > static_cast<unsigned>(Status::rendererFailed)) {
+        incomplete_ = true;
+        return;
+    }
+    entries_[count_++] = {tick_, event, token, status, first, second};
+}
+
+void TestingTrace::advance(std::chrono::milliseconds amount, Status status) noexcept {
+    if (status == Status::ok) {
+        if (amount.count() < 0 || amount > maxTime - tick_) {
+            incomplete_ = true;
+            return;
+        }
+        tick_ += amount;
+    }
+    record(TraceEvent::advance, TraceToken::clock, status);
+}
+
+std::string TestingTrace::encode() const {
+    const auto fixture = static_cast<unsigned>(fixture_);
+    if (fixture > static_cast<unsigned>(TraceFixture::editor)) return {};
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << "isoduo-trace 1 " << fixture << '\n';
+    for (std::size_t index = 0; index < count_; ++index) {
+        const auto& entry = entries_[index];
+        output << index << ' ' << entry.tick.count() << ' '
+               << static_cast<unsigned>(entry.event) << ' ' << static_cast<unsigned>(entry.token) << ' '
+               << static_cast<unsigned>(entry.status) << ' ' << entry.first << ' ' << entry.second << '\n';
+    }
+    output << (incomplete_ ? "end incomplete\n" : "end complete\n");
+    return output.str();
+}
+
+struct TestingSession::PointerState : detail::HostSession::Window {
+    detail::ClientGeometry client;
+    detail::HostClaim claim;
+    ScrollState scrolling;
+    detail::HostSession host;
+    bool captured = false;
+    bool sending = false;
+    std::optional<std::uint64_t> gestureTime;
+
+    PointerState(Ui& ui, const Appearance& appearance, TextMeasure& measure,
+                 std::function<layout::Node()> page, detail::ClientGeometry geometry)
+        : client(geometry), claim(ui), host(*this, claim, ui, appearance, measure, std::move(page), scrolling) {}
+
+    detail::ClientGeometry geometry() const override { return client; }
+    void capturePointer() override { captured = true; }
+    void releasePointer() override { captured = false; }
+
+    std::uint64_t timestamp() const {
+        if (gestureTime) return *gestureTime;
+        const auto elapsed = now().time_since_epoch();
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+    }
+
+    struct InputScope {
+        bool& active;
+        explicit InputScope(bool& flag) : active(flag) { active = true; }
+        ~InputScope() { active = false; }
+    };
+};
+
+TestingSession::~TestingSession() = default;
+
 TestingSession::TestingSession(Ui& ui, std::weak_ptr<void> lifetime) noexcept
     : ui_(&ui), lifetime_(std::move(lifetime)), owner_(std::this_thread::get_id()) {}
 
 Query<std::unique_ptr<TestingSession>> TestingSession::create() noexcept {
+    return createWithClipboard(nullptr);
+}
+
+Query<std::unique_ptr<TestingSession>> TestingSession::createWithClipboard(std::unique_ptr<Clipboard> clipboard) noexcept {
     auto ui = Ui::create();
     if (!ui) return {ui.status, std::move(ui.message), {}};
     auto session = borrow(**ui.get());
-    if (session) (*session.get())->owned_ = std::move(*ui.get());
+    if (session) {
+        (*session.get())->owned_ = std::move(*ui.get());
+        (*session.get())->clipboard_ = std::move(clipboard);
+    }
     return session;
 }
 
@@ -18,7 +102,7 @@ Query<std::unique_ptr<TestingSession>> TestingSession::borrow(Ui& ui) noexcept {
     auto& state = detail::access(ui);
     if (!detail::ownedByCallingThread(&state)) return {Status::wrongThread, {}, {}};
     if (state.stopped()) return {Status::failed, {}, {}};
-    return detail::publicOperation(nullptr, [&] {
+    return detail::publicOperation(&state, [&] {
         return Query<std::unique_ptr<TestingSession>>{Status::ok, {},
             std::unique_ptr<TestingSession>(new TestingSession(ui, state.lifetime_))};
     });
@@ -31,47 +115,218 @@ Query<Ui*> TestingSession::ui() const noexcept {
     return {Status::ok, {}, ui_};
 }
 
+Result TestingSession::setPointerPage(const Appearance& appearance, TextMeasure& measure,
+                                      std::function<layout::Node()> page, int width, int height, float scale) {
+    auto current = ui();
+    if (!current) return {current.status, std::move(current.message)};
+    if (pointer_) return {Status::busy, {}};
+    if (!page || width <= 0 || height <= 0 || !std::isfinite(scale) || scale <= 0)
+        return {Status::invalidValue, {}};
+    return detail::publicOperation(&detail::access(**current.get()), [&]() -> Result {
+        auto input = std::make_unique<PointerState>(**current.get(), appearance, measure,
+                                                   std::move(page), detail::ClientGeometry{width, height, scale});
+        if (input->claim.status() != Status::ok) return {input->claim.status(), {}};
+        input->claim.state().setClickClock([window = input.get()] { return window->timestamp(); });
+        pointer_ = std::move(input);
+        return {};
+    });
+}
+
+namespace {
+PointerReport pointerFailure(Status status, std::u16string message = {}) {
+    return {{status, std::move(message)}, {}, false, {}};
+}
+
+template<class Operation>
+PointerReport pointerOperation(detail::UiState& state, Operation&& operation) {
+    PointerReport report;
+    report.result = detail::publicOperation(&state, [&] {
+        report = operation();
+        return std::move(report.result);
+    });
+    return report;
+}
+
+std::optional<NodeRef> pointerHit(const Frame& frame, int x, int y) {
+    const auto* hit = detail::hitPlacement(frame, x, y);
+    if (!hit) return {};
+    return NodeRef{hit->id};
+}
+}
+
+PointerReport TestingSession::pointer(PointerEvent event, int x, int y) {
+    auto current = ui();
+    if (!current) return pointerFailure(current.status, std::move(current.message));
+    if (!pointer_) return pointerFailure(Status::notSupported);
+    if (pointer_->sending) return pointerFailure(Status::busy);
+    auto& input = *pointer_;
+    return pointerOperation(detail::access(**current.get()), [&]() -> PointerReport {
+        const PointerState::InputScope scope(input.sending);
+        if (event == PointerEvent::cancel) {
+            input.host.cancelPointer();
+            return {};
+        }
+        detail::PointerAction action;
+        switch (event) {
+        case PointerEvent::move: action = detail::PointerAction::move; break;
+        case PointerEvent::press: action = detail::PointerAction::press; break;
+        case PointerEvent::release: action = detail::PointerAction::release; break;
+        default: return pointerFailure(Status::invalidValue);
+        }
+        input.host.arrange();
+        auto hit = pointerHit(input.host.frame(), x, y);
+        input.host.pointer({action, x, y, false, input.timestamp()});
+        return {{}, std::move(hit), input.captured, {}};
+    });
+}
+
+PointerReport TestingSession::scroll(int x, int y, int amount, bool horizontal) {
+    auto current = ui();
+    if (!current) return pointerFailure(current.status, std::move(current.message));
+    if (!pointer_) return pointerFailure(Status::notSupported);
+    if (pointer_->sending) return pointerFailure(Status::busy);
+    auto& input = *pointer_;
+    return pointerOperation(detail::access(**current.get()), [&]() -> PointerReport {
+        const PointerState::InputScope scope(input.sending);
+        input.host.arrange();
+        auto hit = pointerHit(input.host.frame(), x, y);
+        input.host.wheel({x, y, amount, horizontal});
+        return {{}, std::move(hit), input.captured, {}};
+    });
+}
+
+PointerReport TestingSession::click(const NodeSnapshot& target) {
+    auto current = ui();
+    if (!current) return pointerFailure(current.status, std::move(current.message));
+    if (!pointer_) return pointerFailure(Status::notSupported);
+    if (pointer_->sending || pointer_->captured) return pointerFailure(Status::busy);
+    auto& input = *pointer_;
+    auto& state = detail::access(**current.get());
+    return pointerOperation(state, [&]() -> PointerReport {
+        const PointerState::InputScope scope(input.sending);
+        input.host.arrange();
+        if (state.stopped()) return pointerFailure(Status::failed);
+        auto fresh = node(target.ref);
+        if (!fresh) return pointerFailure(fresh.status, std::move(fresh.message));
+        const auto& snapshot = *fresh.get();
+        if (snapshot.instance != target.instance) return pointerFailure(Status::notFound);
+        if (snapshot.hidden) return pointerFailure(Status::hidden);
+        if (snapshot.blockedByModal || state.menuOpen()) return pointerFailure(Status::blockedByModal);
+        if (!snapshot.enabled) return pointerFailure(Status::disabled);
+        if (!snapshot.bounds) return pointerFailure(Status::notFound, u"Target has no visible bounds");
+        const auto bounds = *snapshot.bounds;
+        const auto handle = state.layoutHandle(target.ref.id);
+        std::optional<std::size_t> optionIndex;
+        std::vector<OptionSnapshot> items;
+        if (target.ref.item) {
+            auto owner = state.describe(target.ref.id);
+            if (!owner || state.layoutHandle(target.ref.id) != handle) return pointerFailure(Status::notFound);
+            if (!owner->enabled) return pointerFailure(Status::disabled);
+            items = std::move(owner->items);
+            for (std::size_t index = 0; index < items.size(); ++index)
+                if (items[index].value == *target.ref.item) optionIndex = index;
+            if (!optionIndex) return pointerFailure(Status::notFound);
+        }
+        const int x = bounds.x + bounds.w / 2;
+        const int y = bounds.y + bounds.h / 2;
+        PointerReport report;
+        report.requested = target.ref;
+        const detail::HostSession::PointerFilter check = [&](const Placement* hit, std::optional<std::size_t> option) {
+            report.hit.reset();
+            if (hit) report.hit = NodeRef{hit->id};
+            if (hit && hit->component == handle && option && *option < items.size())
+                report.hit->item = items[*option].value;
+            if (hit && hit->component == handle && (!optionIndex || option == optionIndex) &&
+                state.layoutHandle(target.ref.id) == handle)
+                return true;
+            report.result = {Status::notFound, u"Pointer did not hit the requested target"};
+            return false;
+        };
+        const auto* hit = detail::hitPlacement(input.host.frame(), x, y);
+        if (!check(hit, hit ? input.host.frame().optionAt(*hit, x, y) : std::nullopt)) return report;
+        input.host.pointer({detail::PointerAction::press, x, y, false, input.timestamp()}, &check);
+        if (!report.result) return report;
+        if (!input.captured) {
+            input.host.cancelPointer();
+            report.result = {Status::notSupported, u"Target did not accept the pointer press"};
+            return report;
+        }
+        input.host.arrange();
+        input.host.pointer({detail::PointerAction::release, x, y, false, input.timestamp()}, &check);
+        report.captured = input.captured;
+        return report;
+    });
+}
+
+PointerReport TestingSession::doubleClick(const NodeSnapshot& target) {
+    auto current = ui();
+    if (!current || !pointer_ || pointer_->sending || pointer_->captured) return click(target);
+    auto& input = *pointer_;
+    struct GestureTimeScope {
+        std::optional<std::uint64_t>& time;
+        ~GestureTimeScope() { time.reset(); }
+    };
+    input.gestureTime = input.timestamp();
+    const GestureTimeScope gesture{input.gestureTime};
+    detail::access(**current.get()).clickRun_ = {};
+    auto first = click(target);
+    if (!first) return first;
+    return click(target);
+}
+
 Query<NodeSnapshot> TestingSession::node(const NodeRef& ref) const {
     auto current = ui();
     if (!current) return {current.status, std::move(current.message), {}};
     return (*current.get())->semantics().get(ref);
 }
 
+namespace {
+Query<std::vector<NodeSnapshot>> collectMatches(
+    SemanticTree& tree, std::optional<Role> role, std::optional<std::u16string_view> name) {
+    std::vector<NodeSnapshot> matches;
+    auto visit = [&](auto&& self, const NodeRef& parent) -> Result {
+        auto children = tree.children(parent);
+        if (!children) return {children.status, std::move(children.message)};
+        for (const auto& ref : *children.get()) {
+            auto snapshot = tree.get(ref);
+            if (!snapshot) return {snapshot.status, std::move(snapshot.message)};
+            if ((!role || snapshot.get()->role == *role) &&
+                (!name || snapshot.get()->name == *name))
+                matches.push_back(std::move(*snapshot.get()));
+            if (!ref.item) {
+                if (auto result = self(self, ref); !result) return result;
+            }
+        }
+        return {};
+    };
+    if (auto result = visit(visit, {}); !result)
+        return {result.status, std::move(result.message), {}};
+    return {Status::ok, {}, std::move(matches)};
+}
+}
+
 Query<std::vector<NodeSnapshot>> TestingSession::findAll(
     std::optional<Role> role, std::optional<std::u16string_view> name) const {
     auto current = ui();
     if (!current) return {current.status, std::move(current.message), {}};
-    return detail::publicOperation(nullptr, [&]() -> Query<std::vector<NodeSnapshot>> {
-        auto& tree = (*current.get())->semantics();
-        std::vector<NodeSnapshot> matches;
-        auto visit = [&](auto&& self, const NodeRef& parent) -> Result {
-            auto children = tree.children(parent);
-            if (!children) return {children.status, std::move(children.message)};
-            for (const auto& ref : *children.get()) {
-                auto snapshot = tree.get(ref);
-                if (!snapshot) return {snapshot.status, std::move(snapshot.message)};
-                if ((!role || snapshot.get()->role == *role) &&
-                    (!name || snapshot.get()->name == *name))
-                    matches.push_back(std::move(*snapshot.get()));
-                if (!ref.item) {
-                    if (auto result = self(self, ref); !result) return result;
-                }
-            }
-            return {};
-        };
-        if (auto result = visit(visit, {}); !result)
-            return {result.status, std::move(result.message), {}};
-        return {Status::ok, {}, std::move(matches)};
+    auto& environment = **current.get();
+    return detail::publicOperation(&detail::access(environment), [&] {
+        return collectMatches(environment.semantics(), role, name);
     });
 }
 
 Query<NodeSnapshot> TestingSession::findOne(
     std::optional<Role> role, std::optional<std::u16string_view> name) const {
-    auto matches = findAll(role, name);
-    if (!matches) return {matches.status, std::move(matches.message), {}};
-    if (matches.get()->empty()) return {Status::notFound, {}, {}};
-    if (matches.get()->size() != 1) return {Status::invalidValue, u"Multiple semantic nodes match", {}};
-    return {Status::ok, {}, std::move(matches.get()->front())};
+    auto current = ui();
+    if (!current) return {current.status, std::move(current.message), {}};
+    auto& environment = **current.get();
+    return detail::publicOperation(&detail::access(environment), [&]() -> Query<NodeSnapshot> {
+        auto matches = collectMatches(environment.semantics(), role, name);
+        if (!matches) return {matches.status, std::move(matches.message), {}};
+        if (matches.get()->empty()) return {Status::notFound, {}, {}};
+        if (matches.get()->size() != 1) return {Status::invalidValue, u"Multiple semantic nodes match", {}};
+        return {Status::ok, {}, std::move(matches.get()->front())};
+    });
 }
 
 Result TestingSession::perform(const NodeSnapshot& target, Verb verb, Argument argument) const {
@@ -86,7 +341,7 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&] {
-        auto result = state.advanceFrameTime(advance, true);
+        auto result = state.advanceFrameTime(advance, true, pointer_ ? &pointer_->claim : nullptr);
         if (result.status == Status::invalidValue)
             return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
         return result;
@@ -96,7 +351,12 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
 Result TestingSession::runFrame() noexcept {
     auto target = ui();
     if (!target) return {target.status, std::move(target.message)};
-    return (*target.get())->simulateFrame({});
+    auto& state = detail::access(**target.get());
+    return detail::publicOperation(&state, [&]() -> Result {
+        if (auto result = state.advanceFrameTime({}, false, pointer_ ? &pointer_->claim : nullptr); !result)
+            return result;
+        return state.dispatchFrames();
+    });
 }
 
 Result TestingSession::runUntilIdle(std::size_t maxFrames,
@@ -108,7 +368,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
         using Clock = std::chrono::steady_clock;
         if (frameInterval <= Clock::duration::zero())
             return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
-        if (auto result = state.advanceFrameTime({}, true); !result) return result;
+        if (auto result = state.advanceFrameTime({}, true, pointer_ ? &pointer_->claim : nullptr); !result) return result;
         for (std::size_t frames = 0; ; ++frames) {
             auto pending = state.animating();
             if (!pending) return {pending.status, std::move(pending.message)};
@@ -118,7 +378,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
                 return {Status::busy, tooltipPending ? u"Frame limit reached with a pending tooltip timer"
                                                      : u"Frame limit reached with runnable work remaining"};
             if (frames != 0) {
-                if (auto result = state.advanceFrameTime(frameInterval, true); !result) {
+                if (auto result = state.advanceFrameTime(frameInterval, true, pointer_ ? &pointer_->claim : nullptr); !result) {
                     if (result.status == Status::invalidValue)
                         return state.rejectUsage("TestingSession::runUntilIdle", std::move(result.message));
                     return result;
@@ -127,5 +387,42 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
             if (auto result = state.dispatchFrames(); !result) return result;
         }
     });
+}
+
+template<class Action>
+Result TestingSession::routeInput(Action action) const {
+    auto current = ui();
+    if (!current) return {current.status, std::move(current.message)};
+    if (!owned_) return {Status::notSupported, u"Input requires a session-owned UI"};
+    auto& state = detail::access(**current.get());
+    // Pointer attachment already holds this session's claim. Never release it
+    // between a key event and the next pointer event.
+    if (pointer_ ? pointer_->sending : state.hostClaimed_.test_and_set(std::memory_order_acquire))
+        return {Status::busy, u"UI is already routing input or attached to a host"};
+    struct Release {
+        detail::UiState& state;
+        std::atomic_flag& claim;
+        PointerState* pointer;
+        ~Release() {
+            state.setClipboard(nullptr);
+            if (pointer) pointer->sending = false;
+            else claim.clear(std::memory_order_release);
+        }
+    } release{state, state.hostClaimed_, pointer_.get()};
+    if (pointer_) pointer_->sending = true;
+    state.setClipboard(clipboard_.get());
+    return detail::publicOperation(&state, [&] { return action(state); });
+}
+
+Result TestingSession::keyDown(KeyPress key) const {
+    return routeInput([key](detail::UiState& state) { return state.keyDown(key); });
+}
+
+Result TestingSession::keyUp(Key key) const {
+    return routeInput([key](detail::UiState& state) { return state.keyUp(key); });
+}
+
+Result TestingSession::textInput(std::u16string_view text) const {
+    return routeInput([text](detail::UiState& state) { return state.textInput(text); });
 }
 }

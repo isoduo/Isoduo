@@ -1,0 +1,442 @@
+# Legacy suite	Legacy case	Discovered case	Configuration
+components	AC06 button activates once per press	Button.buttonActivatesOncePerPress	all
+application_calls	contained call	application_calls.containedCall	all
+application_calls	stopping call	application_calls.stoppingCall	all
+application_calls	answered call	application_calls.answeredCall	all
+application_calls	void call	application_calls.voidCall	all
+application_calls	stop reason of call	application_calls.stopReasonOfCall	all
+application_calls	rethrown call	application_calls.rethrownCall	all
+application_calls	immediate write	application_calls.immediateWrite	all
+application_calls	text immediate write	application_calls.textImmediateWrite	all
+application_calls	text confirmed write	application_calls.textConfirmedWrite_false	all
+application_calls	rich text confirmed write	application_calls.textConfirmedWrite_true	all
+application_calls	field confirmed write	application_calls.fieldConfirmedWrite	all
+application_calls	list selection	application_calls.listSelection	all
+application_calls	confirmation group	application_calls.confirmationGroup	all
+application_calls	button action	application_calls.buttonAction	all
+application_calls	button action replaces itself	application_calls.replacingButtonAction	all
+application_calls	framework action	application_calls.frameworkAction	all
+application_calls	dialog result	application_calls.dialogResult	all
+application_calls	page change	application_calls.pageChange	all
+application_calls	list items	application_calls.listItems	all
+application_calls	focus notification	application_calls.focusNotification	all
+application_calls	motion notification	application_calls.motionNotification	all
+application_calls	semantic subscriber	application_calls.semanticSubscriber	all
+components	clipboard callback exception	components.clipboardCallbackExceptionStopsOnlyItsUi	all
+components	#103 throwing read while connecting	components.throwingReadWhileConnecting	all
+components	#103 throwing subscribe keeps the connection	components.throwingSubscribeKeepsThePreviousConnection	all
+components	#103 synchronous notification during subscribe	components.synchronousNotificationDuringSubscribeIsSafe	all
+components	X04 registered component state applicability	components.componentTypeReportsStateApplicability	all
+components	Text field operations after a renderer failure	components.textFieldOperationsAfterARendererFailure	all
+components	G07 revalidate after focus callback	components.pointerDispatchRechecksARemovedFocusTarget	all
+components	G07 removal releases confirmation connection	components.removingConfirmationButtonReleasesItsFields	all
+components	G07 bounded removal storage	components.repeatedRemovalReclaimsComponentStorage	all
+components	General page membership	components.pageAcceptsNewMembersOfDifferentTypes	all
+components	G07 deferred removal and stale identity	components.removalWaitsForActionAndStaleHandleStaysInvalid	all
+components	C08 C09 list page admission	components.listMembersObeyPageScope	all
+components	G07 page changes do not recurse	components.tabChangeNotificationsDoNotRecurse	all
+components	page change callback replacing itself	components.pageChangeCallbackReplacingItself	all
+components	page change callback clearing itself	components.pageChangeCallbackClearingItself	all
+components	#342 button action replacing itself	components.buttonActionReplacingItself	all
+components	#342 change callback replacing itself	components.changeCallbackReplacingItself	all
+components	#342 change callback clearing itself	components.changeCallbackClearingItself	all
+components	#342 action and change callback keep their state	components.actionAndChangeCallbackKeepTheirState	all
+components	C09 disabled and modal admission	components.tabsRespectModalAndDisabledPointerTargets	all
+components	G11 cross-page rejection	components.crossPageConfirmationRevealsFirstErrorAndMarksOtherPages	all
+components	C09 manual tabs and hidden admission	components.tabsRequireExplicitActivationAndGuardHiddenPages	all
+components	L03 list selection survives reorder	components.listSelectionUsesStableIdentity	all
+components	C08 list focus and keyboard	components.listFocusAndKeyboardUseEnabledItems	all
+components	R11 list neighbor follows old identity order	components.listRecoversCursorWhenDataChanges	all
+components	G07 list write cannot reenter	components.listWriteCannotReenterItself	all
+components	#99 list selection hands a change record	components.listUserSelectionHandsAChangeRecord	all
+components	#99 list items dropping the selection	components.listItemsThatDropTheSelectionHandAnEmptyChange	all
+components	#99 list items disabling the selection	components.listItemsThatDisableTheSelectionHandAnEmptyChange	all
+components	#99 list reselection writes nothing	components.listSelectingTheSelectedItemWritesNothing	all
+components	#99 list rejection keeps the selection	components.listRejectedWriteKeepsTheSelection	all
+components	#99 list write requires a source	components.listWriteRequiresASourceFirst	all
+components	#99 label source repaints	components.labelSourceNotificationRepaintsTheNewText	all
+components	#99 label source replaced and validated	components.labelSourceIsReplacedAndRejectsIncompleteSources	all
+components	#99 label source ends with the Ui	components.labelSourceNotificationsEndWithTheUi	all
+components	#99 label read function	components.labelReadFunctionIsReadOnDemandAndReplaced	all
+components	C06 candidate and draft are separate	components.dropdownCandidateIsNotADraftUntilConfirmed	all
+components	F07 dropdown exit and option identity	components.dropdownLeavingAndReplacedOptionsAreSafe	all
+components	G07 dropdown changes do not recurse	components.dropdownOptionChangesDoNotRecurseIntoNotifications	all
+components	G07 dropdown programmatic edits repaint	components.dropdownProgrammaticEditsRequestAFrame	all
+components	G11 edits during numeric submission	components.sliderGroupPreservesEditsDuringSubmission	all
+components	C12 progress source lifecycle	components.progressSourceIsReadOnlyAndDisconnects	all
+components	G10 numeric source and conflict lifecycle	components.sliderSourceConflictAndInvalidUpdates	all
+components	N04 non-divisible steps and keys	components.sliderNonDivisibleRangeAndKeyboard	all
+components	N04 invalid slider ranges	components.sliderRejectsInvalidRanges	all
+components	slider source connection preconditions	components.sliderSourceConnectionPreconditionsPreserveTheExistingConnection	all
+components	slider request and application rejection have distinct diagnostics	components.sliderRequestAndApplicationRejectionHaveDistinctDiagnostics	all
+components	C07 numeric draft and confirmation	components.sliderConnectedDraftIsConfirmedAsANumber	all
+components	Semantic field writes request a frame	components.semanticFieldWritesRequestAFrameWithoutSourceNotifications	all
+components	G04 selection operations reflect write admission	components.unconnectedSelectionComponentsDoNotAdvertiseWrites	all
+components	G10 standalone typed confirmations	components.standaloneBooleanAndOptionConfirmation	all
+components	G11 radio conflict and latest	components.radioSourceConflictCanBeResolved	all
+components	G11 mixed rejection	components.mixedRejectionMarksEachFieldAndFocusesFirst	all
+components	N03 all disabled options	components.radioAllDisabledRemainsEmptyAndTabCanLeave	all
+components	G11 mixed confirmation batch	components.mixedConfirmationSubmitsOneBatch	all
+components	C05 empty selection and disabled options	components.radioCanStartEmptyAndSkipDisabledOptions	all
+components	C04 keyboard and disabled semantics	components.checkboxInputAndDisabledStateAgree	all
+components	C04 key press on an unwired checkbox	components.keyPressOnAnUnwiredCheckboxReportsNoUsageError	all
+components	C04 connected checkbox toggles	components.checkboxTogglesAConnectedBoolean	all
+components	Standalone confirmation shares command guard	components.confirmedFieldRespectsSharedCommandGuard	all
+components	Public text operations obey restrictions	components.publicTextOperationsObeyRestrictions	all
+components	Handle queries report expiry	components.handleQueriesReportExpiry	all
+components	Configuration requires UI thread	components.configurationRequiresUiThread	all
+components	Worker reads are rejected before component lookup	components.workerReadsAreRejectedBeforeComponentLookup	all
+components	G11 confirmation action cannot be replaced	components.groupActionCannotBeReplaced	all
+components	G10 unconnected text rejects edits	components.unconnectedTextRejectsEdits	all
+components	G10 standalone confirmed connection	components.ungroupedConfirmedConnectionWritesOnlyOnConfirm	all
+components	G10 source notifications request a repaint	components.sourceNotificationsRequestARepaint	all
+components	G10 cancel clears rejection without writing	components.cancellingARejectedDraftClearsItsErrorWithoutWriting	all
+components	G10 explicit immediate write retains rejected draft	components.explicitImmediateWriteKeepsARejectedDraft	all
+components	G11 a fresh draft starts at the current source	components.editingAgainAfterMatchingTheSourceUsesTheNewOrigin	all
+components	G11 source updates preserve composition	components.sourceUpdateDuringCompositionKeepsPreedit	all
+components	G10 connected text requires explicit write timing	components.connectedTextRequiresExplicitWriteTiming	all
+components	G11 confirmation blocks reentry but preserves new edits	components.confirmationBlocksReentryButPreservesNewEdits	all
+components	G11 rejected group retains drafts and focuses first error	components.rejectedGroupKeepsDraftsAndFocusesFirstError	all
+components	G11 confirmation submits draft and origin and keeps history	components.confirmationSubmitsDraftAndOriginAndKeepsHistory	all
+components	a reset restarts the draft from the source	components.resettingToTheSourceRestartsTheDraftFromIt	all
+components	G11 source conflicts preserve drafts until cancel	components.sourceConflictKeepsDraftUntilCancelled	all
+components	G10 source updates follow component lifetime	components.sourceUpdatesFollowTheComponentLifetime	all
+components	G10 typed handles expire with their component tree	components.handlesExpireWithTheirComponentTree	all
+components	C01 labels associate by target id	components.labelsAssociateByTargetId	all
+components	C01 field error has one source	components.fieldErrorHasOneSource	all
+components	AC11 tab order skips labels and disabled	components.tabOrderSkipsLabelsAndDisabled	all
+components	AC09 typing records one history entry per input	components.typingRecordsOneHistoryEntryPerInput	all
+components	AC08 caret moves by code point and extends with Shift	components.caretMovesByCodePointAndExtendsWithShift	all
+components	Clipboard unavailable differs from no text	components.clipboardReportsUnavailableSeparatelyFromEmpty	all
+components	AC09 paste turns each line break into one space	components.pasteTurnsEachLineBreakIntoOneSpace	all
+components	AC10 read-only allows viewing and copying only	components.readOnlyAllowsViewingAndCopyingOnly	all
+components	AC10 disabled field refuses every entry and keeps data	components.disabledFieldRefusesEveryEntryAndKeepsData	all
+components	AC14 composition commits once and never applies	components.compositionCommitsOnceAndNeverApplies	all
+components	E01 composition page switch by pointer	components.compositionPageSwitchPointer	all
+components	G07 focus notifications queue instead of recursing	components.focusNotificationsQueueInsteadOfRecursing	all
+components	AC10 keyboard editing obeys the same admission	components.keyboardEditingObeysTheSameAdmission	all
+components	AC08 over-limit edit is rejected whole	components.overLimitEditIsRejectedWhole	all
+components	invalid text input preserves the selection and redo	components.invalidTextInputPreservesTheSelectionAndRedo	all
+components	invalid typed text edits preserve selection and redo	components.invalidTypedTextEditsPreserveSelectionAndRedo	all
+components	standalone preedit replaces a reverse selection	components.standaloneEditSessionPreeditReplacesAReverseSelection	all
+components	public validation and paste normalization agree	components.publicValidationAndPasteNormalizationAgree	all
+components	AC11 owner hears focus moves and semantics list actions	components.ownerHearsFocusMovesAndSemanticsListActions	all
+field_connection	confirmation group: every kind in one batch	field_connection.groupSubmitsEveryKindAsOneBatch	all
+field_connection	checkbox: refused connections	field_connection.refusesWhatItCannotConnectOrWrite_Checkbox	all
+field_connection	checkbox: follows its source	field_connection.fieldWithoutDraftFollowsSource_Checkbox	all
+field_connection	checkbox: keeps and marks a draft	field_connection.draftIsKeptAndMarked_Checkbox	all
+field_connection	checkbox: a new source replaces the draft	field_connection.replacementStartsFromTheNewSource_Checkbox	all
+field_connection	checkbox: failed subscribe	field_connection.failedSubscribeLeavesTheUiRunning_Checkbox	all
+field_connection	checkbox: immediate write	field_connection.immediateWriteSucceeds_Checkbox	all
+field_connection	checkbox: refused immediate write	field_connection.immediateWriteIsRefused_Checkbox	all
+field_connection	checkbox: running immediate write	field_connection.runningImmediateWriteIsNotReentered_Checkbox	all
+field_connection	checkbox: throwing immediate write	field_connection.immediateWriteThrows_Checkbox	all
+field_connection	checkbox: confirmed write	field_connection.confirmedWriteTakesTheDraft_Checkbox	all
+field_connection	checkbox: origin of a lagging draft	field_connection.draftTheSourceDidNotFollowKeepsItsOrigin_Checkbox	all
+field_connection	checkbox: use latest	field_connection.useLatestDiscardsTheDraft_Checkbox	all
+field_connection	checkbox: group accepts the draft	field_connection.groupAcceptsTheDraft_Checkbox	all
+field_connection	checkbox: group refuses the field	field_connection.groupRefusesTheField_Checkbox	all
+field_connection	checkbox: group submit throws	field_connection.groupSubmitThrows_Checkbox	all
+field_connection	text: refused connections	field_connection.refusesWhatItCannotConnectOrWrite_PlainText	all
+field_connection	text: follows its source	field_connection.fieldWithoutDraftFollowsSource_PlainText	all
+field_connection	text: keeps and marks a draft	field_connection.draftIsKeptAndMarked_PlainText	all
+field_connection	text: a new source replaces the draft	field_connection.replacementStartsFromTheNewSource_PlainText	all
+field_connection	text: failed subscribe	field_connection.failedSubscribeLeavesTheUiRunning_PlainText	all
+field_connection	text: immediate write	field_connection.immediateWriteSucceeds_PlainText	all
+field_connection	text: refused immediate write	field_connection.immediateWriteIsRefused_PlainText	all
+field_connection	text: running immediate write	field_connection.runningImmediateWriteIsNotReentered_PlainText	all
+field_connection	text: throwing immediate write	field_connection.immediateWriteThrows_PlainText	all
+field_connection	text: confirmed write	field_connection.confirmedWriteTakesTheDraft_PlainText	all
+field_connection	text: origin of a lagging draft	field_connection.draftTheSourceDidNotFollowKeepsItsOrigin_PlainText	all
+field_connection	text: use latest	field_connection.useLatestDiscardsTheDraft_PlainText	all
+field_connection	text: group accepts the draft	field_connection.groupAcceptsTheDraft_PlainText	all
+field_connection	text: group refuses the field	field_connection.groupRefusesTheField_PlainText	all
+field_connection	text: group submit throws	field_connection.groupSubmitThrows_PlainText	all
+field_connection	text: the other kind of connection	field_connection.textFieldRefusesTheOtherKindOfConnection	all
+field_connection	text: unusable source value	field_connection.textSourceValueTheFieldCannotHoldIsPassedOver	all
+field_connection	text: composition	field_connection.textCompositionHoldsOffTheSource	all
+field_connection	text: throwing read	field_connection.textSourceThrowingOnReadStopsTheUi	all
+field_connection	rich text: refused connections	field_connection.refusesWhatItCannotConnectOrWrite_RichTextKind	all
+field_connection	rich text: follows its source	field_connection.fieldWithoutDraftFollowsSource_RichTextKind	all
+field_connection	rich text: keeps and marks a draft	field_connection.draftIsKeptAndMarked_RichTextKind	all
+field_connection	rich text: draft against a third value	field_connection.draftIsMarkedWhenTheSourceMovesToAThirdValue_RichTextKind	all
+field_connection	rich text: a new source replaces the draft	field_connection.replacementStartsFromTheNewSource_RichTextKind	all
+field_connection	rich text: failed subscribe	field_connection.failedSubscribeLeavesTheUiRunning_RichTextKind	all
+field_connection	rich text: immediate write	field_connection.immediateWriteSucceeds_RichTextKind	all
+field_connection	rich text: refused immediate write	field_connection.immediateWriteIsRefused_RichTextKind	all
+field_connection	rich text: running immediate write	field_connection.runningImmediateWriteIsNotReentered_RichTextKind	all
+field_connection	rich text: throwing immediate write	field_connection.immediateWriteThrows_RichTextKind	all
+field_connection	rich text: confirmed write	field_connection.confirmedWriteTakesTheDraft_RichTextKind	all
+field_connection	rich text: origin of a lagging draft	field_connection.draftTheSourceDidNotFollowKeepsItsOrigin_RichTextKind	all
+field_connection	rich text: use latest	field_connection.useLatestDiscardsTheDraft_RichTextKind	all
+field_connection	rich text: group accepts the draft	field_connection.groupAcceptsTheDraft_RichTextKind	all
+field_connection	rich text: group refuses the field	field_connection.groupRefusesTheField_RichTextKind	all
+field_connection	rich text: group submit throws	field_connection.groupSubmitThrows_RichTextKind	all
+field_connection	rich text: unusable source value	field_connection.richSourceValueIsNormalizedOrPassedOver	all
+field_connection	rich text: composition	field_connection.richCompositionHoldsOffTheSource	all
+field_connection	rich text: throwing read	field_connection.richSourceThrowingOnReadStopsTheUi	all
+field_connection	radio group: refused connections	field_connection.refusesWhatItCannotConnectOrWrite_RadioGroup	all
+field_connection	radio group: follows its source	field_connection.fieldWithoutDraftFollowsSource_RadioGroup	all
+field_connection	radio group: keeps and marks a draft	field_connection.draftIsKeptAndMarked_RadioGroup	all
+field_connection	radio group: draft against a third value	field_connection.draftIsMarkedWhenTheSourceMovesToAThirdValue_RadioGroup	all
+field_connection	radio group: a new source replaces the draft	field_connection.replacementStartsFromTheNewSource_RadioGroup	all
+field_connection	radio group: failed subscribe	field_connection.failedSubscribeLeavesTheUiRunning_RadioGroup	all
+field_connection	radio group: immediate write	field_connection.immediateWriteSucceeds_RadioGroup	all
+field_connection	radio group: refused immediate write	field_connection.immediateWriteIsRefused_RadioGroup	all
+field_connection	radio group: running immediate write	field_connection.runningImmediateWriteIsNotReentered_RadioGroup	all
+field_connection	radio group: throwing immediate write	field_connection.immediateWriteThrows_RadioGroup	all
+field_connection	radio group: confirmed write	field_connection.confirmedWriteTakesTheDraft_RadioGroup	all
+field_connection	radio group: origin of a lagging draft	field_connection.draftTheSourceDidNotFollowKeepsItsOrigin_RadioGroup	all
+field_connection	radio group: use latest	field_connection.useLatestDiscardsTheDraft_RadioGroup	all
+field_connection	radio group: group accepts the draft	field_connection.groupAcceptsTheDraft_RadioGroup	all
+field_connection	radio group: group refuses the field	field_connection.groupRefusesTheField_RadioGroup	all
+field_connection	radio group: group submit throws	field_connection.groupSubmitThrows_RadioGroup	all
+field_connection	slider: refused connections	field_connection.refusesWhatItCannotConnectOrWrite_Slider	all
+field_connection	slider: follows its source	field_connection.fieldWithoutDraftFollowsSource_Slider	all
+field_connection	slider: keeps and marks a draft	field_connection.draftIsKeptAndMarked_Slider	all
+field_connection	slider: a new source replaces the draft	field_connection.replacementStartsFromTheNewSource_Slider	all
+field_connection	slider: failed subscribe	field_connection.failedSubscribeLeavesTheUiRunning_Slider	all
+field_connection	slider: immediate write	field_connection.immediateWriteSucceeds_Slider	all
+field_connection	slider: refused immediate write	field_connection.immediateWriteIsRefused_Slider	all
+field_connection	slider: running immediate write	field_connection.runningImmediateWriteIsNotReentered_Slider	all
+field_connection	slider: throwing immediate write	field_connection.immediateWriteThrows_Slider	all
+field_connection	slider: confirmed write	field_connection.confirmedWriteTakesTheDraft_Slider	all
+field_connection	slider: origin of a lagging draft	field_connection.draftTheSourceDidNotFollowKeepsItsOrigin_Slider	all
+field_connection	slider: use latest	field_connection.useLatestDiscardsTheDraft_Slider	all
+field_connection	slider: group accepts the draft	field_connection.groupAcceptsTheDraft_Slider	all
+field_connection	slider: group refuses the field	field_connection.groupRefusesTheField_Slider	all
+field_connection	slider: group submit throws	field_connection.groupSubmitThrows_Slider	all
+field_connection	slider: validates the initial value	field_connection.sliderValidatesTheInitialValue	all
+field_connection	slider: reads again after subscribing	field_connection.sliderReadsAgainAfterSubscribing	all
+field_connection	slider: invalid source change	field_connection.sliderKeepsItsValueOnAnInvalidChange	all
+field_connection	dropdown: refused connections	field_connection.refusesWhatItCannotConnectOrWrite_Dropdown	all
+field_connection	dropdown: follows its source	field_connection.fieldWithoutDraftFollowsSource_Dropdown	all
+field_connection	dropdown: keeps and marks a draft	field_connection.draftIsKeptAndMarked_Dropdown	all
+field_connection	dropdown: draft against a third value	field_connection.draftIsMarkedWhenTheSourceMovesToAThirdValue_Dropdown	all
+field_connection	dropdown: a new source replaces the draft	field_connection.replacementStartsFromTheNewSource_Dropdown	all
+field_connection	dropdown: failed subscribe	field_connection.failedSubscribeLeavesTheUiRunning_Dropdown	all
+field_connection	dropdown: immediate write	field_connection.immediateWriteSucceeds_Dropdown	all
+field_connection	dropdown: refused immediate write	field_connection.immediateWriteIsRefused_Dropdown	all
+field_connection	dropdown: running immediate write	field_connection.runningImmediateWriteIsNotReentered_Dropdown	all
+field_connection	dropdown: throwing immediate write	field_connection.immediateWriteThrows_Dropdown	all
+field_connection	dropdown: confirmed write	field_connection.confirmedWriteTakesTheDraft_Dropdown	all
+field_connection	dropdown: origin of a lagging draft	field_connection.draftTheSourceDidNotFollowKeepsItsOrigin_Dropdown	all
+field_connection	dropdown: use latest	field_connection.useLatestDiscardsTheDraft_Dropdown	all
+field_connection	dropdown: group accepts the draft	field_connection.groupAcceptsTheDraft_Dropdown	all
+field_connection	dropdown: group refuses the field	field_connection.groupRefusesTheField_Dropdown	all
+field_connection	dropdown: group submit throws	field_connection.groupSubmitThrows_Dropdown	all
+field_connection	dropdown: no selection for a value it cannot show	field_connection.dropdownShowsNoSelectionForAValueItCannotShow	all
+field_connection	dropdown: draft over a value it cannot show	field_connection.dropdownDraftStartsFromTheValueItCannotShow	all
+field_connection	dropdown: use a latest value it cannot show	field_connection.dropdownUsesALatestValueItCannotShow	all
+field_connection	dropdown: keeps no selection when the source moves on	field_connection.dropdownKeepsNoSelectionWhenTheSourceMovesOn	all
+field_connection	list: refused connections	field_connection.refusesWhatItCannotConnectOrWrite_List	all
+field_connection	list: follows its source	field_connection.fieldWithoutDraftFollowsSource_List	all
+field_connection	list: a new source replaces the old one	field_connection.replacementStartsFromTheNewSource_List	all
+field_connection	list: failed subscribe	field_connection.failedSubscribeLeavesTheUiRunning_List	all
+field_connection	list: immediate write	field_connection.immediateWriteSucceeds_List	all
+field_connection	list: refused immediate write	field_connection.refusedImmediateWriteLeavesTheSourceValue_List	all
+field_connection	list: running immediate write	field_connection.listRefusesChangesWhileItsWriteRuns	all
+field_connection	list: throwing immediate write	field_connection.immediateWriteThrows_List	all
+field_connection	checkbox: stateful reader	field_connection.statefulReaderKeepsItsStateBetweenReads_Checkbox	all
+field_connection	text: stateful reader	field_connection.statefulReaderKeepsItsStateBetweenReads_PlainText	all
+field_connection	rich text: stateful reader	field_connection.statefulReaderKeepsItsStateBetweenReads_RichTextKind	all
+field_connection	radio group: stateful reader	field_connection.statefulReaderKeepsItsStateBetweenReads_RadioGroup	all
+field_connection	slider: stateful reader	field_connection.statefulReaderKeepsItsStateBetweenReads_Slider	all
+field_connection	dropdown: stateful reader	field_connection.statefulReaderKeepsItsStateBetweenReads_Dropdown	all
+field_connection	list: stateful reader	field_connection.statefulReaderKeepsItsStateBetweenReads_List	all
+field_connection	checkbox: removed by a snapshot reader	field_connection.notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Checkbox	all
+field_connection	text: removed by a snapshot reader	field_connection.notifiedFieldRemovedDuringTheCaptureIsLeftAlone_PlainText	all
+field_connection	rich text: removed by a snapshot reader	field_connection.notifiedFieldRemovedDuringTheCaptureIsLeftAlone_RichTextKind	all
+field_connection	radio group: removed by a snapshot reader	field_connection.notifiedFieldRemovedDuringTheCaptureIsLeftAlone_RadioGroup	all
+field_connection	slider: removed by a snapshot reader	field_connection.notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Slider	all
+field_connection	dropdown: removed by a snapshot reader	field_connection.notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Dropdown	all
+field_connection	list: removed by a snapshot reader	field_connection.notifiedFieldRemovedDuringTheCaptureIsLeftAlone_List	all
+field_connection	#340 a label read that replaces its source	field_connection.labelReadReplacingItsSource	all
+field_connection	#340 a progress read that replaces its source	field_connection.progressReadReplacingItsSource	all
+field_connection	#340 a list read that replaces its source	field_connection.listReadReplacingItsSource	all
+field_connection	#340 a field read that replaces its source	field_connection.fieldReadsReplacingTheirSource	all
+field_connection	#340 a mutable read keeps its state	field_connection.mutableReadKeepsItsState	all
+field_connection	#340 a write that replaces itself	field_connection.writesReplacingThemselves	all
+field_connection	#344 connecting a label asks for a repaint	field_connection.connectingAsksForARepaint_ShownLabel	all
+field_connection	#344 connecting a progress bar asks for a repaint	field_connection.connectingAsksForARepaint_ShownProgress	all
+field_connection	label: source reads and repaints	field_connection.sourceReadsAndRepaints_ShownLabel	all
+field_connection	label: switching between reader and subscription	field_connection.labelSwitchesBetweenReaderAndSubscription	all
+field_connection	label: notifications require the current installation	field_connection.labelNotificationRequiresCurrentInstallation	all
+field_connection	label: subscription cleanup after stop	field_connection.stoppedLabelConnectionEndsAtTeardown	all
+field_connection	progress: source reads and repaints	field_connection.sourceReadsAndRepaints_ShownProgress	all
+field_connection	checkbox: source reads and repaints	field_connection.sourceReadsAndRepaints_Checkbox	all
+field_connection	text: source reads and repaints	field_connection.sourceReadsAndRepaints_PlainText	all
+field_connection	rich text: source reads and repaints	field_connection.sourceReadsAndRepaints_RichTextKind	all
+field_connection	rich text: removal and reuse of the field ID	field_connection.richSourceEndsAtRemoval	all
+field_connection	radio group: source reads and repaints	field_connection.sourceReadsAndRepaints_RadioGroup	all
+field_connection	slider: source reads and repaints	field_connection.sourceReadsAndRepaints_Slider	all
+field_connection	dropdown: source reads and repaints	field_connection.sourceReadsAndRepaints_Dropdown	all
+field_connection	list: source reads and repaints	field_connection.sourceReadsAndRepaints_List	all
+field_connection	#345 label: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_ShownLabel	all
+field_connection	#345 progress: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_ShownProgress	all
+field_connection	#345 checkbox: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_Checkbox	all
+field_connection	#345 text: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_PlainText	all
+field_connection	#345 rich text: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_RichTextKind	all
+field_connection	#345 radio group: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_RadioGroup	all
+field_connection	#345 dropdown: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_Dropdown	all
+field_connection	#345 list: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_List	all
+field_connection	#345 slider: a source connected while another connects	field_connection.sourcesConnectedInsideAConnection_Slider	all
+field_connection	#345 slider: an initial read that connects another source	field_connection.sliderInitialReadConnectingAnotherSource	all
+field_connection	label: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_ShownLabel	all
+field_connection	progress: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_ShownProgress	all
+field_connection	checkbox: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_Checkbox	all
+field_connection	text: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_PlainText	all
+field_connection	rich text: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_RichTextKind	all
+field_connection	radio group: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_RadioGroup	all
+field_connection	slider: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_Slider	all
+field_connection	dropdown: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_Dropdown	all
+field_connection	list: failure during nested subscription	field_connection.oneSubscriptionFailsDuringReplacement_List	all
+field_connection	#346 checkbox: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_Checkbox_true	all
+field_connection	#346 checkbox: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_Checkbox_false	all
+field_connection	#346 text: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_PlainText_true	all
+field_connection	#346 text: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_PlainText_false	all
+field_connection	#346 rich text: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_RichTextKind_true	all
+field_connection	#346 rich text: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_RichTextKind_false	all
+field_connection	#346 radio group: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_RadioGroup_true	all
+field_connection	#346 radio group: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_RadioGroup_false	all
+field_connection	#346 slider: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_Slider_true	all
+field_connection	#346 slider: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_Slider_false	all
+field_connection	#346 dropdown: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_Dropdown_true	all
+field_connection	#346 dropdown: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_Dropdown_false	all
+field_connection	#346 list: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_List_true	all
+field_connection	#346 list: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_List_false	all
+field_connection	#346 label: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_ShownLabel_true	all
+field_connection	#346 label: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_ShownLabel_false	all
+field_connection	#346 progress: notification overwritten while it runs	field_connection.notificationDroppedWhileItRuns_ShownProgress_true	all
+field_connection	#346 progress: notification cleared while it runs	field_connection.notificationDroppedWhileItRuns_ShownProgress_false	all
+field_connection	#347 text: connection repaint counts	field_connection.connectingAsksForARepaint_PlainText	all
+field_connection	#347 rich text: connection repaint counts	field_connection.connectingAsksForARepaint_RichTextKind	all
+field_connection	#347 text: replacing a source clears the conflict mark	field_connection.replacementWithoutUsableText_PlainText_true	all
+field_connection	#347 rich text: replacing a source clears the conflict mark	field_connection.replacementWithoutUsableText_RichTextKind_true	all
+field_connection	#347 text: replacing a source disables Cut	field_connection.replacementWithoutUsableText_PlainText_false	all
+field_connection	#347 rich text: replacing a source disables Cut	field_connection.replacementWithoutUsableText_RichTextKind_false	all
+handles	the list covers every handle kind	handles.listCoversEveryKind	all
+handles	every operation of every handle answers not_found after the Ui ends	handles.everyOperationAfterTheUiEndsIsNotFound	all
+handles	every operation of a removed component's handle answers not_found	handles.everyOperationOfARemovedComponentIsNotFound	all
+handles	default handles equal each other and no real handle	handles.emptyHandlesEqualEachOtherAndNoRealOne	all
+handles	a handle equals its copy	handles.aHandleEqualsItsCopy	all
+handles	the same id in another Ui is another handle	handles.theSameIdInAnotherUiDiffers	all
+handles	a handle handed back by the framework equals the one from creation	handles.aHandleTheFrameworkHandsBackEqualsTheOneFromCreation	all
+handles	a recreated button is another handle	handles.aRecreatedButtonIsAnotherHandle	all
+handles	source read growth keeps handles and declaration order	handles.sourceReadGrowthKeepsHandlesAndDeclarationOrder	all
+handles	a menu attached again to the same target is the same handle	handles.aMenuAttachedAgainIsTheSameHandle	all
+handles	a tooltip on a recreated button is another handle	handles.aTooltipOnARecreatedButtonIsAnotherHandle	all
+snapshots	normal	snapshots.normal	all
+snapshots	disabled	snapshots.disabled	all
+snapshots	read_only	snapshots.readOnly	all
+snapshots	context_menu_open	snapshots.contextMenuOpen	all
+snapshots	attached_error_visible	snapshots.attachedErrorVisible	all
+snapshots	hidden	snapshots.hidden	all
+snapshots	blocked_by_modal	snapshots.blockedByModal	all
+snapshots	multiline_scrolled	snapshots.multilineScrolled	all
+snapshots	scrolled_offscreen	snapshots.scrolledOffscreen	all
+snapshots	errors	snapshots.errors	all
+snapshots	dropdown_open	snapshots.dropdownOpen	all
+snapshots	component_equality	snapshots.componentEquality	all
+snapshots	node_equality	snapshots.nodeEquality	all
+snapshots	snapshots keep their values after editing	snapshots.snapshotsKeepTheirValuesAfterEditing	all
+option_nodes	normal	option_nodes.normal	all
+option_nodes	disabled	option_nodes.disabled	all
+option_nodes	option_disabled	option_nodes.optionDisabled	all
+option_nodes	hidden	option_nodes.hidden	all
+option_nodes	blocked_by_modal	option_nodes.blockedByModal	all
+option_nodes	errors	option_nodes.errors	all
+option_nodes	page_errors	option_nodes.pageErrors	all
+option_nodes	dropdown_open	option_nodes.dropdownOpen	all
+option_nodes	focus_events	option_nodes.focusEvents	all
+option_nodes	programmatic_focus	option_nodes.programmaticFocus	all
+option_nodes	focus_states	option_nodes.focusStates	all
+option_nodes	focus_admission_and_reveal	option_nodes.focusAdmissionAndReveal	all
+option_nodes	page_focus_after_blur	option_nodes.pageFocusRechecksAfterBlur	all
+option_nodes	snapshot_read_budget	option_nodes.snapshotReadBudget	all
+option_nodes	context_menu_open	option_nodes.contextMenuOpen	all
+removals	slider removal distinguishes validation from the subscribed read	removals.sliderRemovalDistinguishesValidationFromTheSubscribedRead	all
+removals	#104 eight removable kinds	removals.allEightKindsCanBeRemoved	all
+removals	every built-in type releases what it holds once	removals.everyBuiltInTypeReleasesWhatItHoldsOnce	all
+removals	drawing area callbacks are released with the component	removals.drawingAreaCallbacksAreReleasedWithTheComponent	all
+removals	source read requesting removal	removals.sourceReadRequestingRemovalLeavesTheFieldAlone	all
+removals	list subscribe requesting removal	removals.listSubscribeRequestingRemovalSkipsTheRead	all
+removals	creation during the capture of another	removals.creationDuringTheCaptureCannotTakeTheIdInProgress	all
+removals	#311 dialog member removed during the capture	removals.dialogMemberRemovedDuringTheCaptureFailsTheCreation	all
+removals	#311 tooltip source removed during the capture	removals.tooltipSourceRemovedDuringTheCaptureFailsTheCreation	all
+removals	#311 page member removed during the capture	removals.pageMemberRemovedDuringTheCaptureFailsTheCreation	all
+removals	paged state and members in the generic flow	removals.pagedStateEndsWithItsUiAndForgetsRemovedMembers	all
+removals	page error marks across removal and ID reuse	removals.pageErrorMarkFollowsTheMembersItHolds	all
+removals	#104 confirmation membership removal	removals.confirmationLosesRemovedDraftsAndDissolves	all
+removals	confirmation button removal during submission	removals.confirmationButtonRemovalFinishesSubmission	all
+removals	confirmation dissolution preserves surviving fields	removals.confirmationDissolutionPreservesSurvivingFields	all
+removals	confirmation groups are independent across environments	removals.confirmationGroupsAreIndependentAcrossEnvironments	all
+removals	recreated confirmation button has independent submission	removals.recreatedConfirmationButtonHasIndependentSubmission	all
+removals	#104 composing field removal	removals.removalDiscardsCompositionAndSkipsBlur	all
+removals	#104 name label and orphan removal	removals.nameLabelsFallBackAndOrphansReassociate	all
+removals	#104 dialog removal protection	removals.dialogReferencesCannotBeRemoved	all
+removals	#104 retained frame removal	removals.retainedFramesRejectRemovedScrollRegions	all
+removals	registered type state ends with its component	removals.registeredTypeStateEndsWithItsComponent	all
+removals	stale component context cannot retarget	removals.staleComponentContextCannotRetarget	all
+removals	destroying the UI ends registered type subscriptions	removals.destroyingTheUiEndsRegisteredTypeSubscriptions	all
+removals	failed unsubscribe at removal stops the UI	removals.failedUnsubscribeAtRemovalStopsTheUi	all
+removals	#330 a pending component refuses owner writes	removals.pendingTargetRefusesOwnerWrites	all
+removals	#330 a write-back that removes its field keeps its result	removals.writeBackRemovingItsFieldKeepsItsResult	all
+removals	#330 a confirmation that removes a member keeps its result	removals.confirmationRemovingAMemberKeepsItsResult	all
+removals	#330 a list read that removes the list	removals.listReadRemovingTheListStopsItsWrites	all
+removals	#330 a list write-back that removes the list	removals.listWriteRemovingTheList	all
+removals	#330 a clipboard call that removes the field	removals.clipboardRemovingTheFieldStopsTheEdit	all
+removals	#330 a menu opening whose target is removed	removals.menuOpeningWhoseTargetIsRemovedAnswersNotFound	all
+removals	#330 a composition write-back that removes the focus target	removals.focusTargetRemovedByTheCompositionWriteBack	all
+removals	#330 a blur callback that removes the target	removals.blurRemovingTheTargetStopsWhatFollows	all
+removals	#330 a relayout that removes the field	removals.relayoutRemovingTheFieldStopsTheCaret	all
+removals	#336 dispatch while arranging	removals.dispatchWhileArrangingKeepsThePendingRecord	all
+removals	#336 dispatch in a nested operation	removals.dispatchInANestedOperationKeepsThePendingRecord	all
+removals	#336 dispatch during a commit	removals.dispatchDuringACommitLeavesTheRestToIt	all
+removals	#338 a source removing during an event capture	removals.sourceRemovingDuringAnEventCapture	all
+removals	#338 a source removing during a public read	removals.sourceRemovingDuringAPublicRead	all
+removals	#338 a removal after a node was captured	removals.removalAfterANodeWasCapturedIsAnnounced	all
+component_registry	key policy of every built-in type	component_registry.keyPolicyOfEveryBuiltInType	all
+component_registry	semantics of every built-in type	component_registry.semanticsOfEveryBuiltInType	all
+component_registry	confirm verb of every built-in type	component_registry.confirmVerbOfEveryBuiltInType	all
+component_registry	built-in types name themselves	component_registry.builtInTypesNameThemselves	all
+component_registry	a registered type takes part in keys, pointer and semantics	component_registry.aRegisteredTypeTakesPartInKeysPointerAndSemantics	all
+component_registry	a type written against the component context takes part in keys, pointer and semantics	component_registry.aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics	all
+component_registry	an operation checks on the read layer before it applies on the write layer	component_registry.anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer	all
+component_registry	the read layer keeps the same field when a source adds components	component_registry.theReadLayerKeepsTheSameFieldWhenASourceAddsComponents	all
+component_registry	the layer finds its record again after a source adds components	component_registry.theLayerFindsItsRecordAgainAfterASourceAddsComponents	all
+component_registry	a type asks about its record after reading its source	component_registry.aTypeAsksAboutItsRecordAfterReadingItsSource	all
+component_registry	a horizontal label keeps its layout settings when its source adds components	component_registry.aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents	all
+component_registry	a vertical label keeps its layout settings when its source adds components	component_registry.aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents	all
+component_registry	the text falls back to the same component's value when its source fails	component_registry.theTextFallsBackToTheSameComponentsValueWhenItsSourceFails	all
+component_registry	the verbs of a built-in type are asked without reading its source	component_registry.theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource	all
+component_registry	a placed type that reads its source when described survives the name check	component_registry.aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck	all
+component_registry	the layer answers for a record its source removed	component_registry.theLayerAnswersForARecordItsSourceRemoved	all
+component_registry	a label describes itself when its source adds components	component_registry.aLabelDescribesItselfWhenItsSourceAddsComponents	all
+component_registry	a text field describes itself when its name label's source adds components	component_registry.aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents	all
+component_registry	a progress bar describes itself when its source adds components	component_registry.aProgressBarDescribesItselfWhenItsSourceAddsComponents	all
+component_registry	a source that removes the arranged component ends it after the pass	component_registry.aSourceThatRemovesTheArrangedComponentEndsItAfterThePass	all
+component_registry	every type keeps its layout when a source adds components	component_registry.everyTypeKeepsItsLayoutWhenASourceAddsComponents	all
+component_registry	every type keeps its layout when a source removes it and adds components	component_registry.everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents	all
+component_registry	every type keeps its layout when its text measure adds components	component_registry.everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents	all
+component_registry	every type keeps its layout when a source removes an earlier component	component_registry.everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent	all
+component_registry	every type keeps its layout when its text measure removes an earlier component	component_registry.everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent	all
+component_registry	a scrolling label keeps its row when its text measure adds components	component_registry.aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents	all
+component_registry	a change made while arranging is laid out by the same pass	component_registry.aChangeMadeWhileArrangingIsLaidOutByTheSamePass	all
+component_registry	a scrolling label steps by the spacing its text measure left	component_registry.aScrollingLabelStepsByTheSpacingItsTextMeasureLeft	all
+component_registry	the read layer reads the source as application code	component_registry.theReadLayerReadsTheSourceAsApplicationCode	all
+component_registry	a type written against the component context takes part in popups, rows, menus and value drags	component_registry.aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags	all
+component_registry	reads stay within the component relationships	component_registry.readsStayWithinTheComponentsRelationships	all
+component_registry	a type takes a press through the context forms	component_registry.aTypeTakesAPressThroughTheContextForms	all
+component_registry	a type asks the foundation for a reveal and runs application code	component_registry.aTypeAsksTheFoundationForRevealAndRunsApplicationCode	all
+component_registry	activating a page finishes the edit and closes the menu	component_registry.activatingAPageFinishesTheEditAndClosesTheMenu	all
+component_registry	focusing a page asks the host to reveal it	component_registry.focusingAPageAsksTheHostToRevealIt	all
+component_registry	a removed member leaves its page	component_registry.aRemovedMemberLeavesItsPage	all
+component_registry	a navigation list ignores a press on a disabled row	component_registry.aNavigationListIgnoresAPressOnADisabledRow	all
+component_registry	a type written against the component context supplies its menu, anchor and refusals	component_registry.aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals	all
+component_registry	debug names in diagnostics	component_registry.debugNamesInDiagnostics	debug
+sem01	1-1 duplicate component creation	sem01.duplicateCreation	all
+sem01	duplicate opaque component ID	sem01.duplicateOpaqueId	all
+sem01	1-2 invalid dialog creation	sem01.invalidDialogCreation	all
+sem01	1-2 invalid tooltip creation	sem01.invalidTooltipCreation	all
+sem01	sem01 executable contract	sem01.semanticContract	all

@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "linux_render_verify_args.hpp"
 #include "check.hpp"
 #include <initializer_list>
@@ -85,16 +86,42 @@ void usageListsRecovery() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"recovery --vulkan selects Vulkan", recoverySelectsVulkanWithFlag},
-        {"recovery without the flag defaults to OpenGL", recoveryWithoutFlagSelectsOpenGL},
-        {"recovery with an evidence folder selects Vulkan", recoveryWithEvidenceSelectsVulkan},
-        {"Evidence modes select Vulkan", evidenceModesSelectVulkan},
-        {"Folderless modes select Vulkan", folderlessModesSelectVulkan},
-        {"The flag is not an evidence folder", flagIsNotAnEvidenceFolder},
-        {"Invalid arguments are rejected", invalidArgumentsAreRejected},
-        {"The usage text lists recovery", usageListsRecovery},
-    };
-    return test::run("Linux render verify arguments", cases);
+// Legacy case: recovery --vulkan selects Vulkan
+TEST(LinuxRenderVerifyArgs, recoverySelectsVulkanWithFlag) {
+    recoverySelectsVulkanWithFlag();
+}
+
+// Legacy case: recovery without the flag defaults to OpenGL
+TEST(LinuxRenderVerifyArgs, recoveryWithoutFlagSelectsOpenGL) {
+    recoveryWithoutFlagSelectsOpenGL();
+}
+
+// Legacy case: recovery with an evidence folder selects Vulkan
+TEST(LinuxRenderVerifyArgs, recoveryWithEvidenceSelectsVulkan) {
+    recoveryWithEvidenceSelectsVulkan();
+}
+
+// Legacy case: Evidence modes select Vulkan
+TEST(LinuxRenderVerifyArgs, evidenceModesSelectVulkan) {
+    evidenceModesSelectVulkan();
+}
+
+// Legacy case: Folderless modes select Vulkan
+TEST(LinuxRenderVerifyArgs, folderlessModesSelectVulkan) {
+    folderlessModesSelectVulkan();
+}
+
+// Legacy case: The flag is not an evidence folder
+TEST(LinuxRenderVerifyArgs, flagIsNotAnEvidenceFolder) {
+    flagIsNotAnEvidenceFolder();
+}
+
+// Legacy case: Invalid arguments are rejected
+TEST(LinuxRenderVerifyArgs, invalidArgumentsAreRejected) {
+    invalidArgumentsAreRejected();
+}
+
+// Legacy case: The usage text lists recovery
+TEST(LinuxRenderVerifyArgs, usageListsRecovery) {
+    usageListsRecovery();
 }

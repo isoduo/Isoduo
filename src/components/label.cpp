@@ -142,9 +142,6 @@ Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, i
 // Columns of the given height from right to left; the box is as wide as its columns or the space offered,
 // and scrolls sideways (offset counted from the right edge) when the columns are wider.
 void arrangeVertical(ComponentLayout& c) {
-    auto write = c.write();
-    auto* instance = write.state<Module::State>();
-    if (!instance) throw std::logic_error("Component has no label state");
     auto& p = c.placement;
     p.vertical = true;
     const int em = std::max(1, p.textSize);
@@ -173,9 +170,20 @@ void arrangeVertical(ComponentLayout& c) {
     for (const auto& column : columns) tallest = std::max(tallest, column.bounds.h);
     const int area = c.verticalHeight > 0 ? std::max(0, c.verticalHeight - barRoom - 2 * ring) : tallest;
     const int width = std::min(content, c.width), view = std::max(0, width - 2 * ring), maximum = std::max(0, content - view);
-    auto& state = instance->scroll;
-    const int offset = std::clamp(state.offset, 0, maximum);
-    if (c.settle) { state.offset = offset; write.setVerticalScroll(state, maximum, pitch); }
+    int offset = 0;
+    if (!read.inspectInstance("arrangeVertical: offset", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            offset = std::clamp(instance.state<Module::State>()->scroll.offset, 0, maximum);
+            return {};
+        })) return;
+    if (c.settle) {
+        auto write = c.write();
+        write.updateInstance("arrangeVertical: settle", [&](ComponentWrite::Instance& instance) -> Result {
+            auto& scroll = instance.state<Module::State>()->scroll;
+            scroll.offset = offset;
+            write.setVerticalScroll(scroll, maximum, pitch);
+            return {};
+        });
+    }
     int cursor = content;
     for (std::size_t i = 0; i < columns.size(); ++i) {
         auto& column = columns[i];
@@ -199,6 +207,7 @@ void arrangeVertical(ComponentLayout& c) {
 void paintVertical(ComponentPaint& c, Color color) {
     const auto& v = c.placement.columnLayout;
     const auto text = c.read().text();
+    if (!c.admitted()) return;
     const bool error = c.semantics.labelKind == LabelKind::error;
     if (error) c.role(PaintRole::errorText);
     for (const auto& column : v.columns) {

@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Pointer routing that the Windows and Linux desktop hosts share (src/pointer_routing.hpp): context-menu
 // pointer actions, opening a menu at a point and scrollbar thumb presses and drags. Expected values are
 // worked out by hand from the fixtures' geometry.
@@ -197,14 +198,26 @@ void anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"command press follows focus after blur", commandPressFollowsFocusAfterBlur},
-        {"the open menu takes every pointer action", menuTakesEveryPointerActionWhileOpen},
-        {"a right click opens the menu at the line under the pointer", rightClickOpensTheMenuAtTheLineUnderThePointer},
-        {"a held thumb follows the pointer", thumbFollowsThePointer},
-        {"an open dialog blocks the page scrollbar under its components", anOpenDialogBlocksThePageScrollbarUnderItsComponents},
-        {"an open dropdown panel takes the press only for its own scrollbar", anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar},
-    };
-    return test::run("pointer routing", cases);
+TEST(pointer_routing, command_press_follows_focus_after_blur) {
+    commandPressFollowsFocusAfterBlur();
+}
+
+TEST(pointer_routing, the_open_menu_takes_every_pointer_action) {
+    menuTakesEveryPointerActionWhileOpen();
+}
+
+TEST(pointer_routing, a_right_click_opens_the_menu_at_the_line_under_the_pointer) {
+    rightClickOpensTheMenuAtTheLineUnderThePointer();
+}
+
+TEST(pointer_routing, a_held_thumb_follows_the_pointer) {
+    thumbFollowsThePointer();
+}
+
+TEST(pointer_routing, an_open_dialog_blocks_the_page_scrollbar_under_its_components) {
+    anOpenDialogBlocksThePageScrollbarUnderItsComponents();
+}
+
+TEST(pointer_routing, an_open_dropdown_panel_takes_the_press_only_for_its_own_scrollbar) {
+    anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar();
 }

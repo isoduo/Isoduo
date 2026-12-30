@@ -15,8 +15,8 @@ std::optional<ComponentRead> readOf(UiState& ui, ComponentLookup lookup) {
     if (const auto* component = ui.find(lookup.id)) return ComponentRead(ui, *component);
     return std::nullopt;
 }
-ComponentRead::ComponentRead(UiState& ui, const Component& component)
-    : ui_(ui), identity_(ui.identityOf(component)), kind_(component.kind) {}
+ComponentRead::ComponentRead(UiState& ui, const Component& component, const Placement* painted)
+    : ui_(ui), painted_(painted), identity_(ui.identityOf(component)), kind_(component.kind) {}
 bool ComponentRead::hasInstance() const {
     return identity_ && ui_.sameInstance(*identity_);
 }
@@ -49,10 +49,6 @@ Result ComponentRead::focusable() const {
     if (!hasInstance()) return missingComponent();
     if (const auto* current = ui_.find(id())) return ui_.focusable(*current);
     return {Status::notFound, std::u16string(componentGone)};
-}
-Result ComponentRead::invocable() const {
-    if (!hasInstance()) return missingComponent();
-    return ui_.invocable(id());
 }
 std::weak_ptr<void> ComponentRead::lifetime() const { return hasInstance() ? identity_->lifetime_ : std::weak_ptr<void>{}; }
 bool ComponentRead::hasAction() const {
@@ -139,7 +135,7 @@ bool ComponentRead::focusInPage(std::size_t page) const {
     return member != ui_.pageMembers_.end() && member->second.first == id() && member->second.second == page;
 }
 std::u16string ComponentRead::text() const {
-    if (!hasInstance()) return {};
+    if (!hasInstance() || (painted_ && (ui_.stopped() || ui_.retiredComponent(painted_->component)))) return {};
     return ui_.text(id());
 }
 std::u16string ComponentRead::labelTargetError() const {
@@ -198,20 +194,34 @@ std::optional<Color> ComponentRead::namedColor(std::string_view name) const {
     return ui_.namedColor(id(), name);
 }
 const PresentationSettings& ComponentRead::settings() const { return ui_.presentation(); }
-AppearanceCalls ComponentRead::appearanceCalls(const Appearance& appearance) const { return AppearanceCalls(appearance, ui_); }
+AppearanceCalls ComponentRead::appearanceCalls(const Appearance& appearance) const { return AppearanceCalls(appearance, ui_, painted_); }
 int ComponentRead::focusRingWidth(const Appearance& appearance, float scale) const {
-    return detail::focusRingWidth(ui_, appearance, scale);
+    return detail::focusRingWidth(ui_, appearance, scale, painted_);
 }
 InstanceState* ComponentRead::instance() const {
     if (!hasInstance()) return nullptr;
-    const auto entry = ui_.instances_.find(id());
-    return entry == ui_.instances_.end() ? nullptr : entry->second.state.get();
+    const auto entry = ui_.components_.find(id());
+    return !entry ? nullptr : entry->state.get();
 }
 std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
     if (!hasInstance()) return nullptr;
-    const auto entry = ui_.instances_.find(id());
-    if (entry == ui_.instances_.end()) return nullptr;
-    return entry->second.state;
+    const auto entry = ui_.components_.find(id());
+    if (!entry) return nullptr;
+    return entry->state;
+}
+
+Result ComponentRead::inspectInstance(std::string_view site,
+        const std::function<Result(const Instance&, bool readOnly)>& inspect) const {
+    if (!hasInstance()) return missingComponent();
+    const UiState::ComponentBorrow borrow(ui_, site);
+    return inspect(Instance(instance()), record().readOnly);
+}
+Result ComponentWrite::updateInstance(std::string_view site, const std::function<Result(Instance&)>& update) {
+    if (!identity_) return missingComponent();
+    return ui_.withComponentWrite(*identity_, site, [&](Component&) {
+        Instance current(instance());
+        return update(current);
+    });
 }
 
 Result ComponentWrite::setError(std::u16string message) {
@@ -268,36 +278,25 @@ std::uint64_t ComponentWrite::nextFrameRequest() {
 Result ComponentWrite::commitReplacement(unsigned first, unsigned last, unsigned length, std::u16string next,
                                          const std::vector<StyleSpan>* inserted, std::optional<Selection> undoSelection) {
     if (!hasInstance()) return missingComponent();
-    const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.commitReplacement(target, *field, first, last, length, std::move(next), inserted, undoSelection);
+    return ui_.commitReplacement(*identity_, first, last, length, std::move(next), inserted, undoSelection);
 }
 Result ComponentWrite::replaceRange(unsigned first, unsigned last, std::u16string_view insertion,
                                     const std::vector<StyleSpan>* inserted) {
     if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return missingComponent();
-    const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.replaceRange(target, *field, first, last, insertion, inserted);
+    return ui_.replaceRange(*identity_, first, last, insertion, inserted);
 }
 Result ComponentWrite::commitStyle(std::vector<StyleSpan> spans) {
     if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return missingComponent();
     const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.commitStyle(target, *field, std::move(spans));
+    return ui_.commitStyle(target, std::move(spans));
 }
 Result ComponentWrite::writeSelection(ClipboardAction action) {
     if (!hasInstance()) return missingComponent();
-    const Id target = id();
-    auto* field = ui_.textState(target);
-    if (!field) throw std::logic_error("Component has no field state");
-    return ui_.writeSelection(target, *field, action);
+    return ui_.writeSelection(*identity_, action);
 }
 Result ComponentWrite::pasteClipboard() {
     if (!hasInstance()) return missingComponent();
@@ -429,7 +428,7 @@ void ComponentWrite::onBlur(std::function<void()> callback) {
 }
 void ComponentWrite::removeSelf() {
     if (!hasInstance()) return;
-    ui_.pendingRemovals_.push_back(id());
+    ui_.operations_.requestRemoval(id());
 }
 void ComponentWrite::bind(Action action, StopReasonKind failureKind) {
     if (!hasInstance()) return;
@@ -470,8 +469,8 @@ Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
     auto previous = std::exchange(disconnect, std::move(subscription.front()));
     install();
     // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
-    if (previous && !ui_.callApplication(Stop{"replaceSource: unsubscribe"}, std::array<bool*, 0>{}, previous))
-        return {Status::failed, u"Unsubscription failed"};
+    if (auto canceled = unsubscribe(std::move(previous), "replaceSource: unsubscribe"); !canceled)
+        return canceled;
     return ui_.stopped() ? Result{Status::failed, {}} : Result{};
 }
 struct ComponentWrite::OperationHold::Scope {
@@ -481,7 +480,7 @@ struct ComponentWrite::OperationHold::Scope {
 ComponentWrite::OperationHold::OperationHold(ComponentWrite& component) : scope_(new Scope(component.ui_)) {}
 ComponentWrite::OperationHold::~OperationHold() noexcept(false) { delete scope_; }
 Result ComponentWrite::runAsInput(ErasedOperation operation) {
-    if (!hasInstance() || ui_.removalPending(id())) return missingComponent();
+    if (!identity_) return missingComponent();
     return ui_.runOperation(*identity_, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
 }
 void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<OwnedOperation()> make) {
@@ -489,13 +488,13 @@ void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<Own
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return;
     ui_.bind(id(), [&ui = ui_, identity = *identity_, make = std::move(make)] {
-        if (!ui.sameInstance(identity)) return missingComponent();
+        if (auto access = ui.componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
         auto operation = make();
         return ui.runOperation(identity, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
     }, failureKind);
 }
 Result ComponentWrite::perform(ErasedOperation operation) {
-    if (!hasInstance() || ui_.removalPending(id())) return missingComponent();
+    if (!identity_) return missingComponent();
     return ui_.performDeclared(*identity_, Operation{operation.name, operation.validate, operation.apply});
 }
 template <class Handle> Handle ComponentWrite::handle() {

@@ -22,6 +22,12 @@ template HandleRef::HandleRef(const TextFieldHandle&);
 
 // The foundation's side of every call: a friend of UiState, so the free functions below need no friendship of their own.
 struct ComponentCalls {
+    static Result invokeButton(const HandleRef& handle) {
+        return UiState::operateRef(handle, true, true, [&] {
+            const ComponentIdentity identity(handle.id_, handle.lifetime_);
+            return handle.ui_->runButtonInvocation(identity, CallChannel::typed);
+        }, componentGone, "ButtonHandle::invoke", false);
+    }
     static Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {
         return UiState::operateRef(handle, true, true, [&]() -> Result {
             return handle.ui_->runOperation(handle.id_, CallChannel::typed,
@@ -95,6 +101,8 @@ struct ComponentCalls {
         return {Status::ok, {}, std::move(*handle)};
     }
 };
+Result invokeButton(const ButtonHandle& handle) { return ComponentCalls::invokeButton(handle); }
+
 Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {
     return ComponentCalls::execute(handle, std::move(operation), gone);
 }

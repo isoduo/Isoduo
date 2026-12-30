@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // What every typed handle kind promises alike (#94), checked through the public API by one list of all handle kinds
 // (`kinds` below) and generic drivers over it:
 //   - lifetime: once the Ui is gone, every operation of every handle answers notFound with that operation's text of
@@ -10,9 +11,11 @@
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
 #include "check.hpp"
+#include "component_store.hpp"
 #include "utf.hpp"
 #include "../examples/consumer/handle_kinds.hpp"
 #include <concepts>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -432,6 +435,31 @@ void aRecreatedButtonIsAnotherHandle() {
     check(ComponentHandle{old} != ComponentHandle{recreated}, "as component handles too");
 }
 
+void componentStoreKeepsSurvivorAddresses() {
+    using detail::Component;
+    detail::ComponentStore store({Component{ComponentKind::label, {.id = "first"}},
+                                  Component{ComponentKind::label, {.id = "survivor"}}});
+    const auto address = reinterpret_cast<std::uintptr_t>(store.find("survivor"));
+    for (int index = 0; index < 128; ++index)
+        store.insert(Component{ComponentKind::label, {.id = std::to_string(index)}});
+    test::check(reinterpret_cast<std::uintptr_t>(store.find("survivor")) == address,
+                "Growing the store preserves a surviving record's address");
+    store.retire("first");
+    test::check(reinterpret_cast<std::uintptr_t>(store.find("survivor")) == address,
+                "Removing an earlier declaration preserves a surviving record's address");
+
+    for (int index = 0; index < 3; ++index) {
+        store.retire("0");
+        test::check(store.find("0") == nullptr, "Retirement removes the record from lookup");
+        store.insert(Component{ComponentKind::label, {.id = "0"}});
+        std::vector<Id> ids;
+        store.readInOrder([&](const Component& component) { ids.push_back(component.id); });
+        test::check(ids.size() == store.size() && ids.front() == "survivor" && ids.back() == "0" &&
+                        std::count(ids.begin(), ids.end(), "0") == 1,
+                    "Reusing an ID adds exactly one order entry at the end");
+    }
+}
+
 void sourceReadGrowthKeepsHandlesAndDeclarationOrder() {
     auto owner = test::createUi(); auto& ui = *owner;
     const auto field = test::requireValue(ui.addTextField({.id = "target", .label = u"Fallback"}));
@@ -447,7 +475,11 @@ void sourceReadGrowthKeepsHandlesAndDeclarationOrder() {
         if (std::exchange(grow, false)) {
             for (int index = 0; index < 64; ++index) {
                 auto id = "added-" + std::to_string(64 - index);
-                test::requireValue(ui.addButton({.id = id}));
+                if (index == 0)
+                    test::requireValue(ui.addLabel(
+                        {.id = id, .value = u"Added", .target = "target", .labelKind = LabelKind::description}));
+                else
+                    test::requireValue(ui.addButton({.id = id}));
                 children.push_back({std::move(id)});
             }
         }
@@ -461,7 +493,10 @@ void sourceReadGrowthKeepsHandlesAndDeclarationOrder() {
           "Reading the name grows the UI and still describes the original target");
     check(after.labelledBy == std::vector<NodeRef>{{"z-name"}} &&
           after.describedBy == std::vector<NodeRef>{{"z-description"}, {"a-description"}},
-          "Labels retain their relationship and declaration order");
+          "Labels retain their original traversal membership and declaration order");
+    check(test::requireValue(ui.semantics().get({"target"})).describedBy ==
+              std::vector<NodeRef>{{"z-description"}, {"a-description"}, {"added-64"}},
+          "The next traversal includes the label added during the previous read");
     check(test::requireValue(ui.semantics().children({})) == children, "Root children retain declaration order");
     check(test::requireValue(field.describe()).name == u"Name from source" &&
           test::requireValue(first.describe()).value == u"First" &&
@@ -500,19 +535,17 @@ void aTooltipOnARecreatedButtonIsAnotherHandle() {
 }
 }
 
-int main() {
-    static constexpr test::Case cases[]{
-        {"the list covers every handle kind", listCoversEveryKind},
-        {"every operation of every handle answers not_found after the Ui ends", everyOperationAfterTheUiEndsIsNotFound},
-        {"every operation of a removed component's handle answers not_found", everyOperationOfARemovedComponentIsNotFound},
-        {"default handles equal each other and no real handle", emptyHandlesEqualEachOtherAndNoRealOne},
-        {"a handle equals its copy", aHandleEqualsItsCopy},
-        {"the same id in another Ui is another handle", theSameIdInAnotherUiDiffers},
-        {"a handle handed back by the framework equals the one from creation", aHandleTheFrameworkHandsBackEqualsTheOneFromCreation},
-        {"a recreated button is another handle", aRecreatedButtonIsAnotherHandle},
-        {"source read growth keeps handles and declaration order", sourceReadGrowthKeepsHandlesAndDeclarationOrder},
-        {"a menu attached again to the same target is the same handle", aMenuAttachedAgainIsTheSameHandle},
-        {"a tooltip on a recreated button is another handle", aTooltipOnARecreatedButtonIsAnotherHandle},
-    };
-    return test::run("handles", cases);
+namespace {
+TEST(handles, listCoversEveryKind) { listCoversEveryKind(); }
+TEST(handles, everyOperationAfterTheUiEndsIsNotFound) { everyOperationAfterTheUiEndsIsNotFound(); }
+TEST(handles, everyOperationOfARemovedComponentIsNotFound) { everyOperationOfARemovedComponentIsNotFound(); }
+TEST(handles, emptyHandlesEqualEachOtherAndNoRealOne) { emptyHandlesEqualEachOtherAndNoRealOne(); }
+TEST(handles, aHandleEqualsItsCopy) { aHandleEqualsItsCopy(); }
+TEST(handles, theSameIdInAnotherUiDiffers) { theSameIdInAnotherUiDiffers(); }
+TEST(handles, aHandleTheFrameworkHandsBackEqualsTheOneFromCreation) { aHandleTheFrameworkHandsBackEqualsTheOneFromCreation(); }
+TEST(handles, aRecreatedButtonIsAnotherHandle) { aRecreatedButtonIsAnotherHandle(); }
+TEST(handles, sourceReadGrowthKeepsHandlesAndDeclarationOrder) { sourceReadGrowthKeepsHandlesAndDeclarationOrder(); }
+TEST(handles, componentStoreKeepsSurvivorAddresses) { componentStoreKeepsSurvivorAddresses(); }
+TEST(handles, aMenuAttachedAgainIsTheSameHandle) { aMenuAttachedAgainIsTheSameHandle(); }
+TEST(handles, aTooltipOnARecreatedButtonIsAnotherHandle) { aTooltipOnARecreatedButtonIsAnotherHandle(); }
 }

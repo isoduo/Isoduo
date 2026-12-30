@@ -1,0 +1,230 @@
+#include <isoduo/testing.hpp>
+#include <cstdio>
+#include <cstdlib>
+
+using namespace isoduo;
+
+namespace {
+void check(bool passed, const char* message) {
+    if (passed) return;
+    std::fprintf(stderr, "%s\n", message);
+    std::exit(1);
+}
+
+class Measure final : public TextMeasure {
+    TextRun measureText(std::u16string_view text, int pixels) override {
+        TextRun run;
+        for (unsigned index = 0; index <= text.size(); ++index)
+            run.stops.emplace_back(index, static_cast<float>(index) * pixels / 2);
+        run.width = run.stops.back().second;
+        return run;
+    }
+    int measureLineHeight(int pixels) override { return pixels; }
+};
+}
+
+void occlusionAndEvents() {
+    Measure measure;
+    auto created = TestingSession::create();
+    check(bool(created), "Create a testing session");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    auto back = ui.addButton({.id = "back", .label = u"Back"});
+    auto front = ui.addButton({.id = "front", .label = u"Back"});
+    int backCalls = 0, frontCalls = 0;
+    check(back && front && back.get()->bind([&] { ++backCalls; return Result{}; }) &&
+          front.get()->bind([&] { ++frontCalls; return Result{}; }), "Bind overlapping buttons");
+    bool covered = true;
+    check(bool(session.setPointerPage(webAppearance(), measure, [&] {
+        if (!covered) return layout::component(*back.get());
+        return layout::stack({layout::component(*back.get()), layout::component(*front.get())});
+    }, 320, 240, 1.5f)), "Configure scaled headless pointer input");
+    auto target = session.node({"back"});
+    check(bool(target), "Resolve covered button");
+    const auto blocked = session.click(*target.get());
+    check(blocked.requested == target.get()->ref && blocked.hit == NodeRef{"front"} && !blocked,
+          "Covered click reports the front button as the actual hit");
+    check(backCalls == 0 && frontCalls == 0, "Covered gesture sends no click");
+    check(session.perform(*target.get(), Verb::invoke) && backCalls == 1,
+          "Direct semantic invocation still works");
+    check(bool(front.get()->enable(false)), "Disable the covering button");
+    const auto disabledCover = session.click(*target.get());
+    check(disabledCover.hit == NodeRef{"front"} && !disabledCover, "Disabled front button still blocks the covered button");
+    const auto frontNode = session.node({"front"});
+    check(frontNode && session.click(*frontNode.get()).result.status == Status::disabled,
+          "Disabled target refuses the gesture");
+    check(bool(front.get()->remove()), "Remove the covering button");
+    covered = false;
+    check(session.click(*frontNode.get()).result.status == Status::notFound, "Removed target refuses the gesture");
+    check(session.doubleClick(*target.get()) && backCalls == 3, "Double-click routes two complete pointer presses");
+    const auto focused = session.node({"back"});
+    check(focused && focused.get()->focused && focused.get()->bounds, "Gesture focuses the button");
+    const Rect bounds = *focused.get()->bounds;
+    const int x = bounds.x + bounds.w / 2;
+    const int y = bounds.y + bounds.h / 2;
+    check(session.pointer(PointerEvent::move, x, y).hit == target.get()->ref, "Move hits the scaled button");
+    check(session.pointer(PointerEvent::press, x, y).captured && backCalls == 3, "Press captures without invoking");
+    check(!session.pointer(PointerEvent::release, -1, -1).captured && backCalls == 3,
+          "Release outside frees capture without invoking");
+    check(session.pointer(PointerEvent::press, x, y).captured, "Second press captures");
+    check(!session.pointer(PointerEvent::cancel).captured && session.pointer(PointerEvent::release, x, y) &&
+          backCalls == 3, "Cancelled press leaves nothing to release");
+    check(session.pointer(PointerEvent::press, x, y).captured, "Explicit press captures");
+    const auto released = session.pointer(PointerEvent::release, x, y);
+    const auto explicitFocus = session.node({"back"});
+    check(released && !released.captured && backCalls == 4 && explicitFocus && explicitFocus.get()->focused,
+          "Explicit pair invokes once and retains focus");
+    check(session.pointer(PointerEvent::press, x, y).captured && back.get()->remove(), "Remove the pressed button");
+    back = ui.addButton({.id = "back", .label = u"Back"});
+    check(back && back.get()->bind([&] { ++backCalls; return Result{}; }), "Reuse the pressed button identifier");
+    check(!session.pointer(PointerEvent::release, x, y).captured && backCalls == 4,
+          "Release never invokes the replacement");
+    check(session.click(*target.get()).result.status == Status::notFound, "Stale snapshot refuses targeted input");
+}
+
+void scrollAndVisibility() {
+    Measure measure;
+    ScrollState scrolling;
+    auto created = TestingSession::create();
+    check(bool(created), "Create scroll testing session");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    auto top = ui.addButton({.id = "top", .label = u"First"});
+    auto bottom = ui.addButton({.id = "bottom", .label = u"Last"});
+    auto hidden = ui.addButton({.id = "hidden", .label = u"Hidden"});
+    check(top && bottom && hidden, "Create scroll and dialog buttons");
+    auto dialog = ui.addDialog("dialog", {*hidden.get()}, *hidden.get(), *top.get(), [](bool) {});
+    int calls = 0;
+    check(dialog && bottom.get()->bind([&] { ++calls; return Result{}; }), "Configure hidden and scroll targets");
+    check(bool(session.setPointerPage(webAppearance(), measure, [&] {
+        return layout::scroll(layout::column({layout::component(*top.get()), layout::component(*bottom.get())}, 200),
+                              scrolling, 100);
+    }, 320, 240, 1.5f)), "Configure bounded scroll area");
+    auto target = session.node({"bottom"});
+    auto closed = session.node({"hidden"});
+    check(target && closed && session.click(*closed.get()).result.status == Status::hidden, "Hidden dialog target refuses click");
+    check(session.click(*target.get()).result.status == Status::notFound && calls == 0,
+          "Fully clipped target cannot receive a click");
+    check(session.scroll(10, 10, -1000) && scrolling.offset > 0, "Wheel scrolls the shared viewport");
+    check(session.click(*target.get()) && calls == 1, "Scroll exposes the clipped target");
+}
+
+void expiredPointerBorrow() {
+    Measure measure;
+    auto created = Ui::create();
+    check(bool(created), "Create application-owned UI");
+    auto attached = TestingSession::borrow(**created.get());
+    check(attached && (*attached.get())->setPointerPage(webAppearance(), measure,
+          [] { return layout::column({}); }, 320, 240), "Attach pointer input to the borrowed UI");
+    created.get()->reset();
+    check((*attached.get())->pointer(PointerEvent::cancel).result.status == Status::notFound,
+          "Pointer operation on an expired borrow reports notFound");
+}
+
+struct InputCounts {
+    int sourceReads = 0;
+    int changes = 0;
+    int pages = 0;
+    bool operator==(const InputCounts&) const = default;
+};
+
+InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
+    using namespace std::chrono_literals;
+    struct Paste final : Clipboard {
+        int reads = 0;
+        TestingTrace* trace = nullptr;
+        bool writeText(std::u16string_view) override { return false; }
+        Query<std::u16string> readText() override {
+            ++reads;
+            if (trace) trace->record(TraceEvent::service, TraceToken::clipboardText);
+            return {Status::ok, {}, u"\u8CBC\u4E0A"};
+        }
+    };
+    Measure measure;
+    InputCounts counts;
+    std::u16string value;
+    auto clipboard = std::make_unique<Paste>();
+    auto& service = *clipboard;
+    service.trace = trace;
+    auto created = TestingSession::createWithClipboard(std::move(clipboard));
+    check(bool(created), "Create session with an isolated clipboard");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    auto field = ui.addTextField({.id = "editor"});
+    auto area = ui.addDrawingArea({.id = "clock"});
+    check(field && area, "Create editor and frame target");
+    check(field.get()->connectSource({[&] {
+              ++counts.sourceReads;
+              return value;
+          }, [](std::function<void()>) { return [] {}; }}) &&
+          field.get()->connectImmediate([&](const Change<TextFieldHandle>& change) {
+              ++counts.changes;
+              check(session.pointer(PointerEvent::cancel).result.status == Status::busy &&
+                    session.textInput(u"nested").status == Status::busy, "Reject nested input");
+              value = change.value;
+              return Result{};
+          }), "Connect text editing");
+    auto page = [&] {
+        ++counts.pages;
+        return layout::column({layout::component(*field.get()), layout::drawingArea(*area.get(), 20)});
+    };
+    check(bool(session.setPointerPage(webAppearance(), measure, page, 320, 240)), "Attach input");
+    auto other = TestingSession::borrow(ui);
+    check(other && (*other.get())->setPointerPage(webAppearance(), measure, page, 320, 240).status == Status::busy &&
+          (*other.get())->advanceTime(1ms).status == Status::notSupported &&
+          ui.simulateFrame({}).status == Status::notSupported, "Keep the attached host exclusive");
+    auto editor = session.node({"editor"});
+    check(bool(editor), "Resolve editor");
+    const auto clicked = session.click(*editor.get());
+    check(bool(clicked), "Focus the editor by clicking it");
+    if (trace) trace->record(TraceEvent::click, TraceToken::editor, clicked.result.status,
+                            clicked.hit == editor.get()->ref, clicked.captured);
+    auto focused = session.node({"editor"});
+    check(focused && focused.get()->focused, "Click gives the editor focus");
+    const auto inserted = session.textInput(u"A");
+    if (trace) trace->record(TraceEvent::text, TraceToken::committedText, inserted.status);
+    check(bool(inserted), "Accept committed text with the pointer attached");
+    if (trace) trace->record(TraceEvent::keyDown, TraceToken::pasteShortcut);
+    const auto pasted = session.keyDown({Key::other, false, true, false, u'V'});
+    if (trace) trace->record(TraceEvent::result, TraceToken::pasteShortcut, pasted.status);
+    check(pasted && service.reads == 1 &&
+          value == u"A\u8CBC\u4E0A", "Paste once through the session clipboard");
+    int frames = 0;
+    check(area.get()->onFrame([&](const FrameInfo& frame) {
+        ++frames;
+        if (trace) trace->record(TraceEvent::frameDelivered, TraceToken::clock);
+        check(frame.time.time_since_epoch() == 16ms, "Use the virtual timeline");
+        return Result{};
+    }) && area.get()->requestFrame(), "Request one frame");
+    const auto advanced = session.advanceTime(16ms);
+    if (trace) trace->advance(16ms, advanced.status);
+    check(advanced && frames == 0, "Advance without dispatch");
+    if (trace) trace->record(TraceEvent::frame, TraceToken::clock);
+    const auto frame = session.runFrame();
+    if (trace) trace->record(TraceEvent::result, TraceToken::clock, frame.status);
+    check(frame && frames == 1 && session.runUntilIdle(0, 1ms), "Dispatch once and reach idle");
+    check(counts.changes == 2, "Committed text and paste each edit once");
+    return counts;
+}
+
+
+int main() {
+    const auto counts = combinedInputAndFrames();
+    TestingTrace trace(TraceFixture::editor);
+    check(combinedInputAndFrames(&trace) == counts, "Capture preserves source, edit and page callback counts");
+    check(trace.encode() ==
+          "isoduo-trace 1 3\n"
+          "0 0 5 5 0 1 0\n"
+          "1 0 6 6 0 0 0\n"
+          "2 0 7 7 0 0 0\n"
+          "3 0 3 8 0 0 0\n"
+          "4 0 0 7 0 0 0\n"
+          "5 16 9 9 0 0 0\n"
+          "6 16 10 9 0 0 0\n"
+          "7 16 11 9 0 0 0\n"
+          "8 16 0 9 0 0 0\n"
+          "end complete\n", "Trace preserves routed input and actual frame delivery");
+    expiredPointerBorrow();
+    occlusionAndEvents();
+    scrollAndVisibility();
+}

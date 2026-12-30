@@ -1,4 +1,5 @@
-﻿#include "isoduo/core.hpp"
+﻿#include <gtest/gtest.h>
+#include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -1236,6 +1237,8 @@ void pendingTargetRefusesOwnerWrites() {
         for (const auto& refused : {field.enable(false), field.readOnly(true), field.setTextAlign(TextAlign::right),
                                     field.setError(u"Late"), field.setValue(u"Late")})
             check(refused.status == Status::notFound, "A pending component refuses writes");
+        check(ui.semantics().perform({"field"}, Verb::setValue, std::u16string(u"Late")).status == Status::notFound,
+              "A pending component also refuses semantic writes");
         const auto* record = host.find("field");
         check(record && record->enabled && !record->readOnly && record->textAlign == TextAlign::left,
               "The record kept until the safe point is left unchanged");
@@ -1291,11 +1294,14 @@ struct ListFixture {
     std::unique_ptr<Ui> owner = test::createUi();
     ListHandle list = test::requireValue(owner->addList({.id = "list", .label = u"List"}, choices));
     std::optional<OptionValue> value{{"a"}};
-    bool removeOnRead = false, removeOnWrite = false;
+    bool removeOnWrite = false;
+    int reads = 0, removeOnRead = 0, disableOnRead = 0;
     int writes = 0;
     ListFixture() {
         check(bool(list.connectSource({[this] {
-            if (removeOnRead) { removeOnRead = false; check(bool(list.remove()), "Removal is accepted inside read"); }
+            ++reads;
+            if (reads == disableOnRead) check(bool(list.enable(false)), "Disable the list inside the required read");
+            if (reads == removeOnRead) check(bool(list.remove()), "Removal is accepted inside read");
             return value;
         }, test::ignoreNotifications})), "Connect the list");
         check(bool(list.connectImmediate([this](const auto& change) {
@@ -1308,13 +1314,81 @@ struct ListFixture {
     }
 };
 void listReadRemovingTheListStopsItsWrites() {
-    // A new selection, the current one, and new items that drop the selected one.
-    for (int call = 0; call < 3; ++call) {
-        ListFixture f; ChangeCount changes(*f.owner);
-        f.removeOnRead = true;
-        const auto result = call == 0 ? f.list.select({"b"}) : call == 1 ? f.list.select({"a"}) : f.list.setItems({{{"b"}, u"Beta"}});
+    enum class Call { select, reselect, setItems, semanticSelect, semanticReselect };
+    for (const auto call : {Call::select, Call::reselect, Call::setItems, Call::semanticSelect, Call::semanticReselect}) {
+        ListFixture f;
+        ChangeCount changes(*f.owner);
+        const bool semantic = call == Call::semanticSelect || call == Call::semanticReselect;
+        const int expectedReads = semantic ? 2 : 1;
+        const int before = f.reads;
+        f.removeOnRead = before + expectedReads;
+        const OptionValue row{call == Call::reselect || call == Call::semanticReselect ? "a" : "b"};
+        Result result;
+        if (semantic) result = f.owner->semantics().perform({"list", row}, Verb::select);
+        else if (call == Call::setItems) result = f.list.setItems({{{"b"}, u"Beta"}});
+        else result = f.list.select(row);
         check(result.status == Status::notFound, "A write that was still needed answers notFound");
-        check(f.writes == 0 && changes.count == 0, "Nothing is written back for a removed list");
+        check(f.reads == before + expectedReads && f.writes == 0 && changes.count == 0,
+              "A removed list gets no more reads, writes or notifications");
+    }
+}
+void listSelectionRechecksAdmissionAfterReading() {
+    for (const bool semantic : {false, true}) {
+        ListFixture f;
+        ChangeCount changes(*f.owner);
+        check(bool(f.list.focus()), "Start with the first row as the candidate");
+        const auto select = [&] {
+            return semantic ? f.owner->semantics().perform({"list", OptionValue{"b"}}, Verb::select)
+                            : f.list.select({"b"});
+        };
+        const int expectedReads = semantic ? 2 : 1;
+        const int before = f.reads;
+        f.disableOnRead = before + expectedReads;
+        check(select().status == Status::disabled, "Selection rechecks admission after its required read");
+        check(f.reads == before + expectedReads && f.writes == 0 && changes.count == 0,
+              "Refusing selection neither rereads nor writes nor notifies");
+        check(test::requireValue(f.list.describe()).candidate == OptionValue{"a"}, "Refusal keeps the candidate");
+
+        check(bool(f.list.enable(true)), "Restore admission for an independent selection");
+        const int retryReads = f.reads;
+        check(bool(select()), "The independent selection succeeds");
+        check(f.reads == retryReads + expectedReads && f.writes == 1 && changes.count == 1 &&
+              f.value == OptionValue{"b"}, "The next selection reads once for its write, writes once and notifies once");
+        check(test::requireValue(f.list.describe()).candidate == OptionValue{semantic ? "a" : "b"},
+              "Only the typed selection moves the candidate");
+    }
+}
+void completedListSelectionDoesNotRepaintPendingList() {
+    for (const bool semantic : {false, true}) {
+        ListFixture f;
+        int repaints = 0, changes = 0, repaintsAtChange = -1;
+        detail::access(*f.owner).onInvalidate([&] { ++repaints; });
+        check(bool(f.owner->onChange([&] {
+            ++changes;
+            repaintsAtChange = repaints;
+        })), "Observe the selection's notification");
+        check(bool(f.list.connectImmediate([&](const Change<ListHandle>& change) {
+            ++f.writes;
+            check(change.field == f.list && change.origin == OptionValue{"a"} &&
+                  change.value == OptionValue{"b"}, "The original list and the live origin reach the writer");
+            f.value = change.value;
+            check(bool(f.list.remove()), "Remove the list during its write");
+            check(f.list.select({"a"}).status == Status::notFound, "Pending removal rejects reentrant selection");
+            return Result{Status::ok, u"Saved"};
+        })), "Install a writer that removes the target");
+        const int before = f.reads;
+        const auto result = semantic ? f.owner->semantics().perform({"list", OptionValue{"b"}}, Verb::select)
+                                     : f.list.select({"b"});
+        check(result.status == Status::ok && result.message == u"Saved", "The completed writer's result stands");
+        check(f.reads == before + (semantic ? 2 : 1) && f.writes == 1 && changes == 1,
+              "Selection performs one required origin read, one write and one notification");
+        check(repaintsAtChange == 0 && repaints == 1, "Only removal repaints after the completed write");
+        const auto replacement = test::requireValue(f.owner->addList({.id = "list", .label = u"Replacement"}, choices));
+        repaints = 0;
+        check(f.list.select({"b"}).status == Status::notFound && repaints == 0,
+              "A stale handle cannot repaint a replacement using its identifier");
+        check(!test::requireValue(replacement.describe()).candidate && changes == 1,
+              "The replacement starts without a candidate and receives no stale notification");
     }
 }
 void listWriteRemovingTheList() {
@@ -1328,7 +1402,7 @@ void listWriteRemovingTheList() {
     f.removeOnWrite = true;
     check(f.list.setItems({{{"b"}, u"Beta"}}).status == Status::notFound,
           "Clearing the selection was only a step: the items were never replaced");
-    check(f.writes == 1 && !f.value && changes.count == 0, "The clear reached the model once without a change notification");
+    check(f.writes == 1 && !f.value && changes.count == 1, "The completed clear writes and notifies exactly once");
 }
 struct RemovingClipboard final : Clipboard {
     std::function<void()> onWrite, onRead;
@@ -1504,23 +1578,34 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     auto waiting = test::requireValue(ui.addTextField({.id = "waiting", .label = u"Waiting"}));
     auto retiring = test::requireValue(ui.addTextField({.id = "retiring", .label = u"Retiring"}));
     auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
+    auto later = test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
     bool waited = false;
-    int cancellations = 0;
+    bool laterWaited = false;
+    std::vector<Id> cancellations;
     Status written = Status::ok;
+    Status queued = Status::failed;
+    const Source<std::u16string> waitingSource{
+        [] { return std::u16string(u"text"); },
+        [&](std::function<void()>) {
+            return std::function<void()>([&] { cancellations.push_back("waiting"); });
+        }};
+    check(bool(waiting.connectSource(waitingSource)), "Connect the waiting source");
     // Named, because cl.exe 19.44 stops with an internal error when this is written inside the connectSource() call.
     const Source<std::u16string> source{
         [] { return std::u16string(u"text"); },
         [&](std::function<void()>) {
             return std::function<void()>([&] {
-                ++cancellations;
+                cancellations.push_back("retiring");
                 ui.semantics().dispatchEvents();
                 waited = host.find("waiting") != nullptr;
                 written = retiring.enable(false).status;
+                queued = later.remove().status;
+                laterWaited = host.find("later") != nullptr;
+                cancellations.push_back("returning");
             });
         }};
     check(bool(retiring.connectSource(source)), "Connect the source");
     auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
-    test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
     check(bool(trigger.bind([&] {
         check(bool(waiting.remove()) && bool(retiring.remove()), "Both removals are accepted");
         return Result{};
@@ -1528,54 +1613,55 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     check(bool(trigger.invoke()) && !ui.stopReason(), "The action runs");
     check(waited, "A dispatch during the commit does not commit inside it");
     check(written == Status::notFound, "The component being removed still refuses writes");
-    check(!host.find("waiting") && !host.find("retiring"), "Both components are removed");
+    check(queued == Status::ok && laterWaited, "A removal requested during cancellation waits for that callback");
+    check(!host.find("waiting") && !host.find("retiring") && !host.find("later"), "The active commit drains all removals");
     uiOwner.reset();
-    check(cancellations == 1, "Reentrant dispatch and UI destruction do not cancel the source again");
+    check(cancellations == std::vector<Id>{"retiring", "returning", "waiting"},
+          "The next cancellation waits for the first to return and each source is canceled once");
 }
 }
-int main() {
-    const test::Case cases[] = {
-        {"slider removal distinguishes validation from the subscribed read", sliderRemovalDistinguishesValidationFromTheSubscribedRead},
-        {"#104 eight removable kinds", allEightKindsCanBeRemoved},
-        {"every built-in type releases what it holds once", everyBuiltInTypeReleasesWhatItHoldsOnce},
-        {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
-        {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
-        {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
-        {"creation during the capture of another", creationDuringTheCaptureCannotTakeTheIdInProgress},
-        {"#311 dialog member removed during the capture", dialogMemberRemovedDuringTheCaptureFailsTheCreation},
-        {"#311 tooltip source removed during the capture", tooltipSourceRemovedDuringTheCaptureFailsTheCreation},
-        {"#311 page member removed during the capture", pageMemberRemovedDuringTheCaptureFailsTheCreation},
-        {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
-        {"page error marks across removal and ID reuse", pageErrorMarkFollowsTheMembersItHolds},
-        {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
-        {"confirmation button removal during submission", confirmationButtonRemovalFinishesSubmission},
-        {"confirmation dissolution preserves surviving fields", confirmationDissolutionPreservesSurvivingFields},
-        {"confirmation groups are independent across environments", confirmationGroupsAreIndependentAcrossEnvironments},
-        {"recreated confirmation button has independent submission", recreatedConfirmationButtonHasIndependentSubmission},
-        {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
-        {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},
-        {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},
-        {"#104 retained frame removal", retainedFramesRejectRemovedScrollRegions},
-        {"registered type state ends with its component", registeredTypeStateEndsWithItsComponent},
-        {"stale component context cannot retarget", staleComponentContextCannotRetarget},
-        {"destroying the UI ends registered type subscriptions", destroyingTheUiEndsRegisteredTypeSubscriptions},
-        {"failed unsubscribe at removal stops the UI", failedUnsubscribeAtRemovalStopsTheUi},
-        {"#330 a pending component refuses owner writes", pendingTargetRefusesOwnerWrites},
-        {"#330 a write-back that removes its field keeps its result", writeBackRemovingItsFieldKeepsItsResult},
-        {"#330 a confirmation that removes a member keeps its result", confirmationRemovingAMemberKeepsItsResult},
-        {"#330 a list read that removes the list", listReadRemovingTheListStopsItsWrites},
-        {"#330 a list write-back that removes the list", listWriteRemovingTheList},
-        {"#330 a clipboard call that removes the field", clipboardRemovingTheFieldStopsTheEdit},
-        {"#330 a menu opening whose target is removed", menuOpeningWhoseTargetIsRemovedAnswersNotFound},
-        {"#330 a composition write-back that removes the focus target", focusTargetRemovedByTheCompositionWriteBack},
-        {"#330 a blur callback that removes the target", blurRemovingTheTargetStopsWhatFollows},
-        {"#330 a relayout that removes the field", relayoutRemovingTheFieldStopsTheCaret},
-        {"#336 dispatch while arranging", dispatchWhileArrangingKeepsThePendingRecord},
-        {"#336 dispatch in a nested operation", dispatchInANestedOperationKeepsThePendingRecord},
-        {"#336 dispatch during a commit", dispatchDuringACommitLeavesTheRestToIt},
-        {"#338 a source removing during an event capture", sourceRemovingDuringAnEventCapture},
-        {"#338 a source removing during a public read", sourceRemovingDuringAPublicRead},
-        {"#338 a removal after a node was captured", removalAfterANodeWasCapturedIsAnnounced},
-    };
-    return test::run("removals", cases);
+namespace {
+TEST(removals, sliderRemovalDistinguishesValidationFromTheSubscribedRead) { sliderRemovalDistinguishesValidationFromTheSubscribedRead(); }
+TEST(removals, allEightKindsCanBeRemoved) { allEightKindsCanBeRemoved(); }
+TEST(removals, everyBuiltInTypeReleasesWhatItHoldsOnce) { everyBuiltInTypeReleasesWhatItHoldsOnce(); }
+TEST(removals, drawingAreaCallbacksAreReleasedWithTheComponent) { drawingAreaCallbacksAreReleasedWithTheComponent(); }
+TEST(removals, sourceReadRequestingRemovalLeavesTheFieldAlone) { sourceReadRequestingRemovalLeavesTheFieldAlone(); }
+TEST(removals, listSubscribeRequestingRemovalSkipsTheRead) { listSubscribeRequestingRemovalSkipsTheRead(); }
+TEST(removals, creationDuringTheCaptureCannotTakeTheIdInProgress) { creationDuringTheCaptureCannotTakeTheIdInProgress(); }
+TEST(removals, dialogMemberRemovedDuringTheCaptureFailsTheCreation) { dialogMemberRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, tooltipSourceRemovedDuringTheCaptureFailsTheCreation) { tooltipSourceRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, pageMemberRemovedDuringTheCaptureFailsTheCreation) { pageMemberRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, pagedStateEndsWithItsUiAndForgetsRemovedMembers) { pagedStateEndsWithItsUiAndForgetsRemovedMembers(); }
+TEST(removals, pageErrorMarkFollowsTheMembersItHolds) { pageErrorMarkFollowsTheMembersItHolds(); }
+TEST(removals, confirmationLosesRemovedDraftsAndDissolves) { confirmationLosesRemovedDraftsAndDissolves(); }
+TEST(removals, confirmationButtonRemovalFinishesSubmission) { confirmationButtonRemovalFinishesSubmission(); }
+TEST(removals, confirmationDissolutionPreservesSurvivingFields) { confirmationDissolutionPreservesSurvivingFields(); }
+TEST(removals, confirmationGroupsAreIndependentAcrossEnvironments) { confirmationGroupsAreIndependentAcrossEnvironments(); }
+TEST(removals, recreatedConfirmationButtonHasIndependentSubmission) { recreatedConfirmationButtonHasIndependentSubmission(); }
+TEST(removals, removalDiscardsCompositionAndSkipsBlur) { removalDiscardsCompositionAndSkipsBlur(); }
+TEST(removals, nameLabelsFallBackAndOrphansReassociate) { nameLabelsFallBackAndOrphansReassociate(); }
+TEST(removals, dialogReferencesCannotBeRemoved) { dialogReferencesCannotBeRemoved(); }
+TEST(removals, retainedFramesRejectRemovedScrollRegions) { retainedFramesRejectRemovedScrollRegions(); }
+TEST(removals, registeredTypeStateEndsWithItsComponent) { registeredTypeStateEndsWithItsComponent(); }
+TEST(removals, staleComponentContextCannotRetarget) { staleComponentContextCannotRetarget(); }
+TEST(removals, destroyingTheUiEndsRegisteredTypeSubscriptions) { destroyingTheUiEndsRegisteredTypeSubscriptions(); }
+TEST(removals, failedUnsubscribeAtRemovalStopsTheUi) { failedUnsubscribeAtRemovalStopsTheUi(); }
+TEST(removals, pendingTargetRefusesOwnerWrites) { pendingTargetRefusesOwnerWrites(); }
+TEST(removals, writeBackRemovingItsFieldKeepsItsResult) { writeBackRemovingItsFieldKeepsItsResult(); }
+TEST(removals, confirmationRemovingAMemberKeepsItsResult) { confirmationRemovingAMemberKeepsItsResult(); }
+TEST(removals, listReadRemovingTheListStopsItsWrites) { listReadRemovingTheListStopsItsWrites(); }
+TEST(removals, listSelectionRechecksAdmissionAfterReading) { listSelectionRechecksAdmissionAfterReading(); }
+TEST(removals, completedListSelectionDoesNotRepaintPendingList) { completedListSelectionDoesNotRepaintPendingList(); }
+TEST(removals, listWriteRemovingTheList) { listWriteRemovingTheList(); }
+TEST(removals, clipboardRemovingTheFieldStopsTheEdit) { clipboardRemovingTheFieldStopsTheEdit(); }
+TEST(removals, menuOpeningWhoseTargetIsRemovedAnswersNotFound) { menuOpeningWhoseTargetIsRemovedAnswersNotFound(); }
+TEST(removals, focusTargetRemovedByTheCompositionWriteBack) { focusTargetRemovedByTheCompositionWriteBack(); }
+TEST(removals, blurRemovingTheTargetStopsWhatFollows) { blurRemovingTheTargetStopsWhatFollows(); }
+TEST(removals, relayoutRemovingTheFieldStopsTheCaret) { relayoutRemovingTheFieldStopsTheCaret(); }
+TEST(removals, dispatchWhileArrangingKeepsThePendingRecord) { dispatchWhileArrangingKeepsThePendingRecord(); }
+TEST(removals, dispatchInANestedOperationKeepsThePendingRecord) { dispatchInANestedOperationKeepsThePendingRecord(); }
+TEST(removals, dispatchDuringACommitLeavesTheRestToIt) { dispatchDuringACommitLeavesTheRestToIt(); }
+TEST(removals, sourceRemovingDuringAnEventCapture) { sourceRemovingDuringAnEventCapture(); }
+TEST(removals, sourceRemovingDuringAPublicRead) { sourceRemovingDuringAPublicRead(); }
+TEST(removals, removalAfterANodeWasCapturedIsAnnounced) { removalAfterANodeWasCapturedIsAnnounced(); }
 }

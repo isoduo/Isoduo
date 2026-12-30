@@ -158,7 +158,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         if (hooks_ && !hooks_->startupResourceError.empty())
             throw StartupError{{StartupFailureKind::resource, {}, {}, utf16FromUtf8(hooks_->startupResourceError)}};
         if (options.platformAccessibilityEnabled) uia_ = std::make_unique<UiaBridge>(ui_, window_, [this]() -> const Frame& {
-            updateLayout();
+            relayout();
             return hostSession_.frame();
         }, hooks_);
         inputContext_ = ImmGetContext(window_);
@@ -172,7 +172,10 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
         refreshSystemAnimations();
         claim_.state().setClickClock([] { return static_cast<std::uint64_t>(GetTickCount64()); });  // multi-click counting
         refreshVisibility();
-        claim_.state().onInvalidate([this] { ++layoutRevision_; if (window_) { scheduleTimer(); requestRedraw(); } });
+        claim_.state().onInvalidate([this] {
+            hostSession_.invalidateLayout();
+            if (window_) { scheduleTimer(); requestRedraw(); }
+        });
         // Cursor keys need the current wrapping; a key can arrive before the paint that would settle it.
         claim_.state().onRelayout([this] { relayout(); });
         claim_.state().onSemanticPending([this] { if (window_) PostMessageW(window_, WM_APP + 45, 0, 0); });
@@ -191,7 +194,7 @@ DesktopHost::DesktopHost(HostClaim claim, Ui& ui, const Appearance& appearance, 
             const auto client = geometry();
             if (client.width <= 0 || client.height <= 0) return;
             hostSession_.reveal(detail::access(ui_).focused());
-            updateLayout();
+            relayout();
             syncIme();
         });
         claim_.state().beforeFocus([this] { finishComposition(); });
@@ -248,7 +251,6 @@ void DesktopHost::resumeAfterRendererRebuild() {
     requestRedraw();
 }
 void DesktopHost::stopTimers() {
-    pendingPaintTime_.reset();
     cancelTimer();
     for (auto timer : {dragScrollTimer, presentRetryTimer}) KillTimer(window_, timer);
 }
@@ -495,17 +497,10 @@ void DesktopHost::runTimer() {
     cancelTimer();
     refreshVisibility();
     hostSession_.runDueTimers(reached);
-    if (!hidden_ && !recovery_.failed() && hostSession_.animationDue(reached)) {
-        if (hostSession_.transitionFramePending() || GetUpdateRect(window_, nullptr, FALSE)) {
-            requestRedraw();
-        } else {
-            // Only frame callbacks are due: run them without drawing unless they change something.
-            auto& state = claim_.state();
-            hostSession_.beginAnimationFrame();
-            detail::UiState::HostFrame clock(state);
-            state.dispatchFrames();
-            if (!hidden_ && window_ && GetUpdateRect(window_, nullptr, FALSE)) pendingPaintTime_ = clock.time();
-        }
+    if (live() && !hidden_ && !recovery_.failed() && hostSession_.animationDue(reached) &&
+        !GetUpdateRect(window_, nullptr, FALSE)) {
+        const auto prepared = hostSession_.prepareFrame(false, false, HostSession::FrameOpportunity::dispatch);
+        if (prepared.disposition == HostSession::FrameDisposition::awaitingPaint) requestRedraw();
     }
     scheduleTimer();
 }
@@ -520,10 +515,9 @@ void DesktopHost::refreshVisibility() {
     if (hidden == hidden_) { scheduleTimer(); return; }
     hidden_ = hidden;
     if (hidden) {
-        pendingPaintTime_.reset();
         if (window_) KillTimer(window_, presentRetryTimer);
     }
-    claim_.state().setWindowHidden(hidden);
+    hostSession_.setFrameHidden(hidden);
     scheduleTimer();  // hiding lands every running transition at once
 }
 // Windows tags mouse messages that touch or pen input synthesizes in the message extra info.
@@ -623,26 +617,27 @@ Frame DesktopHost::arrangeAt(int width, int height, float scale) {
     return hostSession_.arrangePage({width, height, scale}, hostSession_.revealTarget());
 }
 void DesktopHost::paint() {
-    if (recovery_.failed() || painting_ || (renderBackend_==RenderBackendKind::vulkan && IsIconic(window_))) return;
+    hostSession_.invalidateLayout();
+    paintFrame(HostSession::FrameOpportunity::verificationPaint);
+}
+void DesktopHost::paintFrame(HostSession::FrameOpportunity opportunity) {
+    if (recovery_.failed() || !live() || !recovery_.renderer() ||
+        (renderBackend_ == RenderBackendKind::vulkan && IsIconic(window_))) return;
+    if (painting_) {
+        // Paint delivered during preparation must leave its redraw with the active frame.
+        if (hostSession_.preparingFrame()) hostSession_.prepareFrame(true, hidden_, HostSession::FrameOpportunity::paint);
+        return;
+    }
     struct Guard { bool& flag; explicit Guard(bool& f):flag(f){flag=true;} ~Guard(){flag=false;} } guard(painting_);
     auto start=std::chrono::steady_clock::now();
-    if (!recovery_.renderer()) return;
-    if (const auto client = geometry(); client.width <= 0 || client.height <= 0) return;
-    auto& state = claim_.state();
-    const auto dispatched = std::exchange(pendingPaintTime_, {});
-    detail::UiState::HostFrame clock(state, dispatched);
     refreshVisibility();
-    updateLayout();
-    if (stopReason()) return;
-    if (!dispatched && state.framesReady()) {
-        const auto revision = layoutRevision_;
-        state.dispatchFrames();
-        if (!window_ || recovery_.failed() || stopReason()) return;
-        if (revision != layoutRevision_) updateLayout();
-        if (stopReason()) return;
-    }
-    // The frame's time is held, so the layout above already shows what this frame advances a transition to.
-    hostSession_.beginAnimationFrame();
+    const auto prepared = hostSession_.prepareFrame(true, hidden_, opportunity);
+    if (prepared.disposition != HostSession::FrameDisposition::draw) return;
+    // Layout and callbacks can invalidate while preparing. This paint satisfies that region
+    // unless the final layout pass left more work for another frame.
+    if (prepared.redrawNextFrame) requestRedraw();
+    else ValidateRect(window_, nullptr);
+    scheduleTimer();
     // Draw at the size the current frame was arranged for.
     const auto [width, height, s] = hostSession_.geometry();
     auto afterLayout=std::chrono::steady_clock::now();
@@ -650,7 +645,9 @@ void DesktopHost::paint() {
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     paintObservations_.clear();
     recording.countInk = observePaint_;
-    draw(recording, hostSession_.frame(), s, GetFocus() == window_);
+    hostSession_.drawPreparedFrame(prepared, [&] {
+        draw(recording, hostSession_.frame(), s, GetFocus() == window_);
+    });
     if (stopReason()) return;
     auto afterList=std::chrono::steady_clock::now();
     for (const auto& observation : recording.list.observations) {
@@ -858,7 +855,7 @@ void DesktopHost::followComposition() {
     syncIme();
 }
 void DesktopHost::relayout() {
-    if (window_ && !painting_) updateLayout();
+    if (window_ && !painting_ && !hostSession_.preparingFrame()) updateLayout();
 }
 void DesktopHost::afterInput(const Id& focusBefore) {
     if (stopReason()) return;
@@ -947,7 +944,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
                 PaintScope(const PaintScope&) = delete;
                 PaintScope& operator=(const PaintScope&) = delete;
             } scope(window_);
-            paint();
+            paintFrame(HostSession::FrameOpportunity::paint);
         }
         if (recovery_.hasFailureHandler()) recovery_.notifyAfterPaint(painting_);
         return 0;

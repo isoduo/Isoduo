@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 // #79 multi-line text fields through the public core and layout seams, with a deterministic
 // fake text backend. Expected values are worked out by hand in each case.
@@ -731,45 +732,150 @@ void compositionWrapsAndTheCandidatePositionFollowsTheCaretLine() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"multiline values allow LF and reject CR", multilineValuesAllowLineFeedAndRejectCarriageReturn},
-        {"semantic and typed set_value share the rule", semanticAndTypedSetValueShareTheLineFeedRule},
-        {"paste normalizes breaks and copy hands over LF", pasteNormalizesEveryLineBreakToOneLineFeed},
-        {"the asynchronous clipboard carries LF", asynchronousClipboardCarriesLineFeeds},
-        {"single-line paste still converts to spaces", singleLinePasteStillTurnsBreaksIntoSpaces},
-        {"a line feed counts one toward max_length", aLineFeedCountsAsOneTowardMaxLength},
-        {"a source value with CR is ignored", aSourceValueWithCarriageReturnIsIgnored},
-        {"Enter inserts LF and no Enter shortcut fires", enterInsertsALineFeedAndNoEnterShortcutFires},
-        {"Ctrl+Enter reaches its shortcut; Tab moves focus", ctrlEnterReachesTheShortcutAndTabMovesFocus},
-        {"each Enter is one undo entry", eachEnterIsOneUndoEntry},
-        {"Enter during composition does not break the line", enterDuringCompositionDoesNotBreakTheLine},
-        {"input method replacement is one undo entry", inputMethodReplacementIsOneUndoEntry},
-        {"single-line Enter still reaches its shortcut", singleLineEnterStillReachesItsShortcut},
-        {"read-only multi-line field refuses Enter", readOnlyMultilineFieldRefusesEnter},
-        {"a long line wraps and the height stays fixed", aLongLineWrapsAtTheEdgeAndTheHeightStaysFixed},
-        {"a wide styled stop after a preferred break still fits", aWideStyledStopAfterAPreferredBreakStillFits},
-        {"public wrapping marks paragraphs and preserves empty lines", publicWrappingMarksParagraphsAndPreservesEmptyLines},
-        {"hard breaks make lines; wrapping prefers spaces", hardBreaksMakeLinesAndWrappingPrefersSpaces},
-        {"the scrollbar width is always reserved", theScrollbarWidthIsAlwaysReserved},
-        {"pointer positions map to line and offset", pointerPositionsMapToLineAndOffset},
-        {"a wrap-boundary caret belongs to the next line", aCaretOnAWrapBoundaryBelongsToTheNextLineUnlessUpstream},
-        {"vertical keys move by display line and keep the column", verticalKeysMoveByDisplayLineAndKeepTheColumn},
-        {"vertical keys follow wrapped lines", verticalKeysFollowWrappedLines},
-        {"Home/End use the line, Ctrl the whole text", homeAndEndUseTheCurrentLineAndCtrlUsesTheWholeText},
-        {"Shift with vertical keys extends the selection", shiftWithVerticalKeysExtendsTheSelection},
-        {"page keys move by the visible line count", pageKeysMoveByTheVisibleLineCount},
-        {"typing to line twenty scrolls to the caret", typingToLineTwentyScrollsTheFieldToTheCaret},
-        {"scrolling alone neither moves the caret nor snaps back", scrollingAloneDoesNotMoveTheCaretOrSnapBack},
-        {"the wheel scrolls the field, then the page", theWheelScrollsTheFieldThenThePage},
-        {"a dialog scrolls its own content and blocks the page", aDialogScrollsItsOwnContentAndBlocksThePage},
-        {"the scroll position is one value for code and semantics", theScrollPositionIsOneValueForCodeAndSemantics},
-        {"invalid typed selection is diagnosed", invalidTypedSelectionIsDiagnosed},
-        {"the first visible line survives a text size change", theFirstVisibleLineSurvivesATextSizeChange},
-        {"the visible line count can change at run time", theVisibleLineCountCanChangeAtRunTime},
-        {"dragging selects across lines and scrolls at the edges", draggingSelectsAcrossLinesAndScrollsAtTheEdges},
-        {"a click past a wrapped line end stays on that line", aClickPastAWrappedLineEndStaysOnThatLine},
-        {"composition wraps and the candidate follows the caret line", compositionWrapsAndTheCandidatePositionFollowsTheCaretLine},
-    };
-    return test::run("multiline", cases);
+TEST(multiline, multiline_values_allow_LF_and_reject_CR) {
+    multilineValuesAllowLineFeedAndRejectCarriageReturn();
+}
+
+TEST(multiline, semantic_and_typed_set_value_share_the_rule) {
+    semanticAndTypedSetValueShareTheLineFeedRule();
+}
+
+TEST(multiline, paste_normalizes_breaks_and_copy_hands_over_LF) {
+    pasteNormalizesEveryLineBreakToOneLineFeed();
+}
+
+TEST(multiline, the_asynchronous_clipboard_carries_LF) {
+    asynchronousClipboardCarriesLineFeeds();
+}
+
+TEST(multiline, single_line_paste_still_converts_to_spaces) {
+    singleLinePasteStillTurnsBreaksIntoSpaces();
+}
+
+TEST(multiline, a_line_feed_counts_one_toward_max_length) {
+    aLineFeedCountsAsOneTowardMaxLength();
+}
+
+TEST(multiline, a_source_value_with_CR_is_ignored) {
+    aSourceValueWithCarriageReturnIsIgnored();
+}
+
+TEST(multiline, Enter_inserts_LF_and_no_Enter_shortcut_fires) {
+    enterInsertsALineFeedAndNoEnterShortcutFires();
+}
+
+TEST(multiline, Ctrl_Enter_reaches_its_shortcut_Tab_moves_focus) {
+    ctrlEnterReachesTheShortcutAndTabMovesFocus();
+}
+
+TEST(multiline, each_Enter_is_one_undo_entry) {
+    eachEnterIsOneUndoEntry();
+}
+
+TEST(multiline, Enter_during_composition_does_not_break_the_line) {
+    enterDuringCompositionDoesNotBreakTheLine();
+}
+
+TEST(multiline, input_method_replacement_is_one_undo_entry) {
+    inputMethodReplacementIsOneUndoEntry();
+}
+
+TEST(multiline, single_line_Enter_still_reaches_its_shortcut) {
+    singleLineEnterStillReachesItsShortcut();
+}
+
+TEST(multiline, read_only_multi_line_field_refuses_Enter) {
+    readOnlyMultilineFieldRefusesEnter();
+}
+
+TEST(multiline, a_long_line_wraps_and_the_height_stays_fixed) {
+    aLongLineWrapsAtTheEdgeAndTheHeightStaysFixed();
+}
+
+TEST(multiline, a_wide_styled_stop_after_a_preferred_break_still_fits) {
+    aWideStyledStopAfterAPreferredBreakStillFits();
+}
+
+TEST(multiline, public_wrapping_marks_paragraphs_and_preserves_empty_lines) {
+    publicWrappingMarksParagraphsAndPreservesEmptyLines();
+}
+
+TEST(multiline, hard_breaks_make_lines_wrapping_prefers_spaces) {
+    hardBreaksMakeLinesAndWrappingPrefersSpaces();
+}
+
+TEST(multiline, the_scrollbar_width_is_always_reserved) {
+    theScrollbarWidthIsAlwaysReserved();
+}
+
+TEST(multiline, pointer_positions_map_to_line_and_offset) {
+    pointerPositionsMapToLineAndOffset();
+}
+
+TEST(multiline, a_wrap_boundary_caret_belongs_to_the_next_line) {
+    aCaretOnAWrapBoundaryBelongsToTheNextLineUnlessUpstream();
+}
+
+TEST(multiline, vertical_keys_move_by_display_line_and_keep_the_column) {
+    verticalKeysMoveByDisplayLineAndKeepTheColumn();
+}
+
+TEST(multiline, vertical_keys_follow_wrapped_lines) {
+    verticalKeysFollowWrappedLines();
+}
+
+TEST(multiline, Home_End_use_the_line_Ctrl_the_whole_text) {
+    homeAndEndUseTheCurrentLineAndCtrlUsesTheWholeText();
+}
+
+TEST(multiline, Shift_with_vertical_keys_extends_the_selection) {
+    shiftWithVerticalKeysExtendsTheSelection();
+}
+
+TEST(multiline, page_keys_move_by_the_visible_line_count) {
+    pageKeysMoveByTheVisibleLineCount();
+}
+
+TEST(multiline, typing_to_line_twenty_scrolls_to_the_caret) {
+    typingToLineTwentyScrollsTheFieldToTheCaret();
+}
+
+TEST(multiline, scrolling_alone_neither_moves_the_caret_nor_snaps_back) {
+    scrollingAloneDoesNotMoveTheCaretOrSnapBack();
+}
+
+TEST(multiline, the_wheel_scrolls_the_field_then_the_page) {
+    theWheelScrollsTheFieldThenThePage();
+}
+
+TEST(multiline, a_dialog_scrolls_its_own_content_and_blocks_the_page) {
+    aDialogScrollsItsOwnContentAndBlocksThePage();
+}
+
+TEST(multiline, the_scroll_position_is_one_value_for_code_and_semantics) {
+    theScrollPositionIsOneValueForCodeAndSemantics();
+}
+
+TEST(multiline, invalid_typed_selection_is_diagnosed) {
+    invalidTypedSelectionIsDiagnosed();
+}
+
+TEST(multiline, the_first_visible_line_survives_a_text_size_change) {
+    theFirstVisibleLineSurvivesATextSizeChange();
+}
+
+TEST(multiline, the_visible_line_count_can_change_at_run_time) {
+    theVisibleLineCountCanChangeAtRunTime();
+}
+
+TEST(multiline, dragging_selects_across_lines_and_scrolls_at_the_edges) {
+    draggingSelectsAcrossLinesAndScrollsAtTheEdges();
+}
+
+TEST(multiline, a_click_past_a_wrapped_line_end_stays_on_that_line) {
+    aClickPastAWrappedLineEndStaysOnThatLine();
+}
+
+TEST(multiline, composition_wraps_and_the_candidate_follows_the_caret_line) {
+    compositionWrapsAndTheCandidatePositionFollowsTheCaretLine();
 }

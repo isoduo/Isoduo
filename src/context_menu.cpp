@@ -115,7 +115,8 @@ void detail::UiState::menuItemsChanged(const Id& target) {
 
 Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition> at, std::optional<OptionValue> item,
                                   std::optional<unsigned> textOffset) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(id); !access) return access;
     if (auto r = available(id); !r) return r;
     auto* component = find(id);
     if (!hasMenu(*component)) return {Status::notSupported, u"Component has no context menu"};
@@ -162,7 +163,8 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     return {};
 }
 Result detail::UiState::menuPointerOpen(std::string_view id, std::optional<std::size_t> option, std::optional<unsigned> textOffset, MenuPosition at) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(id); !access) return access;
     if (auto r = available(id); !r) return r;
     if (!hasMenu(*find(id))) return {Status::notSupported, u"Component has no context menu"};
     std::optional<OptionValue> item;
@@ -310,7 +312,7 @@ Result detail::UiState::deleteSelection(std::string_view id) {
     TextFieldState* field = nullptr;
     if (auto result = writable(id, field); !result) return result;
     if (field->editing().begin() == field->editing().end()) return {};
-    return replaceSelection(id, *field, u"");
+    return replaceSelection(id, u"");
 }
 Query<MenuSnapshot> detail::UiState::menuInfo() {
     if (!menu_) return {Status::hidden, u"Context menu is closed", std::nullopt};

@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -173,4 +174,6 @@ void exercise() {
     check(modalUi.addNavigationList({.id="nav"}, {{{"x"},u"X",true,{first}}}, {"x"}).status == Status::invalidValue, "dialog member rejected");
 }
 
-int main() { const test::Case cases[] = {{"navigation", exercise}}; return test::run("navigation", cases); }
+TEST(navigation, navigation) {
+    exercise();
+}
