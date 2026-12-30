@@ -1089,11 +1089,18 @@ int demoCompare(const std::filesystem::path& evidence) {
             host.pump();
             if(const auto* nav=host.frame().find(demo.nav)) { demo.scroll.offset+=nav->bounds.y+nav->bounds.h/2-(scale==1.f?720:480)/2; host.pump(); }
         }
-        if(scenario==8) setup &= bool(demo.nav.select({"about"}));  // the vertical writing label (#82)
         // The real mouse is wherever the person running this left it, and the host reads it when the window takes the focus (and
         // Windows may send a mouse move when the window appears under it): a hovered row or dropdown would change the picture. The
         // pictures are about the focus indicator, so the pointer stays out of them. Production behavior is untouched.
         host.pump(); detail::access(demo.ui).pointerLeft(); setup &= !detail::access(demo.ui).hoverTarget();
+        if (scenario == 8) {
+            // Publish the current page, then compare About before the next native paint.
+            host.paint();
+            setup &= host.frame().viewport.w > 0 && !host.frame().find(demo.aboutVertical());
+            setup &= bool(demo.nav.select({"about"}));
+            detail::access(demo.ui).pointerLeft();
+            setup &= !detail::access(demo.ui).hoverTarget();
+        }
         // Tab triggers validation. Reveal the invalid field for the comparison after focus moves on.
         if (scenario == 1 && setup) host.layout(960, 720, scale, demo.scroll, "general.name");
         auto result=host.compareGpu(960,720,scale);
@@ -1105,7 +1112,10 @@ int demoCompare(const std::filesystem::path& evidence) {
         if(scenario==1) cues=hasRole("general.name",32) && (hasRole("general.name",16) || hasRole("general.name.error",16));
         if(scenario==2) cues=hasRole("items.list",1) && hasRole("items.list",4);
         if(scenario==7) cues=hasRole("app.nav",1);
-        if(scenario==8) cues=test::matchesVerticalLabel(result, host.frame().find(demo.aboutVertical()));
+        if (scenario == 8) {
+            cues = test::matchesVerticalLabel(result, host.frame().find(demo.aboutVertical()));
+            setup &= !host.frame().find(demo.aboutVertical());
+        }
         bool pass=setup && bool(result) && cues; ++rows; if(!pass) ++failures;
         std::string name="SD-"+std::string(1,char('a'+scenario));
         std::string key=name+"-"+(appearance==&webAppearance()?"web":"material")+(dark?"-dark":"-light")+(scale==1.f?"-100":"-150");
