@@ -274,6 +274,7 @@ void delayedPaintUsesCurrentLayoutAndOriginalTime() {
           firstCalls == 1 && secondCalls == 1, "The endpoint draws without running the canceled callback");
 }
 void callbacksCanContinueWithoutDrawing() {
+    using namespace std::chrono_literals;
     Session session;
     int calls = 0;
     check(bool(session.area.onFrame([&](const FrameInfo&) {
@@ -283,7 +284,14 @@ void callbacksCanContinueWithoutDrawing() {
         const auto result = session.host.prepareFrame();
         check(calls == frame && result.disposition == Disposition::complete, "Run once without handing off for drawing");
         check(result.scheduleFrame == (frame < 3), "Schedule only while a continuation remains");
-        session.window.time += std::chrono::milliseconds(16);
+        if (frame < 3) {
+            const auto due = session.window.time + 16ms;
+            check(session.host.nextDeadline(false) == due && !session.host.animationDue(due - 1ms) &&
+                  session.host.animationDue(due), "A callback-only frame advances the next unpaced deadline");
+        } else {
+            check(!session.host.nextDeadline(false), "The completed callback sequence leaves no deadline");
+        }
+        session.window.time += 16ms;
     }
     check(session.window.redraws == 0, "The callbacks asked the window for no redraws");
 }

@@ -60,7 +60,8 @@ public:
     void refreshTooltips();
     bool animationRunning() const;
     void setWindowHidden(bool hidden);
-    void withFrameTime(std::chrono::steady_clock::time_point time, const std::function<void(std::chrono::steady_clock::time_point)>& prepare);
+    void withFrameTime(std::optional<std::chrono::steady_clock::time_point> time,
+                       const std::function<void(std::chrono::steady_clock::time_point)>& prepare);
     void dispatchFrames();
     bool rendererFailed() const;
     bool framesReady() const;
