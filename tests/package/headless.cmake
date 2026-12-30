@@ -40,7 +40,8 @@ if(NOT framework_count EQUAL 1)
 endif()
 set(assertion_consumer "${work}/assertion-consumer")
 execute_process(COMMAND "${CMAKE_COMMAND}" -S "${SOURCE_DIR}/tests/package/headless_consumer" -B "${assertion_consumer}"
-  ${options} "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}" "-DIsoduo_DIR=${headless_prefix}/lib/cmake/Isoduo"
+  ${options} "-DCMAKE_C_COMPILER=${producer_CMAKE_C_COMPILER}" "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
+  "-DIsoduo_DIR=${headless_prefix}/lib/cmake/Isoduo"
   "-DEXAMPLE=${SOURCE_DIR}/examples/headless_testing" "-DGTEST_SOURCE=${framework_sources}"
   COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${assertion_consumer}" --config "${BUILD_TYPE}"
