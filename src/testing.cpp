@@ -120,9 +120,11 @@ Result TestingSession::setPointerPage(const Appearance& appearance, TextMeasure&
     auto current = ui();
     if (!current) return {current.status, std::move(current.message)};
     if (pointer_) return {Status::busy, {}};
-    if (!page || width <= 0 || height <= 0 || !std::isfinite(scale) || scale <= 0)
-        return {Status::invalidValue, {}};
-    return detail::publicOperation(&detail::access(**current.get()), [&]() -> Result {
+    auto& state = detail::access(**current.get());
+    return detail::publicOperation(&state, [&]() -> Result {
+        if (!page || width <= 0 || height <= 0 || !std::isfinite(scale) || scale <= 0)
+            return state.rejectUsage("TestingSession::setPointerPage",
+                                     u"Pointer page needs a page function, a positive size and a finite positive scale");
         auto input = std::make_unique<PointerState>(**current.get(), appearance, measure,
                                                    std::move(page), detail::ClientGeometry{width, height, scale});
         if (input->claim.status() != Status::ok) return {input->claim.status(), {}};
@@ -160,7 +162,8 @@ PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
     if (!pointer_) return pointerFailure(Status::notSupported);
     if (pointer_->sending) return pointerFailure(Status::busy);
     auto& input = *pointer_;
-    return pointerOperation(detail::access(**current.get()), [&]() -> PointerResult {
+    auto& state = detail::access(**current.get());
+    return pointerOperation(state, [&]() -> PointerResult {
         const PointerState::InputScope scope(input.sending);
         if (event == PointerEventKind::cancel) {
             input.host.cancelPointer();
@@ -171,7 +174,10 @@ PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
         case PointerEventKind::move: action = detail::PointerAction::move; break;
         case PointerEventKind::press: action = detail::PointerAction::press; break;
         case PointerEventKind::release: action = detail::PointerAction::release; break;
-        default: return pointerFailure(Status::invalidValue);
+        default: {
+            auto rejected = state.rejectUsage("TestingSession::pointer", u"Unknown pointer event");
+            return pointerFailure(rejected.status, std::move(rejected.message));
+        }
         }
         input.host.arrange();
         auto hit = pointerHit(input.host.frame(), x, y);
@@ -324,7 +330,11 @@ Query<NodeSnapshot> TestingSession::findOne(
         auto matches = collectMatches(environment.semantics(), role, name);
         if (!matches) return {matches.status, std::move(matches.message), {}};
         if (matches.get()->empty()) return {Status::notFound, {}, {}};
-        if (matches.get()->size() != 1) return {Status::invalidValue, u"Multiple semantic nodes match", {}};
+        if (matches.get()->size() != 1) {
+            auto rejected = detail::access(environment).rejectUsage("TestingSession::findOne",
+                                                                   u"Multiple semantic nodes match");
+            return {rejected.status, std::move(rejected.message), {}};
+        }
         return {Status::ok, {}, std::move(matches.get()->front())};
     });
 }

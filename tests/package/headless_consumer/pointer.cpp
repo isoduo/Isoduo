@@ -208,6 +208,35 @@ InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
 }
 
 
+void rejectedCallsAreDiagnosed() {
+    Measure measure;
+    auto created = TestingSession::create();
+    check(bool(created), "Create a session for rejected calls");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    const auto page = [] { return layout::column({}); };
+    std::size_t reported = ui.diagnostics().size();
+    const auto diagnosed = [&](std::string_view expected) {
+        const auto& log = ui.diagnostics();
+        return log.size() == ++reported && log.back() == expected;
+    };
+    constexpr std::string_view badPage = "Isoduo usageError TestingSession::setPointerPage: "
+        "Pointer page needs a page function, a positive size and a finite positive scale";
+    check(session.setPointerPage(webAppearance(), measure, {}, 320, 240).status == Status::invalidValue &&
+          diagnosed(badPage), "A missing page function is diagnosed");
+    check(session.setPointerPage(webAppearance(), measure, page, 0, 240).status == Status::invalidValue &&
+          diagnosed(badPage), "An empty viewport is diagnosed");
+    check(bool(session.setPointerPage(webAppearance(), measure, page, 320, 240)), "Rejected calls attach nothing");
+    check(session.pointer(static_cast<PointerEventKind>(99)).result.status == Status::invalidValue &&
+          diagnosed("Isoduo usageError TestingSession::pointer: Unknown pointer event"),
+          "An unknown pointer event is diagnosed");
+    check(bool(ui.addButton({.id = "one", .label = u"Same"})) && bool(ui.addButton({.id = "two", .label = u"Same"})),
+          "Create two buttons with one name");
+    check(session.findOne({}, u"Same").status == Status::invalidValue &&
+          diagnosed("Isoduo usageError TestingSession::findOne: Multiple semantic nodes match"),
+          "An ambiguous single query is diagnosed");
+}
+
 int main() {
     const auto counts = combinedInputAndFrames();
     TestingTrace trace(TraceFixtureKind::editor);
@@ -227,4 +256,5 @@ int main() {
     expiredPointerBorrow();
     occlusionAndEvents();
     scrollAndVisibility();
+    rejectedCallsAreDiagnosed();
 }
