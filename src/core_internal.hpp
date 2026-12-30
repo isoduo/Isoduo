@@ -637,13 +637,27 @@ public:
         });
     }
 private:
-    OperationCoordinator::Borrow borrowComponent(std::string_view site) { return {operations_, site}; }
+    OperationCoordinator::Borrow borrowComponent(std::string_view site) const { return {operations_, site}; }
+    template <class Read>
+    Result inspectOriginalInstance(const ComponentIdentity& identity, std::string_view site, Read&& read) const {
+        static_assert(std::is_same_v<std::invoke_result_t<Read&, const ComponentRead::Instance&, bool>, Result>);
+        if (!sameInstance(identity)) return {Status::notFound, std::u16string(componentGone)};
+        const auto borrow = borrowComponent(site);
+        const auto* record = components_.find(identity.id_);
+        const ComponentRead::Instance instance(record->state.get());
+        return read(instance, record->readOnly);
+    }
+    template <class Cleanup>
+    void cleanUpInstance(const ComponentIdentity& identity, std::string_view site, Cleanup&& cleanup) {
+        static_assert(std::is_same_v<std::invoke_result_t<Cleanup&, ComponentWrite::Instance&>, void>);
+        if (!sameInstance(identity)) return;
+        const auto borrow = borrowComponent(site);
+        auto instance = writeInstance(identity.id_);
+        cleanup(instance);
+    }
     template <class Cleanup>
     void cleanUpInstance(const ComponentWrite& component, std::string_view site, Cleanup&& cleanup) {
-        if (!component.identity_ || !sameInstance(*component.identity_)) return;
-        const auto borrow = borrowComponent(site);
-        auto instance = writeInstance(component.identity_->id_);
-        cleanup(instance);
+        if (component.identity_) cleanUpInstance(*component.identity_, site, std::forward<Cleanup>(cleanup));
     }
     // Only foundation-local steps receive a record. Results carry owned status and text.
     template <class Read>

@@ -214,9 +214,8 @@ std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
 
 Result ComponentRead::inspectInstance(std::string_view site,
         const std::function<Result(const Instance&, bool readOnly)>& inspect) const {
-    if (!hasInstance()) return missingComponent();
-    const auto borrow = ui_.borrowComponent(site);
-    return inspect(Instance(instance()), record().readOnly);
+    if (!identity_) return missingComponent();
+    return ui_.inspectOriginalInstance(*identity_, site, inspect);
 }
 Result ComponentWrite::updateInstance(std::string_view site, const std::function<Result(Instance&)>& update) {
     if (!identity_) return missingComponent();

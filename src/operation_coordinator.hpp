@@ -31,7 +31,7 @@ public:
     // The site describes the active scope. Even an unnamed scope must block callbacks.
     class Borrow {
     public:
-        Borrow(OperationCoordinator& coordinator, std::string_view site)
+        Borrow(const OperationCoordinator& coordinator, std::string_view site)
             : coordinator_(coordinator), previous_(std::exchange(coordinator.borrowSite_,
                 site.empty() ? std::string_view("unnamed component borrow") : site)) {}
         ~Borrow() { coordinator_.borrowSite_ = previous_; }
@@ -39,7 +39,7 @@ public:
         Borrow& operator=(const Borrow&) = delete;
 
     private:
-        OperationCoordinator& coordinator_;
+        const OperationCoordinator& coordinator_;
         std::string_view previous_;
     };
 
@@ -110,7 +110,7 @@ private:
     const ComponentStore& components_;
     std::vector<Id> removals_;
     Id retiring_;
-    std::string_view borrowSite_;
+    mutable std::string_view borrowSite_;
     unsigned depth_ = 0;
     bool draining_ = false;
 };
