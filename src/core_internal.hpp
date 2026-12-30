@@ -725,6 +725,7 @@ public:
     Query<ContextMenuHandle> attachMenu(const Id& target, std::vector<MenuItem> items, MenuMode mode);
     std::optional<MenuView> menuView();
     ScrollState* menuScroll() { return menu_ ? &menu_->scroll : nullptr; }
+    std::uint64_t menuRevision() const { return menuRevision_; }
     // The open dialog's content scroll, which the framework owns; null while no dialog is open.
     ScrollState* dialogScroll() {
         auto it = dialogs_.find(activeDialog_);
@@ -993,6 +994,7 @@ private:
     Result editKey(KeyPress key);  // the keys a text field takes
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out
     // again on demand registers onRelayout so keys typed faster than frames never see stale lines.
+    Result beginHostText(OperationScope& operation);
     Result moveCursor(const Id& id, const std::function<bool(TextFieldState&, const TextFieldView&)>& move);
     // Bumped by every property that changes how text lines up (alignment, justification, spacing, the
     // justify-as-left setting): the lines cursor keys use are stale until an arrange sees the new value.

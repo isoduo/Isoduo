@@ -860,6 +860,7 @@ void detail::UiState::hoverRelease() { hoverCapture_ = false; }
 void detail::UiState::hoverRefresh(const Frame& frame) {
     if (!hoverFollowsPointer()) return;
     OperationScope operation(this);
+    if (!hoverFollowsPointer()) return;  // the pointer may have left during the capture
     hoverFromFrame(frame, hoverPosition_->first, hoverPosition_->second);
 }
 std::optional<HoverTarget> detail::UiState::hoverTarget() {
@@ -1494,8 +1495,25 @@ Result detail::UiState::notify() {
         return {Status::failed, u"Data update failed and the UI stopped"};
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
+// The host's text is meant for what had the input when it was delivered. The capture runs application reads: if they
+// removed that field, moved the input, or opened or closed a menu, the text goes nowhere.
+Result detail::UiState::beginHostText(OperationScope& operation) {
+    const Id target = composing_.empty() ? focus_ : composing_;
+    std::optional<ComponentIdentity> identity;
+    if (const auto* component = find(target)) identity.emplace(identityOf(*component));
+    const auto session = textSession_;
+    const auto menu = menuRevision_;
+    return operation.beginRechecked([&]() -> Result {
+        if (identity)
+            if (auto access = componentAdmission(target, &identity->lifetime_); !access) return access;
+        if (menu != menuRevision_) return {Status::notFound, u"Context menu has changed"};
+        if (session != textSession_) return {Status::busy, u"The text input target changed"};
+        return {};
+    });
+}
 Result detail::UiState::textInput(std::u16string_view text) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = beginHostText(operation); !access) return access;
     if (menu_) return menuText(text);  // quick-key letters
     if (text.empty()) return {};
     // Keyboard commands handle Enter and Tab. A text event is one printable insertion.
@@ -1856,7 +1874,8 @@ Result detail::UiState::moveFocus(Id next, bool openingDialog) {
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
 Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = beginHostText(operation); !access) return access;
     if (!composing_.empty()) if (auto result = available(composing_); !result) return result;
     if (composing_.empty()) {
         if (auto result = writable(focus_); !result) return result;
@@ -1871,7 +1890,8 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
     });
 }
 Result detail::UiState::compositionCommit(std::u16string_view text, unsigned before, unsigned after) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = beginHostText(operation); !access) return access;
     auto target = composing_.empty() ? focus_ : composing_;
     if (auto result = available(target); !result) return result;
     compositionCancel();

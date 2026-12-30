@@ -1966,8 +1966,226 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     check(cancellations == std::vector<Id>{"retiring", "returning", "waiting"},
           "The next cancellation waits for the first to return and each source is canceled once");
 }
+// A wheel or thumb request takes the semantic "before" capture, which runs the application's source reads. What a read
+// does there must neither be written to nor hand the scroll to a replacement.
+enum class Scrolled { ownedRegion, textField, dropdownPopup, contextMenu };
+enum class Disturbance { removed, replaced, closed, reopened };
+// A scrollable page with a subscriber and a source whose next read runs `duringRead` once.
+struct ScrollWorld {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    test::FakeMeasure measure;
+    ScrollState page;
+    std::function<void()> duringRead;
+    LabelHandle filler = test::requireValue(ui.addLabel({.id = "filler"}));
+    std::optional<Subscription> subscription;
+    ScrollWorld() {
+        check(bool(filler.connectSource(Source<std::u16string>{[this] {
+            if (auto act = std::exchange(duringRead, {})) act();
+            return std::u16string(1000, u'x');
+        }, test::ignoreNotifications})), "The filler reads a source");
+        subscription.emplace(test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {})));
+    }
+    Frame show(const ComponentHandle& subject) {
+        auto content = layout::component(subject);
+        if (const auto* label = std::get_if<LabelHandle>(&subject)) content = layout::verticalText(*label, 100);
+        return arrange(layout::scroll(layout::column({std::move(content), layout::component(filler)})), ui,
+                       webAppearance(), measure, 160, 220, 1, page);
+    }
+};
+ComponentHandle createScrolled(Ui& ui, Scrolled subject) {
+    if (subject == Scrolled::ownedRegion)
+        return test::requireValue(ui.addLabel({.id = "scrolling", .value = std::u16string(100, u'\u4e00'),
+                                               .writingMode = WritingMode::vertical}));
+    if (subject == Scrolled::textField)
+        return test::requireValue(ui.addTextField({.id = "scrolling", .value = u"one\ntwo\nthree\nfour\nfive\nsix",
+                                                   .multiline = true, .visibleLines = 2}));
+    if (subject == Scrolled::contextMenu) {
+        auto button = test::requireValue(ui.addButton({.id = "scrolling", .label = u"Menu target"}));
+        std::vector<MenuItem> items;
+        for (int i = 0; i < 30; ++i) items.push_back({.id = "app.item" + std::to_string(i), .label = u"Command"});
+        check(bool(ui.addContextMenu(button, items, MenuMode::replace)) &&
+              bool(ui.openContextMenu(button, MenuPosition{0, 0})), "The scrolling context menu opens");
+        return button;
+    }
+    std::vector<OptionItem> items;
+    for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Option"});
+    auto dropdown = test::requireValue(ui.addDropdown({.id = "scrolling", .label = u"Dropdown"}, items));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, [](std::function<void()>) { return [] {}; }})) &&
+          bool(dropdown.connectConfirmed([](const auto&) { return Result{}; })) && bool(dropdown.open()), "The scrolling dropdown opens");
+    return dropdown;
+}
+// Where the subject is scrolled to, as a fresh arrangement shows it.
+std::vector<int> scrollPositions(const Frame& frame) {
+    std::vector<int> positions;
+    for (const auto& region : frame.regions) positions.push_back(region.state->offset);
+    for (const auto& item : frame.items) positions.push_back(static_cast<int>(item.view.first));
+    if (const auto* menu = frame.menuPanel()) positions.push_back(menu->menuRows.front().bounds.y);
+    return positions;
+}
+void expectScrollLeavesADisturbedSubjectAlone(Scrolled subject, std::initializer_list<Disturbance> disturbances) {
+    for (const auto disturbance : disturbances) {
+        for (const bool thumb : {false, true}) {
+            if (thumb && subject == Scrolled::contextMenu) continue;
+            SCOPED_TRACE(testing::Message() << "disturbance " << static_cast<int>(disturbance) << (thumb ? ", scrollTo" : ", wheel"));
+            ScrollWorld world;
+            const auto handle = createScrolled(world.ui, subject);
+            const auto frame = world.show(handle);
+            const auto region = std::find_if(frame.regions.begin(), frame.regions.end(),
+                                             [&](const auto& r) { return r.component == handle; });
+            const bool menu = subject == Scrolled::contextMenu;
+            ASSERT_TRUE(menu ? frame.menuPanel() && frame.menuPanel()->menuMaximum > 0
+                             : region != frame.regions.end() && region->maximum > 0);
+            const Rect clip = menu ? frame.menuPanel()->bounds : region->clip;
+            ComponentHandle shown = handle;
+            std::vector<int> before;
+            world.duringRead = [&] {
+                if (disturbance == Disturbance::removed || disturbance == Disturbance::replaced)
+                    check(bool(remove(handle)), "A source read removes the scrolled component");
+                else if (menu) check(bool(world.ui.closeContextMenu()), "A source read closes the menu");
+                else detail::access(world.ui).closePopup();
+                if (disturbance == Disturbance::replaced) shown = createScrolled(world.ui, subject);
+                if (disturbance == Disturbance::reopened) {
+                    if (menu) check(bool(world.ui.openContextMenu(handle, MenuPosition{0, 0})), "A source read reopens the menu");
+                    else check(bool(std::get<DropdownHandle>(handle).open()), "A source read reopens the dropdown");
+                }
+                if (disturbance == Disturbance::replaced || disturbance == Disturbance::reopened)
+                    before = scrollPositions(world.show(shown));
+            };
+            const auto moved = thumb ? frame.scrollTo(world.ui, *region, region->maximum)
+                                     : frame.wheel(world.ui, clip.x + 1, clip.y + 1, -24);
+            EXPECT_FALSE(world.duringRead) << "The request's capture reads the source";
+            ASSERT_TRUE(bool(moved));
+            EXPECT_FALSE(*moved.get()) << "Nothing moved";
+            EXPECT_FALSE(world.ui.stopReason());
+            EXPECT_EQ(world.page.offset, 0) << "The page behind stays put";
+            if (disturbance == Disturbance::replaced || disturbance == Disturbance::reopened)
+                EXPECT_EQ(scrollPositions(world.show(shown)), before) << "What took its place is not scrolled";
+        }
+    }
+}
+// What else the decision to scroll rested on is asked again after the capture.
+void scrollRechecksItsDecisionAfterTheCapture() {
+    enum class Change { offsetMoved, offsetReachedTheEnd, dialogOpened };
+    for (const auto change : {Change::offsetMoved, Change::offsetReachedTheEnd, Change::dialogOpened}) {
+        SCOPED_TRACE(testing::Message() << "change " << static_cast<int>(change));
+        ScrollWorld world;
+        const auto initial = test::requireValue(world.ui.addButton({.id = "initial", .label = u"Initial"}));
+        const auto fallback = test::requireValue(world.ui.addButton({.id = "fallback", .label = u"Fallback"}));
+        const auto dialog = test::requireValue(world.ui.addDialog("dialog", {initial}, initial, fallback, [](bool) {}));
+        const auto frame = world.show(world.filler);
+        const auto region = std::find_if(frame.regions.begin(), frame.regions.end(),
+                                         [&](const auto& r) { return r.state == &world.page; });
+        ASSERT_TRUE(region != frame.regions.end() && region->maximum > 50);
+        const int maximum = region->maximum;
+        world.duringRead = [&] {
+            if (change == Change::offsetMoved) world.page.offset = 20;
+            else if (change == Change::offsetReachedTheEnd) world.page.offset = maximum;
+            else check(bool(dialog.open()), "A source read opens the dialog");
+        };
+        const auto moved = frame.wheel(world.ui, region->clip.x + 1, region->clip.y + 1, -24);
+        EXPECT_FALSE(world.duringRead);
+        ASSERT_TRUE(bool(moved));
+        EXPECT_EQ(*moved.get(), change == Change::offsetMoved);
+        EXPECT_EQ(world.page.offset, change == Change::offsetMoved ? 44 : change == Change::offsetReachedTheEnd ? maximum : 0);
+    }
+}
 }
 namespace {
+// Typed and composed text is meant for the field that had the input when the host delivered it: a read during the capture
+// that takes that input away must not leave the text in another field.
+void hostTextStaysOutOfTheFieldAReadGaveTheInputTo() {
+    enum class Delivery { commit, preeditStart, preeditUpdate, typed };
+    enum class Change { removed, replaced, focusMoved };
+    for (const auto delivery : {Delivery::commit, Delivery::preeditStart, Delivery::preeditUpdate, Delivery::typed}) {
+        for (const auto change : {Change::removed, Change::replaced, Change::focusMoved}) {
+            SCOPED_TRACE(testing::Message() << "delivery " << static_cast<int>(delivery) << ", change " << static_cast<int>(change));
+            ScrollWorld world;
+            auto& host = detail::access(world.ui);
+            std::vector<std::u16string> written;
+            const auto add = [&](const char* id) {
+                auto field = test::requireValue(world.ui.addTextField({.id = id}));
+                check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})) &&
+                      bool(field.connectImmediate([&](const auto& value) { written.push_back(value.value); return Result{}; })),
+                      "The field takes writes");
+                return field;
+            };
+            const auto first = add("first"), second = add("second");
+            check(bool(first.focus()), "The first field has the input");
+            const bool composing = delivery == Delivery::commit || delivery == Delivery::preeditUpdate;
+            if (composing) check(bool(host.compositionUpdate(u"x", 1)), "Compose");
+            std::optional<TextFieldHandle> taker;
+            std::size_t writtenByTheRead = 0;
+            world.duringRead = [&] {
+                if (change != Change::focusMoved) check(bool(first.remove()), "A source read removes the field");
+                taker = change == Change::replaced ? add("first") : second;
+                check(bool(taker->focus()), "A source read moves the input");
+                writtenByTheRead = written.size();  // leaving a field commits its preedit
+            };
+            const auto result = delivery == Delivery::commit ? host.compositionCommit(u"late")
+                              : delivery == Delivery::typed ? host.textInput(u"late")
+                                                            : host.compositionUpdate(u"late", 4);
+            EXPECT_FALSE(world.duringRead) << "The delivery's capture reads the source";
+            EXPECT_EQ(result.status, change == Change::focusMoved ? Status::busy : Status::notFound);
+            EXPECT_EQ(written.size(), writtenByTheRead) << "The delivery writes nothing";
+            ASSERT_TRUE(taker);
+            const auto edit = host.editSnapshot(change == Change::replaced ? "first" : "second");
+            ASSERT_TRUE(edit);
+            EXPECT_TRUE(edit->text.empty());
+            EXPECT_FALSE(edit->composing);
+            EXPECT_FALSE(world.ui.stopReason());
+        }
+    }
+}
+// Typed text goes to the context menu when one is open at delivery, so a read that closes or opens the menu gets neither
+// a typed field nor a run command.
+void typedTextFollowsTheMenuItWasDeliveredTo() {
+    for (const bool openAtDelivery : {true, false}) {
+        SCOPED_TRACE(testing::Message() << "menu open at delivery " << openAtDelivery);
+        ScrollWorld world;
+        auto& host = detail::access(world.ui);
+        int writes = 0, commands = 0;
+        const auto field = test::requireValue(world.ui.addTextField({.id = "field"}));
+        check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})) &&
+              bool(field.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "The field takes writes");
+        const auto button = test::requireValue(world.ui.addButton({.id = "button", .label = u"Menu target"}));
+        check(bool(world.ui.addContextMenu(button, {{.id = "app.run", .label = u"Run", .accessKey = u'r',
+                                                     .action = [&](const auto&) { ++commands; return Result{}; }}},
+                                           MenuMode::replace)), "Attach the menu");
+        check(bool(field.focus()), "The field has the input");
+        const auto open = [&] { check(bool(world.ui.openContextMenu(button, MenuPosition{0, 0})), "The menu opens"); };
+        if (openAtDelivery) open();
+        world.duringRead = [&] {
+            if (openAtDelivery) check(bool(world.ui.closeContextMenu()), "A source read closes the menu");
+            else open();
+        };
+        EXPECT_EQ(host.textInput(u"r").status, Status::notFound);
+        EXPECT_FALSE(world.duringRead);
+        EXPECT_EQ(writes, 0);
+        EXPECT_EQ(commands, 0);
+    }
+}
+// The pointer can leave while the capture for a hover refresh reads the sources: the position it was at is gone.
+void hoverRefreshForgetsAPointerThatLeftDuringItsCapture() {
+    ScrollWorld world;
+    auto& host = detail::access(world.ui);
+    std::uint64_t now = 0;
+    host.tooltipClock([&] { return now; });
+    host.windowActive(true);
+    const auto button = test::requireValue(world.ui.addButton({.id = "button", .label = u"Hovered"}));
+    const auto tip = test::requireValue(world.ui.addTooltip("tip", button, u"Tip", 100));
+    const auto frame = world.show(button);
+    const auto* placement = detail::findPlacement(frame, "button");
+    ASSERT_TRUE(placement);
+    host.pointerOver(frame, placement->bounds.x + 1, placement->bounds.y + 1, false);
+    world.duringRead = [&] { host.pointerLeft(); };
+    host.hoverRefresh(frame);
+    EXPECT_FALSE(world.duringRead);
+    now = 1000;
+    host.refreshTooltips();
+    EXPECT_FALSE(test::requireValue(tip.visible()));
+    host.tooltipClock({});
+}
 TEST(removals, sliderRemovalDistinguishesValidationFromTheSubscribedRead) { sliderRemovalDistinguishesValidationFromTheSubscribedRead(); }
 TEST(removals, allEightKindsCanBeRemoved) { allEightKindsCanBeRemoved(); }
 TEST(removals, everyBuiltInTypeReleasesWhatItHoldsOnce) { everyBuiltInTypeReleasesWhatItHoldsOnce(); }
@@ -2023,4 +2241,22 @@ TEST(removals, semanticCaptureKeepsUnvisitedIdentity) { semanticCaptureKeepsUnvi
 TEST(removals, semanticHoverRechecksModalAdmission) { semanticHoverRechecksModalAdmission(); }
 TEST(removals, removalAfterANodeWasCapturedIsAnnounced) { removalAfterANodeWasCapturedIsAnnounced(); }
 TEST(removals, focusTargetDisabledByTheCompositionWriteBack) { focusTargetDisabledByTheCompositionWriteBack(); }
+TEST(removals, scrollLeavesAStateOwnedRegionRetiredByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(Scrolled::ownedRegion, {Disturbance::removed, Disturbance::replaced});
+}
+TEST(removals, scrollLeavesATextFieldRetiredByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(Scrolled::textField, {Disturbance::removed, Disturbance::replaced});
+}
+TEST(removals, scrollLeavesADropdownPopupRetiredByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(Scrolled::dropdownPopup,
+        {Disturbance::removed, Disturbance::replaced, Disturbance::closed, Disturbance::reopened});
+}
+TEST(removals, wheelLeavesAContextMenuClosedByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(Scrolled::contextMenu,
+        {Disturbance::removed, Disturbance::replaced, Disturbance::closed, Disturbance::reopened});
+}
+TEST(removals, scrollRechecksItsDecisionAfterTheCapture) { scrollRechecksItsDecisionAfterTheCapture(); }
+TEST(removals, hostTextStaysOutOfTheFieldAReadGaveTheInputTo) { hostTextStaysOutOfTheFieldAReadGaveTheInputTo(); }
+TEST(removals, typedTextFollowsTheMenuItWasDeliveredTo) { typedTextFollowsTheMenuItWasDeliveredTo(); }
+TEST(removals, hoverRefreshForgetsAPointerThatLeftDuringItsCapture) { hoverRefreshForgetsAPointerThatLeftDuringItsCapture(); }
 }
