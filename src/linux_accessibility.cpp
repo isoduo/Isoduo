@@ -1193,7 +1193,7 @@ GVariant* LinuxAccessibility::Impl::text(const NodeSnapshot& node, unsigned id, 
 
     const auto* placement = node.hidden ? nullptr : findPlacement(frame, node.ref.id);
     const auto edit = SemanticPanel(access(ui)).edit(node.ref.id);
-    const auto* composition = edit && edit->composing ? edit : nullptr;
+    const auto* composition = edit && edit->composing ? &*edit : nullptr;
     if (name == "GetOffsetAtPoint") {
         auto shift = origin(id, natural(args, 2));
         if (!shift || !placement) return g_variant_new("(i)", -1);
