@@ -172,7 +172,7 @@ Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned car
     if (auto access = available(target); !access) return access;
     const auto identity = identityOf(*find(target));
     if (auto result = performDeclared(identity, TextFieldModule::select(anchor, caret)); !result) return result;
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     ComponentWrite write(*this, *find(target));
     return write.updateInstance("selectPointer: affinity", [&](ComponentWrite::Instance& instance) -> Result {
         TextFieldState::at(instance).placeCaret(caret, upstream);
@@ -212,7 +212,7 @@ void UiState::captureTextIntent(TextIntent& intent, const TextFieldState& field)
 
 Result UiState::continueTextIntent(const TextIntent& intent, bool editing) {
     const auto& id = intent.identity.id_;
-    if (auto access = componentAdmission(id, &intent.identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(intent.identity); !access) return access;
     if (auto access = editing ? writable(id) : available(id); !access) return access;
     return inspectOriginalInstance(intent.identity, "continueTextIntent", [&](const ComponentRead::Instance& instance, bool) -> Result {
         const auto& field = TextFieldState::at(instance);
@@ -228,7 +228,7 @@ Result UiState::writeSelection(const ComponentIdentity& identity, ClipboardActio
     TextIntent intent{identity};
     std::optional<ClipboardData> data;
     bool rich = false;
-    if (auto access = componentAdmission(target, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     if (auto access = inspectOriginalInstance(identity, "writeSelection: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
             const auto& field = TextFieldState::at(instance);
             if (field.editing().begin() == field.editing().end()) return {};
@@ -290,7 +290,7 @@ Result UiState::pasteClipboard(std::string_view id) {
 }
 // The private payload must describe the same text as its plain representation.
 Result UiState::applyClipboard(const ComponentIdentity& identity, std::u16string_view text, std::string_view payload) {
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     if (!payload.empty() && isRich(identity.id_)) {
         auto rich = parseRichPayload(payload);
         if (rich && rich->text == normalizePaste(text, u'\n')) {
@@ -345,7 +345,7 @@ Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
     return performDeclared(identityOf(*component), TextFieldModule::setTypingStyle(style));
 }
 Result UiState::commitStyle(const ComponentIdentity& identity, std::vector<StyleSpan> spans) {
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     ComponentWrite write(*this, *find(identity.id_));
     bool changed = false;
     if (auto access = write.updateInstance("commitStyle", [&](ComponentWrite::Instance& instance) -> Result {

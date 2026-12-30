@@ -21,11 +21,7 @@ template <> struct TypeModule<DropdownHandle> {
     };
     template <class Inspect>
     static Result inspect(const ComponentRead& c, std::string_view site, Inspect&& inspectState) {
-        return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto* state = instance.state<State>();
-            if (!state) throw std::logic_error("Component has no dropdown state");
-            return inspectState(*state);
-        });
+        return detail::inspectState<State>(c, site, "Component has no dropdown state", inspectState);
     }
     static bool confirmed(const ComponentRead& c) {
         bool pending = false;

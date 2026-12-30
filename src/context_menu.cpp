@@ -156,7 +156,7 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     menu_.reset();
     const auto openingRevision = menuRevision_;
     const auto recheck = [&]() -> Result {
-        if (auto r = componentAdmission(target, &identity.lifetime_); !r) return r;
+        if (auto r = componentAdmission(identity); !r) return r;
         if (openingRevision != menuRevision_) return {Status::notFound, u"Context menu has changed"};
         if (auto r = available(target); !r) return r;
         return withComponentRead(identity, "openMenu: resume", [&](const Component& component) -> Result {
@@ -174,7 +174,7 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     }
     if (textOffset) {  // a press on text outside the selection moves the caret there first
         bool moveCaret = false;
-        if (auto r = componentAdmission(target, &identity.lifetime_); !r) return r;
+        if (auto r = componentAdmission(identity); !r) return r;
         if (auto r = inspectOriginalInstance(identity, "openMenu: caret", [&](const ComponentRead::Instance& instance, bool) -> Result {
             if (const auto* field = TextFieldState::from(instance)) {
                 const auto& session = field->editing();
@@ -301,7 +301,7 @@ Result detail::UiState::menuExecute(std::string_view requested) {
     MenuContext context{typedHandle(*find(target)), menu_->item};
     closeMenu();  // the menu is gone before its command runs, so the command sees the restored focus
     if (!builtin && !action) return {};
-    if (auto r = componentAdmission(target, &identity.lifetime_); !r) return r;
+    if (auto r = componentAdmission(identity); !r) return r;
     if (auto r = available(target); !r) return r;
     if (builtin) return menuRunBuiltin(target, itemId);
     auto result = callApplication(Stop{"menuExecute: item action"}, std::array<bool*, 0>{},

@@ -511,7 +511,7 @@ void ComponentWrite::bindOperation(StopReasonKind failureKind, std::function<Own
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return;
     ui_.bind(id(), [&ui = ui_, identity = *identity_, make = std::move(make)] {
-        if (auto access = ui.componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = ui.componentAdmission(identity); !access) return access;
         auto operation = make();
         return ui.runOperation(identity, CallChannel::semantic, Operation{operation.name, operation.validate, operation.apply});
     }, failureKind);

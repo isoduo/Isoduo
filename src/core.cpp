@@ -1075,7 +1075,7 @@ Query<bool> DialogHandle::isOpen() const {
 Result detail::UiState::focusError(const ComponentIdentity& identity) {
     OperationScope operation(this);
     const auto& id = identity.id_;
-    if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
         const auto* record = find(member->second.first);
         if (!record) throw std::logic_error("Component has no pages");
@@ -1088,7 +1088,7 @@ Result detail::UiState::focusError(const ComponentIdentity& identity) {
         if (auto result = runOperation(owner, CallChannel::semantic, PageModule::activate(*page, {})); !result)
             return result;
     }
-    if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     return focus(id);
 }
 Result detail::UiState::writingSupport(const Component& component) {
@@ -1151,7 +1151,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
                 std::optional<ConfirmFieldChange> change;
                 std::shared_ptr<const void> installation;
                 const auto identity = identityOfMember(member);
-                if (!componentAdmission(identity.id_, &identity.lifetime_)) return change;
+                if (!componentAdmission(identity)) return change;
                 inspectOriginalInstance(identity, site, [&](const ComponentRead::Instance& instance, bool) -> Result {
                     change = std::visit([&](const auto& handle) {
                         const auto& field = detail::fieldAt<std::decay_t<decltype(handle)>>(instance);
@@ -1201,7 +1201,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         // checks below.
         const auto sourceReplaced = [&](const ConfirmationMember& member) {
             const auto identity = identityOfMember(member);
-            if (!componentAdmission(identity.id_, &identity.lifetime_)) return false;
+            if (!componentAdmission(identity)) return false;
             const auto& submitted = installations[static_cast<std::size_t>(&member - batch.members.data())];
             bool replaced = false;
             inspectOriginalInstance(identity, site, [&](const ComponentRead::Instance& instance, bool) -> Result {
@@ -1215,7 +1215,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         batch.complete(*answer, sourceReplaced,
             [&](const ConfirmationMember& member, const ConfirmFieldChange& change) {
                 const auto identity = identityOfMember(member);
-                if (!componentAdmission(identity.id_, &identity.lifetime_)) return;
+                if (!componentAdmission(identity)) return;
                 ComponentWrite write(*this, *find(identity.id_));
                 if (write.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
                         std::visit([&](const auto& handle) {
@@ -1226,7 +1226,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
             },
             [&](const ConfirmationMember& member, const std::u16string& message) {
                 const auto identity = identityOfMember(member);
-                if (componentAdmission(identity.id_, &identity.lifetime_)) setError(identity.id_, message);
+                if (componentAdmission(identity)) setError(identity.id_, message);
             },
             [&](const ConfirmationMember& member) { focusError(identityOfMember(member)); });
         auto notification = notify();
@@ -1403,7 +1403,7 @@ std::optional<EditSession> detail::UiState::hostEdit(std::string_view id) {
     {
         OperationScope operation(this);
     }
-    if (!componentAdmission(identity.id_, &identity.lifetime_)) return std::nullopt;
+    if (!componentAdmission(identity)) return std::nullopt;
     std::optional<EditSession> value;
     inspectOriginalInstance(identity, "hostEdit", [&](const ComponentRead::Instance& instance, bool) -> Result {
         if (const auto* field = TextFieldState::from(instance)) value = field->editing();
@@ -1462,7 +1462,7 @@ Result detail::UiState::writable(std::string_view id, std::string_view usageOper
 Result detail::UiState::replaceSelection(const ComponentIdentity& identity, std::u16string_view insertion) {
     OperationScope operation(this, true);
     if (auto access = operation.beginForComponent(identity.id_); !access) return access;
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     unsigned first = 0, last = 0;
     if (auto access = inspectOriginalInstance(identity, "replaceSelection", [&](const ComponentRead::Instance& instance, bool) -> Result {
             const auto& session = TextFieldState::at(instance).editing();
@@ -1475,7 +1475,7 @@ Result detail::UiState::replaceSelection(const ComponentIdentity& identity, std:
 Result detail::UiState::replaceRange(const ComponentIdentity& identity, unsigned first, unsigned last,
                                     std::u16string_view insertion, const std::vector<StyleSpan>* insertedSpans) {
     std::u16string next;
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     if (auto access = inspectOriginalInstance(identity, "replaceRange", [&](const ComponentRead::Instance& instance, bool) -> Result {
             next = TextFieldState::at(instance).editing().text;
             next.replace(first, last - first, insertion);
@@ -1496,7 +1496,7 @@ Result detail::UiState::commitReplacement(const ComponentIdentity& identity, uns
                                           std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                                           std::optional<Selection> undoSelection) {
     bool changed = false;
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     ComponentWrite write(*this, *find(identity.id_));
     if (auto access = write.updateInstance("commitReplacement", [&](ComponentWrite::Instance& instance) -> Result {
             auto& field = TextFieldState::at(instance);
@@ -1543,7 +1543,7 @@ Result detail::UiState::beginHostInput(OperationScope& operation) {
     const auto popupOpening = popupRevision_;
     return operation.beginRechecked([&]() -> Result {
         if (identity)
-            if (auto access = componentAdmission(target, &identity->lifetime_); !access) return access;
+            if (auto access = componentAdmission(*identity); !access) return access;
         if (menu != menuRevision_) return {Status::notFound, u"Context menu has changed"};
         if (popup != popupSource_ || popupOpening != popupRevision_) return {Status::notFound, u"The popup has changed"};
         if (session != textSession_) return {Status::busy, u"The text input target changed"};
@@ -1682,7 +1682,7 @@ Result detail::UiState::textPointerDown(std::string_view id, TextHit caret, unsi
     if (revision != pointerRevision_) return {Status::busy, u"Pointer editing changed"};
     if (auto access = continueTextIntent(intent, false); !access) return access;
     const unsigned count = countClick(target, x, y);
-    if (auto access = componentAdmission(target, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     if (count == 2) return doubleClick(target, cell);
     if (count == 3) return tripleClick(target, cell);
     unsigned anchor = caret.offset;
@@ -1707,7 +1707,7 @@ Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsi
         }); !access) return access;
     if (!draggingUnit) return selectPointer(id, anchor, caret.offset, caret.upstream);
     if (auto result = available(id); !result) return result;
-    if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     ComponentWrite write(*this, *find(id));
     return write.updateInstance("textPointerDrag: extend", [&](ComponentWrite::Instance& instance) {
         return TextFieldState::at(instance).extendDrag(cell, dictionary());
@@ -1837,7 +1837,7 @@ Result detail::UiState::moveFocus(Id next, bool openingDialog) {
         if (focusRevision_ != revision) return {Status::busy, u"Focus changed during the move"};
         if (next.empty()) return {};
         if (!identity) return {Status::notFound, std::u16string(componentGone)};
-        if (auto access = componentAdmission(next, &identity->lifetime_); !access) return access;
+        if (auto access = componentAdmission(*identity); !access) return access;
         const auto& component = *find(next);
         // Opening a dialog places its initial focus before publishing the modal state.
         if (openingDialog) {
@@ -1894,7 +1894,7 @@ Result detail::UiState::moveFocus(Id next, bool openingDialog) {
     pendingFocus_.push_back(std::move(change));
     refreshTooltips();
     if (stopped()) return {Status::failed, {}};
-    if (identity && arrived == focusRevision_ && componentAdmission(focus_, &identity->lifetime_)) {
+    if (identity && arrived == focusRevision_ && componentAdmission(*identity)) {
         // The type may run application code that adds components, which moves this one: it takes what it needs of it first.
         auto* component = find(focus_);
         ComponentWrite write(*this, *component);
@@ -2254,7 +2254,7 @@ Result detail::UiState::pointerDown(std::string_view id, std::optional<std::size
     if (auto result = available(target); !result) return result;
     const auto identity = identityOf(*find(target));
     const auto admitted = [&]() -> Result {
-        if (auto access = componentAdmission(target, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         return focusable(*find(target));
     };
     if (auto result = admitted(); !result) return result;
@@ -2331,7 +2331,7 @@ void detail::UiState::enable(std::string_view id, bool enabled) {
     const auto identity = identityOf(*find(target));
     find(target)->enabled = enabled;
     const auto disabling = [&] {
-        return !enabled && componentAdmission(target, &identity.lifetime_) && !find(target)->enabled;
+        return !enabled && componentAdmission(identity) && !find(target)->enabled;
     };
     if (disabling() && pendingClipboard_ && pendingClipboard_->target == target) pendingClipboard_.reset();
     if (disabling() && menu_ && menu_->target == target) closeMenu();

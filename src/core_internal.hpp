@@ -216,14 +216,14 @@ public:
     // component as it is now; a component that is gone answers as a removed one does.
     template <class Validate>
     Result validateStep(const ComponentIdentity& identity, Validate& validate, const UsageError& usage) {
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         // Foundation steps can enter a scoped capability. Legacy component steps take the read context.
         if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) return validate(*this, usage);
         else return validate(ComponentRead(*this, *find(identity.id_)), usage);
     }
     template <class Apply>
     Result applyStep(const ComponentIdentity& identity, Apply& apply) {
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         if constexpr (std::is_invocable_v<Apply&, UiState&>) return apply(*this);
         else {
             ComponentWrite write(*this, *find(identity.id_));
@@ -684,14 +684,14 @@ private:
     template <class Read>
     Result withComponentRead(const ComponentIdentity& identity, std::string_view site, Read&& read) {
         static_assert(std::is_same_v<std::invoke_result_t<Read&, const Component&>, Result>);
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         const auto borrow = borrowComponent(site);
         return read(std::as_const(*find(identity.id_)));
     }
     template <class Write>
     Result withComponentWrite(const ComponentIdentity& identity, std::string_view site, Write&& write) {
         static_assert(std::is_same_v<std::invoke_result_t<Write&, ComponentStore::Record&>, Result>);
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         const auto borrow = borrowComponent(site);
         return write(*components_.find(identity.id_));
     }
@@ -906,6 +906,9 @@ private:
     ConfirmationGroups confirmationGroups_;
     bool removalPending(std::string_view id) const { return operations_.pending(id); }
     Result componentAdmission(std::string_view id, const std::weak_ptr<void>* lifetime = nullptr) const;
+    Result componentAdmission(const ComponentIdentity& identity) const {
+        return componentAdmission(identity.id_, &identity.lifetime_);
+    }
     std::map<std::size_t, std::shared_ptr<std::function<void(const SemanticEvent&)>>> semanticSubscribers_;
     std::size_t nextSemanticSubscriber_ = 0;
     std::vector<SemanticEvent> semanticPending_;
