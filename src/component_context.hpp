@@ -248,6 +248,7 @@ private:
     const Component* unadded_ = nullptr;
     std::optional<ComponentIdentity> identity_;
     ComponentKind kind_;
+    bool* sourceStoppedUi_ = nullptr;
     mutable std::shared_ptr<Component> removed_;  // the stand-in, made when first asked for
 };
 

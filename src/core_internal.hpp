@@ -613,10 +613,12 @@ public:
         return executeApplication(flags, call);
     }
     template <class Flags, class Call>
-    Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call) {
+    Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call, bool* causedStop = nullptr) {
         if (rejectApplicationDuringBorrow(onThrow.where)) return std::nullopt;
-        return executeApplication(flags, call,
-                                  [&] { stop(onThrow.kind, onThrow.where, std::current_exception()); });
+        return executeApplication(flags, call, [&] {
+            if (causedStop) *causedStop = !stopped();
+            stop(onThrow.kind, onThrow.where, std::current_exception());
+        });
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(StopAndRethrow onThrow, const Flags& flags, Call&& call) {

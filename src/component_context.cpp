@@ -74,7 +74,7 @@ bool ComponentRead::invoking() const { return ui_.invoking_; }
 bool ComponentRead::stopped() const { return ui_.stopped(); }
 bool ComponentRead::readApplication(std::string_view where, const std::function<void()>& call) const {
     if (ui_.stopped() || !hasInstance()) return false;
-    const auto answered = ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call);
+    const auto answered = ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call, sourceStoppedUi_);
     return answered && !ui_.stopped();
 }
 std::optional<Shortcut> ComponentRead::shortcut() const {

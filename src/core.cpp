@@ -1260,15 +1260,14 @@ std::u16string detail::UiState::text(std::string_view id) {
     if (stopped()) return {};
     const auto* component = find(id);
     if (!component) return {};
-    const ComponentRead read(*this, *component);
+    ComponentRead read(*this, *component);
     const auto identity = identityOf(*component);
     const auto kind = component->kind;
+    bool sourceStoppedUi = false;
+    if (kind == ComponentKind::label) read.sourceStoppedUi_ = &sourceStoppedUi;
     if (auto shown = componentType(kind).displayText(read)) return *shown;
     // An admitted label read can finish with its stored value when its source stops the UI.
-    const auto& reason = stopReason();
-    if (reason && (kind != ComponentKind::label || reason->kind != StopReasonKind::applicationException ||
-                   reason->where != "Label::displayText: read"))
-        return {};
+    if (stopped() && !sourceStoppedUi) return {};
     if (!sameInstance(identity)) return {};
     return find(identity.id_)->value;
 }

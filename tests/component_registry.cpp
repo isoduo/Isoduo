@@ -736,6 +736,33 @@ void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
                   "a subsequent lookup leaves the stopped environment alone");
         }
     }
+    for (const bool throwsAfterLookup : {false, true}) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        auto outer = test::requireValue(ui.addLabel({.id = "outer", .value = u"Outer stored"}));
+        auto inner = test::requireValue(ui.addLabel({.id = "inner", .value = u"Inner stored"}));
+        int outerReads = 0;
+        int innerReads = 0;
+        bool innerLookupFailed = false;
+        check(bool(inner.connectSource([&]() -> std::u16string {
+                  ++innerReads;
+                  throw std::runtime_error("inner source failed");
+              })), "connect the nested label's source");
+        check(bool(outer.connectSource([&]() -> std::u16string {
+                  ++outerReads;
+                  innerLookupFailed = !ui.semantics().get({"inner"});
+                  if (throwsAfterLookup) throw std::runtime_error("outer source failed");
+                  return u"Outer source";
+              })), "connect the outer label's source");
+        check(detail::access(ui).text("outer").empty(), "a nested label's stop prevents the outer text lookup");
+        check(innerLookupFailed && innerReads == 1 && outerReads == 1, "each admitted lookup reads its source once");
+        const auto reason = ui.stopReason();
+        check(reason && reason->kind == StopReasonKind::applicationException &&
+                  reason->where == "Label::displayText: read" && reason->message == "inner source failed",
+              "the nested label's exception remains the first stop reason");
+        check(detail::access(ui).text("outer").empty() && outerReads == 1 && innerReads == 1 && ui.stopReason() == reason,
+              "a subsequent lookup runs neither source");
+    }
 }
 
 // The questions that say which verbs a node offers read no built-in type's source, so the record they are handed
