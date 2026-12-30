@@ -428,14 +428,16 @@ std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hid
     const Clock::time_point current{wholeMilliseconds(now)};
     // An overdue frame is due at the current time.
     if (!hidden && !window_.pacesFrames() && wantsFrame()) earlier(std::max(nextFrameAt_, current));
+    const auto state = hostInput();
     // The time of the next look is kept, so asking again does not postpone it.
-    if (window_.covered() && hostInput().hasFrameRequests()) {
+    if (window_.covered() && !state.rendererFailed() &&
+        (preparation_.redrawPending || state.hasFrameRequests())) {
         if (!nextLookAt_) nextLookAt_ = current + coveredInterval;
         earlier(*nextLookAt_);
     } else {
         nextLookAt_.reset();
     }
-    if (const auto tooltip = hostInput().tooltipDeadline())
+    if (const auto tooltip = state.tooltipDeadline())
         earlier(Clock::time_point(std::chrono::milliseconds(*tooltip)));
     return next;
 }
