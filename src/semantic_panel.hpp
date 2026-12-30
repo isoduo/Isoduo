@@ -17,7 +17,10 @@ public:
     SemanticPanel(UiState& ui) : ui_(ui) {}
 
     // Queries. The first four are the semantic tree's own reads.
-    Query<NodeSnapshot> semanticGet(const NodeRef& ref);
+    Query<NodeSnapshot> semanticGet(const NodeRef& ref, std::optional<std::uint64_t> expected = {});
+    static Query<NodeSnapshot> getExisting(Ui&, const NodeRef&, std::uint64_t instance);
+    static Query<NodeSnapshot> closedMenuOwner(Ui&, const SemanticEvent&);
+    static Result performExisting(Ui&, const NodeRef&, std::uint64_t instance, Verb, Argument = {});
     Query<std::vector<NodeRef>> semanticChildren(const NodeRef& parent);
     Query<Palette> semanticPalette();
     Query<Color> semanticTextColor(const NodeRef& ref, std::string_view name);

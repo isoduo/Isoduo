@@ -129,9 +129,8 @@ Result SemanticTree::performImpl(const NodeRef& ref, Verb verb, Argument argumen
         if (auto access = panel.mutationAccess(); !access) return access;
         Query<NodeSnapshot> node;
         if (instance) {
-            node = get(ref);
+            node = panel.semanticGet(ref, instance);
             if (!node) return {node.status, std::move(node.message)};
-            if (node.get()->instance != *instance) return {Status::notFound, {}};
         }
         auto rejectArgument = [&](bool readOnly) -> Result {
             if (auto result = panel.available(ref.id); !result) return result;

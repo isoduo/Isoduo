@@ -437,7 +437,7 @@ public:
     std::map<Id, std::string, std::less<>> overlayIds;
     std::map<Id, Id, std::less<>> tooltipIds;
     std::vector<std::string> diagnosticMessages;
-    std::optional<ComponentSnapshot> describe(std::string_view id);
+    std::optional<ComponentSnapshot> describe(std::string_view id, bool requireLive = false);
     std::vector<Verb> snapshotVerbs(const Component&, const ComponentSnapshot&, bool item = false);
     void semanticFrame(const Frame& frame);
     std::string semanticPage(std::string_view id) const;
@@ -615,10 +615,12 @@ public:
         return executeApplication(flags, call);
     }
     template <class Flags, class Call>
-    Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call) {
+    Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call, bool* causedStop = nullptr) {
         if (rejectApplicationDuringBorrow(onThrow.where)) return std::nullopt;
-        return executeApplication(flags, call,
-                                  [&] { stop(onThrow.kind, onThrow.where, std::current_exception()); });
+        return executeApplication(flags, call, [&] {
+            if (causedStop) *causedStop = !stopped();
+            stop(onThrow.kind, onThrow.where, std::current_exception());
+        });
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(StopAndRethrow onThrow, const Flags& flags, Call&& call) {
@@ -883,6 +885,7 @@ private:
     std::map<std::size_t, std::shared_ptr<std::function<void(const SemanticEvent&)>>> semanticSubscribers_;
     std::size_t nextSemanticSubscriber_ = 0;
     std::vector<SemanticEvent> semanticPending_;
+    std::map<std::uint64_t, std::uint64_t> closedMenuOwners_;
     std::vector<NodeSnapshot> semanticBefore_;
     bool semanticDispatching_ = false;
     bool semanticInspecting_ = false;
@@ -890,13 +893,17 @@ private:
     std::function<void(const Id&)> revealRequested_;
     // The bodies of the public SemanticTree operations that read the semantic bookkeeping above; SemanticTree calls them
     // inside its operation boundary (semantic_tree.cpp).
-    Query<NodeSnapshot> semanticGet(const NodeRef& ref);
+    Query<NodeSnapshot> semanticGet(const NodeRef& ref, std::optional<std::uint64_t> expected = {});
     Query<std::vector<NodeRef>> semanticChildren(const NodeRef& parent);
+    Result performSemanticExisting(const NodeRef& ref, std::uint64_t instance, Verb verb, Argument argument) {
+        return SemanticTree(*this).performImpl(ref, verb, std::move(argument), instance, std::source_location::current());
+    }
     Query<Palette> semanticPalette();
     Query<Color> semanticTextColor(const NodeRef& ref, std::string_view name);
     Query<Subscription> subscribeSemantics(std::function<void(const SemanticEvent&)> callback);
     void dispatchSemanticEvents();
-    Query<NodeSnapshot> semanticNode(const NodeRef&, const ComponentSnapshot&);
+    Query<NodeSnapshot> semanticNode(const NodeRef&, const ComponentIdentity&, const ComponentSnapshot&);
+    std::vector<NodeRef> semanticChildRefs(const NodeRef&, const NodeSnapshot*, const ComponentSnapshot*);
     std::vector<NodeSnapshot> semanticSnapshot();
     void semanticDiff();
     void commitRemovals();

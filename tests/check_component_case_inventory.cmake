@@ -52,6 +52,11 @@ list(APPEND expected
   removals.menuRowWriteRemovesItsList
   removals.blurDisablingTheDropdownPreventsOpening
   removals.popupChoiceCompletesWhenItsWriterRemovesTheDropdown
+  removals.semanticDescriptionKeepsLiveLabels
+  removals.retiredDescriptionSkipsLaterReaders
+  removals.semanticDeliveryKeepsHistoricalInstances
+  removals.semanticCaptureKeepsUnvisitedIdentity
+  removals.semanticHoverRechecksModalAdmission
   sem01.typedInvokeAcrossCapture
   sem01.semanticInvokeAcrossCapture
   sem01.descriptionCannotRetargetDuringCapture

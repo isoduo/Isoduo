@@ -1092,6 +1092,163 @@ void sourceRemovingDuringAPublicRead() {
                           "A removed component answers notFound, and the others still answer");
                 }
 }
+void semanticDescriptionKeepsLiveLabels() {
+    for (bool throughHandle : {true, false}) {
+        auto owner = test::createUi();
+        auto& ui = *owner;
+        const auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Fallback"}));
+        const auto first = test::requireValue(ui.addLabel({.id = "z-name", .value = u"Original name", .target = "field",
+                                                           .labelKind = LabelKind::name}));
+        const auto second = test::requireValue(ui.addLabel({.id = "a-description", .target = "field",
+                                                            .labelKind = LabelKind::description}));
+        bool armed = false;
+        int reads = 0;
+        check(bool(second.connectSource({[&] {
+            if (std::exchange(armed, false)) {
+                ++reads;
+                check(bool(first.remove()), "A later label removes the visited name label");
+                check(bool(field.readOnly(true)), "The surviving field becomes read-only");
+            }
+            return std::u16string(u"Description");
+        }, test::ignoreNotifications})), "Connect the description source");
+        const auto initial = test::requireValue(field.describe());
+        check(initial.labels == std::vector<Id>{"z-name", "a-description"}, "Labels follow declaration order");
+        armed = true;
+        if (throughHandle) {
+            const auto snapshot = test::requireValue(field.describe());
+            check(snapshot.name == u"Fallback" && snapshot.labels == std::vector<Id>{"a-description"} &&
+                  snapshot.readOnly, "The handle describes the surviving relationships and admission");
+        } else {
+            const auto node = test::requireValue(ui.semantics().get({"field"}));
+            check(node.name == u"Fallback" && node.labelledBy.empty() && node.readOnly,
+                  "The semantic node describes the surviving relationships and admission");
+        }
+        check(reads == 1, "The description removes the earlier label once");
+        check(bool(ui.addLabel({.id = "z-name", .value = u"Replacement name", .target = "field",
+                                .labelKind = LabelKind::name})), "Reuse the retired label's identifier");
+        const auto snapshot = test::requireValue(field.describe());
+        const auto node = test::requireValue(ui.semantics().get({"field"}));
+        check(snapshot.labels == std::vector<Id>{"a-description", "z-name"} &&
+              node.labelledBy == std::vector<NodeRef>{{"z-name"}} && node.name == u"Replacement name",
+              "Fresh queries see the replacement relationship in declaration order");
+        check(static_cast<const CommonState&>(node) == static_cast<const CommonState&>(snapshot),
+              "Both snapshots agree on shared fields");
+    }
+}
+void retiredDescriptionSkipsLaterReaders() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    const auto name = test::requireValue(ui.addLabel({.id = "name", .target = "button", .labelKind = LabelKind::name}));
+    const auto description = test::requireValue(ui.addLabel({.id = "description", .target = "button",
+                                                             .labelKind = LabelKind::description}));
+    bool armed = false;
+    int reads = 0;
+    check(bool(name.connectSource({[&] {
+        if (std::exchange(armed, false)) check(bool(button.remove()), "The name read retires its target");
+        return std::u16string(u"Name");
+    }, test::ignoreNotifications})), "Connect the name source");
+    check(bool(description.connectSource({[&] { ++reads; return std::u16string(u"Description"); },
+                                           test::ignoreNotifications})), "Connect the description source");
+    int invocations = 0;
+    check(bool(button.bind([&] { ++invocations; return Result{}; })), "Bind the original button");
+    reads = 0;
+    armed = true;
+    check(ui.semantics().perform({"button"}, Verb::invoke).status == Status::notFound && reads == 0 && invocations == 0,
+          "Retirement stops action admission and subsequent description reads");
+}
+void semanticDeliveryKeepsHistoricalInstances() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto tree = ui.semantics();
+    const auto original = test::requireValue(ui.addButton({.id = "button", .label = u"Original"}));
+    const auto old = test::requireValue(tree.get({"button"}));
+    std::vector<std::uint64_t> delivered;
+    int firstSubscriberCalls = 0;
+    Subscription firstSubscriber;
+    ButtonHandle replacement;
+    firstSubscriber = test::requireValue(tree.subscribe([&](const auto& event) {
+        ++firstSubscriberCalls;
+        check(event.kind == SemanticEventKind::propertyChanged && event.property == "enabled" &&
+              event.instance == old.instance, "The first queued change identifies the original button");
+        check(bool(firstSubscriber.reset()), "A subscriber can disconnect itself during delivery");
+        check(bool(replacement.enable(false)), "The subscriber queues a change to the replacement");
+        tree.dispatchEvents();
+        check(delivered.empty(), "Nested dispatch leaves delivery with the outer call");
+    }));
+    const auto secondSubscriber = test::requireValue(tree.subscribe([&](const auto& event) {
+        if (event.ref == NodeRef{"button"} && event.kind == SemanticEventKind::propertyChanged &&
+            event.property == "enabled" && event.instance)
+            delivered.push_back(*event.instance);
+    }));
+    check(bool(original.enable(false)) && bool(original.remove()), "Queue a change and retire its original target");
+    replacement = test::requireValue(ui.addButton({.id = "button", .label = u"Replacement"}));
+    const auto fresh = test::requireValue(tree.get({"button"}));
+    check(fresh.instance != old.instance, "A fresh lookup returns the replacement identity");
+    tree.dispatchEvents();
+    tree.dispatchEvents();
+    check(firstSubscriberCalls == 1 && delivered == std::vector{old.instance, fresh.instance},
+          "The outer dispatcher delivers both identities once in queue order");
+}
+void semanticCaptureKeepsUnvisitedIdentity() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto tree = ui.semantics();
+    const auto reader = test::requireValue(ui.addLabel({.id = "z-reader"}));
+    const auto original = test::requireValue(ui.addButton({.id = "a-target", .label = u"Original"}));
+    const auto name = test::requireValue(ui.addLabel({.id = "name", .target = "a-target", .labelKind = LabelKind::name}));
+    check(bool(ui.addTooltip("tip", original, u"Original tip")), "Create an overlay on the original");
+    int untilReplacement = -1;
+    int replacementReads = 0;
+    bool replaced = false;
+    check(bool(reader.connectSource({[&] {
+        if (--untilReplacement == 0) {
+            check(bool(original.remove()), "The after capture retires an unvisited sibling");
+            const auto replacement = test::requireValue(ui.addButton({.id = "a-target", .label = u"Replacement"}));
+            check(bool(ui.addTooltip("tip", replacement, u"Replacement tip")), "Reuse the tooltip ID on the replacement");
+            replaced = true;
+        }
+        return std::u16string(u"Reader");
+    }, test::ignoreNotifications})), "Connect the first declared sibling");
+    check(bool(name.connectSource({[&] {
+        if (replaced) ++replacementReads;
+        return std::u16string(u"Name");
+    }, test::ignoreNotifications})), "Connect the target's name");
+    const auto old = test::requireValue(tree.get({"a-target"}));
+    const auto oldTip = test::requireValue(tree.get({"tip"}));
+    const auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Trigger"}));
+    check(bool(trigger.bind([&] { untilReplacement = 1; return Result{}; })), "Arm the reader between captures");
+    const auto subscription = test::requireValue(tree.subscribe([](const auto&) {}));
+    check(bool(trigger.invoke()) && replaced && !ui.stopReason(), "Replace the sibling in the after capture");
+    // The name label is also a node in its own right, so its own read still runs.
+    check(replacementReads == 1, "The captured child slot never reads the replacement's name");
+    const auto fresh = test::requireValue(tree.get({"a-target"}));
+    check(fresh.instance != old.instance && fresh.name == u"Name" && replacementReads == 2,
+          "A fresh lookup reads the replacement and its identifier-based name");
+    const auto freshTip = test::requireValue(tree.get({"tip"}));
+    check(freshTip.instance != oldTip.instance && freshTip.name == u"Replacement tip",
+          "The replacement tooltip gets a separate instance");
+}
+void semanticHoverRechecksModalAdmission() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, choices));
+    const auto inside = test::requireValue(ui.addButton({.id = "inside", .label = u"Inside"}));
+    const auto outside = test::requireValue(ui.addButton({.id = "outside", .label = u"Outside"}));
+    const auto dialog = test::requireValue(ui.addDialog("dialog", {inside}, inside, outside, [](bool) {}));
+    int trigger = -1;
+    check(bool(list.connectSource({[&] {
+        if (--trigger == 0) check(bool(dialog.open()), "The hover read opens a modal dialog");
+        return std::optional{OptionValue{"a"}};
+    }, test::ignoreNotifications})), "Connect the list source");
+    const NodeRef option{"list", OptionValue{"a"}};
+    trigger = 2;
+    check(ui.semantics().perform(option, Verb::hover).status == Status::blockedByModal,
+          "Hover admission follows the modal state after the required option read");
+    check(!test::requireValue(ui.semantics().hover()), "Blocked hover leaves the target untouched");
+    check(bool(dialog.settle(false)) && bool(ui.semantics().perform(option, Verb::hover)) &&
+          test::requireValue(ui.semantics().hover()) == option, "A fresh hover can reach the option again");
+}
 // A component removed after the capture read its node is still announced, and is not in the snapshot.
 void removalAfterANodeWasCapturedIsAnnounced() {
     int readsPerOperation = 0;
@@ -1839,5 +1996,10 @@ TEST(removals, dispatchInANestedOperationKeepsThePendingRecord) { dispatchInANes
 TEST(removals, dispatchDuringACommitLeavesTheRestToIt) { dispatchDuringACommitLeavesTheRestToIt(); }
 TEST(removals, sourceRemovingDuringAnEventCapture) { sourceRemovingDuringAnEventCapture(); }
 TEST(removals, sourceRemovingDuringAPublicRead) { sourceRemovingDuringAPublicRead(); }
+TEST(removals, semanticDescriptionKeepsLiveLabels) { semanticDescriptionKeepsLiveLabels(); }
+TEST(removals, retiredDescriptionSkipsLaterReaders) { retiredDescriptionSkipsLaterReaders(); }
+TEST(removals, semanticDeliveryKeepsHistoricalInstances) { semanticDeliveryKeepsHistoricalInstances(); }
+TEST(removals, semanticCaptureKeepsUnvisitedIdentity) { semanticCaptureKeepsUnvisitedIdentity(); }
+TEST(removals, semanticHoverRechecksModalAdmission) { semanticHoverRechecksModalAdmission(); }
 TEST(removals, removalAfterANodeWasCapturedIsAnnounced) { removalAfterANodeWasCapturedIsAnnounced(); }
 }
