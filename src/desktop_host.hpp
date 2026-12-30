@@ -64,7 +64,7 @@ public:
     // Arrange and raster offscreen at an arbitrary physical size; saves a 32-bit BMP.
     Frame render(int width, int height, float scale, const std::filesystem::path& bmp, Image* pixels = nullptr);
     bool compareLegacy(int width, int height, float scale);
-    GpuComparison compareGpu(int width, int height, float scale, int fault = 0);
+    GpuComparison compareGpu(int width, int height, float scale, int fault = 0, Frame* comparedFrame = nullptr);
     std::string rendererName() const;
     // Arrange only, with the host's real text measurement and an independent scroll state.
     Frame layout(int width, int height, float scale, ScrollState& scroll, std::string_view reveal);

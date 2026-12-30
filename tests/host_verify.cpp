@@ -981,6 +981,7 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
         f.settle();
         auto& h=f.form.handles; auto& state=detail::access(f.form.ui);
         bool setup=true;
+        std::string setupDetails;
         if(scenario<5) {
             setup=bool(h.name.focus());
             if(scenario==1) setup=setup && bool(state.select(f.ids.name,0,2));
@@ -991,7 +992,21 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
             setup=bool(h.tabs.activate({"v02"})); auto& list=*f.form.list;
             state.setSystemKeyboardCues(true);  // indicator shown, as after a key press; programmatic focus alone does not show it
             if(scenario==5) setup=setup && bool(list.handles.twenty.invoke()) && bool(list.handles.list.select({"T003"})) && bool(list.handles.list.focus());
-            if(scenario==6) { setup=setup && bool(list.handles.hundred.invoke()) && bool(list.handles.list.focus()); f.tap(VK_END); setup=setup && list.selection()==OptionValue{"T100"} && test::requireValue(list.handles.list.describe()).candidate==OptionValue{"T100"}; }
+            if (scenario == 6) {
+                const bool activated = setup;
+                const bool populated = activated && bool(list.handles.hundred.invoke());
+                const bool focused = populated && bool(list.handles.list.focus());
+                const auto presents = f.host.frames();
+                f.tap(VK_END);
+                const auto selected = list.selection();
+                const auto described = list.handles.list.describe();
+                const auto candidate = described.value ? described.value->candidate : std::nullopt;
+                setup = focused && selected == OptionValue{"T100"} && candidate == OptionValue{"T100"};
+                setupDetails = " tab=" + std::to_string(activated) + " populated=" + std::to_string(populated) +
+                    " focused=" + std::to_string(focused) + " End selected=" + (selected ? selected->id : "<none>") +
+                    " candidate=" + (candidate ? candidate->id : "<none>") + " hidden=" + std::to_string(f.host.windowHidden()) +
+                    " presents=" + std::to_string(f.host.frames() - presents);
+            }
             if(scenario==7) setup=setup && bool(list.handles.zero.invoke());
         } else {
             setup=bool(h.tabs.activate({"v03"}));
@@ -1005,9 +1020,12 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
             auto frame=f.host.layout(width,height,scale,f.form.scroll,{});
             auto item=frame.find(f.form.list->handles.list);
             setup=item && !item->options.empty() && intersect(item->options.back(),item->clip)==item->options.back();
+            setupDetails += " placement=" + std::to_string(item != nullptr) +
+                " options=" + std::to_string(item ? item->options.size() : 0) +
+                " offset=" + std::to_string(frame.offset) + " fully revealed=" + std::to_string(setup);
         }
         bool matched=setup && f.host.compareLegacy(width,height,scale);
-        report.check("DL01", matched, std::string(names[scenario])+" scale="+std::to_string(scale)+" setup="+std::to_string(setup));
+        report.check("DL01", matched, std::string(names[scenario])+" scale="+std::to_string(scale)+" setup="+std::to_string(setup)+setupDetails);
         auto comparison=f.host.compareGpu(width,height,scale);
         const unsigned required = scenario==0 ? 3u : scenario==1 ? 4u : scenario==2 ? 10u : scenario==3 ? 48u : scenario==4 ? 5u : scenario==5 || scenario==6 ? 5u : scenario==9 ? 1u : 0u;
         auto hasRole=[&](std::string_view owner, unsigned role, bool requirePopup=false){
@@ -1022,7 +1040,7 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
         if(scenario==5 || scenario==6){auto id=test::requireValue(f.form.list->handles.list.describe()).id;rolePresence &= hasRole(id,1) && hasRole(id,4);}
         if(scenario==9)rolePresence &= hasRole(test::requireValue(h.dialogCancel.describe()).id,1);
         bool pass=setup && bool(comparison) && rolePresence;
-        report.check("GC01", pass, std::string(names[scenario])+" scale="+std::to_string(scale)+" roles="+std::to_string(comparison.roles));
+        report.check("GC01", pass, std::string(names[scenario])+" scale="+std::to_string(scale)+" roles="+std::to_string(comparison.roles)+setupDetails);
         if(gpuTsv){
             auto key=report.appearance+"-"+names[scenario]+"-"+(scale==1.f?"100":"150");
             writeComparisonBmp(evidence/(key+"-cpu.bmp"), comparison.reference);
@@ -1103,7 +1121,8 @@ int demoCompare(const std::filesystem::path& evidence) {
         }
         // Tab triggers validation. Reveal the invalid field for the comparison after focus moves on.
         if (scenario == 1 && setup) host.layout(960, 720, scale, demo.scroll, "general.name");
-        auto result=host.compareGpu(960,720,scale);
+        Frame comparedFrame;
+        auto result=host.compareGpu(960,720,scale,0,scenario == 8 ? &comparedFrame : nullptr);
         auto hasRole=[&](std::string_view owner, unsigned role) {
             return test::hasPaintRole(result, owner, static_cast<detail::PaintRole>(role));
         };
@@ -1113,7 +1132,7 @@ int demoCompare(const std::filesystem::path& evidence) {
         if(scenario==2) cues=hasRole("items.list",1) && hasRole("items.list",4);
         if(scenario==7) cues=hasRole("app.nav",1);
         if (scenario == 8) {
-            cues = test::matchesVerticalLabel(result, host.frame().find(demo.aboutVertical()));
+            cues = test::matchesVerticalLabel(result, comparedFrame.find(demo.aboutVertical()));
             setup &= !host.frame().find(demo.aboutVertical());
         }
         bool pass=setup && bool(result) && cues; ++rows; if(!pass) ++failures;
@@ -1129,7 +1148,15 @@ int demoCompare(const std::filesystem::path& evidence) {
             << '\t' << double(result.comparison.differentPixels)/(960*720) << '\t' << result.comparison.maximumDifference << '\t' << result.roles << '\t' << result.failedRoles << '\t';
         for(const auto& region:result.regions) out << region.owner << ':' << region.role << ':' << (region.passed?"PASS":"FAIL") << ',';
         out << '\t' << (pass?"PASS":"FAIL") << '\n';
-        std::cout << key << (pass?" PASS":" FAIL") << " setup=" << setup << '\n';
+        std::cout << key << (pass?" PASS":" FAIL") << " setup=" << setup;
+        if (scenario == 8) {
+            const auto* label = comparedFrame.find(demo.aboutVertical());
+            const auto visible = label ? intersect(intersect(label->bounds, label->clip),
+                {0, 0, result.reference.width, result.reference.height}) : Rect{};
+            std::cout << " placement=" << (label != nullptr) << " vertical=" << (label && label->vertical)
+                      << " clipped size=" << visible.w << 'x' << visible.h << " label pixels=" << cues;
+        }
+        std::cout << '\n';
     }
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
         Fixture f(*appearance, true);
@@ -1189,36 +1216,61 @@ void progressNative(const Appearance& appearance, Report& report, const std::fil
     h.tabs.activate({"v03"});
     f.settle();
     bool passed = true;
+    std::string details;
     const struct { ButtonHandle button; int source; int displayed; } cases[] = {
         {h.progressZero, 0, 0}, {h.progressHalf, 50, 50}, {h.progressFull, 100, 100},
         {h.progressBelow, -10, 0}, {h.progressAbove, 110, 100}
     };
     for (const auto& c : cases) {
-        c.button.focus(); f.tap(VK_RETURN); f.settle();
+        const bool focused = bool(c.button.focus());
+        f.tap(VK_RETURN); f.settle();
         Image pixels{1, 1, {}};
         auto path = folder / (report.appearance + (c.source == 50 ? "-v03-50.bmp" : "-v03-p07.bmp"));
         auto frame = f.host.render(960, 720, 1.f, path, &pixels);
         const auto* item = frame.find(h.progress);
-        if (!item || item->progressTrack.w < 4) { passed = false; continue; }
-        auto track = item->progressTrack;
+        const auto source = f.form.progress();
+        const auto progress = h.progress.describe();
+        const bool displayed = progress.value && progress.value->numericValue == c.displayed;
+        auto number = std::to_string(c.source);
+        const auto label = h.progressSource.describe();
+        const bool sourceLabel = label.value && label.value->value.find(
+            std::u16string(number.begin(), number.end())) != std::u16string::npos;
+        details += " [expected source=" + number + " focused=" + std::to_string(focused) +
+            " source=" + std::to_string(source) + " clamped semantics=" +
+            std::to_string(displayed) + " source label=" + std::to_string(sourceLabel);
+        const Rect track = item ? item->progressTrack : Rect{};
+        const int sampleY = track.y + track.h / 2;
+        const int leftX = track.x + track.w / 4;
+        const int rightX = track.x + 3 * track.w / 4;
+        if (track.w < 4 || sampleY < 0 || sampleY >= pixels.height || leftX < 0 || rightX >= pixels.width ||
+            pixels.pixels.size() < (static_cast<std::size_t>(sampleY) * pixels.width + rightX) * 4 + 3) {
+            passed = false;
+            details += " invalid track]";
+            continue;
+        }
         auto at = [&](int x) {
-            auto i = (static_cast<std::size_t>((track.y + track.h / 2)) * pixels.width + x) * 4;
+            auto i = (static_cast<std::size_t>(sampleY) * pixels.width + x) * 4;
             return Color{pixels.pixels[i], pixels.pixels[i + 1], pixels.pixels[i + 2]};
         };
         auto matches = [](Color a, Color b) { return a.r == b.r && a.g == b.g && a.b == b.b; };
         auto palette = test::requireValue(appearance.palette());
-        auto quarter = at(track.x + track.w / 4), threeQuarters = at(track.x + 3 * track.w / 4);
+        auto quarter = at(leftX), threeQuarters = at(rightX);
         auto expectedLeft = c.displayed >= 50 ? palette.accent : palette.border;
         auto expectedRight = c.displayed == 100 ? palette.accent : palette.border;
-        auto number = std::to_string(c.source);
-        passed = passed && f.form.progress() == c.source && test::requireValue(h.progress.describe()).numericValue == c.displayed &&
-            test::requireValue(h.progressSource.describe()).value.find(std::u16string(number.begin(), number.end())) != std::u16string::npos &&
-            matches(quarter, expectedLeft) && matches(threeQuarters, expectedRight);
+        const bool leftPixel = matches(quarter, expectedLeft);
+        const bool rightPixel = matches(threeQuarters, expectedRight);
+        details += " quarter=" + std::to_string(leftPixel) + " three quarters=" + std::to_string(rightPixel) + "]";
+        passed = passed && source == c.source && displayed && sourceLabel && leftPixel && rightPixel;
     }
     int frames = f.host.frames();
+    int paints = f.host.paintMessages();
     f.form.updateProgress(50); f.host.pump();
-    passed = passed && f.host.frames() > frames && test::requireValue(h.progress.describe()).value == u"50%";
-    report.check("P07-progress", passed, "Keyboard fixtures drive 0/50/100/-10/110; source and clamped semantics agree with track pixels; external update repaints");
+    const int presents = f.host.frames() - frames;
+    const auto progress = h.progress.describe();
+    const bool updated = progress.value && progress.value->value == u"50%";
+    report.check("P07-progress", passed && presents > 0 && updated, details +
+        " external 50%=" + std::to_string(updated) + " WM_PAINT=" + std::to_string(f.host.paintMessages() - paints) +
+        " presents=" + std::to_string(presents) + " hidden=" + std::to_string(f.host.windowHidden()));
 }
 
 void tooltipNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder) {
@@ -2483,15 +2535,22 @@ void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, f
     f.host.clientSize(640, 480);
     f.host.pump();
     UpdateWindow(f.host.window());
+    const auto beforeWheel = f.host.frame().viewport;
+    const int offsetBeforeWheel = f.host.frame().offset;
+    const int presentsBeforeWheel = f.host.frames();
+    const int paintsBeforeWheel = f.host.paintMessages();
     POINT wheelpoint{20, 20}; ClientToScreen(f.host.window(), &wheelpoint);
     f.post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120 * 40)), MAKELPARAM(wheelpoint.x, wheelpoint.y));
     f.host.pump();
     UpdateWindow(f.host.window());
     const int deep = f.host.frame().offset;
+    const int wheelPresents = f.host.frames() - presentsBeforeWheel;
+    const int wheelPaints = f.host.paintMessages() - paintsBeforeWheel;
     RECT initialClient{};
     GetClientRect(f.host.window(), &initialClient);
     if (forceClamp) r06OriginalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(f.host.window(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&r06ClampedProc)));
     int before = f.host.frames();
+    const int paintsBeforeResize = f.host.paintMessages();
     f.host.clientSize(720, 540);
     f.host.pump();
     UpdateWindow(f.host.window());
@@ -2502,7 +2561,8 @@ void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, f
     const int width = client.right - client.left, height = client.bottom - client.top;
     const int requestedWidth = static_cast<int>(720 * scale), requestedHeight = static_cast<int>(540 * scale);
     const bool clamped = width != requestedWidth || height != requestedHeight;
-    int painted = f.host.frames() - before;
+    const int presented = f.host.frames() - before;
+    const int resizePaints = f.host.paintMessages() - paintsBeforeResize;
     InvalidateRect(f.host.window(), nullptr, FALSE);
     UpdateWindow(f.host.window());
     const Frame& second = f.host.frame();
@@ -2511,10 +2571,15 @@ void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, f
     for (std::size_t i = 0; same && i < first.items.size(); ++i)
         same = first.items[i].id == second.items[i].id && first.items[i].bounds == second.items[i].bounds &&
                first.items[i].clip == second.items[i].clip;
-    report.check(forceClamp ? "R06-native-150-clamped" : scale > 1 ? "R06-native-150" : "R06-native-100", deep > 0 && painted == 1 && width > 0 && height > 0 && (width != initialClient.right || height != initialClient.bottom) && first.viewport.w == width && (!forceClamp || clamped) && same,
-                 "640x480 wheel to offset " + std::to_string(deep) + "; SetWindowPos 720x540 -> " +
-                     std::to_string(painted) + " WM_PAINT, requested client " + std::to_string(requestedWidth) + "x" + std::to_string(requestedHeight) +
-                     ", actual " + std::to_string(width) + "x" + std::to_string(height) + (clamped ? " (clamped)" : " (unclamped)") + ", first frame offset " + std::to_string(first.offset) + " max " +
+    report.check(forceClamp ? "R06-native-150-clamped" : scale > 1 ? "R06-native-150" : "R06-native-100", deep > 0 && presented == 1 && width > 0 && height > 0 && (width != initialClient.right || height != initialClient.bottom) && first.viewport.w == width && (!forceClamp || clamped) && same,
+                 "pre-wheel viewport " + std::to_string(beforeWheel.w) + "x" + std::to_string(beforeWheel.h) +
+                     ", wheel offset " + std::to_string(offsetBeforeWheel) + " -> " + std::to_string(deep) +
+                     ", wheel WM_PAINT=" + std::to_string(wheelPaints) + " presents=" + std::to_string(wheelPresents) +
+                     ", resize WM_PAINT=" + std::to_string(resizePaints) + " presents=" + std::to_string(presented) +
+                     ", requested client " + std::to_string(requestedWidth) + "x" + std::to_string(requestedHeight) +
+                     ", actual " + std::to_string(width) + "x" + std::to_string(height) + (clamped ? " (clamped)" : " (unclamped)") +
+                     ", first viewport " + std::to_string(first.viewport.w) + "x" + std::to_string(first.viewport.h) +
+                     ", first frame offset " + std::to_string(first.offset) + " max " +
                      std::to_string(first.maximum) + ", identical to the next frame=" + (same ? "yes" : "NO"));
 }
 

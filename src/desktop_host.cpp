@@ -730,11 +730,15 @@ Frame DesktopHost::render(int width, int height, float s, const std::filesystem:
     return frame;
 }
 
-GpuComparison DesktopHost::compareGpu(int width, int height, float s, int fault) {
+GpuComparison DesktopHost::compareGpu(int width, int height, float s, int fault, Frame* comparedFrame) {
     auto frame = arrangeAt(width, height, s);
-    if (stopReason()) return {};
+    if (stopReason()) {
+        if (comparedFrame) *comparedFrame = {};
+        return {};
+    }
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     draw(recording, frame, s, true);
+    if (comparedFrame) *comparedFrame = std::move(frame);
     return compareDrawList(*recovery_.renderer(), recording.list, width, height, fault);
 }
 std::string DesktopHost::rendererName() const { return recovery_.renderer()->name(); }
