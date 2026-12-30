@@ -5,6 +5,7 @@ if(DEFINED ADDITIONS)
   file(STRINGS "${ADDITIONS}" additions)
   # Cases introduced after the migration inventories were frozen.
   list(APPEND crosswalk ${additions}
+    "layout.measurement_does_not_publish_reopened_dropdown\tAll\tMeasurement does not publish an interrupted dropdown opening"
     "pointer_routing.press_does_not_arm_a_replacement_list_item\tAll\tpress does not arm a replacement list item"
     "animation.disabling_during_a_slider_press_ends_the_drag\tAll\tDisabling during a slider press ends the drag"
     "context_menu.captured_menu_command_keeps_its_popup\tAll\tCaptured menu command keeps its popup"
