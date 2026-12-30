@@ -148,6 +148,11 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
         });
     };
     if (menu_) ++menuRevision_;
+    // Reopening on the same owner refreshes the menu. Switching owners retires the old popup.
+    if (menu_ && menu_->target != target) {
+        semanticInstances_.erase(detail::makeMenuNodeId(menu_->target));
+        semanticMenuRows_.clear();
+    }
     menu_.reset();
     closePopup();
     if (takesFocus && at) pointerPressed();  // #72: pointer focus hides the focus indicator.
