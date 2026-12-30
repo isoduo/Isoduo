@@ -15,7 +15,7 @@ public:
     TextRun measureApart(std::u16string_view text, int pixels, FontStyle style);
     int lineHeight(int pixels);
 private:
-    // Defined in core_internal.hpp, after UiState, and used only by layout_measure.cpp.
+    // Defined and used only in layout_measure.cpp.
     template<class Body> std::invoke_result_t<Body&> invoke(const char* where, Body&& body);
     TextMeasure& measure_;
     UiState* ui_;

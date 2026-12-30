@@ -68,7 +68,7 @@ public:
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<TabsHandle>(); }
     void arrange(ComponentLayout& c) const override {
         const auto read = c.read();
-        auto semantics = *read.describe();
+        auto semantics = c.describe();
         // A tab is tall enough for its ring, and its label starts a ring's thickness from the edge, focused or not.
         const int ring = read.focusRingWidth(c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
         const int lineHeight = c.measure.lineHeight(c.placement.textSize);

@@ -21,21 +21,35 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot) {
 Result PerformContext::invokeButton() const {
     return UiState::foundationOf(*this).invokeSemanticButton(node);
 }
-Palette ComponentPaint::palette() const { return UiState::foundationOf(*this).effectivePalette(appearance); }
+bool ComponentPaint::admitted() const {
+    const auto& state = UiState::foundationOf(*this);
+    return !state.stopped() && !state.retiredComponent(placement.component);
+}
+Palette ComponentPaint::palette() const {
+    return admitted() ? UiState::foundationOf(*this).effectivePalette(appearance) : Palette{};
+}
 ComponentRead ComponentPaint::read() const {
     UiState& state = UiState::foundationOf(*this);
-    const Component* component = state.find(placement.id);
+    const auto id = state.layoutId(placement.component);
+    const Component* component = id && *id == placement.id ? state.find(*id) : nullptr;
     if (!component) throw std::logic_error("Painted component has no record");
-    return ComponentRead(state, *component);
+    return ComponentRead(state, *component, &placement);
 }
 LayoutRecord::LayoutRecord(UiState& state, const Component& placed)
     : ui_(state), identity_(state.layoutIdentity(placed)) {}
 const Component& LayoutRecord::operator*() const {
+    if (ui_.stopped()) throw std::logic_error("Arrangement on a stopped UI");
     const Component* current = ui_.layoutRecord(identity_);
     if (!current) throw std::logic_error("Arranged component has no record");
     return *current;
 }
 ComponentRead ComponentLayout::read() const { return ComponentRead(UiState::foundationOf(*this), *component); }
+ComponentSnapshot ComponentLayout::describe() const {
+    auto snapshot = read().describe();
+    if (!snapshot || UiState::foundationOf(*this).stopped())
+        throw std::logic_error("Arrangement lost its component description");
+    return std::move(*snapshot);
+}
 ComponentWrite ComponentLayout::write() const {
     UiState& state = UiState::foundationOf(*this);
     Component* writable = state.find(component->id);
@@ -51,11 +65,13 @@ ComponentWrite PerformContext::write() const {
 }
 ComponentPresentation ComponentPaint::presentation() const {
     UiState& state = UiState::foundationOf(*this);
-    return AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
+    return AppearanceCalls(appearance, state, &placement).componentPresentation(state.presentation().density);
 }
 ComponentPresentation ComponentLayout::presentation() const {
     UiState& state = UiState::foundationOf(*this);
-    return AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
+    auto presentation = AppearanceCalls(appearance, state).componentPresentation(state.presentation().density);
+    if (state.stopped()) throw std::logic_error("UI stopped during arrangement");
+    return presentation;
 }
 Density ComponentLayout::density() const { return UiState::foundationOf(*this).presentation().density; }
 int textRow(int lineHeight, double lineSpacing) {
@@ -104,9 +120,9 @@ int heightOf(const std::vector<Line>& lines) {
 }
 std::u16string commandTitle(const ComponentLayout& c) {
     auto title = c.component->label;
-    auto semantic = UiState::foundationOf(c).describe(c.component->id);
-    if (semantic && !semantic->enabled) title += c.presentation().disabledSuffix;
-    if (semantic && semantic->executing) title += c.presentation().executingSuffix;
+    const auto semantic = c.describe();
+    if (!semantic.enabled) title += c.presentation().disabledSuffix;
+    if (semantic.executing) title += c.presentation().executingSuffix;
     return title;
 }
 int scaled(float scale, int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); }
@@ -119,8 +135,9 @@ int commandWidth(const ComponentLayout& c) {
 }
 // The height of a button-like box around `content` pixels of title and indicator: the appearance's height, never
 // less than the content plus a ring's thickness above and below it.
-int commandHeight(UiState& ui, const Appearance& appearance, float scale, int textHeight, int content) {
-    return std::max(AppearanceCalls(appearance, ui).buttonHeight(textHeight, scale, ui.presentation().density), content + 2 * focusRingWidth(ui, appearance, scale));
+int commandHeight(UiState& ui, const Appearance& appearance, float scale, int textHeight, int content,
+                  const Placement* painted = nullptr) {
+    return std::max(AppearanceCalls(appearance, ui, painted).buttonHeight(textHeight, scale, ui.presentation().density), content + 2 * focusRingWidth(ui, appearance, scale, painted));
 }
 // The box of a button-like component: the whole placement unless the component stacks error or conflict text below it.
 Rect commandBox(const ComponentPaint& c, int indicator) {
@@ -128,7 +145,7 @@ Rect commandBox(const ComponentPaint& c, int indicator) {
     const int lines = static_cast<int>(item.lines.size()), lineHeight = lines ? item.lines.front().bounds.h : 0;
     const int textHeight = lines * lineHeight;
     Rect box = item.bounds;
-    box.h = std::min(box.h, commandHeight(UiState::foundationOf(c), c.appearance, c.scale, textHeight, std::max(textHeight, indicator)));
+    box.h = std::min(box.h, commandHeight(UiState::foundationOf(c), c.appearance, c.scale, textHeight, std::max(textHeight, indicator), &item));
     return box;
 }
 // The one place the lines of a message under a component are laid out: `text` wrapped to `width` pixels into `out`, the
@@ -182,9 +199,10 @@ void Command::arrange(ComponentLayout& c) const {
 }
 void Command::paintFrame(ComponentPaint& c) const {
     auto p = c.palette();
+    if (!c.admitted()) return;
     auto d = [&](int value) { return scaled(c.scale, value); };
     bool focused = c.focusVisible, enabled = c.semantics.enabled;
-    const int radius = d(AppearanceCalls(c.appearance, UiState::foundationOf(c)).radius());
+    const int radius = d(c.read().appearanceCalls(c.appearance).radius());
     const Color fill = enabled ? p.surface : p.background;
     const Rect box = commandBox(c, indicatorPx(c.read(), c.appearance, c.scale));
     const auto shape = focused ? c.focusRing(box, radius, fill, c.semantics.invalid)
@@ -210,9 +228,9 @@ std::map<ComponentKind, const ComponentType*>& testTypes() {
     return registry;
 }
 }
-int focusRingWidth(UiState& ui, const Appearance& appearance, float scale) {
+int focusRingWidth(UiState& ui, const Appearance& appearance, float scale, const Placement* painted) {
     const auto& settings = ui.presentation();
-    return scaled(scale, settings.focusRingWidth.value_or(AppearanceCalls(appearance, ui).componentPresentation(settings.density).focus));
+    return scaled(scale, settings.focusRingWidth.value_or(AppearanceCalls(appearance, ui, painted).componentPresentation(settings.density).focus));
 }
 int ComponentPaint::ringRadius(int own) const {
     const auto& radius = UiState::foundationOf(*this).presentation().focusRingRadius;
@@ -233,7 +251,7 @@ ComponentPaint::RingShape ComponentPaint::frame(Rect outer, int radius, int widt
     return shape;
 }
 ComponentPaint::RingShape ComponentPaint::focusRing(Rect outer, int ownRadius, Color fill, bool invalid) {
-    const auto shape = ringShape(outer, ringRadius(ownRadius), focusRingWidth(UiState::foundationOf(*this), appearance, scale));
+    const auto shape = ringShape(outer, ringRadius(ownRadius), focusRingWidth(UiState::foundationOf(*this), appearance, scale, &placement));
     const auto marks = invalid ? PaintRole::focusIndicator | PaintRole::errorIndicator : PaintRole::focusIndicator;
     marked(*this, marks, [&] {
         rounded(outer, shape.outerRadius, invalid ? palette().error : palette().focusColor());

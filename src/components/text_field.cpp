@@ -307,7 +307,7 @@ public:
         const auto read = c.read();
         const auto& settings = read.settings();
         int line = c.measure.lineHeight(p.textSize);
-        auto semantics = *read.describe();
+        auto semantics = c.describe();
         auto name = semantics.name;
         if (component->readOnly) name += c.presentation().readOnlySuffix;
         if (!component->enabled) name += c.presentation().disabledSuffix;
@@ -459,22 +459,40 @@ public:
             view.thumb = {view.track.x, view.track.y + (view.track.h - thumb) * static_cast<int>(view.first) * row / maximum, view.track.w, thumb};
         }
     }
+    struct PaintText {
+        std::u16string text;
+        unsigned first = 0, last = 0, caret = 0;
+        bool composing = false;
+    };
+    static std::optional<PaintText> textForPaint(const ComponentPaint& c) {
+        if (!c.admitted()) return std::nullopt;
+        PaintText text;
+        if (!c.read().inspectInstance("paintTextField: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& session = TextFieldState::from(instance)->editing();
+                text.text = compositionText(session);
+                text.first = session.begin();
+                text.last = session.composing ? text.first + static_cast<unsigned>(session.preedit.size()) : session.end();
+                text.caret = session.visibleCaret();
+                text.composing = session.composing;
+                return {};
+            })) return std::nullopt;
+        return text;
+    }
     static void paintLinesOf(ComponentPaint& c) {
         const auto& item = c.placement;
         const auto& view = item.view;
         const auto p = c.palette();
-        const auto* session = &Module::state(c.read())->editing();
         const bool focused = c.semantics.focused, enabled = c.semantics.enabled;
         auto d = [&](int value) { return scaled(c.scale, value); };
         const int inset = d(c.presentation().inset);
+        const auto captured = textForPaint(c);
+        if (!captured) return;
+        const auto& [text, first, last, caret, composing] = *captured;
         if (view.thumb.h) {
             c.rounded(view.track, view.track.w / 2, p.panel);
             c.rounded(view.thumb, view.thumb.w / 2, enabled ? p.outline : p.border);  // a component edge: outline when usable
         }
         c.clip(view.text);
-        const auto text = compositionText(*session);
-        const unsigned first = session->begin();
-        const unsigned last = session->composing ? first + static_cast<unsigned>(session->preedit.size()) : session->end();
         const unsigned endLine = static_cast<unsigned>(std::min<std::size_t>(view.first + view.visible, view.lines.size()));
         for (unsigned i = view.first; i < endLine; ++i) {
             const auto& line = view.lines[i];
@@ -482,11 +500,11 @@ public:
             auto xAt = [&](unsigned offset) { return view.text.x + static_cast<int>(std::lround(view.xInLine(i, offset))); };
             if (focused && last > first) {
                 const unsigned a = std::max(first, line.begin), b = std::min(last, line.end);
-                const bool coversBreak = !session->composing && !line.soft && line.end < text.size() && first <= line.end && last > line.end;
+                const bool coversBreak = !composing && !line.soft && line.end < text.size() && first <= line.end && last > line.end;
                 const int extra = coversBreak ? d(6) : 0;  // a selected line break shows as a short block
                 if (a < b || coversBreak) {
                     const int from = xAt(std::min(a, line.end)), to = xAt(std::max(a, b)) + extra;
-                    if (session->composing) marked(c, PaintRole::composition, [&] { c.fill({from, y + row - dy - inset, to - from, inset}, p.accent); });
+                    if (composing) marked(c, PaintRole::composition, [&] { c.fill({from, y + row - dy - inset, to - from, inset}, p.accent); });
                     else marked(c, PaintRole::selection, [&] { c.fill({from, y, to - from, row}, p.selection); });
                 }
             }
@@ -516,9 +534,9 @@ public:
             }
         }
         if (focused && c.windowFocused && enabled) {
-            const unsigned caretLine = view.lineOf(session->visibleCaret());
+            const unsigned caretLine = view.lineOf(caret);
             if (caretLine >= view.first && caretLine < endLine)
-                marked(c, PaintRole::caret, [&] { c.fill({item.caretX(session->visibleCaret()), item.caretY(session->visibleCaret()), d(c.presentation().thin) + 1, view.rowHeight}, p.accent); });
+                marked(c, PaintRole::caret, [&] { c.fill({item.caretX(caret), item.caretY(caret), d(c.presentation().thin) + 1, view.rowHeight}, p.accent); });
         }
     }
     void paint(ComponentPaint& c) const override {
@@ -549,19 +567,19 @@ public:
         drawing.paintLabel(c);
         drawing.paintMessages(c);
         if (item.multiline) { paintLinesOf(c); return; }
-        const auto* session = &Module::state(c.read())->editing();
+        const auto captured = textForPaint(c);
+        if (!captured) return;
+        const auto& [visibleText, first, last, caret, composing] = *captured;
         c.clip(editor);
         auto at = [&](unsigned position) { return item.caretX(position); };
         if (focused) {
-            unsigned first = session->begin();
-            unsigned last = session->composing ? first + static_cast<unsigned>(session->preedit.size()) : session->end();
             if (last > first) {
-                if (session->composing) marked(c, PaintRole::composition, [&] { c.fill({at(first), editor.y + editor.h - item.textTop - d(c.presentation().inset), at(last) - at(first), d(c.presentation().inset)}, p.accent); });
+                if (composing) marked(c, PaintRole::composition, [&] { c.fill({at(first), editor.y + editor.h - item.textTop - d(c.presentation().inset), at(last) - at(first), d(c.presentation().inset)}, p.accent); });
                 else marked(c, PaintRole::selection, [&] { c.fill({at(first), editor.y, at(last) - at(first), editor.h}, p.selection); });
             }
         }
-        c.text(compositionText(*session), item.textSize, item.caretX(0), editor.y + item.textTop, enabled ? p.text : p.muted);
-        if (focused && c.windowFocused && enabled) marked(c, PaintRole::caret, [&] { c.fill({at(session->visibleCaret()), editor.y, d(c.presentation().thin) + 1, editor.h}, p.accent); });
+        c.text(visibleText, item.textSize, item.caretX(0), editor.y + item.textTop, enabled ? p.text : p.muted);
+        if (focused && c.windowFocused && enabled) marked(c, PaintRole::caret, [&] { c.fill({at(caret), editor.y, d(c.presentation().thin) + 1, editor.h}, p.accent); });
     }
     bool selectsText() const override { return true; }
 private:
