@@ -74,7 +74,7 @@ bool ComponentRead::invoking() const { return ui_.invoking_; }
 bool ComponentRead::stopped() const { return ui_.stopped(); }
 bool ComponentRead::readApplication(std::string_view where, const std::function<void()>& call) const {
     if (ui_.stopped() || !hasInstance()) return false;
-    const auto answered = ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call);
+    const auto answered = ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call, sourceStoppedUi_);
     return answered && !ui_.stopped();
 }
 std::optional<Shortcut> ComponentRead::shortcut() const {
@@ -138,8 +138,9 @@ std::u16string ComponentRead::text() const {
     if (!hasInstance() || (painted_ && (ui_.stopped() || ui_.retiredComponent(painted_->component)))) return {};
     return ui_.text(id());
 }
-std::u16string ComponentRead::labelTargetError() const {
+std::optional<std::u16string> ComponentRead::labelTargetError() const {
     if (!hasInstance()) return {};
+    const UiState::ComponentBorrow borrow(ui_, "Label::targetError");
     const auto* label = ui_.find(id());
     if (!label || label->kind != ComponentKind::label || label->labelKind != LabelKind::error) return {};
     const auto shown = ui_.errors_.find(label->target);
@@ -394,12 +395,14 @@ Result ComponentWrite::notify() {
     if (!hasInstance()) return missingComponent();
     return ui_.notify();
 }
-void ComponentWrite::openPopup() {
-    if (!hasInstance()) return;
+Result ComponentWrite::openPopup() {
+    if (auto access = available(); !access) return access;
     UiState::OperationScope scope(&ui_);
-    if (!hasInstance()) return;
     ui_.closePopup();
-    if (hasInstance()) ui_.popupSource_ = id();
+    if (auto access = available(); !access) return access;
+    if (!focused()) return {Status::busy, u"Focus changed while opening the dropdown"};
+    ui_.popupSource_ = id();
+    return {};
 }
 void ComponentWrite::closePopup() {
     if (!hasInstance() || ui_.popupSource_ != id()) return;
@@ -449,9 +452,15 @@ bool ComponentWrite::runApplication(std::string_view where, const std::function<
     if (!hasInstance()) return false;
     return bool(ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call));
 }
-Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
-                                           const std::function<std::function<void()>()>& subscribe,
-                                           const std::function<void()>& install) {
+Result ComponentWrite::completeSourceInstallation(std::string_view site, const std::function<Result(Instance&)>& publish) {
+    if (ui_.stopped()) return {Status::failed, {}};
+    if (!hasInstance()) return missingComponent();
+    const UiState::ComponentBorrow borrow(ui_, site);
+    Instance current(instance());
+    return publish(current);
+}
+Result ComponentWrite::replaceSubscription(const std::function<std::function<void()>()>& subscribe,
+                                           const PublishSubscription& publish) {
     if (!hasInstance()) return missingComponent();
     // Reserve cleanup ownership before subscribe can synchronously stop the UI.
     std::list<std::function<void()>> subscription(1);
@@ -466,8 +475,11 @@ Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
         auto canceled = unsubscribe(std::move(subscription.front()), "replaceSource: unsubscribe");
         return canceled ? missingComponent() : canceled;
     }
-    auto previous = std::exchange(disconnect, std::move(subscription.front()));
-    install();
+    std::function<void()> previous;
+    if (auto result = publish(subscription.front(), previous); !result) {
+        auto canceled = unsubscribe(std::move(subscription.front()), "replaceSource: unsubscribe");
+        return canceled ? result : canceled;
+    }
     // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
     if (auto canceled = unsubscribe(std::move(previous), "replaceSource: unsubscribe"); !canceled)
         return canceled;

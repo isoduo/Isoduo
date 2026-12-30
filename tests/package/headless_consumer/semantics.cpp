@@ -116,10 +116,12 @@ void semanticActionAdmission() {
     auto label = ui.addLabel(std::move(labelConfig));
     check(bool(label), "Add a dynamic name to the button");
     bool replaceOnRead = false;
+    int nameReads = 0;
     int originalCalls = 0;
     int replacementCalls = 0;
     check(bool(button.get()->bind([&]() -> Result { ++originalCalls; return {}; })), "Bind original button action");
     auto labelRead = [&]() -> std::u16string {
+        ++nameReads;
         if (std::exchange(replaceOnRead, false)) {
             check(bool(button.get()->remove()), "Remove original during its semantic name read");
             check(session.node({"save"}).status == Status::notFound, "Removed node is unavailable");
@@ -137,11 +139,198 @@ void semanticActionAdmission() {
     check(session.perform(*save.get(), Verb::invoke).status == Status::notFound,
           "An action rejects a target replaced by a callback during resolution");
     check(!replaceOnRead && originalCalls == 0 && replacementCalls == 0, "Neither action ran during replacement");
-    check(session.perform(*save.get(), Verb::invoke).status == Status::notFound, "Stale snapshot rejects replacement");
+    nameReads = 0;
+    check(session.perform(*save.get(), Verb::invoke).status == Status::notFound && nameReads == 0,
+          "Stale snapshot rejects the replacement before reading its name");
     auto replacement = session.node({"save"});
-    check(replacement && replacement.get()->instance != save.get()->instance, "Replacement has a new instance");
-    check(bool(session.perform(*replacement.get(), Verb::invoke)) && replacementCalls == 1,
-          "Fresh snapshot invokes the replacement");
+    check(replacement && replacement.get()->instance != save.get()->instance &&
+          replacement.get()->name == u"Save" && nameReads == 1, "Fresh lookup reads the replacement's name once");
+    check(bool(session.perform(*replacement.get(), Verb::invoke)) && replacementCalls == 1 && nameReads == 2,
+          "Fresh snapshot action reads the replacement's name and invokes it once");
+}
+
+void semanticMenuReplacement() {
+    using namespace isoduo;
+    auto created = TestingSession::create();
+    check(bool(created), "Create menu test session");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    int calls = 0;
+    auto first = ui.addButton(component("first"));
+    auto second = ui.addButton(component("second"));
+    check(first && second, "Create two menu owners");
+    auto attachment = ui.addContextMenu(*first.get(), {
+        {.id = "run", .label = u"Run", .action = [&](const MenuContext&) { ++calls; return Result{}; }}
+    });
+    check(attachment && ui.addContextMenu(*second.get(), {{.id = "other", .label = u"Other"}}),
+          "Attach menus to both owners");
+    auto firstId = menuNodeId("first");
+    auto secondId = menuNodeId("second");
+    check(firstId && secondId, "Resolve both menu IDs");
+    using Kind = SemanticEventKind;
+    using Transition = std::pair<Kind, std::uint64_t>;
+    std::vector<Transition> transitions;
+    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.kind == Kind::menuOpened || event.kind == Kind::menuClosed)
+            transitions.emplace_back(event.kind, event.instance.value_or(0));
+    });
+    check(bool(subscription), "Observe queued menu transitions");
+
+    check(bool(ui.openContextMenu(*first.get())), "Open the first menu");
+    const NodeRef item{*firstId.get(), OptionValue{"run"}};
+    auto prior = session.node(item);
+    check(bool(prior), "Capture the first menu item");
+    check(bool(ui.openContextMenu(*first.get())), "Open again on the same live owner");
+    auto refreshed = session.node(item);
+    check(refreshed && refreshed.get()->instance == prior.get()->instance,
+          "Refreshing a menu on the same owner retains semantic identity");
+    check(bool(ui.openContextMenu(*second.get())), "Replace the first menu with the second");
+    auto middle = session.node({*secondId.get()});
+    check(middle && session.node(item).status == Status::notFound, "Only the second menu is available");
+    check(bool(ui.openContextMenu(*first.get())), "Replace the second menu with the first");
+    auto current = session.node(item);
+    check(bool(current), "Resolve the reopened item");
+    check(session.perform(*prior.get(), Verb::invoke).status == Status::notFound && calls == 0,
+          "A replaced popup's snapshot cannot invoke the reopened menu item");
+    check(current.get()->instance != prior.get()->instance, "The reopened menu has a fresh instance");
+    check(bool(session.perform(*current.get(), Verb::invoke)) && calls == 1,
+          "The current menu item invokes its action once");
+    check(session.node(item).status == Status::notFound && bool(attachment.get()->items()),
+          "Invocation closes the popup and leaves its attachment available");
+
+    check(transitions.empty(), "Menu events wait for dispatch");
+    ui.semantics().dispatchEvents();
+    check(transitions == std::vector<Transition>{
+              {Kind::menuOpened, prior.get()->instance}, {Kind::menuClosed, prior.get()->instance},
+              {Kind::menuOpened, middle.get()->instance}, {Kind::menuClosed, middle.get()->instance},
+              {Kind::menuOpened, current.get()->instance}, {Kind::menuClosed, current.get()->instance}},
+          "Queued transitions identify each popup in order");
+}
+
+void semanticMenuRefreshInterrupted(bool removeOwner) {
+    using namespace isoduo;
+    auto created = TestingSession::create();
+    check(bool(created), "Create interrupted menu refresh session");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    const auto addList = [&] {
+        return ui.addList(component("list"), {{{"a"}, u"A"}, {{"b"}, u"B"}});
+    };
+    auto list = addList();
+    check(bool(list), "Create original list");
+    std::optional<OptionValue> selection{OptionValue{"a"}};
+    int writes = 0;
+    Source<std::optional<OptionValue>> source;
+    source.read = [&] { return selection; };
+    source.subscribe = [](std::function<void()>) { return [] {}; };
+    const auto connected = list.get()->connectSource(std::move(source));
+    check(bool(connected), "Connect original list selection");
+    const auto bound = list.get()->connectImmediate([&](const Change<ListHandle>& change) {
+        ++writes;
+        selection = change.value;
+        return removeOwner ? list.get()->remove() : list.get()->enable(false);
+    });
+    check(bool(bound), "Interrupt refresh during selection write");
+    int calls = 0;
+    const auto attach = [&](const ListHandle& owner) {
+        return ui.addContextMenu(owner, {
+            {.id = "run", .label = u"Run", .action = [&](const MenuContext&) { ++calls; return Result{}; }}
+        });
+    };
+    check(bool(attach(*list.get())), "Attach original menu");
+    using Kind = SemanticEventKind;
+    std::vector<std::pair<Kind, std::uint64_t>> transitions;
+    auto subscription = ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.kind == Kind::menuOpened || event.kind == Kind::menuClosed)
+            transitions.emplace_back(event.kind, event.instance.value_or(0));
+    });
+    check(bool(subscription), "Observe interrupted menu transitions");
+    check(bool(ui.openContextMenu(*list.get())), "Open original list menu");
+    auto menu = menuNodeId("list");
+    check(bool(menu), "Resolve list menu ID");
+    const NodeRef item{*menu.get(), OptionValue{"run"}};
+    auto prior = session.node(item);
+    check(bool(prior), "Capture item before refresh");
+
+    const auto refreshed = ui.openContextMenu(*list.get(), MenuPosition{8, 8}, OptionValue{"b"});
+    const auto expected = removeOwner ? Status::notFound : Status::disabled;
+    check(refreshed.status == expected && writes == 1 && selection == OptionValue{"b"},
+          "Interrupted refresh preserves the completed selection write");
+    check(session.node(item).status == Status::notFound, "Interrupted refresh leaves no popup");
+    if (removeOwner) {
+        check(session.node({"list"}).status == Status::notFound, "Original list is gone");
+        list = addList();
+        check(list && attach(*list.get()), "Reuse the list and command IDs");
+    } else {
+        check(bool(list.get()->enable(true)), "Re-enable the same list");
+    }
+    check(bool(ui.openContextMenu(*list.get())), "Reopen the list menu");
+    auto current = session.node(item);
+    check(bool(current), "Resolve the replacement menu item");
+    const auto stale = session.perform(*prior.get(), Verb::invoke);
+    check(stale.status == Status::notFound && calls == 0,
+          "Snapshot from an interrupted refresh cannot invoke the replacement command");
+    check(current.get()->instance != prior.get()->instance, "Replacement popup has a fresh instance");
+    check(transitions.empty(), "Interrupted menu events wait for dispatch");
+    ui.semantics().dispatchEvents();
+    check(transitions == std::vector<std::pair<Kind, std::uint64_t>>{
+              {Kind::menuOpened, prior.get()->instance}, {Kind::menuClosed, prior.get()->instance},
+              {Kind::menuOpened, current.get()->instance}},
+          "Queued open, close and reopen events carry the two popup identities");
+    check(bool(session.perform(*current.get(), Verb::invoke)) && calls == 1,
+          "Fresh snapshot invokes the replacement command once");
+}
+
+void nestedMenuOpenSupersedesRefresh() {
+    using namespace isoduo;
+    auto created = TestingSession::create();
+    check(bool(created), "Create nested menu session");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    auto list = ui.addList(component("list"), {{{"a"}, u"A"}, {{"b"}, u"B"}});
+    check(bool(list), "Create list for nested menu");
+    int calls = 0;
+    auto attachment = ui.addContextMenu(*list.get(), {
+        {.id = "run", .label = u"Run", .action = [&](const MenuContext&) { ++calls; return Result{}; }}
+    });
+    auto menu = menuNodeId("list");
+    check(attachment && menu, "Attach nested menu and resolve its ID");
+    const NodeRef item{*menu.get(), OptionValue{"run"}};
+    bool openDuringRead = false;
+    Query<NodeSnapshot> nested;
+    std::optional<OptionValue> selection{OptionValue{"a"}};
+    Source<std::optional<OptionValue>> source;
+    source.read = [&] {
+        if (std::exchange(openDuringRead, false)) {
+            check(bool(ui.openContextMenu(*list.get(), MenuPosition{16, 16})), "Open a new popup during row read");
+            nested = session.node(item);
+        }
+        return selection;
+    };
+    source.subscribe = [](std::function<void()>) { return [] {}; };
+    const auto connected = list.get()->connectSource(std::move(source));
+    check(bool(connected), "Connect nested menu row reader");
+    const auto bound = list.get()->connectImmediate([&](const Change<ListHandle>& change) {
+        selection = change.value;
+        return Result{};
+    });
+    check(bool(bound), "Connect nested menu row writer");
+    check(bool(ui.openContextMenu(*list.get())), "Open original popup before nested refresh");
+    auto prior = session.node(item);
+    check(bool(prior), "Capture item before nested refresh");
+
+    openDuringRead = true;
+    const auto outer = ui.openContextMenu(*list.get(), MenuPosition{8, 8}, OptionValue{"b"});
+    check(outer.status == Status::notFound && !openDuringRead && nested && selection == OptionValue{"b"},
+          "Nested open supersedes original refresh after the selection write");
+    auto current = session.node(item);
+    auto popup = ui.contextMenu();
+    check(current && current.get()->instance == nested.get()->instance && popup && !popup.get()->item,
+          "The popup opened by the nested operation survives with its own identity and context");
+    check(session.perform(*prior.get(), Verb::invoke).status == Status::notFound && calls == 0,
+          "The original snapshot cannot invoke the nested popup command");
+    check(bool(session.perform(*nested.get(), Verb::invoke)) && calls == 1,
+          "The nested popup snapshot invokes its command once");
 }
 
 class FixedTextMeasure : public isoduo::TextMeasure {
@@ -205,5 +394,9 @@ void semanticIdentityAcrossLayout() {
 int main() {
     semanticQueries();
     semanticActionAdmission();
+    semanticMenuReplacement();
+    semanticMenuRefreshInterrupted(true);
+    semanticMenuRefreshInterrupted(false);
+    nestedMenuOpenSupersedesRefresh();
     semanticIdentityAcrossLayout();
 }

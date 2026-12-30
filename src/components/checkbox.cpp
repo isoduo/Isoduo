@@ -17,10 +17,6 @@ template <> struct TypeModule<CheckboxHandle> {
         if (const auto* connected = connection(c)) return *connected;
         throw std::logic_error("Component has no field state");
     }
-    static CheckboxConnection& field(ComponentWrite& c) {
-        if (auto* state = c.state<State>()) return state->connection;
-        throw std::logic_error("Component has no field state");
-    }
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
     // declaration borrows its handle until it has run.
     // toggle is also the checkbox's bound action.
@@ -33,8 +29,12 @@ template <> struct TypeModule<CheckboxHandle> {
                 return {};
             },
             [](ComponentWrite& c) -> Result {
-                auto& box = field(c);
-                return box.edit(c, !box.value);
+                bool next = false;
+                if (auto access = c.inspectInstance("CheckboxHandle::toggle", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        next = !instance.state<State>()->connection.value;
+                        return {};
+                    }); !access) return access;
+                return CheckboxConnection::edit(c, next);
             }};
     }
     static auto focus() {

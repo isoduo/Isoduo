@@ -6,8 +6,16 @@ if(DEFINED ADDITIONS)
   # Cases introduced after the migration inventories were frozen.
   list(APPEND crosswalk ${additions}
     "pointer_routing.press_does_not_arm_a_replacement_list_item\tAll\tpress does not arm a replacement list item"
+    "animation.disabling_during_a_slider_press_ends_the_drag\tAll\tDisabling during a slider press ends the drag"
+    "context_menu.captured_menu_command_keeps_its_popup\tAll\tCaptured menu command keeps its popup"
+    "context_menu.command_can_reopen_after_close\tAll\tCommand can reopen after close"
+    "context_menu.clipboard_disables_menu_target\tAll\tClipboard disables menu target"
     "list_page.focusUsesReplacementSelection\tAll\tFocus uses replacement selection"
-    "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections")
+    "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections"
+    "navigation.blurDisablesDestination\tAll\tBlur disables the destination"
+    "navigation.pageCallbackReplacesItself\tAll\tPage callback replaces itself"
+    "navigation.dialogBlurDisablesInitialFocus\tAll\tDialog blur disables initial focus"
+    "navigation.stopDuringDialogSettlementSuppressesResult\tAll\tStop during dialog settlement suppresses result")
   foreach(name IN ITEMS
       drawing_measurement_keeps_requested_text
       drawing_measurement_stops_before_more_callbacks

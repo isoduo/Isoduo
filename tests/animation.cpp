@@ -406,6 +406,23 @@ void removalEndsTheSlide() {
     check(!v.ui.animating().value.value(), "a new slider under the same id starts without a slide");
     check(nearPx(v.paint().center(), v.tick(0)), "its thumb is on its own value");
 }
+void disablingDuringSliderPressEndsDrag() {
+    Volume volume;
+    int writes = 0;
+    check(bool(volume.slider.connectImmediate([&](const Change<SliderHandle>& change) {
+        ++writes;
+        volume.model = change.value;
+        check(bool(volume.slider.enable(false)), "Disable the slider from the first drag write");
+        return Result{};
+    })), "Connect the drag writer");
+    check(bool(volume.state().pointerDown("volume")), "Arm the slider");
+    check(bool(volume.state().sliderPointerDown("volume", volume.tick(70), volume.track, 1.f)),
+          "The completed drag write keeps its result");
+    check(!test::requireValue(volume.ui.animating()), "A disabled drag cannot start a thumb transition");
+    (void)volume.state().sliderPointer("volume", volume.tick(90));
+    (void)volume.state().pointerUp("volume");
+    check(writes == 1 && volume.model == 70, "Move and release cannot resume the disabled drag");
+}
 void clockEaseOutAndRetarget() {
     detail::AnimationClock clock; std::int64_t now = 0;
     clock.timeSource([&] { return std::chrono::steady_clock::time_point{std::chrono::milliseconds(now)}; });
@@ -491,6 +508,10 @@ TEST(animation, no_time_source_means_instant) {
 
 TEST(animation, removal_ends_the_slide) {
     removalEndsTheSlide();
+}
+
+TEST(animation, disabling_during_a_slider_press_ends_the_drag) {
+    disablingDuringSliderPressEndsDrag();
 }
 
 TEST(animation, animating_query_agrees_between_entries) {

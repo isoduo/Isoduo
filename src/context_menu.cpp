@@ -42,7 +42,8 @@ std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& t
     std::vector<MenuEntry> raw;
     const auto* component = find(target);
     if (!component) return raw;
-    auto attachment = menuAttachments_.find(target);
+    const ComponentBorrow borrow(*this, "menuEntries");
+    const auto attachment = menuAttachments_.find(target);
     const auto mode = attachment == menuAttachments_.end() ? MenuMode::append : attachment->second.mode;
     if (mode == MenuMode::off) return raw;
     auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
@@ -115,77 +116,133 @@ void detail::UiState::menuItemsChanged(const Id& target) {
 
 Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition> at, std::optional<OptionValue> item,
                                   std::optional<unsigned> textOffset) {
-    OperationScope operation(this, true);
-    if (auto access = operation.beginForComponent(id); !access) return access;
-    if (auto r = available(id); !r) return r;
-    auto* component = find(id);
-    if (!hasMenu(*component)) return {Status::notSupported, u"Component has no context menu"};
-    if (dispatching_) return {Status::busy, u"An operation is already in progress"};
-    if (!composing_.empty()) return {Status::busy, u"Finish or cancel text composition first"};
-    // Opened from the keyboard, a list hands the application its current row without selecting it.
-    const auto& type = componentType(component->kind);
-    bool selectRow = item.has_value();
-    if (!item && !at) item = type.menuCursor(ComponentRead(*this, *component));
-    if (item)
-        if (auto r = type.checkMenuItem(ComponentRead(*this, *component), *item); !r) return r;
     const Id target(id);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(target); !access) return access;
+    if (auto r = available(target); !r) return r;
+    const auto identity = identityOf(*find(target));
+    const bool selectRow = item.has_value();
+    bool takesFocus = false, builtin = false;
+    const auto checkOpen = [&](const Component& component) -> Result {
+        if (!hasMenu(component)) return {Status::notSupported, u"Component has no context menu"};
+        if (dispatching_) return {Status::busy, u"An operation is already in progress"};
+        if (!composing_.empty()) return {Status::busy, u"Finish or cancel text composition first"};
+        return {};
+    };
+    if (auto r = withComponentRead(identity, "openMenu: target", [&](const Component& component) -> Result {
+        if (auto admitted = checkOpen(component); !admitted) return admitted;
+        takesFocus = bool(focusable(component));
+        const auto& type = componentType(component.kind);
+        builtin = type.hasBuiltinMenu();
+        const ComponentRead read(*this, component);
+        // With no explicit row, opening hands the current candidate to the application without selecting it.
+        if (!item && !at) item = type.menuCursor(read);
+        return item ? type.checkMenuItem(read, *item) : Result{};
+    }); !r) return r;
+    // Keep the outgoing identity local until the same-owner refresh commits. A nested
+    // open can then publish a new popup without inheriting this identity or its rows.
+    decltype(semanticInstances_)::node_type refreshedInstance;
+    decltype(semanticMenuRows_) refreshedRows;
+    if (menu_) {
+        auto outgoing = semanticInstances_.extract(detail::makeMenuNodeId(menu_->target));
+        if (menu_->target == target) {
+            refreshedInstance = std::move(outgoing);
+            refreshedRows.swap(semanticMenuRows_);
+        } else {
+            semanticMenuRows_.clear();
+        }
+        ++menuRevision_;
+    }
     menu_.reset();
+    const auto openingRevision = menuRevision_;
+    const auto recheck = [&]() -> Result {
+        if (auto r = componentAdmission(target, &identity.lifetime_); !r) return r;
+        if (openingRevision != menuRevision_) return {Status::notFound, u"Context menu has changed"};
+        if (auto r = available(target); !r) return r;
+        return withComponentRead(identity, "openMenu: resume", [&](const Component& component) -> Result {
+            if (auto r = checkOpen(component); !r) return r;
+            return item ? componentType(component.kind).checkMenuItem(ComponentRead(*this, component), *item) : Result{};
+        });
+    };
     closePopup();
-    if (focusable(*component)) {
-        if (at) pointerPressed();  // #72: a pointer-opened menu focuses by pointer, so the focus indicator hides (the old pointer_focus_ flag)
+    if (takesFocus && at) pointerPressed();  // #72: pointer focus hides the focus indicator.
+    if (auto r = recheck(); !r) return r;
+    if (takesFocus) {
         if (auto r = moveFocus(target); !r) return r;
         refreshTooltips();
-        if (auto r = available(target); !r) return r;
+        if (auto r = recheck(); !r) return r;
     }
     if (textOffset) {  // a press on text outside the selection moves the caret there first
-        if (const auto* session = edit(target)) {
-            const bool inside = session->begin() != session->end() && *textOffset >= session->begin() && *textOffset <= session->end();
-            if (!inside) select(target, *textOffset, *textOffset);
-        }
+        bool moveCaret = false;
+        if (auto r = withComponentRead(identity, "openMenu: caret", [&](const Component&) -> Result {
+            if (const auto* field = textState(target)) {
+                const auto& session = field->editing();
+                moveCaret = session.begin() == session.end() || *textOffset < session.begin() || *textOffset > session.end();
+            }
+            return {};
+        }); !r) return r;
+        if (moveCaret) select(target, *textOffset, *textOffset);
+        if (auto r = recheck(); !r) return r;
     }
     if (item && selectRow) {
         // The row is selected first; a list that cannot be written still hands the row to the application.
-        ComponentWrite chosen(*this, *find(target));  // the focus move above may have moved the component
-        type.menuRowChosen(chosen, *item);
-        if (auto r = available(target); !r) return r;
+        const auto invokeRow = [&] {
+            auto& component = *find(target);
+            ComponentWrite chosen(*this, component);
+            componentType(component.kind).menuRowChosen(chosen, *item);
+        };
+        invokeRow();
+        if (auto r = recheck(); !r) return r;
     }
     OpenMenu menu;
-    menu.target = target; menu.item = std::move(item); menu.at = at;
-    if (type.hasBuiltinMenu())
+    menu.target = target; menu.at = at;
+    if (builtin)
         menu.clipboardText = clipboard_
             ? bool(clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); }))
             : asyncClipboard_ && asyncClipboard_->hasText();
     if (stopped()) return {Status::failed, {}};
-    // Reading the clipboard, or a source before it, is application code that may have removed the component.
-    if (removalPending(target)) return {Status::notFound, std::u16string(componentGone)};
+    if (auto r = recheck(); !r) return r;
+    menu.item = std::move(item);
+    if (refreshedInstance) semanticInstances_.insert(std::move(refreshedInstance));
+    semanticMenuRows_.swap(refreshedRows);
     menu_ = std::move(menu);
+    ++menuRevision_;
     if (invalidate_) invalidate_();
     return {};
 }
 Result detail::UiState::menuPointerOpen(std::string_view id, std::optional<std::size_t> option, std::optional<unsigned> textOffset, MenuPosition at) {
+    const Id target(id);
     OperationScope operation(this, true);
-    if (auto access = operation.beginForComponent(id); !access) return access;
-    if (auto r = available(id); !r) return r;
-    if (!hasMenu(*find(id))) return {Status::notSupported, u"Component has no context menu"};
+    if (auto access = operation.beginForComponent(target); !access) return access;
+    if (auto r = available(target); !r) return r;
+    const auto identity = identityOf(*find(target));
     std::optional<OptionValue> item;
-    if (option)
-        if (auto row = componentType(find(id)->kind).menuRow(ComponentRead(*this, *find(id)), *option)) {
-            if (!*row) return {row->status, row->message};
-            item = row->value;
-        }
-    return openMenu(id, at, std::move(item), textOffset);
+    if (auto r = withComponentRead(identity, "menuPointerOpen: row", [&](const Component& component) -> Result {
+        if (!hasMenu(component)) return {Status::notSupported, u"Component has no context menu"};
+        if (option)
+            if (auto row = componentType(component.kind).menuRow(ComponentRead(*this, component), *option)) {
+                if (!*row) return {row->status, row->message};
+                item = std::move(row->value);
+            }
+        return {};
+    }); !r) return r;
+    return openMenu(identity.id_, at, std::move(item), textOffset);
 }
 Result detail::UiState::closeMenu() {
     OperationScope operation(this);
     if (!menu_) return {};
     semanticInstances_.erase(detail::makeMenuNodeId(menu_->target));
     menu_.reset();
+    ++menuRevision_;
     semanticMenuRows_.clear();
     if (invalidate_) invalidate_();
     return {};
 }
-Result detail::UiState::menuHighlight(std::string_view itemId) {
+Result detail::UiState::menuHighlight(std::string_view requested) {
+    const Id itemId(requested);
+    const auto revision = menuRevision_;
     OperationScope operation(this);
+    if (revision != menuRevision_) return {Status::notFound, u"Context menu has changed"};
     if (!menu_) return {Status::hidden, u"Context menu is closed"};
     auto entries = menuEntries(menu_->target);
     auto entry = std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.id == itemId; });
@@ -194,23 +251,33 @@ Result detail::UiState::menuHighlight(std::string_view itemId) {
     if (menu_->highlighted != itemId) { menu_->highlighted = std::string(itemId); if (invalidate_) invalidate_(); }
     return {};
 }
-Result detail::UiState::menuPointerDown(std::string_view itemId) {
+Result detail::UiState::menuPointerDown(std::string_view requested) {
+    const Id itemId(requested);
+    const auto revision = menuRevision_;
     OperationScope operation(this);
+    if (revision != menuRevision_) return {Status::notFound, u"Context menu has changed"};
     if (!menu_) return {Status::hidden, u"Context menu is closed"};
     menu_->pressed.clear();
     auto highlighted = menuHighlight(itemId);
-    if (highlighted && menu_) menu_->pressed = std::string(itemId);
+    if (highlighted && menu_ && revision == menuRevision_) menu_->pressed = itemId;
     return highlighted;
 }
-Result detail::UiState::menuPointerUp(std::string_view itemId) {
+Result detail::UiState::menuPointerUp(std::string_view requested) {
+    const Id itemId(requested);
+    const auto revision = menuRevision_;
     OperationScope operation(this);
+    if (revision != menuRevision_) return {Status::notFound, u"Context menu has changed"};
     if (!menu_) return {Status::hidden, u"Context menu is closed"};
     auto pressed = std::exchange(menu_->pressed, {});
     if (pressed != itemId) return {};
     return menuExecute(itemId);
 }
-Result detail::UiState::menuExecute(std::string_view itemId) {
+Result detail::UiState::menuExecute(std::string_view requested) {
+    const Id itemId(requested);
+    const auto revision = menuRevision_;
     OperationScope operation(this);
+    if (stopped()) return {Status::failed, {}};
+    if (revision != menuRevision_) return {Status::notFound, u"Context menu has changed"};
     if (!menu_) return {Status::hidden, u"Context menu is closed"};
     const Id target = menu_->target;
     if (auto r = available(target); !r) return r;
@@ -229,11 +296,13 @@ Result detail::UiState::menuExecute(std::string_view itemId) {
         if (it == attachment->second.items.end()) return {Status::notFound, u"Menu item not found"};
         action = it->action;
     }
-    auto item = menu_->item;
+    const auto identity = identityOf(*find(target));
+    MenuContext context{typedHandle(*find(target)), menu_->item};
     closeMenu();  // the menu is gone before its command runs, so the command sees the restored focus
+    if (!builtin && !action) return {};
+    if (auto r = componentAdmission(target, &identity.lifetime_); !r) return r;
+    if (auto r = available(target); !r) return r;
     if (builtin) return menuRunBuiltin(target, itemId);
-    if (!action) return {};
-    MenuContext context{layoutHandle(target), std::move(item)};
     auto result = callApplication(Stop{"menuExecute: item action"}, std::array<bool*, 0>{},
                                   [&] { return action(context); });
     if (!result) return {Status::failed, u"Menu item invocation failed and the UI stopped"};
@@ -246,8 +315,9 @@ Result detail::UiState::menuRunBuiltin(const Id& target, std::string_view comman
     return componentType(component->kind).runBuiltinMenu(write, command);
 }
 Result detail::UiState::menuKeyDown(KeyPress key) {
+    const auto revision = menuRevision_;
     OperationScope operation(this);
-    if (!menu_) return {};
+    if (!menu_ || revision != menuRevision_) return {};
     // Escape, Alt and F10 close an open menu; the Apps key does not (a standard Win32 popup menu ignores it too).
     if (key.key == Key::escape || key.key == Key::alt || key.key == Key::f10) return closeMenu();
     auto entries = menuEntries(menu_->target);
@@ -282,9 +352,10 @@ Result detail::UiState::menuKeyDown(KeyPress key) {
     }
 }
 Result detail::UiState::menuText(std::u16string_view text) {
+    const auto revision = menuRevision_;
     OperationScope operation(this);
     for (auto ch : text) {
-        if (!menu_) break;
+        if (!menu_ || revision != menuRevision_) break;
         if (ch < 0x20 || ch == 0x7f) continue;
         auto entries = menuEntries(menu_->target);
         std::vector<std::size_t> matches;
@@ -317,8 +388,13 @@ Result detail::UiState::deleteSelection(std::string_view id) {
 Query<MenuSnapshot> detail::UiState::menuInfo() {
     if (!menu_) return {Status::hidden, u"Context menu is closed", std::nullopt};
     if (auto r = configurationAccess(menu_->target, true); !r) return {r.status, r.message, std::nullopt};
+    const auto revision = menuRevision_;
+    OperationScope operation(this);
+    if (stopped()) return {Status::failed, {}, std::nullopt};
+    if (!menu_ || revision != menuRevision_) return {Status::notFound, u"Context menu has changed", std::nullopt};
+    if (auto r = configurationAccess(menu_->target, true); !r) return {r.status, r.message, std::nullopt};
     MenuSnapshot info;
-    info.target = layoutHandle(menu_->target);
+    info.target = typedHandle(*find(menu_->target));
     info.item = menu_->item;
     for (auto& entry : menuEntries(menu_->target))
         info.items.push_back({entry.id, entry.label, entry.enabled, entry.separator, entry.id == menu_->highlighted, entry.accessKey, entry.hint});
@@ -395,38 +471,43 @@ Result ContextMenuHandle::setMode(MenuMode mode) const {
     });
 }
 Result ContextMenuHandle::setItems(std::vector<MenuItem> items) const {
-    detail::UiState::MenuAttachment* menu = nullptr;
     return detail::UiState::execute(*this, detail::Operation{"ContextMenuHandle::setItems",
         [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
+            detail::UiState::MenuAttachment* menu = nullptr;
             if (auto r = ui.menuAttachment(id_, menu); !r) return r;
             if (auto r = ui.validateMenuItems(items); !r) return usage(std::move(r.message));
             return {};
         },
         [&](detail::UiState& ui) -> Result {
+            detail::UiState::MenuAttachment* menu = nullptr;
+            if (auto r = ui.menuAttachment(id_, menu); !r) return r;
             menu->items = std::move(items);
             ui.menuItemsChanged(id_);
             return {};
         }});
 }
 Result ContextMenuHandle::addItem(MenuItem item, std::string before) const {
-    detail::UiState::MenuAttachment* menu = nullptr;
-    std::vector<MenuItem>::iterator position;
+    std::size_t position = 0;
     return detail::UiState::execute(*this, detail::Operation{"ContextMenuHandle::addItem",
         [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
+            detail::UiState::MenuAttachment* menu = nullptr;
             if (auto r = ui.menuAttachment(id_, menu); !r) return r;
-            auto& items = menu->items;
-            position = items.end();
+            const auto& items = menu->items;
+            auto found = items.end();
             if (!before.empty()) {
-                position = std::find_if(items.begin(), items.end(), [&](const auto& i) { return !i.separator && i.id == before; });
-                if (position == items.end()) return {Status::notFound, u"Menu item not found"};
+                found = std::find_if(items.begin(), items.end(), [&](const auto& i) { return !i.separator && i.id == before; });
+                if (found == items.end()) return {Status::notFound, u"Menu item not found"};
             }
+            position = static_cast<std::size_t>(found - items.begin());
             if (!item.separator && (!validItemId(item.id) ||
                 std::any_of(items.begin(), items.end(), [&](const auto& i) { return !i.separator && i.id == item.id; })))
                 return usage(invalidMenuIds);
             return {};
         },
         [&](detail::UiState& ui) -> Result {
-            menu->items.insert(position, std::move(item));
+            detail::UiState::MenuAttachment* menu = nullptr;
+            if (auto r = ui.menuAttachment(id_, menu); !r) return r;
+            menu->items.insert(menu->items.begin() + static_cast<std::ptrdiff_t>(position), std::move(item));
             ui.menuItemsChanged(id_);
             return {};
         }});
@@ -444,7 +525,7 @@ Result ContextMenuHandle::removeItem(std::string id) const {
     });
 }
 Result ContextMenuHandle::updateItem(MenuItem item) const {
-    MenuItem* entry = nullptr;
+    std::size_t position = 0;
     return detail::UiState::execute(*this, detail::Operation{"ContextMenuHandle::updateItem",
         [&](detail::UiState& ui, const detail::UsageError& usage) -> Result {
             detail::UiState::MenuAttachment* menu = nullptr;
@@ -453,11 +534,13 @@ Result ContextMenuHandle::updateItem(MenuItem item) const {
             auto& items = menu->items;
             auto found = std::find_if(items.begin(), items.end(), [&](const auto& i) { return !i.separator && i.id == item.id; });
             if (found == items.end()) return {Status::notFound, u"Menu item not found"};
-            entry = &*found;
+            position = static_cast<std::size_t>(found - items.begin());
             return {};
         },
         [&](detail::UiState& ui) -> Result {
-            *entry = std::move(item);
+            detail::UiState::MenuAttachment* menu = nullptr;
+            if (auto r = ui.menuAttachment(id_, menu); !r) return r;
+            menu->items[position] = std::move(item);
             ui.menuItemsChanged(id_);
             return {};
         }});
@@ -526,7 +609,6 @@ Query<MenuSnapshot> Ui::contextMenu() const {
 }
 Result Ui::invokeMenuItem(std::string id) {
     return detail::publicOperation(state_.get(), [&]() -> Result {
-        detail::UiState::OperationScope operation(state_.get());
         if (auto r = state_->creationAccess(); !r) return r;
         return state_->menuExecute(id);
     });

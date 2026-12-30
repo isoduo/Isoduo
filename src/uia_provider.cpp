@@ -4,7 +4,6 @@
 #include "isoduo/semantics.hpp"
 #include "core_types.hpp"
 #include "semantic_panel.hpp"
-#include "menu_ids.hpp"
 #include "component_type.hpp"
 #include "rich_text.hpp"
 #include "renderer.hpp"
@@ -158,11 +157,15 @@ struct UiaBridge::Impl : std::enable_shared_from_this<UiaBridge::Impl> {
             request->changed.notify_all();
         }
     }
-    Provider* provider(const NodeRef& ref);
+    Provider* provider(const NodeRef& ref, std::optional<std::uint64_t> instance = {});
+    Query<NodeSnapshot> eventNode(const SemanticEvent& event) const {
+        if (event.instance) return detail::SemanticPanel::getExisting(*ui, event.ref, *event.instance);
+        return ui->semantics().get(event.ref);
+    }
     bool effectiveEnabled(const NodeSnapshot& node) const {
         if (!node.enabled) return false;
         if (node.ref.item) {
-            const auto parent = ui->semantics().get({node.ref.id});
+            const auto parent = detail::SemanticPanel::getExisting(*ui, {node.ref.id}, node.instance);
             return parent && parent.get()->enabled;
         }
         return true;
@@ -223,9 +226,15 @@ public:
     HRESULT check() {
         if (!valid || !ctx->alive) return UIA_E_ELEMENTNOTAVAILABLE;
         if (root()) return S_OK;
-        auto node = ctx->ui->semantics().get(ref);
-        if (!node) return statusHr(node.status);
-        return node.get()->instance != instance ? UIA_E_ELEMENTNOTAVAILABLE : S_OK;
+        return statusHr(readNode().status);
+    }
+    Query<NodeSnapshot> readNode() const {
+        if (!valid || !ctx->alive) return {Status::notFound, {}, {}};
+        return detail::SemanticPanel::getExisting(*ctx->ui, ref, instance);
+    }
+    Result performExisting(Verb verb, Argument argument = {}) {
+        if (!valid || !ctx->alive) return {Status::notFound, {}};
+        return detail::SemanticPanel::performExisting(*ctx->ui, ref, instance, verb, std::move(argument));
     }
     HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* o) override {
         if (!o) return E_POINTER;
@@ -236,8 +245,8 @@ public:
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; *out = nullptr;
             auto result = std::make_shared<IUnknown*>(nullptr); AddRef();
-            auto hr = ctx->call([this, id, result] { auto h = check(); if (FAILED(h)) return h; if (root()) return S_OK;
-                auto n = ctx->ui->semantics().get(ref); if (id == UIA_InvokePatternId && (n.get()->role == Role::button || n.get()->role == Role::menuItem)) *result = static_cast<IInvokeProvider*>(this);
+            auto hr = ctx->call([this, id, result] { if (root()) return check();
+                auto n = readNode(); if (!n) return statusHr(n.status); if (id == UIA_InvokePatternId && (n.get()->role == Role::button || n.get()->role == Role::menuItem)) *result = static_cast<IInvokeProvider*>(this);
                 if (id == UIA_TogglePatternId && n.get()->role == Role::checkbox) *result = static_cast<IToggleProvider*>(this);
                 if (id == UIA_WindowPatternId && n.get()->role == Role::dialog) *result = static_cast<IWindowProvider*>(this);
                 if (id == UIA_RangeValuePatternId && (n.get()->role == Role::slider || n.get()->role == Role::progress)) *result = static_cast<IRangeValueProvider*>(this);
@@ -254,8 +263,8 @@ public:
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID id, VARIANT* out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; VariantInit(out); auto result = std::make_shared<VARIANT>(); VariantInit(result.get()); AddRef();
-            auto hr = ctx->call([this, id, result] { auto h = check(); if (FAILED(h)) return h; if (root()) return S_OK;
-                auto n = ctx->ui->semantics().get(ref); auto& v = *result;
+            auto hr = ctx->call([this, id, result] { if (root()) return check();
+                auto n = readNode(); if (!n) return statusHr(n.status); auto& v = *result;
                 if (id == UIA_AutomationIdPropertyId) { v.bstrVal=bstrId(ref.item ? ref.item->id : ref.id); v.vt=VT_BSTR; }
                 else if (id == UIA_NamePropertyId || id == UIA_HelpTextPropertyId || id == UIA_FrameworkIdPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(id == UIA_NamePropertyId ? n.get()->name : id == UIA_HelpTextPropertyId ? n.get()->description : u"Isoduo"); }
                 else if (id == UIA_AcceleratorKeyPropertyId) { v.vt=VT_BSTR; v.bstrVal=bstr(n.get()->acceleratorKey); }
@@ -289,28 +298,33 @@ public:
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; *out=nullptr; auto result=std::make_shared<Provider*>(nullptr); AddRef();
-            auto hr=ctx->call([this,direction,result] { auto h=check(); if (FAILED(h)) return h;
+            auto hr=ctx->call([this,direction,result] {
+                const auto self = root() ? Query<NodeSnapshot>{} : readNode();
+                if (!root() && !self) return statusHr(self.status);
+                if (root() && (!valid || !ctx->alive)) return static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE);
                 const auto parent = SemanticPanel(access(*ctx->ui)).semanticParent(ref);
                 auto tree = ctx->ui->semantics();
                 // UIA walks trees one sibling at a time. Read snapshots only until
                 // the next exposed node is found, including offscreen options.
-                auto exposed = [&](const NodeRef& child) {
-                    auto node = tree.get(child);
-                    return node && !node.get()->hidden;
-                };
                 auto findExposed = [&](auto first, auto last) {
-                    auto found = std::find_if(first, last, exposed);
-                    if (found != last) *result = ctx->provider(*found);
+                    for (; first != last; ++first) {
+                        const auto node = first->id == ref.id
+                            ? SemanticPanel::getExisting(*ctx->ui, *first, instance) : tree.get(*first);
+                        if (node && !node.get()->hidden) {
+                            *result = ctx->provider(*first, node.get()->instance);
+                            return;
+                        }
+                    }
                 };
                 if (direction == NavigateDirection_Parent) {
-                    if (!root()) *result = ctx->provider(parent);
+                    if (!root()) *result = ctx->provider(parent, ref.item ? std::optional{instance} : std::nullopt);
                 } else if (direction == NavigateDirection_FirstChild || direction == NavigateDirection_LastChild) {
                     auto children = tree.children(ref);
                     if (!children) return statusHr(children.status);
                     const auto& siblings = *children.get();
                     if (direction == NavigateDirection_FirstChild) findExposed(siblings.begin(), siblings.end());
                     else findExposed(siblings.rbegin(), siblings.rend());
-                } else if (!root() && exposed(ref)) {
+                } else if (!root() && !self.get()->hidden) {
                     auto children = tree.children(parent);
                     if (!children) return statusHr(children.status);
                     const auto& siblings = *children.get();
@@ -345,14 +359,15 @@ public:
             auto result = std::make_shared<UiaRect>();
             AddRef();
             auto hr = ctx->call([this, result] {
-                auto h = check();
-                if (FAILED(h)) return h;
                 if (root()) {
+                    auto h = check();
+                    if (FAILED(h)) return h;
                     RECT r{};
                     GetWindowRect(ctx->hwnd, &r);
                     *result = {double(r.left), double(r.top), double(r.right - r.left), double(r.bottom - r.top)};
                 } else {
-                    auto node = ctx->ui->semantics().get(ref);
+                    auto node = readNode();
+                    if (!node) return statusHr(node.status);
                     if (node.get()->bounds) {
                         auto r = *node.get()->bounds;
                         POINT p{r.x, r.y};
@@ -371,7 +386,7 @@ public:
         if (!out) return E_POINTER; *out = nullptr;
         AddRef(); auto hr = ctx->call([this] { return check(); }); Release(); return hr;
     }
-    HRESULT STDMETHODCALLTYPE SetFocus() override { AddRef(); auto hr=ctx->call([this] { auto h=check(); return FAILED(h) ? h : statusHr(ctx->ui->semantics().perform(ref,Verb::focus).status); }); Release(); return hr; }
+    HRESULT STDMETHODCALLTYPE SetFocus() override { AddRef(); auto hr=ctx->call([this] { return statusHr(performExisting(Verb::focus).status); }); Release(); return hr; }
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER;
@@ -436,7 +451,7 @@ public:
                 auto h = check(); if (FAILED(h)) return h;
                 auto children = ctx->ui->semantics().children(ref); if (!children) return statusHr(children.status);
                 std::vector<IRawElementProviderSimple*> selected;
-                for (auto& child : *children.get()) { auto n = ctx->ui->semantics().get(child); if (n && n.get()->selected) selected.push_back(static_cast<IRawElementProviderSimple*>(ctx->provider(child))); }
+                for (auto& child : *children.get()) { auto n = ctx->ui->semantics().get(child); if (n && n.get()->selected) selected.push_back(static_cast<IRawElementProviderSimple*>(ctx->provider(child, n.get()->instance))); }
                 auto a = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(selected.size())); if (!a) return E_OUTOFMEMORY;
                 for (LONG i = 0; i < static_cast<LONG>(selected.size()); ++i) SafeArrayPutElement(a, &i, selected[i]);
                 *result = a; return S_OK;
@@ -447,7 +462,7 @@ public:
     HRESULT selectionIsRequired(BOOL* out) noexcept {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; auto result = std::make_shared<BOOL>(FALSE); AddRef();
-            auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref).get()->selectionRequired; return S_OK; });
+            auto hr = ctx->call([this, result] { auto node = readNode(); if (!node) return statusHr(node.status); *result = node.get()->selectionRequired; return S_OK; });
             Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
         });
     }
@@ -457,14 +472,14 @@ public:
     HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL* out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; auto result = std::make_shared<BOOL>(FALSE); AddRef();
-            auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref).get()->selected; return S_OK; });
+            auto hr = ctx->call([this, result] { auto node = readNode(); if (!node) return statusHr(node.status); *result = node.get()->selected; return S_OK; });
             Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
         });
     }
     HRESULT STDMETHODCALLTYPE get_SelectionContainer(IRawElementProviderSimple** out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; *out = nullptr; auto result = std::make_shared<Provider*>(nullptr); AddRef();
-            auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->provider({ref.id}); (*result)->AddRef(); return S_OK; });
+            auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->provider({ref.id}, instance); (*result)->AddRef(); return S_OK; });
             Release(); if (SUCCEEDED(hr)) *out = static_cast<IRawElementProviderSimple*>(*result); return hr;
         });
     }
@@ -473,18 +488,18 @@ public:
     HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState* out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; auto result = std::make_shared<ExpandCollapseState>(ExpandCollapseState_Collapsed); AddRef();
-            auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; *result = ctx->ui->semantics().get(ref).get()->expanded ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed; return S_OK; });
+            auto hr = ctx->call([this, result] { auto node = readNode(); if (!node) return statusHr(node.status); *result = node.get()->expanded ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed; return S_OK; });
             Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
         });
     }
     HRESULT STDMETHODCALLTYPE SetValue(double value) override {
         if (!std::isfinite(value) || std::trunc(value) != value || value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) return E_INVALIDARG;
-        AddRef(); auto hr = ctx->call([this, value] { auto h = check(); return FAILED(h) ? h : statusHr(ctx->ui->semantics().perform(ref, Verb::setValue, static_cast<int>(value)).status); }); Release(); return hr;
+        AddRef(); auto hr = ctx->call([this, value] { return statusHr(performExisting(Verb::setValue, static_cast<int>(value)).status); }); Release(); return hr;
     }
     HRESULT rangeProperty(double* out, int which) noexcept {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; auto result = std::make_shared<double>(0); AddRef();
-            auto hr = ctx->call([this, result, which] { auto h = check(); if (FAILED(h)) return h; auto n = ctx->ui->semantics().get(ref);
+            auto hr = ctx->call([this, result, which] { auto n = readNode(); if (!n) return statusHr(n.status);
                 auto r = n.get()->range.value_or(SliderRange{0, 100, 1});
                 *result = which == 0 ? n.get()->numericValue.value_or(0) : which == 1 ? r.minimum : which == 2 ? r.maximum : r.step; return S_OK; });
             Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
@@ -498,7 +513,7 @@ public:
     HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; auto result = std::make_shared<BOOL>(FALSE); AddRef();
-            auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h; auto n = ctx->ui->semantics().get(ref); *result = n.get()->readOnly || n.get()->role == Role::progress; return S_OK; });
+            auto hr = ctx->call([this, result] { auto n = readNode(); if (!n) return statusHr(n.status); *result = n.get()->readOnly || n.get()->role == Role::progress; return S_OK; });
             Release(); if (SUCCEEDED(hr)) *out = *result; return hr;
         });
     }
@@ -531,7 +546,7 @@ public:
                     ctx->hooks->internalErrorOnce.reset();
                     throw std::runtime_error("Injected UIA provider failure");
                 }
-                return statusHr(ctx->ui->semantics().perform(ref, Verb::setValue, copy).status);
+                return statusHr(performExisting(Verb::setValue, copy).status);
             }); Release(); return hr;
         });
     }
@@ -539,8 +554,7 @@ public:
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER; *out = nullptr;
             auto result = std::make_shared<std::u16string>(); AddRef();
-            auto hr = ctx->call([this, result] { auto h = check(); if (FAILED(h)) return h;
-                auto n = ctx->ui->semantics().get(ref); *result = n.get()->value; return S_OK; }); Release();
+            auto hr = ctx->call([this, result] { auto n = readNode(); if (!n) return statusHr(n.status); *result = n.get()->value; return S_OK; }); Release();
             if (SUCCEEDED(hr)) { *out = bstr(*result); if (!*out) return E_OUTOFMEMORY; } return hr;
         });
     }
@@ -549,8 +563,7 @@ public:
     HRESULT scrollCall(Action action) noexcept {
         AddRef();
         auto hr = ctx->call([this, action = std::move(action)] {
-            auto h = check(); if (FAILED(h)) return h;
-            auto n = ctx->ui->semantics().get(ref);
+            auto n = readNode(); if (!n) return statusHr(n.status);
             if (!n || !n.get()->scroll) return static_cast<HRESULT>(UIA_E_NOTSUPPORTED);
             return action(*n.get()->scroll);
         });
@@ -564,7 +577,7 @@ public:
                 : vertical == ScrollAmount_LargeIncrement ? static_cast<long long>(s.visibleLines) : vertical == ScrollAmount_LargeDecrement ? -static_cast<long long>(s.visibleLines) : 0;
             auto target = std::clamp(static_cast<long long>(s.firstLine) + step, 0LL, static_cast<long long>(mostFirst(s)));
             if (target == s.firstLine) return S_OK;
-            return statusHr(ctx->ui->semantics().perform(ref, Verb::scroll, static_cast<int>(target)).status);
+            return statusHr(performExisting(Verb::scroll, static_cast<int>(target)).status);
         });
     }
     HRESULT STDMETHODCALLTYPE SetScrollPercent(double horizontal, double vertical) override {
@@ -573,7 +586,7 @@ public:
         if (!(vertical >= 0 && vertical <= 100)) return E_INVALIDARG;
         return scrollCall([&](const TextFieldScroll& s) {
             auto target = static_cast<int>(std::lround(vertical / 100.0 * mostFirst(s)));
-            return statusHr(ctx->ui->semantics().perform(ref, Verb::scroll, target).status);
+            return statusHr(performExisting(Verb::scroll, target).status);
         });
     }
     template<class Value>
@@ -610,16 +623,15 @@ public:
     HRESULT STDMETHODCALLTYPE get_VerticallyScrollable(BOOL* out) override { return scrollFlag([](const TextFieldScroll& s) { return s.lineCount > s.visibleLines; }, out); }
     HRESULT STDMETHODCALLTYPE Invoke() override { return perform(Verb::invoke); }
     HRESULT STDMETHODCALLTYPE Toggle() override { return perform(Verb::toggle); }
-    HRESULT perform(Verb v) { AddRef(); auto hr=ctx->call([this,v] { auto h=check(); return FAILED(h) ? h : statusHr(ctx->ui->semantics().perform(ref,v).status); }); Release(); return hr; }
+    HRESULT perform(Verb v) { AddRef(); auto hr=ctx->call([this,v] { return statusHr(performExisting(v).status); }); Release(); return hr; }
     HRESULT STDMETHODCALLTYPE get_ToggleState(ToggleState* out) noexcept override {
         return ctx->invokeProvider([&]() -> HRESULT {
             if (!out) return E_POINTER;
             auto result = std::make_shared<ToggleState>(ToggleState_Off);
             AddRef();
             auto hr = ctx->call([this, result] {
-                auto h = check();
-                if (FAILED(h)) return h;
-                auto node = ctx->ui->semantics().get(ref);
+                auto node = readNode();
+                if (!node) return statusHr(node.status);
                 *result = node.get()->checked.value_or(false) ? ToggleState_On : ToggleState_Off;
                 return S_OK;
             });
@@ -661,10 +673,7 @@ class TextRange final : public ITextRangeProvider {
     HRESULT call(Action action) noexcept {
         AddRef();
         auto hr = owner_->ctx->call([this, action = std::move(action)] {
-            auto h = owner_->check();
-            if (FAILED(h))
-                return h;
-            auto n = owner_->ctx->ui->semantics().get(owner_->ref);
+            auto n = owner_->readNode();
             if (!n || n.get()->textRevision != revision_)
                 return static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE);
             return action(*n.get());
@@ -742,9 +751,9 @@ class TextRange final : public ITextRangeProvider {
     }
 
   public:
-    TextRange(Provider *p, unsigned a, unsigned b, std::u16string v)
+    TextRange(Provider *p, unsigned a, unsigned b, std::u16string v, std::uint64_t revision)
         : owner_(p), first_(a), last_(b), version_(std::move(v)),
-          revision_(p->ctx->ui->semantics().get(p->ref).get()->textRevision) {
+          revision_(revision) {
         owner_->AddRef();
     }
     ~TextRange() {
@@ -774,7 +783,7 @@ class TextRange final : public ITextRangeProvider {
             return E_POINTER;
         *out = nullptr;
         return call([&](const auto &) {
-            *out = new TextRange(owner_, first_, last_, version_);
+            *out = new TextRange(owner_, first_, last_, version_, revision_);
             return S_OK;
         });
     }
@@ -892,7 +901,7 @@ class TextRange final : public ITextRangeProvider {
             if (backward) std::reverse(runs.begin(), runs.end());
             for (const auto &[a, b, key] : runs)
                 if (key == wanted) {
-                    *out = new TextRange(owner_, a, b, version_);
+                    *out = new TextRange(owner_, a, b, version_, revision_);
                     break;
                 }
             return S_OK;
@@ -913,7 +922,7 @@ class TextRange final : public ITextRangeProvider {
                     if (CompareStringOrdinal(reinterpret_cast<const wchar_t *>(version_.data() + at),
                                              static_cast<int>(len), text, static_cast<int>(len),
                                              ignore) == CSTR_EQUAL) {
-                        *out = new TextRange(owner_, at, at + static_cast<unsigned>(len), version_);
+                        *out = new TextRange(owner_, at, at + static_cast<unsigned>(len), version_, revision_);
                         break;
                     }
                 }
@@ -1131,7 +1140,7 @@ class TextRange final : public ITextRangeProvider {
     HRESULT STDMETHODCALLTYPE Select() override {
         return call([&](const auto &) {
             return statusHr(
-                owner_->ctx->ui->semantics().perform(owner_->ref, Verb::select, Selection{first_, last_}).status);
+                owner_->performExisting(Verb::select, Selection{first_, last_}).status);
         });
     }
     HRESULT STDMETHODCALLTYPE AddToSelection() override {
@@ -1141,7 +1150,7 @@ class TextRange final : public ITextRangeProvider {
                 (std::min(s.anchor, s.caret) != first_ || std::max(s.anchor, s.caret) != last_))
                 return static_cast<HRESULT>(UIA_E_INVALIDOPERATION);
             return statusHr(
-                owner_->ctx->ui->semantics().perform(owner_->ref, Verb::select, Selection{first_, last_}).status);
+                owner_->performExisting(Verb::select, Selection{first_, last_}).status);
         });
     }
     HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
@@ -1164,7 +1173,7 @@ class TextRange final : public ITextRangeProvider {
             long long most = n.scroll->lineCount > n.scroll->visibleLines ? n.scroll->lineCount - n.scroll->visibleLines : 0;
             if (line >= n.scroll->firstLine && line < n.scroll->firstLine + visible)
                 return S_OK;
-            return statusHr(owner_->ctx->ui->semantics().perform(owner_->ref, Verb::scroll, static_cast<int>(std::clamp(target, 0LL, most))).status);
+            return statusHr(owner_->performExisting(Verb::scroll, static_cast<int>(std::clamp(target, 0LL, most))).status);
         });
     }
     HRESULT STDMETHODCALLTYPE GetChildren(SAFEARRAY **out) override {
@@ -1198,11 +1207,9 @@ HRESULT Provider::get_DocumentRange(ITextRangeProvider **out) {
     *out = nullptr;
     AddRef();
     auto h = ctx->call([&] {
-        auto hr = check();
-        if (FAILED(hr))
-            return hr;
-        auto n = ctx->ui->semantics().get(ref);
-        *out = new TextRange(this, 0, static_cast<unsigned>(n.get()->value.size()), n.get()->value);
+        auto n = readNode();
+        if (!n) return statusHr(n.status);
+        *out = new TextRange(this, 0, static_cast<unsigned>(n.get()->value.size()), n.get()->value, n.get()->textRevision);
         return S_OK;
     });
     Release();
@@ -1214,12 +1221,10 @@ HRESULT Provider::GetSelection(SAFEARRAY **out) {
     *out = nullptr;
     AddRef();
     auto h = ctx->call([&] {
-        auto hr = check();
-        if (FAILED(hr))
-            return hr;
-        auto n = ctx->ui->semantics().get(ref);
+        auto n = readNode();
+        if (!n) return statusHr(n.status);
         auto s = n.get()->textSelection.value_or(Selection{});
-        return ranges(new TextRange(this, std::min(s.anchor, s.caret), std::max(s.anchor, s.caret), n.get()->value),
+        return ranges(new TextRange(this, std::min(s.anchor, s.caret), std::max(s.anchor, s.caret), n.get()->value, n.get()->textRevision),
                       out);
     });
     Release();
@@ -1231,10 +1236,8 @@ HRESULT Provider::GetVisibleRanges(SAFEARRAY **out) {
     *out = nullptr;
     AddRef();
     auto h = ctx->call([&] {
-        auto hr = check();
-        if (FAILED(hr))
-            return hr;
-        auto n = ctx->ui->semantics().get(ref);
+        auto n = readNode();
+        if (!n) return statusHr(n.status);
         const auto& frame = ctx->frame();
         auto p = findPlacement(frame, ref.id);
         if (!p || n.get()->hidden) return ranges(nullptr, out);
@@ -1257,7 +1260,7 @@ HRESULT Provider::GetVisibleRanges(SAFEARRAY **out) {
             return std::min(pos, static_cast<unsigned>(n.get()->value.size()));
         };
         first = committed(first); last = committed(last);
-        return ranges(new TextRange(this, std::min(first,last), std::max(first,last), n.get()->value), out);
+        return ranges(new TextRange(this, std::min(first,last), std::max(first,last), n.get()->value, n.get()->textRevision), out);
     });
     Release();
     return h;
@@ -1275,10 +1278,8 @@ HRESULT Provider::RangeFromPoint(UiaPoint point, ITextRangeProvider **out) {
     *out = nullptr;
     AddRef();
     auto h = ctx->call([&] {
-        auto hr = check();
-        if (FAILED(hr))
-            return hr;
-        auto n = ctx->ui->semantics().get(ref);
+        auto n = readNode();
+        if (!n) return statusHr(n.status);
         POINT p{static_cast<LONG>(point.x), static_cast<LONG>(point.y)};
         ScreenToClient(ctx->hwnd, &p);
         unsigned offset = placementTextHit(ctx->frame(), ref.id, p.x, p.y).offset;
@@ -1290,16 +1291,19 @@ HRESULT Provider::RangeFromPoint(UiaPoint point, ITextRangeProvider **out) {
                                         (session->end() - session->begin());
         }
         offset = std::min(offset, static_cast<unsigned>(n.get()->value.size()));
-        *out = new TextRange(this, offset, offset, n.get()->value);
+        *out = new TextRange(this, offset, offset, n.get()->value, n.get()->textRevision);
         return S_OK;
     });
     Release();
     return h;
 }
 } // namespace
-Provider* UiaBridge::Impl::provider(const NodeRef& ref) {
-    auto n = ref.id.empty() ? Query<NodeSnapshot>{} : ui->semantics().get(ref);
-    auto generation = n ? n.get()->instance : 0;
+Provider* UiaBridge::Impl::provider(const NodeRef& ref, std::optional<std::uint64_t> instance) {
+    if (!instance && !ref.id.empty()) {
+        auto node = ui->semantics().get(ref);
+        if (node) instance = node.get()->instance;
+    }
+    const auto generation = instance.value_or(0);
     for (auto p : providers) if (p->valid && p->ref == ref && p->instance == generation) return p;
     static std::atomic<int> serial{1};
     auto p = std::make_unique<Provider>(shared_from_this(), ref, serial++, generation);
@@ -1320,19 +1324,19 @@ void UiaBridge::Impl::observe() {
         }
         if (!UiaClientsAreListening()) return;
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "hidden" && event.hidden) {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || (n.get()->role != Role::dialog && n.get()->role != Role::tooltip)) return;
+            auto n = ctx->eventNode(event); if (!n || (n.get()->role != Role::dialog && n.get()->role != Role::tooltip)) return;
             bool visible = !*event.hidden;
             EVENTID id = n.get()->role == Role::dialog ? (visible ? UIA_Window_WindowOpenedEventId : UIA_Window_WindowClosedEventId)
                 : (visible ? UIA_ToolTipOpenedEventId : UIA_ToolTipClosedEventId);
-            auto p = ctx->provider(event.ref); p->AddRef();
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef();
             ctx->overlayEvents->post([p, id] { UiaRaiseAutomationEvent(p, id); p->Release(); });
         }
         if (event.kind == SemanticEventKind::menuOpened || event.kind == SemanticEventKind::menuClosed) {
             // The closed menu no longer exists as a node, so its closing is raised on the component it hung from.
             const bool opened = event.kind == SemanticEventKind::menuOpened;
-            NodeRef source = event.ref;
-            if (!opened) { auto owner = detail::menuOwnerId(event.ref.id); if (!owner) return; source = NodeRef{std::string(*owner)}; }
-            auto p = ctx->provider(source); p->AddRef();
+            auto node = opened ? ctx->eventNode(event) : detail::SemanticPanel::closedMenuOwner(*ctx->ui, event);
+            if (!node) return;
+            auto p = ctx->provider(node.get()->ref, node.get()->instance); p->AddRef();
             ctx->overlayEvents->post([p, opened] { UiaRaiseAutomationEvent(p, opened ? UIA_MenuOpenedEventId : UIA_MenuClosedEventId); p->Release(); });
         }
         if (event.kind == SemanticEventKind::layoutChanged) {
@@ -1341,17 +1345,20 @@ void UiaBridge::Impl::observe() {
                 UiaRaiseAutomationEvent(p, UIA_LayoutInvalidatedEventId); p->Release(); });
         }
         if (event.kind == SemanticEventKind::textSelectionChanged) {
-            auto p = ctx->provider(event.ref); p->AddRef();
+            auto n = ctx->eventNode(event); if (!n) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef();
             ctx->textEvents->post([p] {
                 UiaRaiseAutomationEvent(p, UIA_Text_TextSelectionChangedEventId); p->Release(); });
         }
         if (event.kind == SemanticEventKind::textChanged) {
-            auto p = ctx->provider(event.ref); p->AddRef();
+            auto n = ctx->eventNode(event); if (!n) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef();
             ctx->textEvents->post([p] {
                 UiaRaiseAutomationEvent(p, UIA_Text_TextChangedEventId); p->Release(); });
         }
         if (event.kind == SemanticEventKind::focusChanged) {
-            auto p = ctx->provider(event.ref); p->AddRef();
+            auto n = ctx->eventNode(event); if (!n) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef();
             ctx->focusEvents->post([p] {
                 UiaRaiseAutomationEvent(p, UIA_AutomationFocusChangedEventId);
                 p->Release(); });
@@ -1363,14 +1370,14 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "enabled") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n) return;
+            auto n = ctx->eventNode(event); if (!n) return;
             auto raise = [&](const NodeSnapshot& node, bool parentChanged = false) {
                 // A setting changed under a disabled parent leaves UIA's effective state unchanged.
                 if (node.ref.item && !parentChanged) {
-                    auto parent = ctx->ui->semantics().get({node.ref.id});
+                    auto parent = detail::SemanticPanel::getExisting(*ctx->ui, {node.ref.id}, node.instance);
                     if (!parent || !parent.get()->enabled) return;
                 }
-                auto p = ctx->provider(node.ref); p->AddRef(); bool enabled = ctx->effectiveEnabled(node);
+                auto p = ctx->provider(node.ref, node.instance); p->AddRef(); bool enabled = node.enabled && (!parentChanged || n.get()->enabled);
                 ctx->events->post([p, enabled] {
                     VARIANT before, after; VariantInit(&before); VariantInit(&after);
                     before.vt = after.vt = VT_BOOL; before.boolVal = enabled ? VARIANT_FALSE : VARIANT_TRUE; after.boolVal = enabled ? VARIANT_TRUE : VARIANT_FALSE;
@@ -1382,15 +1389,15 @@ void UiaBridge::Impl::observe() {
                 // Semantic item.enabled is its own setting; changing the parent still changes UIA's items.
                 auto children = ctx->ui->semantics().children(event.ref);
                 if (children) for (const auto& ref : *children.get()) if (ref.item) {
-                    auto item = ctx->ui->semantics().get(ref);
+                    auto item = detail::SemanticPanel::getExisting(*ctx->ui, ref, n.get()->instance);
                     if (!item || !item.get()->enabled) continue;
                     raise(*item.get(), true);
                 }
             }
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "value") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || n.get()->role != Role::textField) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); auto value = n.get()->value;
+            auto n = ctx->eventNode(event); if (!n || n.get()->role != Role::textField) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef(); auto value = n.get()->value;
             ctx->events->post([p, value = std::move(value)] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 after.vt = VT_BSTR; after.bstrVal = bstr(value);
@@ -1398,8 +1405,8 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "name") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); auto name = n.get()->name;
+            auto n = ctx->eventNode(event); if (!n) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef(); auto name = n.get()->name;
             ctx->events->post([p, name = std::move(name)] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 after.vt = VT_BSTR; after.bstrVal = bstr(name);
@@ -1407,8 +1414,8 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "numericValue") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || !n.get()->numericValue) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); double value = *n.get()->numericValue;
+            auto n = ctx->eventNode(event); if (!n || !n.get()->numericValue) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef(); double value = *n.get()->numericValue;
             ctx->events->post([p, value] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 after.vt = VT_R8; after.dblVal = value;
@@ -1416,8 +1423,8 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "expanded") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); bool expanded = n.get()->expanded;
+            auto n = ctx->eventNode(event); if (!n) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef(); bool expanded = n.get()->expanded;
             ctx->events->post([p, expanded] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 before.vt = after.vt = VT_I4;
@@ -1427,8 +1434,8 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "selected") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); bool selected = n.get()->selected;
+            auto n = ctx->eventNode(event); if (!n) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef(); bool selected = n.get()->selected;
             ctx->events->post([p, selected] {
                 VARIANT before, after; VariantInit(&before); VariantInit(&after);
                 before.vt = after.vt = VT_BOOL; before.boolVal = selected ? VARIANT_FALSE : VARIANT_TRUE; after.boolVal = selected ? VARIANT_TRUE : VARIANT_FALSE;
@@ -1437,8 +1444,8 @@ void UiaBridge::Impl::observe() {
                 p->Release(); });
         }
         if (event.kind == SemanticEventKind::propertyChanged && event.property == "checked") {
-            auto n = ctx->ui->semantics().get(event.ref); if (!n || !n.get()->checked) return;
-            auto p = ctx->provider(event.ref); p->AddRef(); bool checked = *n.get()->checked;
+            auto n = ctx->eventNode(event); if (!n || !n.get()->checked) return;
+            auto p = ctx->provider(event.ref, n.get()->instance); p->AddRef(); bool checked = *n.get()->checked;
             ctx->events->post([p, checked] {
                 VARIANT oldValue, newValue; VariantInit(&oldValue); VariantInit(&newValue);
                 oldValue.vt = newValue.vt = VT_I4;

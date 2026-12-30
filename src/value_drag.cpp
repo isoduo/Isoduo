@@ -26,12 +26,17 @@ Result UiState::sliderPointerDown(const Id& id, int x, Rect track, float scale) 
     // With motion the thumb stays on its tick (sliding there after a value change) until the pointer
     // moves like a drag; without motion it follows the pointer from the press, as in #73.
     sliderDrag_ = ValueDrag{id, static_cast<double>(track.x), static_cast<double>(track.w), x, x, !motionEnabled(),
-                            static_cast<double>(track.x), static_cast<double>(track.w), static_cast<int>(std::lround(dragThresholdDip * std::max(scale, 0.f)))};
+                            static_cast<double>(track.x), static_cast<double>(track.w), static_cast<int>(std::lround(dragThresholdDip * std::max(scale, 0.f))),
+                            ++sliderDragSequence_};
     return sliderPointer(id, x);
 }
 Result UiState::sliderPointer(const Id& id, int x) {
     OperationScope operation(this);
     if (pointerArmed_ != id || !sliderDrag_ || sliderDrag_->id != id) return {Status::invalidValue, u"No slider drag is active"};
+    if (auto access = available(id); !access) {
+        endSliderDrag(false);
+        return access;
+    }
     sliderDrag_->x = x;
     if (!sliderDrag_->held && std::abs(x - sliderDrag_->pressX) > sliderDrag_->threshold) {
         // A real drag: the thumb follows the hand, so a running slide to a tick is dropped.

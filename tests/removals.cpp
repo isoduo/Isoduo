@@ -820,20 +820,26 @@ void listSubscribeRequestingRemovalSkipsTheRead() {
 void sliderRemovalDistinguishesValidationFromTheSubscribedRead() {
     for (const bool duringValidation : {true, false}) {
         int reads = 0, subscriptions = 0, cancellations = 0;
+        int repaints = 0, afterRemoval = -1, atCancel = -1;
         auto owner = test::createUi();
+        detail::access(*owner).onInvalidate([&] { ++repaints; });
         const auto slider = test::requireValue(owner->addSlider({.id = "slider"}, {0, 10, 1}));
         const Source<int> source{
             [&] {
-                if (++reads == (duringValidation ? 1 : 2))
+                if (++reads == (duringValidation ? 1 : 2)) {
                     check(bool(slider.remove()), "The slider accepts removal inside its source read");
+                    afterRemoval = repaints;
+                }
                 return 5;
             },
             [&](std::function<void()>) {
                 ++subscriptions;
-                return std::function<void()>([&] { ++cancellations; });
+                return std::function<void()>([&] { ++cancellations; atCancel = repaints; });
             }};
         const auto connected = slider.connectSource(source);
         check(slider.describe().status == Status::notFound, "The slider is gone when connection returns");
+        check(cancellations == (duringValidation ? 0 : 1), "Removal cancels before the connection returns");
+        if (!duringValidation) check(atCancel == afterRemoval, "The retired source does not repaint before cancellation");
         owner.reset();
         if (duringValidation) {
             check(connected.status == Status::notFound && reads == 1 && subscriptions == 0 && cancellations == 0,
@@ -940,6 +946,29 @@ void pageMemberRemovedDuringTheCaptureFailsTheCreation() {
                          : "Tabs whose member the capture removed are refused");
         check(bool(ui.addLabel({.id = "pages", .label = u"Free"})), "The refused creation leaves its id free");
     }
+}
+void addingPageMemberRechecksTheOriginal() {
+    const auto exercise = [](auto create) {
+        CaptureAction world;
+        auto& ui = world.ui;
+        const auto pages = create(ui);
+        const auto member = test::requireValue(ui.addButton({.id = "member", .label = u"Member"}));
+        world.action = [&] { check(bool(member.remove()), "Capture removes the proposed member"); };
+        check(pages.addMember({"two"}, member).status == Status::invalidValue &&
+              member.describe().status == Status::notFound && !ui.stopReason(),
+              "The page refuses the retired member");
+        const auto snapshot = test::requireValue(pages.describe());
+        check(snapshot.candidate == OptionValue{"one"} && snapshot.items.front().selected,
+              "An interrupted addition leaves candidate and active page intact");
+        const auto replacement = test::requireValue(ui.addButton({.id = "member", .label = u"Replacement"}));
+        check(bool(replacement.bind([] { return Result{}; })) && bool(replacement.invoke()),
+              "The replacement starts outside the inactive page");
+        check(bool(pages.addMember({"two"}, replacement)) && replacement.invoke().status == Status::hidden,
+              "The page can explicitly add the replacement");
+    };
+    const std::vector<TabPage> pages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
+    exercise([&](Ui& ui) { return test::requireValue(ui.addTabs({.id = "pages"}, pages)); });
+    exercise([&](Ui& ui) { return test::requireValue(ui.addNavigationList({.id = "pages"}, pages, {"one"})); });
 }
 // ---- A source read made for a semantic snapshot runs in no operation, so a removal it makes commits under the reader.
 struct DisturbedRead {
@@ -1062,6 +1091,163 @@ void sourceRemovingDuringAPublicRead() {
                     check(status == (world.victimId == subject.queried ? Status::notFound : Status::ok),
                           "A removed component answers notFound, and the others still answer");
                 }
+}
+void semanticDescriptionKeepsLiveLabels() {
+    for (bool throughHandle : {true, false}) {
+        auto owner = test::createUi();
+        auto& ui = *owner;
+        const auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Fallback"}));
+        const auto first = test::requireValue(ui.addLabel({.id = "z-name", .value = u"Original name", .target = "field",
+                                                           .labelKind = LabelKind::name}));
+        const auto second = test::requireValue(ui.addLabel({.id = "a-description", .target = "field",
+                                                            .labelKind = LabelKind::description}));
+        bool armed = false;
+        int reads = 0;
+        check(bool(second.connectSource({[&] {
+            if (std::exchange(armed, false)) {
+                ++reads;
+                check(bool(first.remove()), "A later label removes the visited name label");
+                check(bool(field.readOnly(true)), "The surviving field becomes read-only");
+            }
+            return std::u16string(u"Description");
+        }, test::ignoreNotifications})), "Connect the description source");
+        const auto initial = test::requireValue(field.describe());
+        check(initial.labels == std::vector<Id>{"z-name", "a-description"}, "Labels follow declaration order");
+        armed = true;
+        if (throughHandle) {
+            const auto snapshot = test::requireValue(field.describe());
+            check(snapshot.name == u"Fallback" && snapshot.labels == std::vector<Id>{"a-description"} &&
+                  snapshot.readOnly, "The handle describes the surviving relationships and admission");
+        } else {
+            const auto node = test::requireValue(ui.semantics().get({"field"}));
+            check(node.name == u"Fallback" && node.labelledBy.empty() && node.readOnly,
+                  "The semantic node describes the surviving relationships and admission");
+        }
+        check(reads == 1, "The description removes the earlier label once");
+        check(bool(ui.addLabel({.id = "z-name", .value = u"Replacement name", .target = "field",
+                                .labelKind = LabelKind::name})), "Reuse the retired label's identifier");
+        const auto snapshot = test::requireValue(field.describe());
+        const auto node = test::requireValue(ui.semantics().get({"field"}));
+        check(snapshot.labels == std::vector<Id>{"a-description", "z-name"} &&
+              node.labelledBy == std::vector<NodeRef>{{"z-name"}} && node.name == u"Replacement name",
+              "Fresh queries see the replacement relationship in declaration order");
+        check(static_cast<const CommonState&>(node) == static_cast<const CommonState&>(snapshot),
+              "Both snapshots agree on shared fields");
+    }
+}
+void retiredDescriptionSkipsLaterReaders() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    const auto name = test::requireValue(ui.addLabel({.id = "name", .target = "button", .labelKind = LabelKind::name}));
+    const auto description = test::requireValue(ui.addLabel({.id = "description", .target = "button",
+                                                             .labelKind = LabelKind::description}));
+    bool armed = false;
+    int reads = 0;
+    check(bool(name.connectSource({[&] {
+        if (std::exchange(armed, false)) check(bool(button.remove()), "The name read retires its target");
+        return std::u16string(u"Name");
+    }, test::ignoreNotifications})), "Connect the name source");
+    check(bool(description.connectSource({[&] { ++reads; return std::u16string(u"Description"); },
+                                           test::ignoreNotifications})), "Connect the description source");
+    int invocations = 0;
+    check(bool(button.bind([&] { ++invocations; return Result{}; })), "Bind the original button");
+    reads = 0;
+    armed = true;
+    check(ui.semantics().perform({"button"}, Verb::invoke).status == Status::notFound && reads == 0 && invocations == 0,
+          "Retirement stops action admission and subsequent description reads");
+}
+void semanticDeliveryKeepsHistoricalInstances() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto tree = ui.semantics();
+    const auto original = test::requireValue(ui.addButton({.id = "button", .label = u"Original"}));
+    const auto old = test::requireValue(tree.get({"button"}));
+    std::vector<std::uint64_t> delivered;
+    int firstSubscriberCalls = 0;
+    Subscription firstSubscriber;
+    ButtonHandle replacement;
+    firstSubscriber = test::requireValue(tree.subscribe([&](const auto& event) {
+        ++firstSubscriberCalls;
+        check(event.kind == SemanticEventKind::propertyChanged && event.property == "enabled" &&
+              event.instance == old.instance, "The first queued change identifies the original button");
+        check(bool(firstSubscriber.reset()), "A subscriber can disconnect itself during delivery");
+        check(bool(replacement.enable(false)), "The subscriber queues a change to the replacement");
+        tree.dispatchEvents();
+        check(delivered.empty(), "Nested dispatch leaves delivery with the outer call");
+    }));
+    const auto secondSubscriber = test::requireValue(tree.subscribe([&](const auto& event) {
+        if (event.ref == NodeRef{"button"} && event.kind == SemanticEventKind::propertyChanged &&
+            event.property == "enabled" && event.instance)
+            delivered.push_back(*event.instance);
+    }));
+    check(bool(original.enable(false)) && bool(original.remove()), "Queue a change and retire its original target");
+    replacement = test::requireValue(ui.addButton({.id = "button", .label = u"Replacement"}));
+    const auto fresh = test::requireValue(tree.get({"button"}));
+    check(fresh.instance != old.instance, "A fresh lookup returns the replacement identity");
+    tree.dispatchEvents();
+    tree.dispatchEvents();
+    check(firstSubscriberCalls == 1 && delivered == std::vector{old.instance, fresh.instance},
+          "The outer dispatcher delivers both identities once in queue order");
+}
+void semanticCaptureKeepsUnvisitedIdentity() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto tree = ui.semantics();
+    const auto reader = test::requireValue(ui.addLabel({.id = "z-reader"}));
+    const auto original = test::requireValue(ui.addButton({.id = "a-target", .label = u"Original"}));
+    const auto name = test::requireValue(ui.addLabel({.id = "name", .target = "a-target", .labelKind = LabelKind::name}));
+    check(bool(ui.addTooltip("tip", original, u"Original tip")), "Create an overlay on the original");
+    int untilReplacement = -1;
+    int replacementReads = 0;
+    bool replaced = false;
+    check(bool(reader.connectSource({[&] {
+        if (--untilReplacement == 0) {
+            check(bool(original.remove()), "The after capture retires an unvisited sibling");
+            const auto replacement = test::requireValue(ui.addButton({.id = "a-target", .label = u"Replacement"}));
+            check(bool(ui.addTooltip("tip", replacement, u"Replacement tip")), "Reuse the tooltip ID on the replacement");
+            replaced = true;
+        }
+        return std::u16string(u"Reader");
+    }, test::ignoreNotifications})), "Connect the first declared sibling");
+    check(bool(name.connectSource({[&] {
+        if (replaced) ++replacementReads;
+        return std::u16string(u"Name");
+    }, test::ignoreNotifications})), "Connect the target's name");
+    const auto old = test::requireValue(tree.get({"a-target"}));
+    const auto oldTip = test::requireValue(tree.get({"tip"}));
+    const auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Trigger"}));
+    check(bool(trigger.bind([&] { untilReplacement = 1; return Result{}; })), "Arm the reader between captures");
+    const auto subscription = test::requireValue(tree.subscribe([](const auto&) {}));
+    check(bool(trigger.invoke()) && replaced && !ui.stopReason(), "Replace the sibling in the after capture");
+    // The name label is also a node in its own right, so its own read still runs.
+    check(replacementReads == 1, "The captured child slot never reads the replacement's name");
+    const auto fresh = test::requireValue(tree.get({"a-target"}));
+    check(fresh.instance != old.instance && fresh.name == u"Name" && replacementReads == 2,
+          "A fresh lookup reads the replacement and its identifier-based name");
+    const auto freshTip = test::requireValue(tree.get({"tip"}));
+    check(freshTip.instance != oldTip.instance && freshTip.name == u"Replacement tip",
+          "The replacement tooltip gets a separate instance");
+}
+void semanticHoverRechecksModalAdmission() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, choices));
+    const auto inside = test::requireValue(ui.addButton({.id = "inside", .label = u"Inside"}));
+    const auto outside = test::requireValue(ui.addButton({.id = "outside", .label = u"Outside"}));
+    const auto dialog = test::requireValue(ui.addDialog("dialog", {inside}, inside, outside, [](bool) {}));
+    int trigger = -1;
+    check(bool(list.connectSource({[&] {
+        if (--trigger == 0) check(bool(dialog.open()), "The hover read opens a modal dialog");
+        return std::optional{OptionValue{"a"}};
+    }, test::ignoreNotifications})), "Connect the list source");
+    const NodeRef option{"list", OptionValue{"a"}};
+    trigger = 2;
+    check(ui.semantics().perform(option, Verb::hover).status == Status::blockedByModal,
+          "Hover admission follows the modal state after the required option read");
+    check(!test::requireValue(ui.semantics().hover()), "Blocked hover leaves the target untouched");
+    check(bool(dialog.settle(false)) && bool(ui.semantics().perform(option, Verb::hover)) &&
+          test::requireValue(ui.semantics().hover()) == option, "A fresh hover can reach the option again");
 }
 // A component removed after the capture read its node is still announced, and is not in the snapshot.
 void removalAfterANodeWasCapturedIsAnnounced() {
@@ -1290,6 +1476,85 @@ void confirmationRemovingAMemberKeepsItsResult() {
     check(changes == 1, "One notification");
     check(shown.empty(), "No error is written to a pending member");
 }
+void confirmedCheckboxRefusalAfterRemoval() {
+    for (bool semantic : {false, true}) {
+        auto owner = test::createUi();
+        auto& ui = *owner;
+        const auto box = test::requireValue(ui.addCheckbox({.id = "box"}));
+        std::function<void()> notify;
+        int reads = 0, cancels = 0, writes = 0, repaints = 0;
+        detail::access(ui).onInvalidate([&] { ++repaints; });
+        const auto cancel = [&] { ++cancels; notify(); };
+        const auto read = [&] { ++reads; return false; };
+        const auto subscribe = [&](std::function<void()> changed) {
+            notify = std::move(changed);
+            return std::function<void()>(cancel);
+        };
+        check(bool(box.connectSource({read, subscribe})), "Connect the original checkbox");
+        check(bool(box.connectConfirmed([&](const Change<CheckboxHandle>& change) {
+            ++writes;
+            check(change.field == box && change.value && !change.origin, "Confirm the original draft and origin");
+            check(bool(box.remove()), "Remove the checkbox during confirmation");
+            return Result{Status::invalidValue, u"Refused"};
+        })), "Connect the confirming writer");
+        check(bool(box.toggle()), "Edit the confirmed checkbox");
+        ChangeCount changes(ui);
+        const auto refused = semantic ? ui.semantics().perform({"box"}, Verb::confirm) : box.confirm();
+        check(refused.status == Status::invalidValue && refused.message == u"Refused" &&
+              writes == 1 && changes.count == 1 && cancels == 1,
+              "The original outcome, notification and cancellation each survive removal");
+        const auto replacement = test::requireValue(ui.addCheckbox({.id = "box"}));
+        const int before = repaints;
+        notify();
+        check(reads == 1 && repaints == before && !test::requireValue(replacement.describe()).invalid,
+              "Late delivery leaves the reused identifier alone");
+    }
+}
+void mixedConfirmationKeepsOriginalBatch() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto box = test::requireValue(ui.addCheckbox({.id = "box"}));
+    const auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, choices));
+    const auto slider = test::requireValue(ui.addSlider({.id = "slider"}, {0, 10, 1}));
+    const auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    check(bool(box.connectSource({[] { return false; }, test::ignoreNotifications})), "Connect checkbox");
+    check(bool(radio.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})),
+          "Connect radio group");
+    check(bool(slider.connectSource({[] { return 2; }, test::ignoreNotifications})), "Connect slider");
+    int submits = 0;
+    check(bool(ui.connectConfirmation(button, {slider, box, radio}, [&](const auto& batch) {
+        ++submits;
+        if (submits == 1) {
+            check(batch.size() == 3, "Submit all three members in declaration order");
+            const auto& numeric = std::get<Change<SliderHandle>>(batch.at(0));
+            const auto& checked = std::get<Change<CheckboxHandle>>(batch.at(1));
+            const auto& selected = std::get<Change<RadioGroupHandle>>(batch.at(2));
+            check(numeric.field == slider && numeric.origin == 2 && numeric.value == 6 &&
+                  checked.field == box && !checked.origin && checked.value &&
+                  selected.field == radio && selected.origin == OptionValue{"a"} && selected.value == OptionValue{"b"},
+                  "Deliver the original handles, typed values and origins");
+            check(button.invoke().status == Status::busy, "Reentry cannot submit the batch twice");
+            check(bool(box.remove()), "Remove a batch member during submission");
+            return ConfirmationResult{{Status::invalidValue, u"Refused"}, {{box, u"Retired"}, {radio, u"Choose again"}}};
+        }
+        check(batch.size() == 2 && std::get<Change<SliderHandle>>(batch.at(0)).field == slider &&
+              std::get<Change<RadioGroupHandle>>(batch.at(1)).field == radio,
+              "A later batch includes only the surviving members in order");
+        return ConfirmationResult{};
+    })), "Connect the mixed confirmation group");
+    check(bool(slider.setValue(6)) && bool(box.toggle()) &&
+          bool(ui.semantics().perform({"radio", OptionValue{"b"}}, Verb::select)), "Edit the mixed draft");
+    ChangeCount changes(ui);
+    const auto refused = ui.semantics().perform({"apply"}, Verb::invoke);
+    check(refused.status == Status::invalidValue && refused.message == u"Refused" &&
+          submits == 1 && changes.count == 1, "Report the original refusal exactly once");
+    check(test::requireValue(slider.draft()) == 6 && test::requireValue(radio.draft()) == OptionValue{"b"} &&
+          test::requireValue(radio.describe()).invalid, "Keep survivor drafts and map their errors");
+    const auto replacement = test::requireValue(ui.addCheckbox({.id = "box"}));
+    check(!test::requireValue(replacement.describe()).invalid, "The replacement inherits no error");
+    check(bool(button.invoke()) && submits == 2 && changes.count == 2 &&
+          !test::requireValue(radio.describe()).invalid, "A later acceptance clears the surviving error");
+}
 struct ListFixture {
     std::unique_ptr<Ui> owner = test::createUi();
     ListHandle list = test::requireValue(owner->addList({.id = "list", .label = u"List"}, choices));
@@ -1429,6 +1694,23 @@ void clipboardRemovingTheFieldStopsTheEdit() {
         host.setClipboard(nullptr);
     }
 }
+void menuRowWriteRemovesItsList() {
+    ListFixture fixture;
+    auto& ui = *fixture.owner;
+    check(bool(ui.addContextMenu(fixture.list, {{.id = "run", .label = u"Run"}})), "Attach a list menu");
+    int opened = 0;
+    const auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.kind == SemanticEventKind::menuOpened) ++opened;
+    }));
+    fixture.removeOnWrite = true;
+    const auto result = ui.openContextMenu(fixture.list, MenuPosition{8, 8}, OptionValue{"b"});
+    ui.semantics().dispatchEvents();
+    check(result.status == Status::notFound && fixture.writes == 1 && fixture.value == OptionValue{"b"},
+          "The row write completes once, and the opening reports the retired target");
+    check(opened == 0 && !test::requireValue(ui.contextMenuOpen()) &&
+          ui.semantics().get({test::requireValue(menuNodeId("list"))}).status == Status::notFound,
+          "The interrupted opening creates no menu or open event");
+}
 void menuOpeningWhoseTargetIsRemovedAnswersNotFound() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     RemovingClipboard clipboard;
@@ -1493,6 +1775,51 @@ void blurRemovingTheTargetStopsWhatFollows() {
         // Taking the focus was all the last one had to do.
         check(result.status == (call == 2 ? Status::ok : Status::notFound), "What was still to be written answers notFound");
     }
+}
+void blurDisablingTheDropdownPreventsOpening() {
+    for (bool semantic : {false, true}) {
+        auto owner = test::createUi();
+        auto& ui = *owner;
+        const auto other = test::requireValue(ui.addTextField({.id = "other"}));
+        const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, choices));
+        check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; },
+                                           test::ignoreNotifications})), "Connect the dropdown source");
+        int writes = 0;
+        check(bool(dropdown.connectImmediate([&](const auto&) { ++writes; return Result{}; })),
+              "Connect the dropdown writer");
+        check(bool(other.focus()), "Focus the field that will blur");
+        check(bool(other.onBlur([&] {
+            check(bool(dropdown.enable(false)), "Disable the dropdown during blur");
+        })), "Connect the blur callback");
+        const auto opened = semantic ? ui.semantics().perform({"dropdown"}, Verb::open) : dropdown.open();
+        const auto snapshot = test::requireValue(dropdown.describe());
+        check(opened.status == Status::disabled && !snapshot.expanded && !snapshot.candidate && writes == 0,
+              "Opening rechecks dropdown admission after blur");
+    }
+}
+void popupChoiceCompletesWhenItsWriterRemovesTheDropdown() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, choices));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; },
+                                       test::ignoreNotifications})), "Connect the dropdown source");
+    int writes = 0;
+    check(bool(dropdown.connectImmediate([&](const Change<DropdownHandle>& change) {
+        ++writes;
+        check(change.field == dropdown && change.origin == OptionValue{"a"} && change.value == OptionValue{"b"} &&
+              !test::requireValue(dropdown.describe()).expanded, "Close the original popup before the writer runs");
+        check(bool(dropdown.remove()), "Remove the dropdown during its selection write");
+        return Result{Status::ok, u"Saved"};
+    })), "Connect a writer that removes the dropdown");
+    check(bool(ui.semantics().perform({"dropdown"}, Verb::open)), "Open the original popup");
+    auto& host = detail::access(ui);
+    check(bool(host.keyDown({.key = Key::down})), "Move the popup candidate");
+    ChangeCount changes(ui);
+    const auto chosen = host.keyDown({.key = Key::enter});
+    check(chosen.status == Status::ok && chosen.message == u"Saved" && writes == 1 && changes.count == 1 &&
+          dropdown.describe().status == Status::notFound, "Finish the original selection once");
+    (void)host.keyDown({.key = Key::enter});
+    check(writes == 1 && changes.count == 1, "Later input cannot repeat the retired selection");
 }
 void relayoutRemovingTheFieldStopsTheCaret() {
     for (Key key : {Key::home, Key::up}) {
@@ -1647,6 +1974,7 @@ TEST(removals, listSubscribeRequestingRemovalSkipsTheRead) { listSubscribeReques
 TEST(removals, creationDuringTheCaptureCannotTakeTheIdInProgress) { creationDuringTheCaptureCannotTakeTheIdInProgress(); }
 TEST(removals, dialogMemberRemovedDuringTheCaptureFailsTheCreation) { dialogMemberRemovedDuringTheCaptureFailsTheCreation(); }
 TEST(removals, tooltipSourceRemovedDuringTheCaptureFailsTheCreation) { tooltipSourceRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, addingPageMemberRechecksTheOriginal) { addingPageMemberRechecksTheOriginal(); }
 TEST(removals, pageMemberRemovedDuringTheCaptureFailsTheCreation) { pageMemberRemovedDuringTheCaptureFailsTheCreation(); }
 TEST(removals, pagedStateEndsWithItsUiAndForgetsRemovedMembers) { pagedStateEndsWithItsUiAndForgetsRemovedMembers(); }
 TEST(removals, pageErrorMarkFollowsTheMembersItHolds) { pageErrorMarkFollowsTheMembersItHolds(); }
@@ -1666,20 +1994,30 @@ TEST(removals, failedUnsubscribeAtRemovalStopsTheUi) { failedUnsubscribeAtRemova
 TEST(removals, pendingTargetRefusesOwnerWrites) { pendingTargetRefusesOwnerWrites(); }
 TEST(removals, writeBackRemovingItsFieldKeepsItsResult) { writeBackRemovingItsFieldKeepsItsResult(); }
 TEST(removals, confirmationRemovingAMemberKeepsItsResult) { confirmationRemovingAMemberKeepsItsResult(); }
+TEST(removals, confirmedCheckboxRefusalAfterRemoval) { confirmedCheckboxRefusalAfterRemoval(); }
+TEST(removals, mixedConfirmationKeepsOriginalBatch) { mixedConfirmationKeepsOriginalBatch(); }
 TEST(removals, listReadRemovingTheListStopsItsWrites) { listReadRemovingTheListStopsItsWrites(); }
 TEST(removals, listSelectionRechecksAdmissionAfterReading) { listSelectionRechecksAdmissionAfterReading(); }
 TEST(removals, completedListSelectionDoesNotRepaintPendingList) { completedListSelectionDoesNotRepaintPendingList(); }
 TEST(removals, listWriteRemovingTheList) { listWriteRemovingTheList(); }
 TEST(removals, clipboardRemovingTheFieldStopsTheEdit) { clipboardRemovingTheFieldStopsTheEdit(); }
+TEST(removals, menuRowWriteRemovesItsList) { menuRowWriteRemovesItsList(); }
 TEST(removals, menuOpeningWhoseTargetIsRemovedAnswersNotFound) { menuOpeningWhoseTargetIsRemovedAnswersNotFound(); }
 TEST(removals, focusTargetRemovedByTheCompositionWriteBack) { focusTargetRemovedByTheCompositionWriteBack(); }
 TEST(removals, blurRemovingTheTargetStopsWhatFollows) { blurRemovingTheTargetStopsWhatFollows(); }
+TEST(removals, blurDisablingTheDropdownPreventsOpening) { blurDisablingTheDropdownPreventsOpening(); }
+TEST(removals, popupChoiceCompletesWhenItsWriterRemovesTheDropdown) { popupChoiceCompletesWhenItsWriterRemovesTheDropdown(); }
 TEST(removals, relayoutRemovingTheFieldStopsTheCaret) { relayoutRemovingTheFieldStopsTheCaret(); }
 TEST(removals, dispatchWhileArrangingKeepsThePendingRecord) { dispatchWhileArrangingKeepsThePendingRecord(); }
 TEST(removals, dispatchInANestedOperationKeepsThePendingRecord) { dispatchInANestedOperationKeepsThePendingRecord(); }
 TEST(removals, dispatchDuringACommitLeavesTheRestToIt) { dispatchDuringACommitLeavesTheRestToIt(); }
 TEST(removals, sourceRemovingDuringAnEventCapture) { sourceRemovingDuringAnEventCapture(); }
 TEST(removals, sourceRemovingDuringAPublicRead) { sourceRemovingDuringAPublicRead(); }
+TEST(removals, semanticDescriptionKeepsLiveLabels) { semanticDescriptionKeepsLiveLabels(); }
+TEST(removals, retiredDescriptionSkipsLaterReaders) { retiredDescriptionSkipsLaterReaders(); }
+TEST(removals, semanticDeliveryKeepsHistoricalInstances) { semanticDeliveryKeepsHistoricalInstances(); }
+TEST(removals, semanticCaptureKeepsUnvisitedIdentity) { semanticCaptureKeepsUnvisitedIdentity(); }
+TEST(removals, semanticHoverRechecksModalAdmission) { semanticHoverRechecksModalAdmission(); }
 TEST(removals, removalAfterANodeWasCapturedIsAnnounced) { removalAfterANodeWasCapturedIsAnnounced(); }
 TEST(removals, focusTargetDisabledByTheCompositionWriteBack) { focusTargetDisabledByTheCompositionWriteBack(); }
 }

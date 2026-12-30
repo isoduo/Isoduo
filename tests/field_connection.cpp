@@ -1017,16 +1017,56 @@ void labelReadReplacingItsSource() {
         check(test::requireValue(label.describe()).value == u"new", "The new source takes effect afterwards");
     }
 }
+void growDisplayFixture(Ui& ui);
 void progressReadReplacingItsSource() {
     Replacing replacing;
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     const auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
     check(bool(progress.connectSource({replacing.answering(10), test::ignoreNotifications})), "Connect");
-    replacing.replace = [&] { check(bool(progress.connectSource(constantSource(90))), "Reconnect inside read"); };
+    replacing.replace = [&] {
+        growDisplayFixture(ui);
+        check(bool(progress.connectSource(constantSource(90))), "Reconnect inside read");
+    };
     replacing.armed = true;
     check(test::requireValue(progress.describe()).numericValue == 10, "The read in progress answers");
     replacing.expectSurvived("The progress bar's running read outlives its replacement");
     check(test::requireValue(progress.describe()).numericValue == 90, "The new source takes effect afterwards");
+}
+void growDisplayFixture(Ui& ui) {
+    for (int i = 0; i != 32; ++i)
+        test::requireValue(ui.addLabel({.id = "extra" + std::to_string(i)}));
+}
+void displayReadKeepsOriginalInstance() {
+    int reads = 0, newReads = 0, cancellations = 0, repaints = 0;
+    std::function<void()> obsolete;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = test::requireValue(ui.addLabel({.id = "display"}));
+    Result removal;
+    Source<std::u16string> source{[&] {
+        ++reads;
+        growDisplayFixture(ui);
+        removal = original.remove();
+        return std::u16string(u"before");
+    }, [&](std::function<void()> notify) -> std::function<void()> {
+        obsolete = std::move(notify);
+        return [&] { ++cancellations; };
+    }};
+    check(bool(original.connectSource(std::move(source))), "connect the original display");
+    check(reads == 0, "connecting does not read the display");
+    check(original.describe().status == Status::notFound && removal && reads == 1 &&
+          cancellations == 1, "one on-demand read can grow the UI and remove its original");
+    const auto replacement = test::requireValue(ui.addLabel({.id = "display"}));
+    check(bool(replacement.connectSource([&] { ++newReads; return std::u16string(u"after"); })),
+          "connect the display reusing the ID");
+    detail::access(ui).onInvalidate([&] { ++repaints; });
+    obsolete();
+    check(original.describe().status == Status::notFound && newReads == 0 && repaints == 0,
+          "old handles and notifications cannot reach the replacement");
+    check(test::requireValue(replacement.describe()).value == u"after" && newReads == 1,
+          "the fresh handle performs one read of the replacement");
+    owner.reset();
+    check(cancellations == 1, "the original subscription was canceled exactly once");
 }
 // Every path on which a list reads its source.
 void listReadReplacingItsSource() {
@@ -1451,6 +1491,38 @@ void writerCompletesAcrossSourceReplacement() {
         check(bool(f.field.toggle()) && written.size() == 2 && written.back().origin,
               "The displaced write does not replace the current origin");
     }
+}
+
+void cancellationRemovingTheFieldSkipsRefresh() {
+    NestingSource<bool> first{true}, second{false}, replacement{true};
+    int repaints = 0, writes = 0, repaintsAfterRemoval = -1;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = Checkbox::add(ui);
+    detail::access(ui).onInvalidate([&] { ++repaints; });
+    check(bool(original.connectSource(first.source())), "Connect the original source");
+    first.onCancel = [&] {
+        check(bool(original.remove()), "Remove the field from the displaced source's cancellation");
+        repaintsAfterRemoval = repaints;
+        first.changed();
+        second.changed();
+    };
+    second.onCancel = [&] {
+        check(repaints == repaintsAfterRemoval, "No source repaint intervenes before cancellation");
+    };
+    const auto installed = original.connectSource(second.source());
+    check(bool(installed) && first.cancelled == 1 && second.cancelled == 1,
+          "Replacement remains successful and both subscriptions cancel once");
+    check(first.reads == 1 && second.reads == 0, "Cancellation retires the field before its post-installation read");
+    const auto fresh = Checkbox::add(ui);
+    check(bool(fresh.connectSource(replacement.source())), "Connect the same-identifier replacement");
+    check(bool(fresh.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect its writer");
+    const auto before = repaints;
+    first.changed();
+    second.changed();
+    check(first.reads == 1 && second.reads == 0 && replacement.reads == 1 &&
+          repaints == before && writes == 0 && test::requireValue(fresh.draft()),
+          "Neither retired notification reaches the replacement");
 }
 
 void stoppedFieldConnectionEndsAtTeardown() {
@@ -2016,6 +2088,7 @@ TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_RadioGrou
 TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Slider) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>(); }
 TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Dropdown) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>(); }
 TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_List) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>(); }
+TEST(field_connection, displayReadKeepsOriginalInstance) { displayReadKeepsOriginalInstance(); }
 TEST(field_connection, labelReadReplacingItsSource) { labelReadReplacingItsSource(); }
 TEST(field_connection, progressReadReplacingItsSource) { progressReadReplacingItsSource(); }
 TEST(field_connection, listReadReplacingItsSource) { listReadReplacingItsSource(); }
@@ -2086,6 +2159,7 @@ TEST(field_connection, groupAcceptsSubmittedTextWhileNewerEditsSurvive) { groupA
 TEST(field_connection, notificationRequiresCurrentInstallation_ShownProgress) { notificationRequiresCurrentInstallation<ShownProgress>(); }
 TEST(field_connection, notificationDisplacedDuringSemanticCapture) { notificationDisplacedDuringSemanticCapture(); }
 TEST(field_connection, writerCompletesAcrossSourceReplacement) { writerCompletesAcrossSourceReplacement(); }
+TEST(field_connection, cancellationRemovingTheFieldSkipsRefresh) { cancellationRemovingTheFieldSkipsRefresh(); }
 TEST(field_connection, stoppedFieldConnectionEndsAtTeardown) { stoppedFieldConnectionEndsAtTeardown(); }
 TEST(field_connection, fieldNotificationRequiresCurrentInstallation_Checkbox) { fieldNotificationRequiresCurrentInstallation<Checkbox>(); }
 TEST(field_connection, fieldNotificationRequiresCurrentInstallation_PlainText) { fieldNotificationRequiresCurrentInstallation<PlainText>(); }

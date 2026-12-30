@@ -29,10 +29,12 @@ list(APPEND expected
   components.confirmationMembershipControlsTextEditing
   components.plainConfirmationTextEditingParity
   components.richConfirmationTextEditingParity
+  field_connection.displayReadKeepsOriginalInstance
   field_connection.groupAcceptsSubmittedTextWhileNewerEditsSurvive
   field_connection.notificationRequiresCurrentInstallation_ShownProgress
   field_connection.notificationDisplacedDuringSemanticCapture
   field_connection.writerCompletesAcrossSourceReplacement
+  field_connection.cancellationRemovingTheFieldSkipsRefresh
   field_connection.stoppedFieldConnectionEndsAtTeardown
   field_connection.fieldNotificationRequiresCurrentInstallation_Checkbox
   field_connection.fieldNotificationRequiresCurrentInstallation_PlainText
@@ -45,8 +47,19 @@ list(APPEND expected
   field_connection.semanticListSelectionKeepsNestedCandidate
   handles.componentStoreKeepsSurvivorAddresses
   removals.focusTargetDisabledByTheCompositionWriteBack
+  removals.addingPageMemberRechecksTheOriginal
+  removals.confirmedCheckboxRefusalAfterRemoval
+  removals.mixedConfirmationKeepsOriginalBatch
   removals.listSelectionRechecksAdmissionAfterReading
   removals.completedListSelectionDoesNotRepaintPendingList
+  removals.menuRowWriteRemovesItsList
+  removals.blurDisablingTheDropdownPreventsOpening
+  removals.popupChoiceCompletesWhenItsWriterRemovesTheDropdown
+  removals.semanticDescriptionKeepsLiveLabels
+  removals.retiredDescriptionSkipsLaterReaders
+  removals.semanticDeliveryKeepsHistoricalInstances
+  removals.semanticCaptureKeepsUnvisitedIdentity
+  removals.semanticHoverRechecksModalAdmission
   sem01.typedInvokeAcrossCapture
   sem01.semanticInvokeAcrossCapture
   sem01.descriptionCannotRetargetDuringCapture

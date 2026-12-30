@@ -136,6 +136,7 @@ struct ValueDrag {
     bool held = false;
     double seenOrigin = 0, seenWidth = 1;
     int threshold = 4;
+    std::uint64_t sequence = 0;
 };
 
 class ComponentRead {
@@ -178,7 +179,7 @@ public:
     bool focusInPage(std::size_t page) const;
     // ---- What the component shows and where the user is.
     std::u16string text() const;                        // the text it shows now: its reader's, its draft or its own value
-    std::u16string labelTargetError() const;           // only the target of this error label
+    std::optional<std::u16string> labelTargetError() const;  // present for an error label, even if its target has no error
     bool focused() const;                               // this component has the focus
     // ---- Text flow (labels and text fields): whether the component may take the value. A refusal is the Result the
     // executor reports; `usage` words a use error as the declared operation's own.
@@ -249,6 +250,7 @@ private:
     const Placement* painted_ = nullptr;
     std::optional<ComponentIdentity> identity_;
     ComponentKind kind_;
+    bool* sourceStoppedUi_ = nullptr;
     mutable std::shared_ptr<Component> removed_;  // the stand-in, made when first asked for
 };
 
@@ -323,7 +325,7 @@ public:
         return runApplication(where, [&] { static_cast<void>(call()); });
     }
     Result notify();             // tell the application what changed
-    void openPopup();            // the component's popup opens (any other closes)
+    Result openPopup();          // the component's popup opens (any other closes)
     void closePopup();           // the component's popup closes when it is the open one
     void animate(double from, double to);   // the component's own animation runs from where it is shown to where it goes
     void cancelAnimation();      // it is at its value now: nothing slides
@@ -356,9 +358,12 @@ private:
     std::function<void()> sourceNotification(std::function<bool()> current, void (*changed)(ComponentWrite&));
     // A throwing cancel stops the UI environment (ADR 0022) and returns failed.
     Result unsubscribe(std::function<void()> disconnect, std::string_view where);
+    // A successful subscription finishes on its original instance even if it is pending removal.
+    Result completeSourceInstallation(std::string_view site, const std::function<Result(Instance&)>& publish);
     // Subscribe at the containing application boundary, then install before cancelling the displaced subscription.
-    Result replaceSubscription(std::function<void()>& disconnect, const std::function<std::function<void()>()>& subscribe,
-                               const std::function<void()>& install);
+    using PublishSubscription = std::function<Result(std::function<void()>&, std::function<void()>&)>;
+    Result replaceSubscription(const std::function<std::function<void()>()>& subscribe,
+                               const PublishSubscription& publish);
     // Keeps one operation scope open while it lives: what the component changes (a removal) commits after the outermost
     // returns.
     class OperationHold {

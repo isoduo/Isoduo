@@ -715,7 +715,9 @@ void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
         auto& ui = *uiOwner;
         auto label = test::requireValue(ui.addLabel({.id = "label", .value = u"A value long enough to live on the heap"}));
         ButtonAdder adder{ui};
+        int reads = 0;
         check(bool(label.connectSource([&] {
+                  ++reads;
                   adder();
                   if (!shown) throw std::runtime_error("source failed");
                   return *shown;
@@ -725,6 +727,42 @@ void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
         check(adder.added == 64, "the source added every button");
         check(text == (shown ? *shown : std::u16string(u"A value long enough to live on the heap")),
               "the source's text, else the label's own value");
+        check(reads == 1, "the text lookup reads its source once");
+        if (!shown) {
+            const auto reason = ui.stopReason();
+            check(reason && reason->kind == StopReasonKind::applicationException &&
+                      reason->where == "Label::displayText: read" && reason->message == "source failed",
+                  "the throwing label source records the stop reason");
+            check(detail::access(ui).text("label").empty() && reads == 1 && ui.stopReason() == reason,
+                  "a subsequent lookup leaves the stopped environment alone");
+        }
+    }
+    for (const bool throwsAfterLookup : {false, true}) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        auto outer = test::requireValue(ui.addLabel({.id = "outer", .value = u"Outer stored"}));
+        auto inner = test::requireValue(ui.addLabel({.id = "inner", .value = u"Inner stored"}));
+        int outerReads = 0;
+        int innerReads = 0;
+        bool innerLookupFailed = false;
+        check(bool(inner.connectSource([&]() -> std::u16string {
+                  ++innerReads;
+                  throw std::runtime_error("inner source failed");
+              })), "connect the nested label's source");
+        check(bool(outer.connectSource([&]() -> std::u16string {
+                  ++outerReads;
+                  innerLookupFailed = !ui.semantics().get({"inner"});
+                  if (throwsAfterLookup) throw std::runtime_error("outer source failed");
+                  return u"Outer source";
+              })), "connect the outer label's source");
+        check(detail::access(ui).text("outer").empty(), "a nested label's stop prevents the outer text lookup");
+        check(innerLookupFailed && innerReads == 1 && outerReads == 1, "each admitted lookup reads its source once");
+        const auto reason = ui.stopReason();
+        check(reason && reason->kind == StopReasonKind::applicationException &&
+                  reason->where == "Label::displayText: read" && reason->message == "inner source failed",
+              "the nested label's exception remains the first stop reason");
+        check(detail::access(ui).text("outer").empty() && outerReads == 1 && innerReads == 1 && ui.stopReason() == reason,
+              "a subsequent lookup runs neither source");
     }
 }
 
@@ -1427,7 +1465,8 @@ public:
         const auto ask = [&](const char* what, bool answer) { log.push_back(std::string(what) + (answer ? " yes" : " no")); };
         ask("page member", c.eligiblePageMember(member).has_value());
         ask("page error", c.pageHasError(0));
-        ask("label error", !c.labelTargetError().empty());
+        const auto error = c.labelTargetError();
+        ask("label error", error && !error->empty());
         ask("focusInPage", c.focusInPage(0));
         ask("menu", c.hasMenu());
         ask("rendererFailed", c.rendererFailed());

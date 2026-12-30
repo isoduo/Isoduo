@@ -132,8 +132,8 @@ void selection(std::size_t size, const char* phase, bool nested, bool subscribed
     check(writes == 1 && validChange && changes == 1 && selected == item, "Expected one committed selection");
     check(values == int(subscribed) && selections == int(subscribed) && !unexpected,
           "Expected one list value and one item selection event per subscriber");
-    // The original tree reads the list four times per capture, before and after the operation.
-    check(reads == (subscribed ? 9 : 1), "Unexpected list source read count");
+    // Selection reads once, and each subscribed capture shares one list description with its options.
+    check(reads == (subscribed ? 3 : 1), "Unexpected list source read count");
     check(bool(subscription.reset()), "Could not detach semantic subscriber");
     const auto snapshot = requireValue(list.describe());
     check(snapshot.items.size() == 1 && snapshot.items.front().selected, "Selection was not retained");
