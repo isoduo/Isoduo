@@ -251,7 +251,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& arranged, 
              item.options.size() > semantics->items.size() - item.optionStart)) continue;
         paint(item, *semantics);
         if (admitted(item) && item.dropdownPanel && state.popupOpen(item.id)) for (const auto& region : frame.regions) {
-            if (region.state != &detail::access(ui).popupAt(item.id).scroll || !region.thumb.h) continue;
+            if (!region.thumb.h || !state.ownsPopupScroll(item, region)) continue;
             canvas.rounded(region.track, region.track.w / 2, p.panel);
             canvas.rounded(region.thumb, region.thumb.w / 2, p.outline);
         }

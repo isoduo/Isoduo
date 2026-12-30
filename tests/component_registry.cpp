@@ -1398,10 +1398,15 @@ public:
     ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
-    std::optional<detail::PopupParts> popup(detail::ComponentWrite& c) const override {
-        auto* state = c.state<ChoosingState>();
-        state->events.push_back("popup");
-        return detail::PopupParts{state->scroll, state->reveal, state->candidate, 2};
+    std::optional<detail::PopupParts> popup(const detail::ComponentRead& c) const override {
+        std::optional<detail::PopupParts> parts;
+        c.inspectInstance("Choosing: popup snapshot", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            const auto* state = instance.state<ChoosingState>();
+            state->events.push_back("popup");
+            parts = detail::PopupParts{state->scroll.offset, state->reveal, state->candidate, 2};
+            return {};
+        });
+        return parts;
     }
     Result focusArrived(detail::ComponentWrite& c) const override { return record(c, "focus"); }
     bool handlesKey(const detail::ComponentRead&, KeyPress) const override { return true; }

@@ -177,10 +177,11 @@ Query<bool> Frame::wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly) con
             }
             if (!type->opensPopup()) return {Status::ok, {}, false};
             if (!owner.popupOpen(it->id)) continue;  // the frame can outlive a dismissed panel
-            const auto& state = owner.popupAt(it->id).scroll;
-            auto region = std::find_if(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return r.state == &state; });
+            auto region = std::find_if(regions.begin(), regions.end(), [&](const ScrollRegion& r) {
+                return owner.ownsPopupScroll(*it, r);
+            });
             if (region == regions.end()) return {Status::ok, {}, false};
-            return scrollRegion(*this, owner, *region, std::int64_t(state.offset) - delta);
+            return scrollRegion(*this, owner, *region, std::int64_t(region->state->offset) - delta);
         }
         return scrollRegions(*this, owner, x, y, delta, sidewaysOnly);
     });

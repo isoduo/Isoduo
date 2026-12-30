@@ -10,7 +10,17 @@ std::vector<std::pair<Id, LabelKind>> LayoutPanel::associatedLabels(std::string_
     });
     return labels;
 }
-const Component* LayoutPanel::find(std::string_view id) const { return ui_.find(id); }
+std::optional<ComponentLayout> LayoutPanel::componentLayout(const ComponentHandle& handle, const Appearance& appearance,
+                                                            LayoutMeasure& measure, Placement& placement, int width,
+                                                            float scale, bool settles) {
+    const auto id = ui_.layoutId(handle);
+    const auto* component = id ? ui_.find(*id) : nullptr;
+    if (!component) return std::nullopt;
+    placement.id = component->id;
+    placement.kind = component->kind;
+    placement.component = handle;
+    return std::optional<ComponentLayout>{std::in_place, ui_, *component, appearance, measure, placement, width, scale, settles};
+}
 std::optional<Id> LayoutPanel::layoutId(const ComponentHandle& handle) const { return ui_.layoutId(handle); }
 ComponentHandle LayoutPanel::layoutHandle(std::string_view id) { return ui_.layoutHandle(id); }
 bool LayoutPanel::retiredComponent(const ComponentHandle& handle) const { return ui_.retiredComponent(handle); }
@@ -29,7 +39,7 @@ std::optional<ComponentSnapshot> LayoutPanel::describe(const Placement& placemen
     return live(placement.component) ? std::move(snapshot) : std::nullopt;
 }
 const PresentationSettings& LayoutPanel::presentation() const { return ui_.presentation(); }
-const Id& LayoutPanel::focused() const { return ui_.focused(); }
+Id LayoutPanel::focused() const { return ui_.focused(); }
 std::optional<std::u16string> LayoutPanel::tooltipText(const Placement& source) const {
     if (!live(source.component)) return std::nullopt;
     if (const auto* text = ui_.tooltipText(source.id)) return *text;
@@ -40,12 +50,24 @@ std::optional<MenuView> LayoutPanel::menuView() const { return ui_.menuView(); }
 ScrollState* LayoutPanel::menuScroll() { return ui_.menuScroll(); }
 ScrollState* LayoutPanel::dialogScroll() { return ui_.dialogScroll(); }
 bool LayoutPanel::menuReveal() { return ui_.menuReveal(); }
-PopupParts LayoutPanel::popupAt(std::string_view id) { return ui_.popupAt(id); }
+std::uint64_t LayoutPanel::popupRevision() const { return ui_.popupRevision(); }
+std::optional<PopupParts> LayoutPanel::popupParts(const Placement& source) { return ui_.popupParts(source); }
+bool LayoutPanel::settlePopup(const Placement& source, std::uint64_t revision, const PopupParts& expected,
+                              int offset, ScrollRegion* region) {
+    return ui_.settlePopup(source, revision, expected, offset, region);
+}
 void LayoutPanel::closePopup() { ui_.closePopup(); }
 ScrollState& LayoutPanel::lineScroll(const Id& id) { return ui_.lineScroll(id); }
 ScrollState* LayoutPanel::sidewaysScroll(std::string_view id) { return ui_.sidewaysScroll(id); }
-void LayoutPanel::setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight) {
-    ui_.setScrollableText(std::move(id), state, maximum, lineHeight);
+void LayoutPanel::setScrollableText(const ComponentHandle& handle, ScrollState& state, int maximum, int lineHeight) {
+    if (!live(handle)) return;
+    auto id = ui_.layoutId(handle);
+    const auto spacing = [&]() -> std::optional<double> {
+        const auto* component = id ? ui_.find(*id) : nullptr;
+        if (component) return component->lineSpacing;
+        return std::nullopt;
+    }();
+    if (spacing) ui_.setScrollableText(std::move(*id), state, maximum, textRow(lineHeight, *spacing));
 }
 
 void LayoutPanel::bindFrameOwner(Frame& frame) noexcept { ui_.bindFrameOwner(frame); }

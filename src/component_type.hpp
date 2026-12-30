@@ -291,7 +291,10 @@ public:
     // items show no bounds while it is closed and start no tooltip.
     virtual bool opensPopup() const { return false; }
     // The parts of that popup for one component; nullopt: the component has none.
-    virtual std::optional<PopupParts> popup(ComponentWrite&) const { return std::nullopt; }
+    virtual std::optional<PopupParts> popup(const ComponentRead&) const { return std::nullopt; }
+    virtual void clearPopupCandidate(ComponentWrite&) const {}
+    virtual bool settlePopup(ComponentWrite&, const PopupParts&, int, ScrollRegion*) const { return false; }
+    virtual bool ownsPopupScroll(const ComponentRead&, const ScrollRegion&) const { return false; }
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a
     // press does not move the row under the pointer, and the keyboard menu hangs from the current row.
     virtual bool hasRowCursor() const { return false; }

@@ -68,6 +68,42 @@ void measureCanGrowStorageAndRemoveAnEarlierComponent() {
           "Retirement and growth preserve the order of surviving declarations");
 }
 
+void measurementDoesNotPublishAReopenedDropdown() {
+    auto ui = test::createUi();
+    const auto dropdown = test::requireValue(ui->addDropdown({.id = "choice"}, {{{"a"}, u"Alpha"}}));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, [](auto) { return [] {}; }})),
+          "Connect the dropdown read source");
+    check(bool(dropdown.connectImmediate([](const Change<DropdownHandle>&) { return Result{}; })),
+          "Connect the dropdown writer");
+    const auto node = layout::component(dropdown);
+    test::CallingMeasure measure;
+    ScrollState scroll;
+    int closedMeasurements = 0;
+    measure.call = [&] { ++closedMeasurements; };
+    check(bool(arrange(node, *ui, webAppearance(), measure, 320, 240, 1.f, scroll).result),
+          "Measure the closed dropdown");
+
+    check(bool(dropdown.open()), "Open dropdown before layout");
+    int measurements = 0;
+    bool reopened = false;
+    measure.call = [&] {
+        // The popup adds a line-height measurement before measuring its first option.
+        if (++measurements != closedMeasurements + 2) return;
+        reopened = bool(dropdown.open());
+    };
+    const auto interrupted = arrange(node, *ui, webAppearance(), measure, 320, 240, 1.f, scroll);
+    const auto hasPanel = [](const Frame& frame) {
+        return std::ranges::any_of(frame.overlays, [](const Placement& item) { return item.dropdownPanel; });
+    };
+    check(reopened && interrupted.result && test::requireValue(dropdown.describe()).expanded,
+          "The measurement callback reopened the same dropdown");
+    check(!hasPanel(interrupted), "Layout does not publish the interrupted opening");
+
+    measure.call = [] {};
+    const auto fresh = arrange(node, *ui, webAppearance(), measure, 320, 240, 1.f, scroll);
+    check(fresh.result && hasPanel(fresh), "A fresh layout publishes the new opening");
+}
+
 void registeredComponentReachesLayoutHitAndInput() {
     constexpr auto testKind = static_cast<ComponentKind>(100);
     TestComponent component;
@@ -840,6 +876,10 @@ TEST(layout, frame_input_failure_contracts) {
 
 TEST(layout, thumb_position_rounding) {
     thumbPositionRoundsAndClamps();
+}
+
+TEST(layout, measurement_does_not_publish_reopened_dropdown) {
+    measurementDoesNotPublishAReopenedDropdown();
 }
 
 TEST(layout, modal_long_dropdown) {

@@ -19,25 +19,73 @@ template <> struct TypeModule<DropdownHandle> {
         ScrollState scroll;
         bool reveal = true;  // the next layout of the popup scrolls the candidate into view
     };
-    static const State* find(const ComponentRead& c) { return c.state<State>(); }
-    // The same for a component known to be a dropdown; a missing state is an internal framework error.
-    static const State& at(const ComponentRead& c) {
-        if (const auto* state = c.state<State>()) return *state;
-        throw std::logic_error("Component has no dropdown state");
+    template <class Inspect>
+    static Result inspect(const ComponentRead& c, std::string_view site, Inspect&& inspectState) {
+        return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto* state = instance.state<State>();
+            if (!state) throw std::logic_error("Component has no dropdown state");
+            return inspectState(*state);
+        });
     }
-    static State& at(ComponentWrite& c) {
-        if (auto* state = c.state<State>()) return *state;
-        throw std::logic_error("Component has no dropdown state");
+    static bool confirmed(const ComponentRead& c) {
+        bool pending = false;
+        inspect(c, "Dropdown: confirm pending", [&](const State& state) -> Result {
+            pending = bool(state.connection.confirmed);
+            return {};
+        });
+        return pending;
     }
-    static const OptionItem* item(const State& state, const OptionValue& value) {
+    static Result installItems(ComponentWrite& c, std::vector<OptionItem>& items) {
+        return c.updateInstance("Ui::addDropdown", [&](ComponentWrite::Instance& instance) -> Result {
+            instance.state<State>()->connection.policy.items = std::move(items);
+            return {};
+        });
+    }
+    static Result checkItem(const State& state, const OptionValue& value, std::u16string_view disabledMessage) {
         const auto& items = state.connection.policy.items;
-        const auto it = std::find_if(items.begin(), items.end(), [&](const auto& o) { return o.value == value; });
-        return it == items.end() ? nullptr : &*it;
+        const auto found = std::ranges::find(items, value, &OptionItem::value);
+        if (found == items.end()) return {Status::invalidValue, u"Unknown option"};
+        if (!found->enabled) return {Status::disabled, std::u16string(disabledMessage)};
+        return {};
     }
-    static std::optional<PopupParts> popup(ComponentWrite& c) {
-        auto* state = c.state<State>();
-        if (!state) return std::nullopt;
-        return PopupParts{state->scroll, state->reveal, state->candidate, state->connection.policy.items.size()};
+    static PopupParts popupParts(const State& state) {
+        return {state.scroll.offset, state.reveal, state.candidate, state.connection.policy.items.size()};
+    }
+    static std::optional<PopupParts> popup(const ComponentRead& c) {
+        std::optional<PopupParts> parts;
+        inspect(c, "Dropdown: popup snapshot", [&](const State& state) -> Result {
+            parts = popupParts(state);
+            return {};
+        });
+        return parts;
+    }
+    static void clearPopupCandidate(ComponentWrite& c) {
+        c.clearPopupInstanceCandidate([](ComponentWrite::Instance& instance) {
+            instance.state<State>()->candidate.reset();
+        });
+    }
+    static bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) {
+        bool settled = false;
+        c.updateInstance("Dropdown: settle popup layout", [&](ComponentWrite::Instance& instance) -> Result {
+            auto& state = *instance.state<State>();
+            if (state.scroll.offset != expected.offset || state.reveal != expected.reveal ||
+                state.candidate != expected.candidate || state.connection.policy.items.size() != expected.items) return {};
+            state.scroll.offset = offset;
+            state.reveal = false;
+            // The retained frame uses the instance's stable scroll address and its original handle.
+            if (region) region->state = &state.scroll;
+            settled = true;
+            return {};
+        });
+        return settled;
+    }
+    static bool ownsPopupScroll(const ComponentRead& c, const ScrollRegion& region) {
+        bool owns = false;
+        inspect(c, "Dropdown: match popup scroll", [&](const State& state) -> Result {
+            owns = region.state == &state.scroll;
+            return {};
+        });
+        return owns;
     }
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
     // declaration borrows its value, items or handle until it has run.
@@ -45,11 +93,14 @@ template <> struct TypeModule<DropdownHandle> {
         return Operation{"DropdownHandle::select",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.availableOption(value); !r) return r;
-                const auto& state = at(c);
-                const auto* option = item(state, value);
-                if (!option) return usage(u"Unknown option");
-                if (!option->enabled) return {Status::disabled, u"Option is disabled"};
-                if (!state.connection.writable(c.hasGroupWriteTiming())) return usage(u"Connect an explicit write timing before editing");
+                const bool groupWrite = c.hasGroupWriteTiming();
+                const auto check = inspect(c, "DropdownHandle::select", [&](const State& state) -> Result {
+                    if (auto available = checkItem(state, value, u"Option is disabled"); !available) return available;
+                    if (!state.connection.writable(groupWrite)) return {Status::notSupported, u"Connect an explicit write timing before editing"};
+                    return {};
+                });
+                if (check.status == Status::invalidValue || check.status == Status::notSupported) return usage(check.message);
+                if (!check) return check;
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
@@ -68,7 +119,13 @@ template <> struct TypeModule<DropdownHandle> {
         return Operation{"DropdownHandle::open",
             [](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                if (!at(c).connection.writable(c.hasGroupWriteTiming())) return usage(u"Connect an explicit write timing before editing");
+                const bool groupWrite = c.hasGroupWriteTiming();
+                bool writable = false;
+                if (auto access = inspect(c, "DropdownHandle::open", [&](const State& state) -> Result {
+                        writable = state.connection.writable(groupWrite);
+                        return {};
+                    }); !access) return access;
+                if (!writable) return usage(u"Connect an explicit write timing before editing");
                 return {};
             },
             [](ComponentWrite& c) -> Result {
@@ -110,9 +167,11 @@ template <> struct TypeModule<DropdownHandle> {
         return Operation{"DropdownHandle::focus",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto r = c.availableOption(value); !r) return r;
-                const auto* option = item(at(c), value);
-                if (!option) return usage(u"Unknown option");
-                if (!option->enabled) return {Status::disabled, {}};
+                const auto check = inspect(c, "DropdownHandle::focus", [&](const State& state) -> Result {
+                    return checkItem(state, value, {});
+                });
+                if (check.status == Status::invalidValue) return usage(check.message);
+                if (!check) return check;
                 if (!c.popupOpen()) return usage(u"The dropdown is closed");
                 return {};
             },
@@ -122,9 +181,7 @@ template <> struct TypeModule<DropdownHandle> {
                 if (!c.popupOpen() || !c.focused()) return {Status::busy, u"The dropdown is no longer active"};
                 const auto result = c.updateInstance("DropdownHandle::focus", [&](ComponentWrite::Instance& instance) -> Result {
                     auto& state = *instance.state<State>();
-                    const auto* option = item(state, value);
-                    if (!option) return {Status::invalidValue, u"Unknown option"};
-                    if (!option->enabled) return {Status::disabled, {}};
+                    if (auto available = checkItem(state, value, {}); !available) return available;
                     state.candidate = value;
                     state.reveal = true;
                     return {};
@@ -146,7 +203,7 @@ template <> struct TypeModule<DropdownHandle> {
         if (verb == Verb::cancel) return c.perform(cancel());
         if (verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
-        if (verb == Verb::confirm && at(c).connection.confirmed) {
+        if (verb == Verb::confirm && confirmed(c)) {
             return c.perform(confirm());
         }
         return std::nullopt;
@@ -161,7 +218,11 @@ template <> struct TypeModule<DropdownHandle> {
             if (key.key == Key::enter || key.key == Key::space) {
                 if (key.repeat) return {};
                 if (!c.popupOpen()) return openByInput(c);
-                const auto candidate = at(c).candidate;
+                std::optional<OptionValue> candidate;
+                if (auto access = inspect(c, "dropdown key selection", [&](const State& state) -> Result {
+                        candidate = state.candidate;
+                        return {};
+                    }); !access) return access;
                 c.closePopup();
                 return candidate ? choose(c, *candidate) : Result{};
             }
@@ -170,32 +231,46 @@ template <> struct TypeModule<DropdownHandle> {
             if (key.key == Key::home) direction = 1;
             if (key.key == Key::end) direction = -1;
             if (!direction) return {};
-            auto& state = at(c);
-            const auto& items = state.connection.policy.items;
-            int n = static_cast<int>(items.size()), index = direction > 0 ? -1 : n;
-            if (key.key != Key::home && key.key != Key::end)
-                for (int i = 0; i < n; ++i) if (state.candidate && items[i].value == *state.candidate) { index = i; break; }
-            state.reveal = true;
-            for (int i = index + direction; i >= 0 && i < n; i += direction)
-                if (items[i].enabled) { state.candidate = items[i].value; break; }
-            c.invalidate();
-            return {};
+            const auto result = c.updateInstance("dropdown candidate navigation", [&](ComponentWrite::Instance& instance) -> Result {
+                auto& state = *instance.state<State>();
+                const auto& items = state.connection.policy.items;
+                int n = static_cast<int>(items.size()), index = direction > 0 ? -1 : n;
+                if (key.key != Key::home && key.key != Key::end)
+                    for (int i = 0; i < n; ++i) if (state.candidate && items[i].value == *state.candidate) { index = i; break; }
+                state.reveal = true;
+                for (int i = index + direction; i >= 0 && i < n; i += direction)
+                    if (items[i].enabled) { state.candidate = items[i].value; break; }
+                return {};
+            });
+            if (result) c.invalidate();
+            return result;
         });
     }
     // A press on a row of the open popup records that row's value; the release chooses it only over the same row.
     static void pointerDown(ComponentWrite& c, std::optional<std::size_t> option) {
-        const auto& items = at(c).connection.policy.items;
-        c.armPointer(option, c.popupOpen() && option && *option < items.size() ? std::optional<OptionValue>(items[*option].value) : std::nullopt);
+        std::optional<OptionValue> value;
+        if (c.popupOpen() && option) {
+            if (!inspect(c, "dropdown pointer press", [&](const State& state) -> Result {
+                    const auto& items = state.connection.policy.items;
+                    if (*option < items.size()) value = items[*option].value;
+                    return {};
+                })) return;
+        }
+        c.armPointer(option, std::move(value));
     }
     static Result pointerUp(ComponentWrite& c, const PointerRelease& release) {
         if (release.pressedValue) {
-            {
-                const auto& items = at(c).connection.policy.items;
-                if (!c.popupOpen() || !release.option || *release.option >= items.size() ||
-                    items[*release.option].value != *release.pressedValue) return {};
-            }
+            if (!c.popupOpen() || !release.option) return {};
+            bool same = false;
+            if (auto access = inspect(c, "dropdown pointer release", [&](const State& state) -> Result {
+                    const auto& items = state.connection.policy.items;
+                    same = *release.option < items.size() && items[*release.option].value == *release.pressedValue;
+                    return {};
+                }); !access) return access;
+            if (!same) return {};
+            const auto value = *release.pressedValue;
             c.closePopup();
-            return choose(c, *release.pressedValue);
+            return choose(c, value);
         }
         if (release.pressedOption || release.option) return {};
         return openByInput(c);
@@ -210,11 +285,14 @@ template <> struct TypeModule<DropdownHandle> {
                 return {};
             },
             [&items](ComponentWrite& c) -> Result {
-                auto& state = at(c);
-                auto& field = state.connection;
-                field.policy.items = std::move(items);
-                field.value = field.policy.shown(field.value);
-                state.candidate = field.policy.shown(state.candidate);
+                if (auto access = c.updateInstance("DropdownHandle::setItems", [&](ComponentWrite::Instance& instance) -> Result {
+                        auto& state = *instance.state<State>();
+                        auto& field = state.connection;
+                        field.policy.items = std::move(items);
+                        field.value = field.policy.shown(field.value);
+                        state.candidate = field.policy.shown(state.candidate);
+                        return {};
+                    }); !access) return access;
                 c.invalidate();
                 return c.notify();
             }};
@@ -229,22 +307,35 @@ public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::candidate, S::error, S::conflict}); }
     bool opensPopup() const override { return true; }
-    std::optional<PopupParts> popup(ComponentWrite& c) const override { return Module::popup(c); }
+    std::optional<PopupParts> popup(const ComponentRead& c) const override { return Module::popup(c); }
+    void clearPopupCandidate(ComponentWrite& c) const override { Module::clearPopupCandidate(c); }
+    bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) const override {
+        return Module::settlePopup(c, expected, offset, region);
+    }
+    bool ownsPopupScroll(const ComponentRead& c, const ScrollRegion& region) const override {
+        return Module::ownsPopupScroll(c, region);
+    }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        const auto* state = Module::find(c);
-        if (!state) return;
-        const auto& f = state->connection;
-        s.sourceConflict = diverged(f.connected, f.origin, f.sourceValue, f.value);
-        s.expanded = c.popupOpen(); s.candidate = state->candidate;
-        for (const auto& option : f.policy.items) {
-            bool selected = f.value && *f.value == option.value;
-            s.items.push_back({option.value, option.label, option.enabled, selected});
-            if (selected) s.value = option.label;
-        }
+        const bool expanded = c.popupOpen();
+        Module::inspect(c, "dropdown description", [&](const Module::State& state) -> Result {
+            const auto& f = state.connection;
+            s.sourceConflict = diverged(f.connected, f.origin, f.sourceValue, f.value);
+            s.expanded = expanded;
+            s.candidate = state.candidate;
+            for (const auto& option : f.policy.items) {
+                bool selected = f.value && *f.value == option.value;
+                s.items.push_back({option.value, option.label, option.enabled, selected});
+                if (selected) s.value = option.label;
+            }
+            return {};
+        });
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        const auto* state = Module::find(c);
-        if (state && state->connection.writable(c.hasGroupWriteTiming())) out.push_back(Admission::select);
+        const bool groupWrite = c.hasGroupWriteTiming();
+        Module::inspect(c, "dropdown admissions", [&](const Module::State& state) -> Result {
+            if (state.connection.writable(groupWrite)) out.push_back(Admission::select);
+            return {};
+        });
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (c.item) {
@@ -256,8 +347,7 @@ public:
         if (c.admits(Admission::select)) { out.push_back(Verb::open); out.push_back(Verb::cancel); }
     }
     bool confirmPending(const ComponentRead& c) const override {
-        const auto* state = Module::find(c);
-        return state && bool(state->connection.confirmed);
+        return Module::confirmed(c);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         auto write = c.write();
@@ -336,7 +426,7 @@ const ComponentType& dropdownType() {
 using DropdownModule = detail::TypeModule<DropdownHandle>;
 Query<DropdownHandle> Ui::addDropdown(ComponentConfig config, std::vector<OptionItem> items) {
     return detail::add<DropdownHandle>(state_.get(), ComponentKind::dropdown, std::move(config), "Ui::addDropdown",
-        [&items](detail::ComponentWrite& c) { DropdownModule::at(c).connection.policy.items = std::move(items); },
+        [&items](detail::ComponentWrite& c) { if (!DropdownModule::installItems(c, items)) throw std::logic_error("Cannot initialize dropdown items"); },
         [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
@@ -388,7 +478,13 @@ Query<ComponentSnapshot> DropdownHandle::describe() const {
 Query<std::optional<OptionValue>> DropdownHandle::draft() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
-        return {Status::ok, {}, DropdownModule::at(c).connection.value};
+        std::optional<OptionValue> value;
+        auto access = DropdownModule::inspect(c, "DropdownHandle::draft", [&](const DropdownModule::State& state) -> Result {
+            value = state.connection.value;
+            return {};
+        });
+        if (!access) return {access.status, std::move(access.message), std::nullopt};
+        return {Status::ok, {}, std::move(value)};
     });
 }
 }

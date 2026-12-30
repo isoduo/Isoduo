@@ -460,18 +460,33 @@ detail::UiState::~UiState() {
 std::optional<detail::PopupParts> detail::UiState::popupParts(std::string_view id) {
     auto* component = find(id);
     if (!component) return std::nullopt;
-    ComponentWrite write(*this, *component);
-    return componentType(component->kind).popup(write);
+    return componentType(component->kind).popup(ComponentRead(*this, *component));
 }
-detail::PopupParts detail::UiState::popupAt(std::string_view id) {
-    auto popup = popupParts(id);
-    if (!popup) throw std::logic_error("Component has no popup");
-    return *popup;
+std::optional<detail::PopupParts> detail::UiState::popupParts(const Placement& source) {
+    if (retiredComponent(source.component) || !popupOpen(source.id)) return std::nullopt;
+    return popupParts(source.id);
+}
+bool detail::UiState::settlePopup(const Placement& source, std::uint64_t revision, const PopupParts& expected,
+                                  int offset, ScrollRegion* region) {
+    if (revision != popupRevision_ || retiredComponent(source.component) || !popupOpen(source.id)) return false;
+    auto* component = find(source.id);
+    if (!component) return false;
+    ComponentWrite write(*this, *component);
+    return componentType(component->kind).settlePopup(write, expected, offset, region);
+}
+bool detail::UiState::ownsPopupScroll(const Placement& source, const ScrollRegion& region) {
+    if (source.component != region.component || retiredComponent(source.component) || !popupOpen(source.id)) return false;
+    auto* component = find(source.id);
+    if (!component) return false;
+    return componentType(component->kind).ownsPopupScroll(ComponentRead(*this, *component), region);
 }
 void detail::UiState::closePopup() {
     OperationScope operation(this);
     if (popupSource_.empty()) return;
-    if (auto popup = popupParts(popupSource_)) popup->candidate.reset();
+    if (auto* component = find(popupSource_)) {
+        ComponentWrite write(*this, *component);
+        componentType(component->kind).clearPopupCandidate(write);
+    }
     popupSource_.clear();
     if (invalidate_) invalidate_();
 }
@@ -2390,7 +2405,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
         if (!p.dropdownPanel) { semanticOrder_.push_back(p.id); semanticPositions_[p.id] = p.bounds; }
         auto& options = semanticOptions_[p.id];
         if (p.dropdownPanel) {
-            options.assign(popupAt(p.id).items, {});
+            if (const auto popup = popupParts(p)) options.assign(popup->items, {});
             for (std::size_t i=0; i<p.options.size() && p.optionStart+i < options.size(); ++i) options[p.optionStart+i] = intersect(p.options[i], p.clip);
         } else for (auto option : p.options) options.push_back(intersect(option, p.clip));
         components_.readInOrder([&](const Component& component) {
