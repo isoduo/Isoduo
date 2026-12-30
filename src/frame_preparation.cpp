@@ -62,6 +62,9 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
     };
     if (interrupted()) return result;
 
+    // A native repaint can be requested after page state changes outside the UI's invalidation path.
+    if (redraw && opportunity == FrameOpportunity::paint) host.invalidateLayout();
+
     const bool resuming = deferredTime.has_value();
     auto sample = deferredTime;
     if (!resuming) {
