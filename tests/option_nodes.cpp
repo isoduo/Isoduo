@@ -372,10 +372,15 @@ void snapshotReadBudget() {
     std::vector<SemanticEvent> events;
     auto subscription = test::requireValue(ui.semantics().subscribe([&](const auto& event) { events.push_back(event); }));
     reads = 0;
+    check(bool(ui.semantics().get({"list"})), "describe the list node");
+    const int ownerReads = reads;
+    reads = 0;
+    const auto children = ui.semantics().children({"list"});
+    check(children && children.get()->size() == 64, "enumerate every list option");
+    check(reads == ownerReads, "children describe the option owner once");
+    reads = 0;
     check(bool(button.focus()), "focus with an observed large option collection");
-    // Capturing a semantic event must not re-read the whole collection for every option.
-    // This generous constant budget permits several complete before/after reads, independently of item count.
-    check(reads <= 32, "semantic capture reads a collection a bounded number of times");
+    check(reads == 2 * ownerReads, "Before and after captures each describe the option owner once");
     ui.semantics().dispatchEvents();
     check(std::any_of(events.begin(), events.end(), [](const auto& event) {
         return event.kind == SemanticEventKind::focusChanged && event.ref == NodeRef{"button"};

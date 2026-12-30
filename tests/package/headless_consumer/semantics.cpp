@@ -116,10 +116,12 @@ void semanticActionAdmission() {
     auto label = ui.addLabel(std::move(labelConfig));
     check(bool(label), "Add a dynamic name to the button");
     bool replaceOnRead = false;
+    int nameReads = 0;
     int originalCalls = 0;
     int replacementCalls = 0;
     check(bool(button.get()->bind([&]() -> Result { ++originalCalls; return {}; })), "Bind original button action");
     auto labelRead = [&]() -> std::u16string {
+        ++nameReads;
         if (std::exchange(replaceOnRead, false)) {
             check(bool(button.get()->remove()), "Remove original during its semantic name read");
             check(session.node({"save"}).status == Status::notFound, "Removed node is unavailable");
@@ -137,11 +139,14 @@ void semanticActionAdmission() {
     check(session.perform(*save.get(), Verb::invoke).status == Status::notFound,
           "An action rejects a target replaced by a callback during resolution");
     check(!replaceOnRead && originalCalls == 0 && replacementCalls == 0, "Neither action ran during replacement");
-    check(session.perform(*save.get(), Verb::invoke).status == Status::notFound, "Stale snapshot rejects replacement");
+    nameReads = 0;
+    check(session.perform(*save.get(), Verb::invoke).status == Status::notFound && nameReads == 0,
+          "Stale snapshot rejects the replacement before reading its name");
     auto replacement = session.node({"save"});
-    check(replacement && replacement.get()->instance != save.get()->instance, "Replacement has a new instance");
-    check(bool(session.perform(*replacement.get(), Verb::invoke)) && replacementCalls == 1,
-          "Fresh snapshot invokes the replacement");
+    check(replacement && replacement.get()->instance != save.get()->instance &&
+          replacement.get()->name == u"Save" && nameReads == 1, "Fresh lookup reads the replacement's name once");
+    check(bool(session.perform(*replacement.get(), Verb::invoke)) && replacementCalls == 1 && nameReads == 2,
+          "Fresh snapshot action reads the replacement's name and invokes it once");
 }
 
 class FixedTextMeasure : public isoduo::TextMeasure {

@@ -1,8 +1,26 @@
 #include "semantic_panel.hpp"
 #include "core_internal.hpp"
+#include "menu_ids.hpp"
 
 namespace isoduo::detail {
-Query<NodeSnapshot> SemanticPanel::semanticGet(const NodeRef& ref) { return ui_.semanticGet(ref); }
+Query<NodeSnapshot> SemanticPanel::semanticGet(const NodeRef& ref, std::optional<std::uint64_t> expected) {
+    return ui_.semanticGet(ref, expected);
+}
+Query<NodeSnapshot> SemanticPanel::getExisting(Ui& ui, const NodeRef& ref, std::uint64_t instance) {
+    auto& state = access(ui);
+    return publicOperation(&state, [&] { return state.semanticGet(ref, instance); });
+}
+Query<NodeSnapshot> SemanticPanel::closedMenuOwner(Ui& ui, const SemanticEvent& event) {
+    const auto owner = menuOwnerId(event.ref.id);
+    if (!owner || !event.instance) return {Status::notFound, {}, {}};
+    const auto& owners = access(ui).closedMenuOwners_;
+    const auto entry = owners.find(*event.instance);
+    if (entry == owners.end()) return {Status::notFound, {}, {}};
+    return getExisting(ui, {std::string(*owner)}, entry->second);
+}
+Result SemanticPanel::performExisting(Ui& ui, const NodeRef& ref, std::uint64_t instance, Verb verb, Argument argument) {
+    return access(ui).performSemanticExisting(ref, instance, verb, std::move(argument));
+}
 Query<std::vector<NodeRef>> SemanticPanel::semanticChildren(const NodeRef& parent) { return ui_.semanticChildren(parent); }
 Query<Palette> SemanticPanel::semanticPalette() { return ui_.semanticPalette(); }
 Query<Color> SemanticPanel::semanticTextColor(const NodeRef& ref, std::string_view name) {
