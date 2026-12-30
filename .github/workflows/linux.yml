@@ -80,14 +80,25 @@ jobs:
         id: install_packages
         run: cmake -P cmake/ci/InstallLinuxPackages.cmake
       - name: Configure core
-        env:
-          ISODUO_BENCHMARK_BASELINE_DIR: ${{ vars.ISODUO_BENCHMARK_BASELINE_DIR }}
         run: >-
           cmake --preset linux-${{ matrix.compiler }}-release-core
           -DISODUO_BUILD_TESTING=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }}
           -DISODUO_BUILD_BENCHMARKS=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }}
-          "-DISODUO_BENCHMARK_BASELINE_DIR=$ISODUO_BENCHMARK_BASELINE_DIR"
+          "-DISODUO_BENCHMARK_BASELINE_DIR=${{ runner.temp }}/benchmark-baseline"
           -DISODUO_BENCHMARK_MACHINE_CLASS=github-ubuntu-24.04-${{ runner.arch }}
+      - name: Identify comparable benchmark baselines
+        id: benchmark_key
+        if: matrix.compiler == 'clang'
+        run: cmake -DMODE=key -DBUILD_DIR=build/linux-clang-release-core -DCONFIG=Release -P cmake/ci/ComponentBenchmarkBaseline.cmake
+      - name: Restore the latest comparable main benchmark baseline
+        if: matrix.compiler == 'clang'
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/benchmark-baseline
+          key: component-benchmark-${{ steps.benchmark_key.outputs.key }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            component-benchmark-${{ steps.benchmark_key.outputs.key }}-
       - name: Build ${{ matrix.compiler == 'clang' && 'Clang' || 'GCC' }} core
         id: core_build
         run: cmake --build --preset linux-${{ matrix.compiler }}-release-core
@@ -140,6 +151,9 @@ jobs:
             build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/second/comparison/*.png
             build/linux-${{ matrix.compiler }}-release-core/package-contract/headless-consumer/reviewed/*-same/second/before-resize/*.png
           if-no-files-found: ignore
+      - name: Report benchmark deltas
+        if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.remaining.outcome != 'skipped' }}
+        run: cmake -DMODE=report -DBUILD_DIR=build/linux-clang-release-core -P cmake/ci/ComponentBenchmarkBaseline.cmake
       - name: Keep core results and component benchmark reports
         if: ${{ !cancelled() && matrix.compiler == 'clang' && steps.core_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -158,6 +172,18 @@ jobs:
           name: core-checks-linux-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/remaining-core/
           if-no-files-found: error
+      - name: Collect this main run's benchmark baseline
+        if: success() && matrix.compiler == 'clang' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: >-
+          cmake -DMODE=store -DBUILD_DIR=build/linux-clang-release-core
+          "-DBASELINE_DIR=${{ runner.temp }}/benchmark-baseline" -P cmake/ci/ComponentBenchmarkBaseline.cmake
+      - name: Save this main run's benchmark baseline
+        if: success() && matrix.compiler == 'clang' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/benchmark-baseline
+          key: component-benchmark-${{ steps.benchmark_key.outputs.key }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Report compiler cache hit rate
         id: compiler_cache
         if: ${{ !cancelled() }}

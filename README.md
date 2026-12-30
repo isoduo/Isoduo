@@ -862,12 +862,16 @@ The screen workloads use 320 x 240 and 1280 x 720 viewports with 100 and
 1,000 components. Existing lifecycle workloads also cover 10,000 components. They cover arrangement after scrolling or
 resizing, successful hits, clipped misses, and draw-list geometry.
 The scroll case changes a viewport offset through the frame input interface
-before running the current layout implementation. The draw case measures
-recording geometry commands without font shaping or GPU submission.
+before running the current layout implementation. The draw case measures the
+desktop hosts' draw list generation, including text shaping with a font from
+the repository and glyph command recording. Rasterization and GPU submission
+are outside it.
 
 Run CTest with `-R '^component_benchmark_(compare|report)$'` in the enabled
-build. Completed operations and repeatable allocation counts are required.
-A control executes an extra hit query and must fail the work-count check.
+build. Completed operations, repeatable allocation counts and the per-workload
+limits in `tests/component_benchmark_limits.cmake` are required. Controls
+execute an extra hit query and add extra paint, and both must fail their count
+checks.
 
 The Linux Clang core job retains the raw reports and a comparison table. For
 each screen workload and instrumentation mode, the first three repetitions establish
@@ -878,12 +882,19 @@ not overlap and the median increase exceeds their combined widths.
 
 To compare independently saved reports, run
 `cmake -DBASELINE=<saved-json> -DCANDIDATE=<new-json> -P tests/compare_component_benchmark_reports.cmake`.
-Pass `-DOUTPUT=<scratch-path>` to retain the comparison. An enabled CI build
+Pass `-DOUTPUT=<scratch-path>` to retain the comparison. An enabled build
 accepts a trusted directory of baseline screen reports through
-`ISODUO_BENCHMARK_BASELINE_DIR`. With no supplied baseline, its artifact
-records that absence alongside the same-run calibration. Saved inputs are
-checked for clean source identity, build, host, configuration, instrumentation,
-workload, completed operations and sampling compatibility.
+`ISODUO_BENCHMARK_BASELINE_DIR`.
+
+In CI, a successful push to `main` saves its screen reports in the Actions
+cache. Later Linux Clang core runs restore the newest entry with the same
+compiler, configuration, build flags, machine class, CPU model and core count.
+Pull requests only read it. The job summary and the artifact show each delta
+with the baseline's revision. A missing, evicted, incompatible or damaged
+baseline is reported as `no comparable baseline` and does not fail the build.
+Saved inputs are checked for clean source identity, build, host,
+configuration, instrumentation, workload, completed operations and sampling
+compatibility.
 The host is the default comparison scope. Set `ISODUO_BENCHMARK_MACHINE_CLASS`
 only for equivalent machines. The CPU model and reported CPU/cache topology
 must still match. Comparable pairs

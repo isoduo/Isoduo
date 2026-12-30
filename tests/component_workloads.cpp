@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 #ifdef ISODUO_COMPONENT_BENCHMARK
+#include "desktop_paint.hpp"
 #include "screen_workloads.hpp"
 #include <algorithm>
 #include <benchmark/benchmark.h>
@@ -246,7 +247,9 @@ void repeatedUpdates(std::size_t size) {
     });
 }
 
-void screenWorkload(std::size_t size, const char* name, bool injectExtraHit) {
+enum class Injection { none, extraHit, extraPaint };
+
+void screenWorkload(std::size_t size, const char* name, Injection injection) {
     const std::string_view phase = name;
     workload::Screen screen(size);
     if (size > 100) {
@@ -279,7 +282,7 @@ void screenWorkload(std::size_t size, const char* name, bool injectExtraHit) {
         const int x = target->bounds.x + target->bounds.w / 2;
         const int y = target->bounds.y + target->bounds.h / 2;
         check(target->clip.contains(x, y) == hit, "Expected distinct visible and clipped targets");
-        const bool inject = hit && injectExtraHit;
+        const bool inject = hit && injection == Injection::extraHit;
         measure(size, name, [&] {
             std::size_t completed = 0;
             for (std::size_t index = 0; index < updateCount + static_cast<std::size_t>(inject); ++index) {
@@ -291,41 +294,60 @@ void screenWorkload(std::size_t size, const char* name, bool injectExtraHit) {
             return completed;
         });
     } else {
+        // A controlled font keeps the glyph commands independent of the installed fonts.
+        bool fontFailed = false;
+        detail::Text text([](std::u16string_view) { return detail::FontFile{ISODUO_WORKLOAD_FONT, 0, {}}; },
+                          [&](const RenderDiagnostic&) { fontFailed = true; });
+        text.setFontResolution({u"Reference", u"Reference", true, {}}, {});
+        check(text.hasFont(), "Benchmark font could not be loaded");
+        detail::ShapedMeasure shaped(text);
+        Frame drawn = initial;
+        if (injection == Injection::extraPaint) {
+            // An open context menu is extra paint that only the product's draw list generation adds.
+            MenuItem item;
+            item.id = "app.item";
+            item.label = u"Item";
+            check(bool(screen.ui->addContextMenu(screen.first, {item})) &&
+                  bool(screen.ui->openContextMenu(screen.first, MenuPosition{5, 5})), "Could not open the extra menu");
+            drawn = screen.arrange();
+        }
         detail::RecordingCanvas canvas(screen.width, screen.height, {0, 0, 0});
-        auto& state = detail::access(*screen.ui);
         using Type = detail::DrawCommand::Type;
         measure(size, name, [&] {
-            for (const auto& item : initial.items) {
-                canvas.clip = item.clip;
-                auto semantics = state.describe(item.id);
-                check(semantics.has_value(), "Placed component must remain live");
-                canvas.beginGroup(item.id, false, false);
-                workload::GeometryPaint paint(screen, item, *semantics, canvas);
-                detail::componentType(item.kind).paint(paint);
-                canvas.endGroup();
-            }
+            detail::paintDesktop(canvas, drawn, 1.f, true, *screen.ui, webAppearance(), text, shaped);
             return std::count_if(canvas.list.commands.begin(), canvas.list.commands.end(),
                                  [](const auto& command) { return command.type == Type::beginGroup; });
         });
+        check(!fontFailed, "Benchmark font lacks a required glyph");
         const auto& commands = canvas.list.commands;
+        // One clear, two group markers per component, a clip with each of the size + 2 shapes and
+        // of the six "Run" glyphs, and the scrollbar's clipped track and thumb.
+        const auto expectedCommands = 4 * size + 21;
+        const auto counted = "Unexpected draw command count: " + std::to_string(commands.size()) + " instead of " +
+                             std::to_string(expectedCommands);
+        check(commands.size() == expectedCommands, counted.c_str());
         check(commands.front().type == Type::clear, "Draw list must start with a clear");
         auto cursor = commands.begin() + 1;
+        const auto clipped = [&](Rect clip, Type first, Type second) {
+            check(cursor != commands.end() && cursor->type == Type::clip && cursor->rect == clip,
+                  "Draw primitive must retain the placement clip");
+            ++cursor;
+            check(cursor != commands.end() && (cursor->type == first || cursor->type == second),
+                  "Unexpected draw primitive");
+            ++cursor;
+        };
         for (const auto& item : initial.items) {
             check(cursor != commands.end() && cursor->type == Type::beginGroup && cursor->owner == item.id,
                   "Draw groups must follow placement order");
             ++cursor;
-            const int expectedPrimitives = item.kind == ComponentKind::button ? 2 : 1;
-            for (int primitive = 0; primitive < expectedPrimitives; ++primitive) {
-                check(cursor != commands.end() && cursor->type == Type::clip && cursor->rect == item.clip,
-                      "Draw primitive must retain the placement clip");
-                ++cursor;
-                check(cursor != commands.end() && (cursor->type == Type::fill || cursor->type == Type::rounded),
-                      "Expected a geometry primitive");
-                ++cursor;
-            }
+            const bool button = item.kind == ComponentKind::button;
+            for (int shape = 0; shape < (button ? 2 : 1); ++shape) clipped(item.clip, Type::fill, Type::rounded);
+            for (int glyph = 0; glyph < (button ? 3 : 0); ++glyph) clipped(item.clip, Type::glyph, Type::glyph);
             check(cursor != commands.end() && cursor->type == Type::endGroup, "Unexpected extra primitives");
             ++cursor;
         }
+        check(initial.regions.size() == 1, "Expected one scrolled region");
+        for (int part = 0; part < 2; ++part) clipped(initial.regions.front().clip, Type::rounded, Type::rounded);
         check(cursor == commands.end(), "Unexpected trailing draw commands");
     }
 }
@@ -367,8 +389,10 @@ void registerWorkload(const char* phase, Work work, std::size_t expected = 0, bo
 
 int main(int argc, char** argv) {
 #ifdef ISODUO_COMPONENT_BENCHMARK
-    const bool injectExtraHit = argc > 1 && std::string_view(argv[1]) == "--inject-extra-hit";
-    if (injectExtraHit) {
+    const std::string_view flag = argc > 1 ? argv[1] : "";
+    const auto injection = flag == "--inject-extra-hit" ? Injection::extraHit
+                         : flag == "--inject-extra-paint" ? Injection::extraPaint : Injection::none;
+    if (injection != Injection::none) {
         std::move(argv + 2, argv + argc + 1, argv + 1);
         --argc;
     }
@@ -391,7 +415,7 @@ int main(int argc, char** argv) {
     registerWorkload("propagate", [](std::size_t size) { selection(size, "propagate", false, false); }, 1);
     registerWorkload("repeatedUpdates", repeatedUpdates, updateCount);
     for (const char* phase : {"resizeLayout", "scrollLayout", "hit", "miss", "drawList"})
-        registerWorkload(phase, [phase, injectExtraHit](std::size_t size) { screenWorkload(size, phase, injectExtraHit); },
+        registerWorkload(phase, [phase, injection](std::size_t size) { screenWorkload(size, phase, injection); },
                          std::string_view(phase) == "hit" || std::string_view(phase) == "miss" ? updateCount : 0, true);
     // Prime lazy runtime state before the first reported repetition. Each
     // reported iteration still constructs and checks its own fixture.
