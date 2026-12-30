@@ -4,6 +4,25 @@ file(STRINGS "${INVENTORY}" crosswalk)
 if(DEFINED ADDITIONS)
   file(STRINGS "${ADDITIONS}" additions)
   list(APPEND crosswalk ${additions})
+  # Frame cases added after the migration inventories were frozen.
+  foreach(name IN ITEMS
+      callback_layout_pass_yields_with_an_invalidation
+      canceling_during_pause_keeps_redraw
+      deferred_paint_keeps_redraw_and_continuation
+      delayed_paint_uses_current_layout_and_original_time
+      failed_callback_cancels_only_its_continuation
+      hidden_window_resumes_with_fresh_time
+      minimized_window_resumes_with_current_geometry
+      nested_paint_leaves_one_handoff
+      occluded_window_resumes_with_fresh_time
+      renderer_rebuild_discards_unfinished_time
+      renderer_recovery_waits_for_visibility
+      source_read_retires_a_component_from_the_frame
+      stop_discards_an_unfinished_frame_and_requests
+      stop_during_initial_layout_skips_dispatch
+      thrown_callback_skips_later_callbacks_and_layout)
+    list(APPEND crosswalk "host_session_frame.${name}\tDesktop\t${name}")
+  endforeach()
 endif()
 set(expected)
 set(suites)

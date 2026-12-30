@@ -377,6 +377,7 @@ public:
                             const HostClaim* testingHost = nullptr);
     bool framesReady() const;
     bool hasFrameRequests() const;
+    void discardFrameRequests() noexcept;
     std::function<void()> scheduleFrames;
     bool animationRunning() const;            // host: schedule the next frame only while true
     // Thumb position as a 0..1 share of the track while a transition runs; nothing otherwise.

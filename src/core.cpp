@@ -183,6 +183,7 @@ void detail::UiState::stop(StopReasonKind kind, std::string_view where, std::exc
     auto reason = std::make_shared<StopReason>(StopReason{kind, std::string(where), {}});
     stopReason_ = reason;
     semanticPending_.clear();
+    discardFrameRequests();
     if (exception) {
         try {
             std::rethrow_exception(exception);
