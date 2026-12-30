@@ -35,10 +35,10 @@ public:
             for (const auto& error : outcome.errors) {
                 const auto member = std::ranges::find(members, error.field, &ConfirmationMember::field);
                 if (member == members.end()) continue;
-                setError(member->id, error.message);
+                setError(*member, error.message);
                 if (!error.message.empty() && member < first) first = member;
             }
-            if (first != members.end()) focusError(first->id);
+            if (first != members.end()) focusError(*first);
         }
     };
 

@@ -39,9 +39,12 @@ template <> struct TypeModule<RadioGroupHandle> {
                 return {};
             },
             [&value](ComponentWrite& c) -> Result {
-                auto& radio = field(c);
-                if (radio.value == value) return {};
-                return radio.edit(c, value);
+                bool same = false;
+                if (auto access = c.inspectInstance("RadioGroupHandle::select", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        same = instance.state<State>()->connection.value == value;
+                        return {};
+                    }); !access) return access;
+                return same ? Result{} : RadioConnection::edit(c, value);
             }};
     }
     // A selection by key or pointer. Like a semantic request it reports no usage diagnostic. `value` is copied: the write
@@ -210,8 +213,10 @@ public:
             if (key.repeat) return {};
             int direction = key.key == Key::right || key.key == Key::down ? 1 : key.key == Key::left || key.key == Key::up ? -1 : 0;
             if (!direction) return {};
-            const auto& items = Module::field(c).policy.items;
-            const auto target = focusOption(*c.describe());
+            const auto snapshot = c.describe();
+            if (!snapshot) return {Status::notFound, std::u16string(componentGone)};
+            const auto& items = snapshot->items;
+            const auto target = focusOption(*snapshot);
             int n = static_cast<int>(items.size()), index = direction > 0 ? -1 : n;
             for (int i = 0; i < n; ++i) if (items[i].value == target) { index = i; break; }
             for (int i = index + direction; i >= 0 && i < n; i += direction)
@@ -222,9 +227,14 @@ public:
     }
     void pointerDown(ComponentWrite& c, std::optional<std::size_t> option) const override { c.armPointer(option); }
     Result pointerUp(ComponentWrite& c, const PointerRelease& release) const override {
-        const auto& items = Module::field(c).policy.items;
-        if (!release.pressedOption || release.pressedOption != release.option || *release.option >= items.size()) return {};
-        return Module::selectByUser(c, items[*release.option].value);
+        if (!release.pressedOption || release.pressedOption != release.option) return {};
+        std::optional<OptionValue> value;
+        if (auto access = c.inspectInstance("radio group pointer release", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& items = instance.state<Module::State>()->connection.policy.items;
+                if (*release.option < items.size()) value = items[*release.option].value;
+                return {};
+            }); !access) return access;
+        return value ? Module::selectByUser(c, std::move(*value)) : Result{};
     }
 private:
     // The framework's check of an arrangement. The parts a radio group has follow from its content alone: a group label, an
