@@ -414,7 +414,7 @@ jobs:
       - name: Build instrumented Clang core
         run: cmake --build --preset linux-clang-release-core
       - name: Exercise coverage collection and policy
-        run: ctest --preset linux-clang-release-core --no-tests=error -R '^(llvm_coverage_driver|changed_coverage_policy)$' --output-on-failure
+        run: ctest --preset linux-clang-release-core --no-tests=error -R '^(llvm_coverage_driver|llvm_coverage_icu_unavailable|changed_coverage_policy)$' --output-on-failure
       - name: Measure coverage
         env:
           COVERAGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}

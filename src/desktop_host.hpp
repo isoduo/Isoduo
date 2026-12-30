@@ -60,7 +60,7 @@ public:
     static bool touchSignature(std::uintptr_t extraInfo);
     // Test seam: replaces the extra-info read, which a posted message cannot carry.
     void touchSource(std::function<bool()> source) { touchSource_ = std::move(source); }
-    void paint();                           // arrange, draw and present one frame
+    void paint();                           // explicit paint for native verification, including hidden test windows
     // Arrange and raster offscreen at an arbitrary physical size; saves a 32-bit BMP.
     Frame render(int width, int height, float scale, const std::filesystem::path& bmp, Image* pixels = nullptr);
     bool compareLegacy(int width, int height, float scale);
@@ -109,6 +109,8 @@ public:
     bool imeAssociated() const { return imeAssociated_; }
     UINT scheduledTimerDelay() const { return timerDelay_; }  // 0 while HostSession reports no time
     void deliverTimerForTest();
+    // Controls the time seen by the native timer and the shared frame preparation in event-order tests.
+    void clockSource(std::function<HostSession::Clock::time_point()> clock) { clockSource_ = std::move(clock); }
     bool windowHidden() const { return hidden_; }
     void close();
     void requestQuit() { quit_ = true; }
@@ -194,7 +196,7 @@ private:
     ClientGeometry geometry() const override;  // the client area and the scale it is drawn at
     void requestRedraw() override;
     bool live() const;
-    void arrangeFrame(HostSession&) override { relayout(); }
+    void arrangeFrame(HostSession&) override { updateLayout(); }
     void capturePointer() override { SetCapture(window_); }
     void releasePointer() override;
     bool releasingCapture_ = false;    // our own release also reports WM_CAPTURECHANGED
@@ -206,6 +208,7 @@ private:
     void scheduleDragScroll();         // the native timer follows the session's drag deadline
     void prepareAtlas(float scale);
     void updateLayout();               // make the current frame match the client area, if it has one
+    void paintFrame(HostSession::FrameOpportunity opportunity);
     Frame arrangeAt(int width, int height, float scale);  // offscreen: the current frame is left alone
     void configureFont(std::u16string_view family);
     void release();
@@ -235,8 +238,8 @@ private:
     std::function<bool()> coveredReader_;
     CompositionReader compositionReader_;
     bool hidden_ = false, covered_ = false;
-    std::uint64_t layoutRevision_ = 0;
-    std::optional<std::chrono::steady_clock::time_point> pendingPaintTime_;
+    std::function<HostSession::Clock::time_point()> clockSource_;
+    HostSession::Clock::time_point now() const override { return clockSource_ ? clockSource_() : HostSession::Window::now(); }
     std::optional<std::chrono::steady_clock::time_point> timerDue_;  // what the native timer is set for
     UINT timerDelay_ = 0;
     void refreshSystemAnimations();
