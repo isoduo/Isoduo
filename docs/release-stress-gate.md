@@ -1,0 +1,103 @@
+# Release stress gate
+
+A manual **Release** dispatch on `main` runs `clipboard-stress` and
+`uia-stress` after `decide` succeeds. Each job takes its own disposable
+GitHub-hosted Windows runner and checks out the dispatch SHA. PRs, pushes,
+tags, schedules and manual full verification cannot start either suite.
+
+Whether the results decide the draft depends on one committed file,
+`cmake/ci/StressPromotion.json`. **It does not exist yet.** No promotion
+evidence has been recorded.
+
+| Record | Stress jobs | Draft |
+| --- | --- | --- |
+| Absent | Advisory trials. `continue-on-error` applies. | `draft` needs only `decide` and `archives` and does not wait for the trials. |
+| Complete | Required. | `draft-promoted` waits for both suites and both archive jobs, then applies the gate. |
+| Present but partial or malformed | `decide` fails, so none start. | No draft. The `release_promotion` CTest fails too. |
+
+A damaged record stops the release instead of returning the suites to
+trials.
+
+## Trials while unpromoted
+
+Each job reports its step outcome through `report-checks`. The advisory
+**Candidate verification report** lists `clipboard_stress` and `uia-stress`
+as `trial` rows with their outcome, or `missing` when a job reported nothing.
+A failed or cancelled trial does not change the draft. GitHub may show the
+workflow run as successful when a trial job failed, so read the report or the
+job list.
+
+Because the Release concurrency group does not cancel runs, a second dispatch
+waits for the trials of the first even after its draft exists. Cancelling the
+first run also cancels its trials, which breaks a reliability streak.
+
+The clipboard job uploads its TSV, run record and logs as
+`release-evidence-<attempt>-clipboard`, subject to the repository's artifact
+access and retention. The UIA evidence directory is not uploaded. Its job log
+keeps the case outcomes of a failed iteration only, and passing iterations are
+not retained.
+
+## Promotion
+
+Commit the record only after both criteria are met, from
+[the clipboard trial](../cmake/ci/ClipboardCandidate.md) (three dispatches)
+and [the UIA trial](uia-candidate-trial.md) (five dispatches). The record is
+the author's statement about those runs. CI checks its shape, not whether the
+runs happened or were consecutive.
+
+```json
+{
+  "version": 1,
+  "clipboard_stress": [
+    {"revision": "<40 hex>", "run_id": 1, "attempt": 1, "web": 100, "material": 100}
+  ],
+  "uia-stress": [
+    {"revision": "<40 hex>", "run_id": 1, "attempt": 1, "web": 20, "material": 20}
+  ]
+}
+```
+
+`clipboard_stress` needs exactly three entries and `uia-stress` exactly five,
+with distinct `run_id` values within each list and `attempt` 1. No other
+member is accepted. The example above is too short to be valid.
+
+## The gate
+
+`draft-promoted` runs `cmake/ci/GateRelease.cmake` before the eligibility
+recheck. It blocks the draft unless all of these hold.
+
+- The run is a manual dispatch on `main`, and `decide` read the same record.
+- `decide`, `archives` (both archive jobs), `clipboard-stress` and
+  `uia-stress` each concluded `success`.
+- Each suite supplied one receipt naming this repository, SHA, run, attempt
+  and `windows-clang-cl-release`, with 100 or 20 iterations per appearance.
+
+A stress job writes its receipt only after its own inventory accepted every
+first-attempt iteration. Receipts from another attempt are not accepted, so
+"Re-run failed jobs" cannot combine an earlier pass with a later one. "Re-run
+all jobs" or a new dispatch starts over.
+
+The draft job then repeats `DecideRelease.cmake` and creates the draft on the
+dispatch SHA, even if `main` has advanced. GitHub offers no atomic "create
+unless a draft exists", so a draft made by hand between those two steps is
+not detected. Check the Releases page for a second draft before publishing.
+
+## Before publishing
+
+Promotion does not remove these.
+
+- Author-machine verification ([ADR 0021](adr/0021-cpp-cmake-and-private-verification.md)).
+- Real IME interaction, mixed-DPI transitions and clipboard interoperability
+  with real services.
+- Reviewing the draft and publishing it by hand.
+
+After promotion and owner review, two private repetitions can be retired for
+a matching SHA and configuration: the 200-iteration clipboard run (100 per
+appearance) and the 40-invocation full UIA run (20 per appearance). Keep both
+until then.
+
+## Runner cost
+
+Unmeasured. No hosted run of either job exists. Each dispatch adds two Windows
+jobs with their own desktop build, limited to 60 minutes for clipboard and 120
+minutes for UIA.

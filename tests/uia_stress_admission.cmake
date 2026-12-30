@@ -35,7 +35,7 @@ file(WRITE "${root}/CMakeCache.txt" "")
 function(expect name plan diagnostic)
   file(WRITE "${PLAN}" "${plan}")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DELIGIBLE_REVISION=${REVISION}"
-    "-DPLAN=${PLAN}" "-DBUILD_DIR=${root}" "-DEVIDENCE_DIR=${root}/evidence"
+    "-DRECORD=${root}/StressPromotion.json" "-DPLAN=${PLAN}" "-DBUILD_DIR=${root}" "-DEVIDENCE_DIR=${root}/evidence"
     -DISOLATED_DESKTOP=ON -P "${ci}/RunUiaStress.cmake"
     RESULT_VARIABLE result ERROR_VARIABLE errors TIMEOUT 15)
   string(REGEX REPLACE "[ \t\r\n]+" " " message_text "${errors}")
@@ -78,4 +78,20 @@ foreach(field IN ITEMS proposed actual)
     expect("check ${field}=${value}" "${changed}" "${rejection}")
   endforeach()
 endforeach()
+# The plan the Release job writes by default is admitted too.
+set(record "${root}/StressPromotion.json")
+set(RECORD "${record}")
+unset(CANDIDATE_CHECKS)
+verification_plan()
+file(READ "${PLAN}" default_plan)
+expect(default-plan "${default_plan}" "needs a clean clang-cl Release build")
+
+# The plan's status follows the promotion record.
+include("${CMAKE_CURRENT_LIST_DIR}/promotion_fixture.cmake")
+string(JSON promoted_plan SET "${candidate}" checks "${check}" status [["required"]])
+expect(required-without-record "${promoted_plan}" "${rejection}")
+promotion_fixture(complete)
+file(WRITE "${record}" "${complete}")
+expect(trial-after-promotion "${candidate}" "${rejection}")
+expect(required-after-promotion "${promoted_plan}" "needs a clean clang-cl Release build")
 file(REMOVE_RECURSE "${root}")

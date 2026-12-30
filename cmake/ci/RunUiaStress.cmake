@@ -2,9 +2,10 @@ cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationRequest.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationVerdict.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/UiaStressInventory.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/CandidateDesktop.cmake")
 
-# Invoked by a future advisory job after the existing release eligibility
-# check succeeds. The job must own a disposable interactive Windows VM.
+# Invoked by RunUiaCandidate.cmake after the release eligibility check
+# succeeds. The job must own a disposable interactive Windows VM.
 verification_request()
 if(NOT WIN32 OR NOT actual STREQUAL "candidate" OR NOT ELIGIBLE_REVISION STREQUAL "$ENV{GITHUB_SHA}"
    OR NOT ISOLATED_DESKTOP)
@@ -41,7 +42,8 @@ require_plan_field(STRING "${configuration}" checks "${check}" configuration)
 require_plan_field(STRING windows checks "${check}" group)
 require_plan_field(STRING windows checks "${check}" platform)
 require_plan_field(STRING candidate-only checks "${check}" scope)
-require_plan_field(STRING trial checks "${check}" status)
+stress_candidate_status(status)
+require_plan_field(STRING "${status}" checks "${check}" status)
 require_plan_field(BOOLEAN ON checks "${check}" proposed)
 require_plan_field(BOOLEAN ON checks "${check}" actual)
 
@@ -52,10 +54,9 @@ if(NOT source STREQUAL "commit=${revision};dirty=false"
    OR NOT cache MATCHES "CMAKE_CXX_COMPILER:[^=]+=[^;]*[/\\\\]clang-cl(\\.exe)?(;|$)")
   message(FATAL_ERROR "UIA stress needs a clean clang-cl Release build of ${revision}")
 endif()
-file(LOCK "$ENV{LOCALAPPDATA}/IsoduoCandidateDesktop.lock" GUARD PROCESS TIMEOUT 0
-  RESULT_VARIABLE lock)
-if(NOT lock STREQUAL "0" OR EXISTS "${EVIDENCE_DIR}")
-  message(FATAL_ERROR "Candidate desktop or evidence directory is already in use")
+lock_candidate_desktop()
+if(EXISTS "${EVIDENCE_DIR}")
+  message(FATAL_ERROR "Candidate evidence directory is already in use")
 endif()
 file(MAKE_DIRECTORY "${EVIDENCE_DIR}")
 

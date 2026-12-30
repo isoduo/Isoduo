@@ -18,12 +18,15 @@ jobs:
       # Write access only so that GitHub lists existing drafts; this job changes nothing.
       contents: write
       actions: read
+    outputs:
+      stress: ${{ steps.decide.outputs.stress }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Decide the release
+        id: decide
         env:
           GH_TOKEN: ${{ github.token }}
         run: cmake -P cmake/ci/DecideRelease.cmake
@@ -32,19 +35,117 @@ jobs:
     needs: decide
     uses: ./.github/workflows/archives.yml
 
-  draft:
-    needs: [decide, archives]
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
+  # Both suites run on every eligible dispatch, each on its own disposable
+  # desktop. Until cmake/ci/StressPromotion.json is committed they are trials:
+  # they may fail and the draft does not wait. See docs/release-stress-gate.md.
+  clipboard-stress:
+    needs: decide
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    continue-on-error: ${{ needs.decide.outputs.stress != 'promoted' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env: &mesa
+      MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
+      MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
+      GALLIUM_DRIVER: llvmpipe
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # Decide again: someone may have drafted this version while the archives were building.
+      - name: Run the clipboard stress suite
+        id: stress
+        env:
+          RELEASE_DECISION: ${{ needs.decide.result }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: cmake -P cmake/ci/RunClipboardCandidate.cmake
+      - name: Upload the receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-stress-${{ github.run_attempt }}-clipboard
+          path: ${{ runner.temp }}/clipboard-${{ github.run_id }}-${{ github.run_attempt }}/receipt/
+          if-no-files-found: error
+      - name: Upload the first-attempt evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-${{ github.run_attempt }}-clipboard
+          path: |
+            ${{ runner.temp }}/clipboard-${{ github.run_id }}-${{ github.run_attempt }}/clipboard.tsv
+            ${{ runner.temp }}/clipboard-${{ github.run_id }}-${{ github.run_attempt }}/run.txt
+            ${{ runner.temp }}/clipboard-${{ github.run_id }}-${{ github.run_attempt }}/stdout.log
+            ${{ runner.temp }}/clipboard-${{ github.run_id }}-${{ github.run_attempt }}/stderr.log
+          if-no-files-found: warn
+      - uses: ./.github/actions/report-checks
+        if: always()
+        with:
+          producer: clipboard-stress
+          checks: windows-clang-cl-release ${{ steps.stress.outcome }} clipboard_stress
+
+  uia-stress:
+    needs: decide
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    continue-on-error: ${{ needs.decide.outputs.stress != 'promoted' }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env: *mesa
+    steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run the UIA stress suite
+        id: stress
+        env:
+          RELEASE_DECISION: ${{ needs.decide.result }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: cmake -P cmake/ci/RunUiaCandidate.cmake
+      # The UIA evidence directory stays on the discarded runner.
+      - name: Upload the receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-stress-${{ github.run_attempt }}-uia
+          path: ${{ runner.temp }}/uia-${{ github.run_id }}-${{ github.run_attempt }}/receipt/
+          if-no-files-found: error
+      - uses: ./.github/actions/report-checks
+        if: always()
+        with:
+          producer: uia-stress
+          checks: windows-clang-cl-release ${{ steps.stress.outcome }} uia-stress
+
+  # Without a promotion record the draft does not wait for the trials.
+  draft:
+    needs: [decide, archives]
+    if: github.event_name == 'workflow_dispatch' && needs.decide.outputs.stress == 'unpromoted'
+    runs-on: ubuntu-latest
+    permissions: &draft-permissions
+      contents: write
+      actions: read
+    steps: &draft
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download this attempt's stress receipts
+        if: needs.decide.outputs.stress == 'promoted'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-stress-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/receipts
+          merge-multiple: true
+      - name: Apply the release gate
+        env:
+          RELEASE_NEEDS: ${{ toJSON(needs) }}
+        run: cmake "-DRECEIPTS=${{ runner.temp }}/receipts" -P cmake/ci/GateRelease.cmake
+      # Decide again: someone may have drafted this version while the other jobs were running.
       - name: Check the release again
         id: decide
         env:
@@ -58,11 +159,22 @@ jobs:
           TITLE: ${{ steps.decide.outputs.title }}
         run: cmake "-DNOTES_PATH=${{ runner.temp }}/release-notes.md" -P cmake/ci/DraftRelease.cmake
 
+  # Promoted: both suites are required. This job also runs after their failure,
+  # so the gate can report it.
+  draft-promoted:
+    needs: [decide, archives, clipboard-stress, uia-stress]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && needs.decide.result == 'success' &&
+      needs.archives.result == 'success' && needs.decide.outputs.stress == 'promoted'
+    runs-on: ubuntu-latest
+    permissions: *draft-permissions
+    steps: *draft
+
   verdict:
     name: Candidate verification report
-    needs: [decide, archives]
+    needs: [decide, archives, clipboard-stress, uia-stress]
     if: always() && github.ref == 'refs/heads/main'
-    # Advisory only. Drafting still depends on decide and archives.
+    # Advisory only. The draft jobs decide drafting.
     continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
