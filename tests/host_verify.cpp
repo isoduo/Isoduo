@@ -115,12 +115,18 @@ LRESULT CALLBACK x04WindowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
 }
 // One fresh form plus host per scenario, so cases never depend on each other's state.
 struct Fixture {
+    enum class Coverage { native, unobscured };
+
     editForm::Form form;
     DesktopHost host;
     const editForm::Ids& ids;
     WNDPROC x04OriginalProc = nullptr;
-    explicit Fixture(const Appearance& appearance, bool pages = false, bool alternate = false)
+    explicit Fixture(const Appearance& appearance, bool pages = false, bool alternate = false,
+                     Coverage coverage = Coverage::native)
         : form(alternate ? alternateIds() : editForm::defaultIds(), pages), host(form.ui, appearance, [this] { return form.page(); }, form.scroll, options(), true, true), ids(form.ids()) {
+        if (coverage == Coverage::unobscured) {
+            host.coveredSource([] { return false; });
+        }
         ShowWindow(host.window(), SW_SHOWNOACTIVATE);
         host.forceScale(1.f);
         host.clientSize(900, 700);
@@ -975,7 +981,8 @@ std::string windowsBuild() {
 void drawListInitial(const Appearance& appearance, Report& report, std::ofstream* gpuTsv = nullptr, const std::filesystem::path& evidence = {}) {
     const char* names[] = {"v01-a","v01-b","v01-c","v01-d","v01-e","v02-a","v02-b","v02-c","v03-a","v03-b"};
     for (int scenario=0; scenario<10; ++scenario) for (float scale : {1.f,1.5f}) {
-        Fixture f(appearance, true);
+        Fixture f(appearance, true, false,
+                  scenario == 6 ? Fixture::Coverage::unobscured : Fixture::Coverage::native);
         f.host.forceScale(scale);
         f.host.clientSize(scale == 1.f ? 960 : 640, scale == 1.f ? 720 : 480);
         f.settle();
@@ -1211,7 +1218,7 @@ void tabsNative(const Appearance& appearance, Report& report, const std::filesys
 }
 
 void progressNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder) {
-    Fixture f(appearance, true);
+    Fixture f(appearance, true, false, Fixture::Coverage::unobscured);
     auto& h = f.form.handles;
     h.tabs.activate({"v03"});
     f.settle();
@@ -2529,7 +2536,7 @@ LRESULT CALLBACK r06ClampedProc(HWND window, UINT message, WPARAM w, LPARAM l) {
 // A native resize reaches one WM_PAINT at the client size the window actually got. The scroll rules of that first
 // frame are checked in tests/host_session_scrolling.cpp.
 void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, float scale, bool forceClamp = false) {
-    Fixture f(appearance);
+    Fixture f(appearance, false, false, Fixture::Coverage::unobscured);
     f.host.forceScale(scale);
     detail::access(f.form.ui).invoke(f.ids.longText);
     f.host.clientSize(640, 480);
