@@ -998,8 +998,10 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     for (const auto& item : a.frame.overlays) if (!item.tooltip && !item.menu) record(item);
     a.ui.frameVisibility(std::move(visibility));
     a.ui.semanticFrame(a.frame);
-    for (const auto& item : a.frame.items) a.ui.arrangeDrawing(item, appearance, scale, measure);
-    for (const auto& item : a.frame.overlays) if (item.dialog) a.ui.arrangeDrawing(item, appearance, scale, measure);
+    for (const auto& item : a.frame.items)
+        if (!a.ui.arrangeDrawing(item, appearance, scale, measure)) return {};
+    for (const auto& item : a.frame.overlays)
+        if (item.dialog && !a.ui.arrangeDrawing(item, appearance, scale, measure)) return {};
     a.ui.hoverRefresh(a.frame);  // scrolling and reflow move components under a resting pointer
     a.ui.sliderTrackRefresh(a.frame);  // a held slider thumb is drawn on this frame's track
     return std::move(a.frame);

@@ -43,7 +43,7 @@ public:
     void bindFrameOwner(Frame& frame) noexcept;
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     void semanticFrame(const Frame& frame);
-    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
+    bool arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void hoverRefresh(const Frame& frame);
     void sliderTrackRefresh(const Frame& frame);
 
