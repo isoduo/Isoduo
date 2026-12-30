@@ -158,7 +158,8 @@ real-input runs and scans still need isolated desktop automation.
 | AXE01, private showcase scans | Verify `v01`, `region`, `v02`, `v03`, `dialog` for each appearance. | Repeating those 10 scans once proven | Run the isolated showcase scans until covered. |
 | AX01, private demo scans | Verify `general`, `items`, `appearance`, `about`, `items-dialog`, `delete-dialog`, `close-dialog`, `font-open` for each appearance. | Repeating those 16 scans once proven | Run the isolated demo scans until covered. |
 
-The pull request and manually dispatched **Windows pointer trial** configures Windows clang-cl Release with
+The **Windows pointer trial** runs for pull requests, pushes to `main` and tags, and
+manual dispatch. It configures Windows clang-cl Release with
 `ISODUO_BUILD_POINTER_TRIAL=ON`. Its dedicated runner executes all six combinations of
 Web and Material with RI01, RI03 and RI04. RI01 checks the complete note after inserting
 `#` after “second”. RI03 samples four equally spaced drag positions from the bottom

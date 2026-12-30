@@ -8,6 +8,7 @@ elseif("$ENV{CI}")
 else()
   message(STATUS "Omitting preview fixtures because Git 2.23 or later is unavailable")
 endif()
+add_test(NAME trial_workflows COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/trial_workflows.cmake")
 add_test(NAME verification_verdict COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/verification_verdict.cmake")
 add_test(NAME verification_comparison COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/verification_comparison.cmake")
 add_test(NAME linux_renderer_session_report COMMAND "${CMAKE_COMMAND}"
