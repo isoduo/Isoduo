@@ -138,8 +138,9 @@ std::u16string ComponentRead::text() const {
     if (!hasInstance()) return {};
     return ui_.text(id());
 }
-std::u16string ComponentRead::labelTargetError() const {
+std::optional<std::u16string> ComponentRead::labelTargetError() const {
     if (!hasInstance()) return {};
+    const UiState::ComponentBorrow borrow(ui_, "Label::targetError");
     const auto* label = ui_.find(id());
     if (!label || label->kind != ComponentKind::label || label->labelKind != LabelKind::error) return {};
     const auto shown = ui_.errors_.find(label->target);
@@ -450,6 +451,13 @@ void ComponentWrite::faultPoint(FaultPoint point) {
 bool ComponentWrite::runApplication(std::string_view where, const std::function<void()>& call) {
     if (!hasInstance()) return false;
     return bool(ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call));
+}
+Result ComponentWrite::completeSourceInstallation(std::string_view site, const std::function<Result(Instance&)>& publish) {
+    if (ui_.stopped()) return {Status::failed, {}};
+    if (!hasInstance()) return missingComponent();
+    const UiState::ComponentBorrow borrow(ui_, site);
+    Instance current(instance());
+    return publish(current);
 }
 Result ComponentWrite::replaceSubscription(const std::function<std::function<void()>()>& subscribe,
                                            const PublishSubscription& publish) {

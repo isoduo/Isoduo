@@ -23,6 +23,93 @@ struct MemoryClipboard final : Clipboard {
         return {Status::ok, {}, *content};
     }
 };
+struct CallbackClipboard final : Clipboard {
+    std::function<void()> onRead;
+    int reads = 0;
+    bool writeText(std::u16string_view) override { return true; }
+    Query<std::u16string> readText() override {
+        ++reads;
+        if (onRead) onRead();
+        return {Status::ok, {}, u"paste"};
+    }
+};
+
+void clipboard_disables_menu_target() {
+    CallbackClipboard clipboard;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    detail::access(ui).setClipboard(&clipboard);
+    const auto field = test::requireValue(ui.addTextField({.id="field"}));
+    Result disabled;
+    clipboard.onRead = [&] { disabled = field.enable(false); };
+    const auto opened = ui.openContextMenu(field);
+    check(bool(disabled) && clipboard.reads == 1, "clipboard disabled the target in one read");
+    check(opened.status == Status::disabled && ui.contextMenu().status == Status::hidden,
+          "a disabled target cannot publish a menu after clipboard probing");
+}
+
+void captured_menu_command_keeps_its_popup() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto first = test::requireValue(ui.addButton({.id = "first"}));
+    const auto second = test::requireValue(ui.addButton({.id = "second"}));
+    const auto reader = test::requireValue(ui.addLabel({.id = "reader"}));
+    int originalCalls = 0, replacementCalls = 0;
+    check(bool(ui.addContextMenu(first, {{.id = "run", .label = u"First", .action = [&](const MenuContext&) {
+        ++originalCalls;
+        return Result{};
+    }}})), "attach original command");
+    check(bool(ui.addContextMenu(second, {{.id = "run", .label = u"Second", .action = [&](const MenuContext&) {
+        ++replacementCalls;
+        return Result{};
+    }}})), "attach command to the other target");
+    bool armed = false;
+    Result nested;
+    check(bool(reader.connectSource([&] {
+        if (std::exchange(armed, false)) nested = ui.openContextMenu(second);
+        return std::u16string(u"reader");
+    })), "install semantic capture reader");
+    const auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    check(bool(ui.openContextMenu(first)), "open the original popup");
+    armed = true;
+    const auto result = ui.invokeMenuItem("run");
+    check(bool(nested) && !armed, "semantic capture opened the other popup");
+    check(result.status == Status::notFound && originalCalls == 0 && replacementCalls == 0,
+          "the original command never dispatches to a replacement popup");
+    const auto popup = test::requireValue(ui.contextMenu());
+    check(popup.target == ComponentHandle{second} && bool(ui.invokeMenuItem("run")) && replacementCalls == 1,
+          "the replacement is still available to a fresh command");
+}
+
+void command_can_reopen_after_close() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = test::requireValue(ui.addButton({.id = "original"}));
+    const auto other = test::requireValue(ui.addButton({.id = "other"}));
+    int calls = 0, closes = 0;
+    const auto menuId = test::requireValue(menuNodeId("original"));
+    const auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.ref.id == menuId && event.kind == SemanticEventKind::menuClosed) ++closes;
+    }));
+    check(bool(ui.addContextMenu(other, {{.id = "other", .label = u"Other"}})), "attach the next popup");
+    check(bool(ui.addContextMenu(original, {{.id = "run", .label = u"Run", .action = [&](const MenuContext& context) {
+        ++calls;
+        check(context.target == ComponentHandle{original} && !test::requireValue(ui.contextMenuOpen()),
+              "the command receives its original target after closing");
+        check(bool(original.remove()) && bool(ui.openContextMenu(other)), "retire the target and open another popup");
+        return Result{Status::invalidValue, u"Command refused"};
+    }}})), "attach the original popup");
+    check(bool(ui.openContextMenu(original)), "open the original popup");
+    const auto result = ui.invokeMenuItem("run");
+    ui.semantics().dispatchEvents();
+    check(result.status == Status::invalidValue && result.message == u"Command refused" && calls == 1 && closes == 1,
+          "completed command keeps its result and closes the original popup once");
+    check(test::requireValue(ui.contextMenu()).target == ComponentHandle{other} &&
+          ui.invokeMenuItem("run").status == Status::notFound && calls == 1,
+          "the nested popup remains open and cannot dispatch the old command");
+}
+
+
 // An editable, immediately written text field over an application-owned model.
 struct Field {
     TextFieldHandle handle;
@@ -835,6 +922,9 @@ void queuedTextEventsIdentifyOriginalFields() {
 int main() {
     std::cout << std::unitbuf;
     static const test::Case cases[] = {
+        {"captured_menu_command_keeps_its_popup", captured_menu_command_keeps_its_popup},
+        {"command_can_reopen_after_close", command_can_reopen_after_close},
+        {"clipboard_disables_menu_target", clipboard_disables_menu_target},
         {"attach modes: append, replace, off", attachModesAppendReplaceAndOff},
         {"other components have no menu until one is attached", otherComponentsHaveNoMenuUntilOneIsAttached},
         {"menu closes by Escape, Alt, F10 and deactivation", menuClosesByEscapeAltF10AndDeactivation},

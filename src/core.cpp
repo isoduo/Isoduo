@@ -592,12 +592,12 @@ Result detail::UiState::planTooltip(const ComponentHandle& source, const std::u1
 }
 // Runs inside the creation's operation, after planTooltip (UiState::createValidated).
 TooltipHandle detail::UiState::addTooltip(const ComponentHandle& source, std::u16string text, unsigned delayMs, const Id& sourceId) {
-    tooltips_.emplace(sourceId, TooltipState{std::move(text), delayMs});
-    refreshTooltips();
     auto sourceLifetime = std::visit([](const auto& h) -> std::weak_ptr<void> {
         if constexpr (std::is_same_v<std::decay_t<decltype(h)>, std::monostate>) return {};
         else return h.lifetime_;
     }, source);
+    tooltips_.emplace(sourceId, TooltipState{std::move(text), delayMs});
+    refreshTooltips();
     return TooltipHandle(this, sourceLifetime, sourceId);
 }
 void detail::UiState::refreshTooltips() {
@@ -925,7 +925,9 @@ Result detail::UiState::planDialog(const std::vector<ComponentHandle>& members, 
 DialogHandle detail::UiState::addDialog(std::string id, DialogPlan plan, std::function<void(bool)> result) {
     DialogState dialog;
     dialog.members = std::move(plan.members);
-    dialog.initial = plan.initial; dialog.fallback = plan.fallback; dialog.result = std::move(result); dialog.configured = true;
+    dialog.initial = std::move(plan.initial);
+    dialog.fallback = std::move(plan.fallback);
+    dialog.result = shareForReplacement(std::move(result));
     if (plan.nameLabel) dialog.nameLabel = *plan.nameLabel;
     for (const auto& member : dialog.members) find(member)->page = "dialog";
     dialogs_.emplace(id, std::move(dialog));
@@ -935,10 +937,8 @@ Result detail::UiState::openDialog(const Id& id, const ComponentHandle* opener) 
     OperationScope operation(this);
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
     if (stopped()) return {Status::failed, u"UI is stopped"};
-    auto it = dialogs_.find(id);
-    if (it == dialogs_.end()) return {Status::notFound, u"Dialog not found"};
+    if (!dialogs_.contains(id)) return {Status::notFound, u"Dialog not found"};
     if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
-    auto& dialog = it->second;
     if (modal_ || dialogTransitioning_) return {Status::busy, u"Dialog already open or transitioning"};
     Id source = focus_;
     if (opener) {
@@ -947,38 +947,64 @@ Result detail::UiState::openDialog(const Id& id, const ComponentHandle* opener) 
         if (auto r = available(*selected); !r) return r;
         source = *selected;
     }
-    if (source.empty()) source = dialog.fallback;
-    const auto* initial = find(dialog.initial);
-    if (!initial || !initial->enabled) return {Status::disabled, u"Initial focus is unavailable"};
-    dialog.transitioning = true; dialogTransitioning_ = true;
-    struct Guard { bool& local; bool& global; ~Guard() { local = false; global = false; } } guard{dialog.transitioning, dialogTransitioning_};
-    dialog.opener = source;
-    dialog.scroll = {};  // each opening starts at the top of the content
-    if (auto r = moveFocus(dialog.initial); !r) return r;
+    Id initial;
+    {
+        auto& dialog = dialogs_.at(id);
+        initial = dialog.initial;
+        if (source.empty()) source = dialog.fallback;
+    }
+    const auto initialEnabled = [&](const Component& component) -> Result {
+        if (!component.enabled) return {Status::disabled, u"Initial focus is unavailable"};
+        return {};
+    };
+    const auto identity = [&]() -> std::optional<ComponentIdentity> {
+        if (const auto* component = find(initial)) return identityOf(*component);
+        return std::nullopt;
+    }();
+    if (!identity) return {Status::disabled, u"Initial focus is unavailable"};
+    if (auto r = withComponentRead(*identity, "openDialog: initial", initialEnabled); !r) return r;
+    dialogTransitioning_ = true;
+    struct Guard { bool& flag; ~Guard() { flag = false; } } guard{dialogTransitioning_};
+    {
+        auto& dialog = dialogs_.at(id);
+        dialog.opener = std::move(source);
+        dialog.scroll = {};  // each opening starts at the top of the content
+    }
+    if (auto r = moveFocus(initial); !r) return r;
+    if (auto r = withComponentRead(*identity, "openDialog: resume initial", initialEnabled); !r) return r;
+    if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
     activeDialog_ = id;
     modal(true);
     if (invalidate_) invalidate_();
     return {};
 }
 Result detail::UiState::settleDialog(const Id& id, bool confirmed) {
+    const Id dialogId(id);
     OperationScope operation(this);
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
     if (stopped()) return {Status::failed, u"UI is stopped"};
-    auto it = dialogs_.find(id);
-    if (it == dialogs_.end()) return {Status::notFound, u"Dialog not found"};
+    if (!dialogs_.contains(dialogId)) return {Status::notFound, u"Dialog not found"};
     if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
-    auto& dialog = it->second;
-    if (!modal_ || activeDialog_ != id) return {Status::hidden, u"Dialog is not open"};
+    if (!modal_ || activeDialog_ != dialogId) return {Status::hidden, u"Dialog is not open"};
     if (dialogTransitioning_) return {Status::busy, u"Dialog is transitioning"};
-    dialog.transitioning = true; dialogTransitioning_ = true;
-    struct Guard { bool& local; bool& global; ~Guard() { local = false; global = false; } } guard{dialog.transitioning, dialogTransitioning_};
+    dialogTransitioning_ = true;
+    struct Guard { bool& flag; ~Guard() { flag = false; } } guard{dialogTransitioning_};
     modal(false); activeDialog_.clear();
-    auto source = std::exchange(dialog.opener, {});
-    auto target = find(source);
-    if (!target || !focusable(*target)) target = find(dialog.fallback);
-    if (target && focusable(*target)) moveFocus(target->id); else moveFocus({});
-    // The transition flags cover the whole operation (guard above), so the call raises none of its own.
-    if (!callApplication(Stop{"settleDialog: result callback"}, std::array<bool*, 0>{}, [&] { dialog.result(confirmed); }))
+    Id next;
+    std::shared_ptr<std::function<void(bool)>> result;
+    {
+        auto& dialog = dialogs_.at(dialogId);
+        const auto source = std::exchange(dialog.opener, {});
+        const auto* target = find(source);
+        if (!target || !focusable(*target)) target = find(dialog.fallback);
+        if (target && focusable(*target)) next = target->id;
+        result = dialog.result;
+    }
+    moveFocus(std::move(next));
+    if (stopped()) return {Status::failed, {}};
+    // Keep the transition active through result delivery.
+    if (!callApplication(Stop{"settleDialog: result callback"}, std::array<bool*, 0>{},
+                         retainApplication(std::move(result), confirmed)))
         return {Status::failed, u"Dialog result failed"};
     if (invalidate_) invalidate_();
     return {};

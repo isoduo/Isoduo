@@ -1426,7 +1426,8 @@ public:
         const auto ask = [&](const char* what, bool answer) { log.push_back(std::string(what) + (answer ? " yes" : " no")); };
         ask("page member", c.eligiblePageMember(member).has_value());
         ask("page error", c.pageHasError(0));
-        ask("label error", !c.labelTargetError().empty());
+        const auto error = c.labelTargetError();
+        ask("label error", error && !error->empty());
         ask("focusInPage", c.focusInPage(0));
         ask("menu", c.hasMenu());
         ask("rendererFailed", c.rendererFailed());
