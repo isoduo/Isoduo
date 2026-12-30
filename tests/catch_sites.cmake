@@ -16,6 +16,7 @@ set(allowedCatches
   src/linux_fonts.cpp=1
   src/palette.cpp=1
   src/rich_text.cpp=4          # includes std::range_error on clipboard text
+  src/testing_replay.cpp=1    # Optional fixture construction and replay boundary
   # executeApplication and publicOperation.
   src/application_callback.hpp=1
   src/public_operation.hpp=1

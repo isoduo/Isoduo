@@ -6,13 +6,7 @@
 namespace isoduo {
 namespace detail {
 template <> struct TypeModule<ButtonHandle> {
-    // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
-    // declaration borrows its action until it has run.
-    static auto invoke() {
-        return Operation{"ButtonHandle::invoke",
-            [](const ComponentRead& c, const UsageError&) { return c.invocable(); },
-            [](ComponentWrite& c) { return c.invoke(); }};
-    }
+    // Focus and binding still use the general component contexts.
     static auto focus() {
         return Operation{"ButtonHandle::focus",
             [](const ComponentRead& c, const UsageError&) -> Result {
@@ -34,12 +28,6 @@ template <> struct TypeModule<ButtonHandle> {
                 c.bind(std::move(action));
                 return {};
             }};
-    }
-    // A semantic verb, run from the declaration the typed handle uses; nullopt: the button has none.
-    static std::optional<Result> perform(ComponentWrite& c, Verb verb) {
-        if (verb == Verb::invoke) return c.perform(invoke());
-        if (verb == Verb::focus) return c.perform(focus());
-        return std::nullopt;
     }
     // The first shortcut bound to the button, as the semantic tree spells it; empty without one.
     static std::u16string accelerator(const ComponentRead& c) {
@@ -86,8 +74,9 @@ public:
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         if (c.ref.item) return std::nullopt;
-        auto write = c.write();
-        return Module::perform(write, c.verb);
+        if (c.verb == Verb::invoke) return c.invokeButton();
+        if (c.verb == Verb::focus) return c.write().perform(Module::focus());
+        return std::nullopt;
     }
     std::string_view name() const override { return "button"; }
     Role role() const override { return Role::button; }
@@ -111,7 +100,7 @@ Result ButtonHandle::remove() const {
     return detail::execute(*this, detail::removeOperation());
 }
 Result ButtonHandle::invoke() const {
-    return detail::execute(*this, ButtonModule::invoke());
+    return detail::invokeButton(*this);
 }
 Result ButtonHandle::focus() const {
     return detail::execute(*this, ButtonModule::focus());

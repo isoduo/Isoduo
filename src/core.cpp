@@ -134,28 +134,34 @@ Query<std::u16string> EditSession::visible() const noexcept {
 }
 detail::UiState::OperationScope::OperationScope(UiState* state, bool deferCapture)
     : state_(state && std::this_thread::get_id() == state->owner_ ? state : nullptr),
-      uncaught_(std::uncaught_exceptions()) {
+      scope_(state_ ? &state_->operations_ : nullptr) {
     if (state_ && !deferCapture) enter();
 }
 bool detail::UiState::OperationScope::willCapture() const {
-    return state_->operationDepth_ == 0 && !state_->stopped() && !state_->semanticSubscribers_.empty() &&
-        !state_->semanticInspecting_ && !state_->committingRemovals_;
+    return scope_.canCapture() && !state_->stopped() && !state_->semanticSubscribers_.empty() &&
+        !state_->semanticInspecting_;
 }
 bool detail::UiState::OperationScope::enter() {
-    const bool capture = willCapture();
-    if (capture) {
+    return scope_.enter(willCapture(), [&] {
         struct Reset { bool& inspecting; ~Reset() { inspecting = false; } } reset{state_->semanticInspecting_};
         state_->semanticInspecting_ = true;
         state_->semanticBefore_ = state_->semanticSnapshot();
-    }
-    ++state_->operationDepth_;
-    active_ = true;
-    return capture;
+    });
+}
+std::optional<Result> detail::UiState::OperationScope::enterForComponent(std::string_view id) {
+    if (!state_ || scope_.active()) return std::nullopt;
+    std::weak_ptr<void> lifetime;
+    if (willCapture())
+        if (const auto* component = state_->components_.find(id)) lifetime = component->lifetime;
+    if (!enter()) return std::nullopt;
+    return state_->componentAdmission(id, &lifetime);
+}
+Result detail::UiState::OperationScope::beginForComponent(std::string_view id) {
+    return enterForComponent(id).value_or(Result{});
 }
 detail::UiState::OperationScope::~OperationScope() noexcept(false) {
     // Do not publish changes or invoke more callbacks while a failed operation unwinds.
-    if (active_ && --state_->operationDepth_ == 0 && std::uncaught_exceptions() == uncaught_ &&
-        !state_->stopped() && !state_->committingRemovals_) {
+    if (scope_.leave() && !state_->stopped()) {
         state_->commitRemovals();
         if (!state_->stopped() && !state_->semanticSubscribers_.empty() && !state_->semanticInspecting_) {
             struct Reset { bool& inspecting; ~Reset() { inspecting = false; } } reset{state_->semanticInspecting_};
@@ -166,11 +172,12 @@ detail::UiState::OperationScope::~OperationScope() noexcept(false) {
 }
 std::array<std::size_t, 9> detail::UiState::storageCounts() const {
     std::size_t members = 0;
-    for (const auto& [id, instance] : instances_)
-        members += PageModule::memberCount(ComponentRead::Instance(instance.state.get()));
+    components_.readById([&](const Id&, const ComponentStore::Record& record) {
+        members += PageModule::memberCount(ComponentRead::Instance(record.state.get()));
+    });
     return {components_.size(), pageMembers_.size(), members, actions_.size(), errors_.size(),
-            tooltips_.size(), instances_.size(),
-            confirmationGroups_.size(), pendingRemovals_.size()};
+            tooltips_.size(), components_.size(),
+            confirmationGroups_.size(), operations_.queuedRemovals()};
 }
 void detail::UiState::stop(std::string_view where, std::exception_ptr exception) noexcept {
     stop(StopReasonKind::applicationException, where, exception);
@@ -220,9 +227,9 @@ std::function<void()> detail::UiState::sourceNotification(
     std::weak_ptr<void> lifetime, Id id, std::function<bool()> current, void (*changed)(ComponentWrite&)) {
     // The id is shared, so that a run keeps it without allocating.
     return [this, owner = owner_, lifetime = std::move(lifetime), id = std::make_shared<const Id>(std::move(id)),
-            changed, current = current ? std::make_shared<const std::function<bool()>>(std::move(current)) : nullptr] {
+            changed, current = std::make_shared<const std::function<bool()>>(std::move(current))] {
         if (std::this_thread::get_id() != owner || lifetime.expired() || stopped()) return;
-        if (current && !(*current)()) return;
+        if (!(*current)()) return;
         // Application code run from here on may overwrite or clear this function, which destroys what it captured:
         // only these copies are read below.
         UiState& ui = *this;
@@ -231,12 +238,12 @@ std::function<void()> detail::UiState::sourceNotification(
         const auto stillCurrent = current;
         const auto alive = lifetime;
         detail::publicOperation(&ui, [&] {
-            if (ui.removalPending(*kept)) return;
+            if (ui.operations_.admission(*kept, ui.stopped(), &alive) != Status::ok) return;
             if (handler) {
                 OperationScope operation(&ui);
                 // Semantic capture can replace the source or remove the component.
-                if (alive.expired() || ui.stopped() || ui.removalPending(*kept) ||
-                    (stillCurrent && !(*stillCurrent)())) return;
+                if (ui.operations_.admission(*kept, ui.stopped(), &alive) != Status::ok ||
+                    !(*stillCurrent)()) return;
                 auto* component = ui.find(*kept);
                 if (!component) throw std::logic_error("Component has no record");
                 ComponentWrite write(ui, *component);
@@ -246,75 +253,63 @@ std::function<void()> detail::UiState::sourceNotification(
         });
     };
 }
-bool detail::UiState::removalPending(std::string_view id) const {
-    return retiring_ == id || std::find(pendingRemovals_.begin(), pendingRemovals_.end(), id) != pendingRemovals_.end();
+Result detail::UiState::componentAdmission(std::string_view id, const std::weak_ptr<void>* lifetime) const {
+    const auto admission = operations_.admission(id, stopped(), lifetime);
+    if (admission == Status::failed) return {admission, u"UI is stopped"};
+    if (admission == Status::notFound) return {admission, std::u16string(componentGone)};
+    return {};
 }
+
 void detail::UiState::commitRemovals() {
-    // Only between operations, since one in progress still reads the records; and never inside itself, since the
-    // commit under way also takes what is accepted meanwhile. Events are dispatched in both places.
-    if (pendingRemovals_.empty() || stopped() || operationDepth_ != 0 || committingRemovals_) return;
-    committingRemovals_ = true;
-    struct Reset {
-        bool& committing;
-        Id& retiring;
-        ~Reset() { committing = false; retiring.clear(); }
-    } reset{committingRemovals_, retiring_};
-    while (!stopped() && !pendingRemovals_.empty()) {
-        auto id = std::move(pendingRemovals_.back());
-        pendingRemovals_.pop_back();
-        if (!find(id)) continue;
-        retiring_ = id;
-        // Removal never asks the native IME to complete preedit or validates the discarded draft.
-        if (composing_ == id) compositionCancel();
-        blurCallbacks_.erase(id);
-        if (focus_ == id) {
-            moveFocus({});
-            if (stopped()) return;
-        }
-        if (menu_ && menu_->target == id) closeMenu();
-        menuAttachments_.erase(id);
-        if (keyArmed_ == id) keyArmed_.clear();
-        if (pointerArmed_ == id) { pointerArmed_.clear(); pointerOption_.reset(); pointerOptionValue_.reset(); sliderDrag_.reset(); }
-        animations_.cancel(id);  // a component's display transitions end with it
-        if (tooltipHover_ == id) tooltipHover_.clear();
-        for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
-        if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-            PageModule::removeMember(writeInstance(member->second.first), member->second.second, id);
-            pageMembers_.erase(member);
-        }
-        confirmationGroups_.removeButton(id);
-        if (const auto button = confirmationGroups_.removeField(id))
-            actions_.erase(*button);
-        if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
-        actions_.erase(id); errors_.erase(id); tooltips_.erase(id); diagnosedNames_.erase(id);
-        textScrolls_.erase(id);  // may point into the instance state released below
-        releaseInstanceState(id);
-        visibility_.erase(id);
-        semanticBounds_.erase(id); semanticOptions_.erase(id); semanticPositions_.erase(id);
-        std::erase(semanticOrder_, id);
-        components_.retire(id);
-        semanticInstances_.erase(id);
-        instances_.erase(id);
-        retiring_.clear();
+    operations_.commitRemovals([&] { return stopped(); }, [&](const Id& id) { return retireComponent(id); },
+                               [&] { if (invalidate_) invalidate_(); });
+}
+
+bool detail::UiState::retireComponent(const Id& id) {
+    // Removal never asks the native IME to complete preedit or validates the discarded draft.
+    if (composing_ == id) compositionCancel();
+    blurCallbacks_.erase(id);
+    if (focus_ == id) {
+        moveFocus({});
+        if (stopped()) return false;
     }
-    committingRemovals_ = false;
-    if (!stopped() && invalidate_) invalidate_();
-    commitRemovals();
+    if (menu_ && menu_->target == id) closeMenu();
+    menuAttachments_.erase(id);
+    if (keyArmed_ == id) keyArmed_.clear();
+    if (pointerArmed_ == id) { pointerArmed_.clear(); pointerOption_.reset(); pointerOptionValue_.reset(); sliderDrag_.reset(); }
+    animations_.cancel(id);  // a component's display transitions end with it
+    if (tooltipHover_ == id) tooltipHover_.clear();
+    for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
+    if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
+        PageModule::removeMember(writeInstance(member->second.first), member->second.second, id);
+        pageMembers_.erase(member);
+    }
+    confirmationGroups_.removeButton(id);
+    if (const auto button = confirmationGroups_.removeField(id))
+        actions_.erase(*button);
+    if (auto tip = tooltipIds.find(id); tip != tooltipIds.end()) { overlayIds.erase(tip->second); tooltipIds.erase(tip); }
+    actions_.erase(id); errors_.erase(id); tooltips_.erase(id); diagnosedNames_.erase(id);
+    textScrolls_.erase(id);  // may point into the instance state released below
+    releaseInstanceState(id);
+    visibility_.erase(id);
+    semanticBounds_.erase(id); semanticOptions_.erase(id); semanticPositions_.erase(id);
+    std::erase(semanticOrder_, id);
+    components_.retire(id);
+    semanticInstances_.erase(id);
+    return true;
 }
 Id detail::UiState::addInstance(Component component) {
     Id id = component.id;
-    ComponentInstance instance;
-    instance.state = componentType(component.kind).createState(component);
-    instances_.insert_or_assign(id, std::move(instance));
-    components_.insert(std::move(component));
+    auto state = componentType(component.kind).createState(component);
+    components_.insert(std::move(component), std::move(state));
     return id;
 }
 // The generic end of a type's state at the removal safe point: subscriptions first, then the state itself.
 void detail::UiState::releaseInstanceState(const Id& id) {
-    const auto entry = instances_.find(id);
-    if (entry == instances_.end()) return;
+    const auto entry = components_.find(id);
+    if (!entry) return;
     // Detached first: nothing the unsubscribe reaches can find a state that is going away.
-    if (auto state = std::move(entry->second.state))
+    if (auto state = std::move(entry->state))
         callApplication(Stop{"releaseInstanceState: unsubscribe"}, std::array<bool*, 0>{}, [&] { state->unsubscribe(); });
 }
 void detail::UiState::recordDiagnostic(const std::string& message) {
@@ -435,7 +430,6 @@ detail::UiState::UiState(std::vector<Component> components) : components_(std::m
         if (component.id.empty() || !ids.emplace(component.id, true).second)
             throw std::invalid_argument("Component IDs must be nonempty and unique");
         if (!validTextFlow(component)) throw std::invalid_argument("Invalid text alignment or spacing");
-        instances_.try_emplace(component.id);
         detail::componentType(component.kind).adopt(component);
     });
     components_.readInOrder([&](const Component& component) {
@@ -444,7 +438,7 @@ detail::UiState::UiState(std::vector<Component> components) : components_(std::m
     });
     // Only after every component is accepted: a refused construction leaves no subscription behind.
     components_.readInOrder([&](const Component& component) {
-        instances_.at(component.id).state = detail::componentType(component.kind).createState(component);
+        components_.find(component.id)->state = detail::componentType(component.kind).createState(component);
     });
 }
 bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) const {
@@ -453,9 +447,9 @@ bool detail::UiState::drawsFocusIndicator(const ComponentSnapshot& semantics) co
 }
 detail::UiState::~UiState() {
     lifetime_.reset();
-    for (auto& [id, instance] : instances_) instance.lifetime.reset();  // every handle expires before any unsubscribe
+    components_.expireLifetimes();  // every handle expires before any unsubscribe
     for (auto& disconnect : deferredDisconnects_) disconnect();
-    for (auto& [id, instance] : instances_) if (instance.state) instance.state->unsubscribe();
+    while (auto state = components_.nextTeardownState()) state->unsubscribe();
 }
 std::optional<detail::PopupParts> detail::UiState::popupParts(std::string_view id) {
     auto* component = find(id);
@@ -558,8 +552,9 @@ Result detail::UiState::simulateFrame(FrameClock::duration advance) {
     return dispatchFrames();
 }
 bool detail::UiState::animationRunning() const {
-    return std::any_of(instances_.begin(), instances_.end(),
-                       [&](const auto& entry) { return sliderTransitionLive(entry.first); });
+    return components_.anyById([&](const Id& id, const ComponentStore::Record&) {
+        return sliderTransitionLive(id);
+    });
 }
 Query<bool> detail::UiState::animating() const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread", std::nullopt};
@@ -856,7 +851,8 @@ Query<std::optional<HoverTarget>> detail::UiState::hoverQuery() {
 }
 Result detail::UiState::simulateHover(std::string_view id, const std::optional<OptionValue>& item) {
     if (auto access = mutationAccess(); !access) return access;
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(id); !access) return access;
     if (auto result = available(id); !result) return result;
     if (menuOpen()) return {Status::blockedByModal, u"A context menu is open"};
     if (hoverLocked()) return {Status::busy, u"A pointer drag holds the hover"};
@@ -1026,8 +1022,7 @@ Result detail::UiState::writingSupport(const Component& component) {
 
 Result detail::UiState::configurationAccess(std::string_view id, bool readOnly) const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (stopped()) return {Status::failed, u"UI is stopped"};
-    if (!find(id) || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
+    if (auto admission = componentAdmission(id); !admission) return admission;
     if (rendererFailed_ && !readOnly) return {Status::rendererFailed, u"Renderer failed"};
     return {};
 }
@@ -1137,10 +1132,8 @@ Query<ComponentSnapshot> detail::UiState::handleDescribe(std::string_view id) {
     return {Status::ok, {}, std::move(description)};
 }
 std::optional<ComponentSnapshot> detail::UiState::describe(std::string_view requested) {
-    // Reading a label's text calls application code, which may add components. That moves every component record, so
-    // nothing taken from components_ (a record, an iterator, a view of a record's id, which `requested` may be) lives
-    // across a read: the id is copied, and the record is found again by id after each read. A read may also remove the
-    // component, at once when no operation is in progress, and add another under its id: the lifetime tells them apart.
+    // A source read can retire the component and replace it under the same ID. Own the ID and check the original
+    // lifetime before borrowing the record again.
     const Id id(requested);
     const auto* component = find(id);
     if (!component) return std::nullopt;
@@ -1227,9 +1220,8 @@ const EditSession* detail::UiState::edit(std::string_view id) {
 }
 Result detail::UiState::available(std::string_view id, bool ignoreRendererFailure) const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
-    if (stopped()) return {Status::failed, u"UI is stopped"};
-    auto component = find(id);
-    if (!component || removalPending(id)) return {Status::notFound, u"Component no longer exists"};
+    if (auto admission = componentAdmission(id); !admission) return admission;
+    const auto* component = find(id);
     if (rendererFailed_ && !ignoreRendererFailure) return {Status::rendererFailed, u"Renderer failed"};
     if (auto member = pageMembers_.find(id); member != pageMembers_.end() &&
         !PageModule::active(readInstance(member->second.first), member->second.second))
@@ -1401,29 +1393,66 @@ Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsi
 }
 void detail::UiState::endTextDrag() {
     OperationScope operation(this);
-    for (auto& [id, instance] : instances_)
+    components_.visitById([&](const Id& id, ComponentStore::Record&) {
         if (auto* field = textState(id)) field->endDrag();
+    });
 }
 Result detail::UiState::invocable(std::string_view id) const {
     if (auto result = available(id); !result) return result;
     if (dispatching_ || invoking_) return {Status::busy, u"An operation is already in progress"};
-    for (const auto& [key, instance] : instances_)
-        if (const auto* field = textState(key); field && field->composing()) return {Status::busy, u"Finish text composition first"};
+    if (components_.anyById([&](const Id& key, const ComponentStore::Record&) {
+        const auto* field = textState(key);
+        return field && field->composing();
+    })) return {Status::busy, u"Finish text composition first"};
     if (!actions_.contains(id)) return {Status::notSupported, u"Component does not support this action"};
     return {};
 }
 Result detail::UiState::invoke(std::string_view id) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(id); !access) return access;
     if (auto result = invocable(id); !result) return result;
-    auto it = actions_.find(id);
-    const auto kind = it->second.failureKind;
+    auto action = actions_.find(id)->second;
     executing_ = id;
+    return executeBoundAction(std::move(action));
+}
+
+Result detail::UiState::invokeSemanticButton(const NodeSnapshot& snapshot) {
+    const auto& id = snapshot.ref.id;
+    if (const auto instance = semanticInstances_.find(id);
+        instance == semanticInstances_.end() || instance->second != snapshot.instance)
+        return {Status::notFound, {}};
+    return publicBoundary(this, [&] {
+        return runButtonInvocation(ComponentIdentity(id, componentLifetime(id)), CallChannel::semantic);
+    }, "ButtonHandle::invoke");
+}
+
+Result detail::UiState::runButtonInvocation(const ComponentIdentity& identity, CallChannel channel) {
+    return runOperation(identity, channel, Operation{"ButtonHandle::invoke",
+        [&](UiState& ui, const UsageError&) {
+            return ui.withComponentRead(identity, "ButtonHandle::invoke admission", [&](const Component& component) {
+                return ui.invocable(component.id);
+            });
+        },
+        [&](UiState& ui) -> Result {
+            std::optional<BoundAction> action;
+            if (auto ready = ui.withComponentWrite(identity, "ButtonHandle::invoke preparation", [&](Component& component) -> Result {
+                if (auto admitted = ui.invocable(component.id); !admitted) return admitted;
+                action.emplace(ui.actions_.find(component.id)->second);
+                ui.executing_ = component.id;
+                return {};
+            }); !ready) return ready;
+            // A command may rebind or retire its own button. Only its owned callable and result cross this boundary.
+            return ui.executeBoundAction(std::move(*action));
+        }});
+}
+
+Result detail::UiState::executeBoundAction(BoundAction action) {
     struct Reset {
         Id& executing;
         ~Reset() { executing.clear(); }
     } reset{executing_};
-    auto result = callApplication(Stop{"invoke: action", kind}, std::array{&invoking_},
-                                  retainApplication(it->second.callback));
+    auto result = callApplication(Stop{"invoke: action", action.failureKind}, std::array{&invoking_},
+                                  retainApplication(std::move(action.callback)));
     if (!result) return {Status::failed, u"Action failed and the UI stopped"};
     return std::move(*result);
 }
@@ -1532,7 +1561,8 @@ Result detail::UiState::compositionCancel() {
     return {};
 }
 Result detail::UiState::focus(std::string_view id) {
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(id); !access) return access;
     const auto* component = find(id);
     if (auto result = available(id); !result) return result;
     if (auto result = focusable(*component); !result) return result;

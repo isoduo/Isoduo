@@ -62,6 +62,7 @@ class ComponentIdentity {
     friend class UiState;
     friend class ComponentRead;
     friend class ComponentWrite;
+    friend struct ComponentCalls;
     ComponentIdentity(Id id, std::weak_ptr<void> lifetime)
         : id_(std::move(id)), lifetime_(std::move(lifetime)) {}
     Id id_;
@@ -156,7 +157,6 @@ public:
     Result available(bool ignoreRendererFailure = false) const;
     Result configurationAccess(bool readOnly = false) const;
     Result focusable() const;
-    Result invocable() const;
     // ---- Facts about the component's place in the UI.
     bool hasAction() const;
     bool inConfirmationGroup() const;   // this button owns a confirmation group
@@ -295,8 +295,6 @@ public:
     // ---- A text that scrolls sideways (vertical writing): `state` belongs to the component and lives until its removal.
     void setVerticalScroll(ScrollState& state, int maximum, int columnWidth);
     void clearVerticalScroll();
-    // Ends a source subscription; a throwing cancel stops the UI environment (ADR 0022) and answers failed.
-    Result unsubscribe(std::function<void()> disconnect, std::string_view where);
     // ---- Frames: the host asks for the next frame while a drawing area wants one.
     void scheduleFrames();                       // tells the host the frame requests changed (nothing without a host)
     std::uint64_t nextFrameRequest();            // the ticket of a frame asked for now
@@ -343,24 +341,17 @@ public:
     Result runAsInput(ErasedOperation operation);
     // Runs the operation as a semantic request for this component (ADR 0022: check, then apply).
     Result perform(ErasedOperation operation);
-    // ---- The application's source: how an incoming value is subscribed and installed.
-    // What a source calls when its value changed; it reads the value again through the component's own handling.
-    std::function<void()> sourceNotification(std::function<bool()> current = {},
-                                             void (*changed)(ComponentWrite&) = nullptr);
-    // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
-    template <class Installed, class Next, class Subscribe>
-    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Next source, Subscribe&& subscribe) {
-        return replaceSubscription(disconnect, [&] { return std::function<void()>(subscribe(source)); },
-                                   [&] { installed = std::move(source); });
-    }
     // ---- Test fault injection (UiState::injectedFault_): the named step throws once when armed.
     void faultPoint(FaultPoint point);
 private:
     template <class T> friend class ReadConnection;
     // Runs application code that stops the UI environment when it throws; false when it did.
     bool runApplication(std::string_view where, const std::function<void()>& call);
-    // The steps of replaceSource, which names no source type: `subscribe` runs in a containing call, and `install` runs once
-    // it worked.
+    // ReadConnection supplies the installation check for every notification.
+    std::function<void()> sourceNotification(std::function<bool()> current, void (*changed)(ComponentWrite&));
+    // A throwing cancel stops the UI environment (ADR 0022) and returns failed.
+    Result unsubscribe(std::function<void()> disconnect, std::string_view where);
+    // Subscribe at the containing application boundary, then install before cancelling the displaced subscription.
     Result replaceSubscription(std::function<void()>& disconnect, const std::function<std::function<void()>()>& subscribe,
                                const std::function<void()>& install);
     // Keeps one operation scope open while it lives: what the component changes (a removal) commits after the outermost

@@ -73,7 +73,12 @@ jobs:
       - name: Configure core
         env:
           ISODUO_BENCHMARK_BASELINE_DIR: ${{ vars.ISODUO_BENCHMARK_BASELINE_DIR }}
-        run: cmake --preset linux-${{ matrix.compiler }}-release-core -DISODUO_BUILD_BENCHMARKS=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }} "-DISODUO_BENCHMARK_BASELINE_DIR=$ISODUO_BENCHMARK_BASELINE_DIR" -DISODUO_BENCHMARK_MACHINE_CLASS=github-ubuntu-24.04-${{ runner.arch }}
+        run: >-
+          cmake --preset linux-${{ matrix.compiler }}-release-core
+          -DISODUO_BUILD_TESTING=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }}
+          -DISODUO_BUILD_BENCHMARKS=${{ matrix.compiler == 'clang' && 'ON' || 'OFF' }}
+          "-DISODUO_BENCHMARK_BASELINE_DIR=$ISODUO_BENCHMARK_BASELINE_DIR"
+          -DISODUO_BENCHMARK_MACHINE_CLASS=github-ubuntu-24.04-${{ runner.arch }}
       - name: Build ${{ matrix.compiler == 'clang' && 'Clang' || 'GCC' }} core
         id: core_build
         run: cmake --build --preset linux-${{ matrix.compiler }}-release-core

@@ -3,8 +3,10 @@ cmake_minimum_required(VERSION 3.25)
 file(STRINGS "${INVENTORY}" crosswalk)
 if(DEFINED ADDITIONS)
   file(STRINGS "${ADDITIONS}" additions)
-  list(APPEND crosswalk ${additions})
-  # Frame cases added after the migration inventories were frozen.
+  # Cases introduced after the migration inventories were frozen.
+  list(APPEND crosswalk ${additions}
+    "list_page.focusUsesReplacementSelection\tAll\tFocus uses replacement selection"
+    "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections")
   foreach(name IN ITEMS
       callback_layout_pass_yields_with_an_invalidation
       canceling_during_pause_keeps_redraw

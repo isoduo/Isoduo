@@ -10,6 +10,7 @@
 #include "component_calls.hpp"
 #include "component_context.hpp"
 #include "component_store.hpp"
+#include "operation_coordinator.hpp"
 #include "core_types.hpp"
 #include "confirmation_groups.hpp"
 #include "field_connection.hpp"
@@ -87,30 +88,22 @@ public:
         ~OperationScope() noexcept(false);
         OperationScope(const OperationScope&) = delete;
         OperationScope& operator=(const OperationScope&) = delete;
+        Result beginForComponent(std::string_view id);
 
         // Snapshot readers can reenter the UI. Check the same component and
         // its current preconditions again after an outermost capture.
         template <class Validate>
         Result beginValidated(std::string_view id, Validate&& validate) {
             auto result = validate();
-            if (!result || !state_ || active_) return result;
-            std::weak_ptr<void> lifetime;
-            if (willCapture()) {
-                const auto component = state_->instances_.find(id);
-                if (component == state_->instances_.end()) return {Status::notFound, std::u16string(componentGone)};
-                lifetime = component->second.lifetime;
-            }
-            if (!enter()) return result;
-            if (state_->stopped()) return {Status::failed, u"UI is stopped"};
-            const auto current = state_->instances_.find(id);
-            if (current == state_->instances_.end() ||
-                lifetime.owner_before(current->second.lifetime) || current->second.lifetime.owner_before(lifetime))
-                return {Status::notFound, std::u16string(componentGone)};
+            if (!result || !state_ || scope_.active()) return result;
+            auto admission = enterForComponent(id);
+            if (!admission) return result;
+            if (!*admission) return std::move(*admission);
             return validate();
         }
 
-        // The same for a creation, which has no component to find again: its own validation is the recheck, made only
-        // when the capture ran application code.
+        // Recheck only after a capture. The validator can already hold a component identity, or validate a creation
+        // that has no component to find again.
         template <class Validate>
         Result beginRechecked(Validate&& validate) {
             if (!state_ || !enter()) return {};
@@ -128,9 +121,9 @@ public:
     private:
         bool willCapture() const;
         bool enter();
+        std::optional<Result> enterForComponent(std::string_view id);
         UiState* state_;
-        int uncaught_;
-        bool active_ = false;
+        OperationCoordinator::Scope scope_;
     };
     // The operation of one creation (a component, a dialog or a tooltip), with its id reserved from before the semantic
     // capture until the creation ends. Snapshot readers are application code: validateCreationId refuses a creation
@@ -208,26 +201,26 @@ public:
         const auto& id = identity.id_;
         OperationScope scope(this, true);
         const UsageError usage{*this, operation.name, id, channel};
-        if (auto result = scope.beginValidated(id, [&] { return validateStep(identity, operation.validate, usage); }); !result) return result;
+        const auto validate = [&] { return validateStep(identity, operation.validate, usage); };
+        if (auto result = validate(); !result) return result;
+        if (auto result = scope.beginRechecked(validate); !result) return result;
         return applyStep(identity, operation.apply);
     }
     // The one place a step meets its argument. The component context is made here, after the operation scope began, from the
     // component as it is now; a component that is gone answers as a removed one does.
     template <class Validate>
     Result validateStep(const ComponentIdentity& identity, Validate& validate, const UsageError& usage) {
-        const Component* component = sameInstance(identity) ? find(identity.id_) : nullptr;
-        if (!component) return {Status::notFound, std::u16string(componentGone)};
-        // A step of the foundation's own handles (context menus, dialogs, tooltips) takes the UI itself; a component's takes the layer.
+        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        // Foundation steps can enter a scoped capability. Legacy component steps take the read context.
         if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) return validate(*this, usage);
-        else return validate(ComponentRead(*this, *component), usage);
+        else return validate(ComponentRead(*this, *find(identity.id_)), usage);
     }
     template <class Apply>
     Result applyStep(const ComponentIdentity& identity, Apply& apply) {
-        Component* component = sameInstance(identity) ? find(identity.id_) : nullptr;
-        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
         if constexpr (std::is_invocable_v<Apply&, UiState&>) return apply(*this);
         else {
-            ComponentWrite write(*this, *component);
+            ComponentWrite write(*this, *find(identity.id_));
             return apply(write);
         }
     }
@@ -240,7 +233,8 @@ public:
     template <class Body, class R = std::invoke_result_t<Body&>>
     static R operateRef(const HandleRef& handle, bool component, bool mutating, Body&& body, std::u16string_view gone,
                         std::string_view where, bool capture) {
-        const bool alive = !handle.lifetime_.expired();
+        const auto lifetime = handle.lifetime_;
+        const bool alive = !lifetime.expired();
         auto* state = alive ? handle.ui_ : nullptr;
         return detail::publicBoundary(state, [&]() -> R {
             OperationScope operation(capture ? state : nullptr);
@@ -257,7 +251,8 @@ public:
                 answer.status = Status::failed;
                 return answer;
             }
-            if (!alive || (component && state->removalPending(handle.id_))) {
+            if (!alive || lifetime.expired() ||
+                (component && state->operations_.admission(handle.id_, false, &lifetime) != Status::ok)) {
                 R answer;
                 answer.status = Status::notFound;
                 answer.message = std::u16string(gone);
@@ -401,12 +396,12 @@ public:
     template <class Handle> Handle handleFor(std::string_view id) { return Handle(this, componentLifetime(id), std::string(id)); }
     // The state a component's type keeps for it; null when the component has none of this class.
     ComponentWrite::Instance writeInstance(std::string_view id) {
-        const auto entry = instances_.find(id);
-        return ComponentWrite::Instance(entry == instances_.end() ? nullptr : entry->second.state.get());
+        const auto entry = components_.find(id);
+        return ComponentWrite::Instance(!entry ? nullptr : entry->state.get());
     }
     ComponentRead::Instance readInstance(std::string_view id) const {
-        const auto entry = instances_.find(id);
-        return ComponentRead::Instance(entry == instances_.end() ? nullptr : entry->second.state.get());
+        const auto entry = components_.find(id);
+        return ComponentRead::Instance(!entry ? nullptr : entry->state.get());
     }
     template <class State> State* instanceState(std::string_view id) { return writeInstance(id).state<State>(); }
     template <class State> const State* instanceState(std::string_view id) const { return readInstance(id).state<State>(); }
@@ -457,6 +452,7 @@ public:
     // Whether invoke would run the component's action now; invoke asks the same.
     Result invocable(std::string_view id) const;
     Result invoke(std::string_view id);
+    Result invokeSemanticButton(const NodeSnapshot& snapshot);
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
     Result availableOption(std::string_view id, const OptionValue& value);
 
@@ -613,21 +609,65 @@ public:
     }
     // Keep the existing call sites while handing execution to the shared boundary.
     template <class Flags, class Call>
-    static Answered<Call> callApplication(Contain, const Flags& flags, Call&& call) {
+    Answered<Call> callApplication(Contain, const Flags& flags, Call&& call,
+                                   std::source_location site = std::source_location::current()) {
+        if (rejectApplicationDuringBorrow(site.function_name())) return std::nullopt;
         return executeApplication(flags, call);
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(Stop onThrow, const Flags& flags, Call&& call) {
+        if (rejectApplicationDuringBorrow(onThrow.where)) return std::nullopt;
         return executeApplication(flags, call,
                                   [&] { stop(onThrow.kind, onThrow.where, std::current_exception()); });
     }
     template <class Flags, class Call>
     Answered<Call> callApplication(StopAndRethrow onThrow, const Flags& flags, Call&& call) {
+        if (rejectApplicationDuringBorrow(onThrow.where)) throw std::logic_error("Application call during component borrow");
         return executeApplication(flags, call, [&] {
             if (std::this_thread::get_id() == owner_) stop(onThrow.where, std::current_exception());
             throw;
         });
     }
+private:
+    // Scope names are literals so recording the active local work needs no allocation.
+    class ComponentBorrow {
+    public:
+        ComponentBorrow(UiState& ui, std::string_view site)
+            : ui_(ui), previous_(std::exchange(ui.activeComponentBorrow_, site)) {}
+        ~ComponentBorrow() { ui_.activeComponentBorrow_ = previous_; }
+        ComponentBorrow(const ComponentBorrow&) = delete;
+        ComponentBorrow& operator=(const ComponentBorrow&) = delete;
+    private:
+        UiState& ui_;
+        std::string_view previous_;
+    };
+    // Only foundation-local steps receive a record. Results carry owned status and text.
+    template <class Read>
+    Result withComponentRead(const ComponentIdentity& identity, std::string_view site, Read&& read) {
+        static_assert(std::is_same_v<std::invoke_result_t<Read&, const Component&>, Result>);
+        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        ComponentBorrow borrow(*this, site);
+        return read(std::as_const(*find(identity.id_)));
+    }
+    template <class Write>
+    Result withComponentWrite(const ComponentIdentity& identity, std::string_view site, Write&& write) {
+        static_assert(std::is_same_v<std::invoke_result_t<Write&, Component&>, Result>);
+        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        ComponentBorrow borrow(*this, site);
+        return write(*find(identity.id_));
+    }
+    std::string_view activeComponentBorrow_;
+    bool rejectApplicationDuringBorrow(std::string_view callbackSite) {
+        if (!ownedByCallingThread(this) || activeComponentBorrow_.empty()) return false;
+#ifndef NDEBUG
+        const auto site = std::string(callbackSite) + " during component borrow at " + std::string(activeComponentBorrow_);
+        stop(StopReasonKind::internalError, site, {});
+#else
+        stop(StopReasonKind::internalError, callbackSite, {});
+#endif
+        return true;
+    }
+public:
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
@@ -697,6 +737,7 @@ private:
     bool drawing_ = false;
     std::thread::id owner_ = std::this_thread::get_id();
     ComponentStore components_;
+    OperationCoordinator operations_{components_};
     std::map<Id, std::uint64_t, std::less<>> semanticInstances_;
     std::uint64_t nextSemanticInstance_ = 0;
     // The source notification of a field the engine connects. The field is looked up only after the operation's
@@ -818,37 +859,27 @@ private:
     bool dispatchingFrames_ = false;
     struct BoundAction { std::shared_ptr<Action> callback; StopReasonKind failureKind; };  // shared: a running action may bind another
     std::map<Id, BoundAction, std::less<>> actions_;
-    // One record per component, from its creation to its removal safe point: the token its handles watch and
-    // the state its type keeps for it.
-    struct ComponentInstance {
-        std::shared_ptr<void> lifetime = std::make_shared<int>(0);
-        std::shared_ptr<InstanceState> state;  // shared only with a source read under way (ComponentRead::readSource)
-    };
-    std::map<Id, ComponentInstance, std::less<>> instances_;
+    Result runButtonInvocation(const ComponentIdentity& identity, CallChannel channel);
+    Result executeBoundAction(BoundAction action);
     std::vector<std::pair<Id, std::string_view>> creating_;  // the ids CreationScope reserves with the type creating them, innermost last
     const std::shared_ptr<void>& componentLifetime(std::string_view id) const {
-        const auto entry = instances_.find(id);
-        if (entry == instances_.end()) throw std::logic_error("Component has no instance record");
-        return entry->second.lifetime;
+        const auto entry = components_.find(id);
+        if (!entry) throw std::logic_error("Component has no instance record");
+        return entry->lifetime;
     }
     ComponentIdentity identityOf(const Component& component) const {
         return ComponentIdentity(component.id, componentLifetime(component.id));
     }
     bool sameInstance(const ComponentIdentity& identity) const {
-        if (identity.lifetime_.expired()) return false;
-        const auto entry = instances_.find(identity.id_);
-        return entry != instances_.end() && !identity.lifetime_.owner_before(entry->second.lifetime) &&
-               !entry->second.lifetime.owner_before(identity.lifetime_);
+        return components_.matches(identity.id_, identity.lifetime_);
     }
     // The one registration of a component created at run time: its record, with the state its type keeps, and
     // its place among the components. Returns the component's id.
     Id addInstance(Component component);
     void releaseInstanceState(const Id& id);
     ConfirmationGroups confirmationGroups_;
-    std::vector<Id> pendingRemovals_;
-    Id retiring_;
-    bool removalPending(std::string_view id) const;
-    unsigned operationDepth_ = 0;
+    bool removalPending(std::string_view id) const { return operations_.pending(id); }
+    Result componentAdmission(std::string_view id, const std::weak_ptr<void>* lifetime = nullptr) const;
     std::map<std::size_t, std::shared_ptr<std::function<void(const SemanticEvent&)>>> semanticSubscribers_;
     std::size_t nextSemanticSubscriber_ = 0;
     std::vector<SemanticEvent> semanticPending_;
@@ -868,8 +899,8 @@ private:
     Query<NodeSnapshot> semanticNode(const NodeRef&, const ComponentSnapshot&);
     std::vector<NodeSnapshot> semanticSnapshot();
     void semanticDiff();
-    bool committingRemovals_ = false;
     void commitRemovals();
+    bool retireComponent(const Id& id);
     std::map<Id, std::u16string, std::less<>> errors_;  // the one source for field errors and error labels
     struct ShortcutBinding { Shortcut chord; Id target, scope; };
     std::vector<ShortcutBinding> shortcuts_;

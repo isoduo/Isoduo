@@ -21,6 +21,9 @@ foreach(row IN LISTS crosswalk)
 endforeach()
 # Cases added after the fixed legacy crosswalk.
 list(APPEND expected
+  application_calls.replacingButtonActionSemantically
+  application_calls.removingInvokedButton
+  application_calls.removingInvokedButtonSemantically
   components.confirmationMembershipControlsTextEditing
   components.plainConfirmationTextEditingParity
   components.richConfirmationTextEditingParity
@@ -35,7 +38,15 @@ list(APPEND expected
   field_connection.fieldNotificationRequiresCurrentInstallation_RadioGroup
   field_connection.fieldNotificationRequiresCurrentInstallation_Slider
   field_connection.fieldNotificationRequiresCurrentInstallation_Dropdown
-  field_connection.fieldNotificationRequiresCurrentInstallation_List)
+  field_connection.fieldNotificationRequiresCurrentInstallation_List
+  field_connection.listWriterReplacingItsSource
+  field_connection.semanticListSelectionKeepsNestedCandidate
+  handles.componentStoreKeepsSurvivorAddresses
+  sem01.typedInvokeAcrossCapture
+  sem01.semanticInvokeAcrossCapture
+  sem01.descriptionCannotRetargetDuringCapture
+  sem01.hoverCannotRetargetDuringCapture
+  sem01.menuCannotRetargetDuringCapture)
 list(REMOVE_DUPLICATES prefixes)
 list(JOIN prefixes "|" prefix_pattern)
 string(JSON count LENGTH "${inventory}" tests)

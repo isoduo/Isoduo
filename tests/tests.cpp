@@ -85,6 +85,32 @@ void publicOperationStopsOnInternalError() {
     auto otherOwner = test::createUi(); auto& other = *otherOwner;
     check(bool(other.addButton({.id = "run"})), "Another UI can still accept work");
 }
+void applicationEntryDuringBorrowStopsUi() {
+    using Policy = detail::TestProbe::CallbackPolicy;
+    for (auto policy : {Policy::contain, Policy::stop, Policy::stopAndRethrow}) {
+        auto owner = test::createUi();
+        auto button = test::requireValue(owner->addButton({.id = "run"}));
+        auto& state = detail::access(*owner);
+        int entries = 0;
+        const auto result = detail::TestProbe::callDuringBorrow(state, policy, entries);
+        check(entries == 0, "An active component borrow must block application entry");
+        check(result.status == Status::failed, "An attempted application call under a borrow must fail");
+        const auto reason = owner->stopReason();
+        check(reason && reason->kind == StopReasonKind::internalError,
+              "Borrow violations must stop the UI as framework-internal errors");
+#ifndef NDEBUG
+        check(reason->where.find("TestProbe::callDuringBorrow") != std::string::npos,
+              "Debug stop reason must identify the active borrow");
+#endif
+        check(button.invoke().status == Status::failed && owner->stopReason() == reason,
+              "Subsequent work must keep the first stop reason");
+    }
+    auto other = test::createUi();
+    auto button = test::requireValue(other->addButton({.id = "run"}));
+    int entries = 0;
+    check(bool(button.bind([&] { ++entries; return Result{}; })) && bool(button.invoke()) && entries == 1,
+          "Borrow failure must leave another environment usable");
+}
 void rendererFailureAdmission() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto name = ui.addTextField({.id="name", .value=u"draft"}).value.value();
@@ -134,7 +160,8 @@ int main(int argc, char** argv){
             std::cout << "PASS " << checks << " checks: case 3-1\n";
             return 0;
         }
-        coreBehavior(); publicOperationStopsOnInternalError(); rendererFailureAdmission(); appearances();
+        coreBehavior(); publicOperationStopsOnInternalError(); applicationEntryDuringBorrowStopsUi();
+        rendererFailureAdmission(); appearances();
         std::cout << "PASS " << checks << " checks: core admission and appearance geometry\n"; return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL after " << checks << " checks: " << e.what() << '\n'; return 1;

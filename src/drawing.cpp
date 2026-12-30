@@ -30,14 +30,15 @@ bool validDrawingRect(DipRect rect) {
 
 // Whether any drawing area, in id order, answers true; and each of them in turn.
 template <class Predicate> bool UiState::anyDrawing(Predicate predicate) const {
-    for (const auto& [id, instance] : instances_)
-        if (const auto* area = ComponentRead::Instance(instance.state.get()).state<DrawingAreaState>();
-            area && predicate(id, *area)) return true;
-    return false;
+    return components_.anyById([&](const Id& id, const ComponentStore::Record& record) {
+        const auto* area = ComponentRead::Instance(record.state.get()).state<DrawingAreaState>();
+        return area && predicate(id, *area);
+    });
 }
 template <class Visit> void UiState::eachDrawing(Visit visit) {
-    for (auto& [id, instance] : instances_)
-        if (auto* area = ComponentWrite::Instance(instance.state.get()).state<DrawingAreaState>()) visit(id, *area);
+    components_.visitById([&](const Id& id, ComponentStore::Record& record) {
+        if (auto* area = ComponentWrite::Instance(record.state.get()).state<DrawingAreaState>()) visit(id, *area);
+    });
 }
 
 // ---- Every drawing area of the UI environment.
@@ -194,7 +195,7 @@ Result DrawingEnvironment::clip(DipRect rect, const std::function<Result(const D
         // All copies of the environment write to the active block, including a captured outer environment.
         DrawingCommand block{DrawingCommandKind::clip, rect, {}};
         commands->swap(block.children);
-        auto result = detail::UiState::callApplication(detail::Contain{}, std::array<bool*, 0>{},
+        auto result = state_->callApplication(detail::Contain{}, std::array<bool*, 0>{},
                                                        [&] { return draw(*this); });
         commands->swap(block.children);
         if (!result) {

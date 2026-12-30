@@ -1545,7 +1545,13 @@ void aNavigationListIgnoresAPressOnADisabledRow() {
 // focus, and only the write layer keeps a configuration, takes a scroll position or asks the host for frames.
 template <class Layer> concept Shows = requires(Layer& c) { c.text(); c.focused(); c.rendererFailed(); c.labelTargetError(); };
 template <class Layer> concept KeepsConfiguration = requires(Layer& c) { c.setError(u""); c.setReadOnly(true); c.storeTextFlow(1); };
-template <class Layer> concept TakesScroll = requires(Layer& c) { c.clearVerticalScroll(); c.unsubscribe({}, ""); };
+template <class Layer> concept TakesScroll = requires(Layer& c) { c.clearVerticalScroll(); };
+template <class Layer> concept CancelsSubscription = requires(Layer& c) { c.unsubscribe({}, ""); };
+template <class Layer> concept CreatesSourceNotification = requires(Layer& c) { c.sourceNotification([] { return true; }); };
+static_assert(!CancelsSubscription<detail::ComponentWrite>, "Subscription cancellation belongs to ReadConnection");
+static_assert(!CreatesSourceNotification<detail::ComponentWrite>, "Only ReadConnection supplies notification validity");
+static_assert(!std::is_copy_constructible_v<detail::ReadConnection<bool>>);
+static_assert(!std::is_copy_assignable_v<detail::ReadConnection<bool>>);
 template <class Layer> concept AsksForFrames = requires(Layer& c) { c.scheduleFrames(); c.nextFrameRequest(); };
 static_assert(Shows<const detail::ComponentRead> && Shows<detail::ComponentWrite>);
 static_assert(!KeepsConfiguration<const detail::ComponentRead> && !TakesScroll<const detail::ComponentRead> && !AsksForFrames<const detail::ComponentRead>);
