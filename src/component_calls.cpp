@@ -66,8 +66,9 @@ struct ComponentCalls {
             const auto identity = ui.identityOf(*ui.find(id));
             if (source.read && source.subscribe) {
                 std::shared_ptr<const void> installed;
-                if (auto access = ui.withComponentRead(identity, Policy::initialReadSite, [&](const Component&) -> Result {
-                        installed = ui.fieldAt<SliderHandle>(id).source.installation();
+                if (auto access = ui.componentAdmission(id, &identity.lifetime_); !access) return access;
+                if (auto access = ui.inspectOriginalInstance(identity, Policy::initialReadSite, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        installed = detail::fieldAt<SliderHandle>(instance).source.installation();
                         return {};
                     }); !access) return access;
                 const auto initial = ui.readSource(source.read, Policy::initialReadSite);
@@ -76,8 +77,9 @@ struct ComponentCalls {
                 if (auto access = ui.configurationAccess(id); !access) return access;
                 std::u16string_view refusal;
                 bool stillCurrent = false;
-                if (auto access = ui.withComponentRead(identity, Policy::initialReadSite, [&](const Component&) -> Result {
-                        const auto& field = ui.fieldAt<SliderHandle>(id);
+                if (auto access = ui.componentAdmission(id, &identity.lifetime_); !access) return access;
+                if (auto access = ui.inspectOriginalInstance(identity, Policy::initialReadSite, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto& field = detail::fieldAt<SliderHandle>(instance);
                         refusal = field.policy.refusal(*initial);
                         stillCurrent = field.source.installation() == installed;
                         return {};

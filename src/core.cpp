@@ -283,7 +283,10 @@ bool detail::UiState::retireComponent(const Id& id) {
     if (tooltipHover_ == id) tooltipHover_.clear();
     for (auto& [key, dialog] : dialogs_) if (dialog.opener == id) dialog.opener.clear();
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-        PageModule::removeMember(writeInstance(member->second.first), member->second.second, id);
+        const auto borrow = borrowComponent("remove: page member");
+        auto* owner = components_.find(member->second.first);
+        if (!owner) throw std::logic_error("Component has no pages");
+        PageModule::removeMember(ComponentWrite::Instance(owner->state.get()), member->second.second, id);
         pageMembers_.erase(member);
     }
     confirmationGroups_.removeButton(id);
@@ -1054,11 +1057,15 @@ Result detail::UiState::focusError(const ComponentIdentity& identity) {
     const auto& id = identity.id_;
     if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
-        const Id owner = member->second.first;
-        auto page = PageModule::value(readInstance(owner), member->second.second);
-        const auto* record = find(owner);
-        if (!record) return {Status::notFound, std::u16string(componentGone)};
-        if (auto result = runOperation(identityOf(*record), CallChannel::semantic, PageModule::activate(page, {})); !result)
+        const auto* record = find(member->second.first);
+        if (!record) throw std::logic_error("Component has no pages");
+        const auto owner = identityOf(*record);
+        std::optional<OptionValue> page;
+        if (auto access = inspectOriginalInstance(owner, "focusError: page", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                page.emplace(PageModule::value(instance, member->second.second));
+                return {};
+            }); !access) return access;
+        if (auto result = runOperation(owner, CallChannel::semantic, PageModule::activate(*page, {})); !result)
             return result;
     }
     if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
@@ -1093,18 +1100,11 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         for (const auto& member : fields) {
             bool valid = std::visit([&](const auto& h) {
                 if (h.ui_ != this || h.lifetime_.expired() || removalPending(h.id_) || !members.insert(h.id_).second) return false;
-                using Handle = std::decay_t<decltype(h)>;
-                if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-                    bool joinable = false;
-                    inspectTextField(h.id_, "connectConfirmation: text", [&](const TextFieldState& field) -> Result {
-                        joinable = field.joinable(confirmationGroups_.hasMember(h.id_));
-                        return {};
-                    });
-                    return joinable;
-                } else {
-                    const auto* field = fieldOf<Handle>(h.id_);
-                    return field && field->joinable(confirmationGroups_.hasMember(h.id_));
-                }
+                if (!components_.matches(h.id_, h.lifetime_)) return false;
+                const auto borrow = borrowComponent("connectConfirmation: check field");
+                const ComponentRead::Instance instance(components_.find(h.id_)->state.get());
+                const auto* state = instance.state<FieldInstance<ConnectionOf<std::decay_t<decltype(h)>>>>();
+                return state && state->connection.joinable(confirmationGroups_.hasMember(h.id_));
             }, member);
             if (!valid) return rejectUsage("Ui::connectConfirmation", u"Confirmation fields must be distinct, connected and ungrouped", button.id_);
         }
@@ -1361,9 +1361,13 @@ Result detail::UiState::available(std::string_view id, bool ignoreRendererFailur
     if (auto admission = componentAdmission(id); !admission) return admission;
     const auto* component = find(id);
     if (rendererFailed_ && !ignoreRendererFailure) return {Status::rendererFailed, u"Renderer failed"};
-    if (auto member = pageMembers_.find(id); member != pageMembers_.end() &&
-        !PageModule::active(readInstance(member->second.first), member->second.second))
-        return {Status::hidden, u"Page is hidden"};
+    if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
+        const auto borrow = borrowComponent("available: page");
+        const auto* owner = components_.find(member->second.first);
+        if (!owner) throw std::logic_error("Component has no pages");
+        if (!PageModule::active(ComponentRead::Instance(owner->state.get()), member->second.second))
+            return {Status::hidden, u"Page is hidden"};
+    }
     if (component->page == "dialog" && (!modal_ || (dialogMember(id) && (activeDialog_.empty() || std::find(dialogs_.at(activeDialog_).members.begin(), dialogs_.at(activeDialog_).members.end(), id) == dialogs_.at(activeDialog_).members.end())))) return {Status::hidden, u"Dialog is closed"};
     if (!component->enabled) return {Status::disabled, u"Action is disabled"};
     if (modal_ && component->page != "dialog") return {Status::blockedByModal, u"Close the dialog first"};
@@ -2550,7 +2554,10 @@ std::string detail::UiState::semanticPage(std::string_view id) const {
     if (c->page == "dialog") return "modal";
     auto it = pageMembers_.find(id);
     if (it == pageMembers_.end()) return "shared";
-    return PageModule::value(readInstance(it->second.first), it->second.second).id;
+    const auto borrow = borrowComponent("semanticPage");
+    const auto* owner = components_.find(it->second.first);
+    if (!owner) throw std::logic_error("Component has no pages");
+    return PageModule::value(ComponentRead::Instance(owner->state.get()), it->second.second).id;
 }
 Query<NodeSnapshot> detail::UiState::semanticGet(const NodeRef& ref, std::optional<std::uint64_t> expected) {
     auto& u = *this;

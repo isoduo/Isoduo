@@ -396,17 +396,6 @@ public:
     }
     // The typed handle of the component with this id, which must exist.
     template <class Handle> Handle handleFor(std::string_view id) { return Handle(this, componentLifetime(id), std::string(id)); }
-private:
-    // The state a component's type keeps for it; null when the component has none of this class.
-    ComponentWrite::Instance writeInstance(std::string_view id) {
-        const auto entry = components_.find(id);
-        return ComponentWrite::Instance(!entry ? nullptr : entry->state.get());
-    }
-    ComponentRead::Instance readInstance(std::string_view id) const {
-        const auto entry = components_.find(id);
-        return ComponentRead::Instance(!entry ? nullptr : entry->state.get());
-    }
-public:
     // A pointer press arms its component with the row under the press (and that row's value); the release over the
     // same component then reaches pointerUp of its type. A key press arms the component for the release of Space.
     void armPointer(const Id& id, std::optional<std::size_t> option = std::nullopt, std::optional<OptionValue> value = std::nullopt) {
@@ -662,7 +651,7 @@ private:
         static_assert(std::is_same_v<std::invoke_result_t<Cleanup&, ComponentWrite::Instance&>, void>);
         if (!sameInstance(identity)) return;
         const auto borrow = borrowComponent(site);
-        auto instance = writeInstance(identity.id_);
+        ComponentWrite::Instance instance(components_.find(identity.id_)->state.get());
         cleanup(instance);
     }
     template <class Cleanup>
@@ -679,10 +668,10 @@ private:
     }
     template <class Write>
     Result withComponentWrite(const ComponentIdentity& identity, std::string_view site, Write&& write) {
-        static_assert(std::is_same_v<std::invoke_result_t<Write&, Component&>, Result>);
+        static_assert(std::is_same_v<std::invoke_result_t<Write&, ComponentStore::Record&>, Result>);
         if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
         const auto borrow = borrowComponent(site);
-        return write(*find(identity.id_));
+        return write(*components_.find(identity.id_));
     }
     bool rejectApplicationDuringBorrow(std::string_view callbackSite) {
         if (!ownedByCallingThread(this)) return false;
@@ -845,17 +834,6 @@ private:
     Id activeDialog_;
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
-    // Each field module names its connection in FieldKind. Null when the component has none.
-    template <class Handle> auto* fieldOf(std::string_view id) {
-        auto* state = writeInstance(id).state<FieldInstance<ConnectionOf<Handle>>>();
-        return state ? &state->connection : nullptr;
-    }
-    // The same for a component known to have it; a missing one is an internal framework error.
-    template <class Handle> auto& fieldAt(std::string_view id) {
-        auto* field = fieldOf<Handle>(id);
-        if (!field) throw std::logic_error("Component has no field state");
-        return *field;
-    }
     // What textFlowOperation asks and does, by property: alignment, justification, line and paragraph spacing.
     Result checkTextFlow(std::string_view id, TextAlign align, const UsageError& usage) const;
     Result checkTextFlow(std::string_view id, JustifyMethod method, const UsageError& usage) const;
