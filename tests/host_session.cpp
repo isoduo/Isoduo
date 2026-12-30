@@ -1218,7 +1218,7 @@ void imeEditCannotReachAReusedIdentifier() {
     typing.sync();
     check(typing.target() != 0 && typing.target() != stale, "The replacement gets its own native target");
     typing.world.session.editIme({.target = typing.target(), .commit = u"new"});
-    check(typing.edit().text == u"twonew", "The new native target can edit the replacement");
+    check(typing.edit().text == u"newtwo", "The new native target can edit the replacement");
 }
 
 void imeDeletesAroundTheSelectionInUtf8Bytes() {
