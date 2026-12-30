@@ -4,6 +4,10 @@ cmake_minimum_required(VERSION 3.25)
 # headers they reach may define UiState. The component type modules (everything under src/components/) are readers too
 # (ADR 0024); the compiler checks the same wall on each module, with component_wall.hpp.
 set(restrictedFiles
+  src/component_store.hpp
+  src/operation_coordinator.hpp
+  src/application_callback.hpp
+  src/component_context.hpp
   src/host_session.hpp
   src/host_session.cpp
   src/frame_preparation.cpp

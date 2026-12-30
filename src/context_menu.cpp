@@ -42,7 +42,7 @@ std::vector<detail::UiState::MenuEntry> detail::UiState::menuEntries(const Id& t
     std::vector<MenuEntry> raw;
     const auto* component = find(target);
     if (!component) return raw;
-    const ComponentBorrow borrow(*this, "menuEntries");
+    const auto borrow = borrowComponent("menuEntries");
     const auto attachment = menuAttachments_.find(target);
     const auto mode = attachment == menuAttachments_.end() ? MenuMode::append : attachment->second.mode;
     if (mode == MenuMode::off) return raw;

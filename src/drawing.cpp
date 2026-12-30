@@ -42,7 +42,7 @@ template <class Predicate> bool UiState::anyDrawing(Predicate predicate) const {
     });
 }
 template <class Visit> void UiState::eachDrawing(Visit visit) {
-    const ComponentBorrow borrow(*this, "drawing-area traversal");
+    const auto borrow = borrowComponent("drawing-area traversal");
     components_.visitById([&](const Id& id, ComponentStore::Record& record) {
         if (auto* area = ComponentWrite::Instance(record.state.get()).state<DrawingAreaState>()) visit(id, *area);
     });

@@ -139,7 +139,7 @@ template <> struct TypeModule<DrawingAreaHandle> {
     }
     static auto enable(bool enabled) {
         return configured("DrawingAreaHandle::enable", false, [enabled](ComponentWrite& c) -> Result {
-            if (c.component().enabled == enabled) return {};
+            if (c.enabled() == enabled) return {};
             c.enable(enabled);
             auto repaint = update(c, "DrawingAreaHandle::enable", [](State& area) {
                 area.content.pending = bool(area.draw);

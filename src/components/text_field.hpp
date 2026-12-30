@@ -61,9 +61,12 @@ template <> struct TypeModule<TextFieldHandle> {
     static auto setValue(std::u16string& value) {
         return Operation{"TextFieldHandle::setValue",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
-                const TextFieldState* field = nullptr;
-                if (auto access = c.writableText(field, reportedAs(usage)); !access) return access;
-                if (field->holdsPlain(value)) return {};
+                if (auto access = c.writableText(reportedAs(usage)); !access) return access;
+                bool unchanged = false;
+                if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        unchanged = TextFieldState::from(instance)->holdsPlain(value);
+                        return {};
+                    }); !access || unchanged) return access;
                 return c.validateTextValue(value, reportedAs(usage));
             },
             [&value](ComponentWrite& c) -> Result {
@@ -81,10 +84,9 @@ template <> struct TypeModule<TextFieldHandle> {
     static auto setRichValue(RichText& value, Query<RichText>& normal) {
         return Operation{"TextFieldHandle::setRichValue",
             [&value, &normal](const ComponentRead& c, const UsageError& usage) -> Result {
-                const TextFieldState* field = nullptr;
-                if (auto access = c.writableRichText(field, reportedAs(usage)); !access) return access;
+                if (auto access = c.writableRichText(reportedAs(usage)); !access) return access;
                 // The length limit belongs to the component, whose identity is checked after capture.
-                if (!normal.get()) normal = normalizeRichValue(std::move(value), c.component().maxLength);
+                if (!normal.get()) normal = normalizeRichValue(std::move(value), c.maxLength());
                 if (!normal) return usage(normal.message);
                 return {};
             },
@@ -140,11 +142,12 @@ template <> struct TypeModule<TextFieldHandle> {
     static auto travel(bool forward) {
         return Operation{forward ? "TextFieldHandle::redo" : "TextFieldHandle::undo",
             [forward](const ComponentRead& c, const UsageError& usage) -> Result {
-                const TextFieldState* text = nullptr;
-                if (auto access = c.writableText(text, reportedAs(usage)); !access) return access;
-                if (!text->canTravel(forward))
-                    return {Status::emptyHistory, forward ? u"Nothing to redo" : u"Nothing to undo"};
-                return {};
+                if (auto access = c.writableText(reportedAs(usage)); !access) return access;
+                return c.inspectInstance(usage.operation, [forward](const ComponentRead::Instance& instance, bool) -> Result {
+                    if (!TextFieldState::from(instance)->canTravel(forward))
+                        return {Status::emptyHistory, forward ? u"Nothing to redo" : u"Nothing to undo"};
+                    return {};
+                });
             },
             [forward](ComponentWrite& c) -> Result {
                 if (auto access = c.updateInstance("TextFieldHandle: travel", [forward](ComponentWrite::Instance& instance) -> Result {
@@ -159,12 +162,14 @@ template <> struct TypeModule<TextFieldHandle> {
     static auto paste(std::u16string_view pasted, std::optional<std::u16string>& insertion, std::optional<std::u16string>& next) {
         return Operation{"TextFieldHandle::paste",
             [pasted, &insertion, &next](const ComponentRead& c, const UsageError& usage) -> Result {
-                const TextFieldState* text = nullptr;
-                if (auto access = c.writableText(text, reportedAs(usage)); !access) return access;
-                if (!insertion) insertion = normalizePaste(pasted, c.component().multiline ? u'\n' : u' ');
-                const auto& session = text->editing();
-                next = session.text;
-                next->replace(session.begin(), session.end() - session.begin(), *insertion);
+                if (auto access = c.writableText(reportedAs(usage)); !access) return access;
+                if (!insertion) insertion = normalizePaste(pasted, c.multiline() ? u'\n' : u' ');
+                if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto& session = TextFieldState::from(instance)->editing();
+                        next = session.text;
+                        next->replace(session.begin(), session.end() - session.begin(), *insertion);
+                        return {};
+                    }); !access) return access;
                 return c.validateTextValue(*next, reportedAs(usage));
             },
             [&insertion, &next](ComponentWrite& c) -> Result {
@@ -186,8 +191,7 @@ template <> struct TypeModule<TextFieldHandle> {
     static auto cut() {
         return Operation{"TextFieldHandle::cut",
             [](const ComponentRead& c, const UsageError& usage) -> Result {
-                const TextFieldState* text = nullptr;
-                return c.writableText(text, reportedAs(usage));
+                return c.writableText(reportedAs(usage));
             },
             [](ComponentWrite& c) { return c.writeSelection(ClipboardAction::cut); }};
     }
@@ -196,8 +200,7 @@ template <> struct TypeModule<TextFieldHandle> {
     // What a style edit without a range of its own checks.
     static auto styleAdmission() {
         return [](const ComponentRead& c, const UsageError& usage) -> Result {
-            const TextFieldState* text = nullptr;
-            return c.writableRichText(text, reportedAs(usage));
+            return c.writableRichText(reportedAs(usage));
         };
     }
     static Result styleRange(ComponentWrite& c, unsigned begin, unsigned end, const StyleChange& change) {
@@ -211,12 +214,19 @@ template <> struct TypeModule<TextFieldHandle> {
     static auto setStyle(unsigned begin, unsigned end, const StyleChange& change) {
         return Operation{"TextFieldHandle::setStyle",
             [begin, end](const ComponentRead& c, const UsageError& usage) -> Result {
-                const TextFieldState* text = nullptr;
-                if (auto access = c.writableRichText(text, reportedAs(usage)); !access) return access;
-                const auto& value = text->editing().text;
-                auto boundary = [&](unsigned pos) { return pos <= value.size() && !(pos > 0 && pos < value.size() && value[pos] >= 0xdc00 && value[pos] <= 0xdfff && value[pos - 1] >= 0xd800 && value[pos - 1] <= 0xdbff); };
-                if (begin > end || !boundary(begin) || !boundary(end))
-                    return usage(u"begin and end must form a valid UTF-16 text range");
+                if (auto access = c.writableRichText(reportedAs(usage)); !access) return access;
+                bool valid = false;
+                if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto& value = TextFieldState::from(instance)->editing().text;
+                        auto boundary = [&](unsigned pos) {
+                            return pos <= value.size() && !(pos > 0 && pos < value.size() &&
+                                value[pos] >= 0xdc00 && value[pos] <= 0xdfff &&
+                                value[pos - 1] >= 0xd800 && value[pos - 1] <= 0xdbff);
+                        };
+                        valid = begin <= end && boundary(begin) && boundary(end);
+                        return {};
+                    }); !access) return access;
+                if (!valid) return usage(u"begin and end must form a valid UTF-16 text range");
                 return {};
             },
             [begin, end, &change](ComponentWrite& c) { return styleRange(c, begin, end, change); }};
@@ -276,12 +286,12 @@ template <> struct TypeModule<TextFieldHandle> {
         return Operation{"setVisibleLines",
             [lines](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
-                if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field"};
+                if (!c.multiline()) return {Status::notSupported, u"Not a multi-line field"};
                 if (lines < 1 || lines > maxVisibleLines) return usage(u"visibleLines must be between 1 and 1000");
                 return {};
             },
             [lines](ComponentWrite& c) -> Result {
-                c.component().visibleLines = lines;
+                c.setVisibleLines(lines);
                 // Keeps the position valid for the new page size until the next arrange settles it.
                 if (const auto first = field(c).resizeLines(lines)) c.scrollLinesTo(*first);
                 c.invalidate();
@@ -292,7 +302,7 @@ template <> struct TypeModule<TextFieldHandle> {
         return Operation{"TextFieldHandle::setScrollLine",
             [first](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field"};
+                if (!c.multiline()) return {Status::notSupported, u"Not a multi-line field"};
                 const auto* text = state(c);
                 if (!text) return {Status::notSupported, u"Not a text field"};
                 if (text->canScrollTo(first)) return {};

@@ -2,6 +2,7 @@
 
 #include "component_store.hpp"
 #include <exception>
+#include <utility>
 
 namespace isoduo::detail {
 
@@ -13,15 +14,35 @@ public:
         return retiring_ == id || std::find(removals_.begin(), removals_.end(), id) != removals_.end();
     }
 
-    Status admission(std::string_view id, bool stopped, const std::weak_ptr<void>* lifetime = nullptr) const {
+    Status admission(std::string_view id, bool stopped, const std::weak_ptr<void>& lifetime) const {
         if (stopped) return Status::failed;
         if (pending(id)) return Status::notFound;
-        const bool live = lifetime ? components_.matches(id, *lifetime) : components_.find(id) != nullptr;
-        return live ? Status::ok : Status::notFound;
+        return components_.matches(id, lifetime) ? Status::ok : Status::notFound;
+    }
+
+    Status lookupAdmission(std::string_view id, bool stopped) const {
+        if (stopped) return Status::failed;
+        return !pending(id) && components_.find(id) ? Status::ok : Status::notFound;
     }
 
     void requestRemoval(const Id& id) { removals_.push_back(id); }
     std::size_t queuedRemovals() const { return removals_.size(); }
+
+    // Borrow sites are string literals, so recording a site requires no allocation.
+    class Borrow {
+    public:
+        Borrow(OperationCoordinator& coordinator, std::string_view site)
+            : coordinator_(coordinator), previous_(std::exchange(coordinator.borrowSite_, site)) {}
+        ~Borrow() { coordinator_.borrowSite_ = previous_; }
+        Borrow(const Borrow&) = delete;
+        Borrow& operator=(const Borrow&) = delete;
+
+    private:
+        OperationCoordinator& coordinator_;
+        std::string_view previous_;
+    };
+
+    std::string_view borrowSite() const { return borrowSite_; }
 
     class Scope {
     public:
@@ -88,6 +109,7 @@ private:
     const ComponentStore& components_;
     std::vector<Id> removals_;
     Id retiring_;
+    std::string_view borrowSite_;
     unsigned depth_ = 0;
     bool draining_ = false;
 };

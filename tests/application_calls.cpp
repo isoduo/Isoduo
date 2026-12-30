@@ -22,7 +22,15 @@ struct ApplicationCallProbe {
     static bool invoking(Ui& ui) { return access(ui).invoking_; }
     static std::string executing(Ui& ui) { return access(ui).executing_; }
     static bool dialogTransitioning(Ui& ui) { return access(ui).dialogTransitioning_; }
-    static bool switching(Ui& ui, const char* id) { return !access(ui).instanceState<PagesState>(id)->switching.expired(); }
+    static bool switching(Ui& ui, const char* id) {
+        const auto context = readOf(access(ui), {id});
+        bool switching = false;
+        context->inspectInstance("Check page switch cleanup", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            switching = !instance.state<PagesState>()->switching.expired();
+            return {};
+        });
+        return switching;
+    }
     static std::size_t listSize(Ui& ui, const char* id) { return access(ui).fieldAt<ListHandle>(id).policy.items.size(); }
     static bool notifyingFocus(Ui& ui) { return access(ui).notifyingFocus_; }
     static bool semanticDispatching(Ui& ui) { return access(ui).semanticDispatching_; }

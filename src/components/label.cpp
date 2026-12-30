@@ -55,13 +55,6 @@ template <> struct TypeModule<LabelHandle> {
                 return bind(c, std::move(source));
             }};
     }
-    // A changed writing property asks the host for a new frame.
-    template <class Value> static void write(ComponentWrite& c, Value ComponentConfig::*property, Value value) {
-        auto& component = c.component();
-        if (component.*property == value) return;
-        component.*property = value;
-        c.invalidate();
-    }
     static auto setWritingMode(WritingMode mode) {
         return Operation{"LabelHandle::setWritingMode",
             [mode](const ComponentRead& c, const UsageError& usage) -> Result {
@@ -70,7 +63,7 @@ template <> struct TypeModule<LabelHandle> {
                     return usage(u"Unknown writing mode");
                 return {};
             },
-            [mode](ComponentWrite& c) -> Result { write(c, &ComponentConfig::writingMode, mode); return {}; }};
+            [mode](ComponentWrite& c) -> Result { c.setWritingMode(mode); return {}; }};
     }
     static auto setVerticalDigits(int digits) {
         return Operation{"LabelHandle::setVerticalDigits",
@@ -80,7 +73,7 @@ template <> struct TypeModule<LabelHandle> {
                     return usage(u"verticalDigits must be between 0 and 3");
                 return {};
             },
-            [digits](ComponentWrite& c) -> Result { write(c, &ComponentConfig::verticalDigits, digits); return {}; }};
+            [digits](ComponentWrite& c) -> Result { c.setVerticalDigits(digits); return {}; }};
     }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: not a label's verb.
     static std::optional<Result> perform(const PerformContext& context) {
@@ -225,7 +218,7 @@ class Label final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        s.name = s.value; s.writingMode = c.component().writingMode; s.verticalDigits = c.component().verticalDigits;
+        s.name = s.value; s.writingMode = c.writingMode(); s.verticalDigits = c.verticalDigits();
     }
     bool supportsState(ComponentState state) const override { return supports(state, {ComponentState::normal}); }
     std::optional<std::u16string> displayText(const ComponentRead& c) const override { return Module::shownText(c); }
@@ -294,7 +287,7 @@ Result LabelHandle::setWritingMode(WritingMode mode) const {
 Query<WritingMode> LabelHandle::writingMode() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WritingMode> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
-        return {Status::ok, {}, c.component().writingMode};
+        return {Status::ok, {}, c.writingMode()};
     });
 }
 Result LabelHandle::setVerticalDigits(int digits) const {
@@ -303,7 +296,7 @@ Result LabelHandle::setVerticalDigits(int digits) const {
 Query<int> LabelHandle::verticalDigits() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<int> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
-        return {Status::ok, {}, c.component().verticalDigits};
+        return {Status::ok, {}, c.verticalDigits()};
     });
 }
 Result LabelHandle::setTextAlign(TextAlign align) const {

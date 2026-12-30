@@ -34,8 +34,13 @@ template <> struct TypeModule<NavigationListHandle> {
     }
     static bool refusesPress(const ComponentRead& c, std::optional<std::size_t> option) {
         if (!option) return false;
-        const auto& pages = PageModule::pagesOf(c).pages;
-        return *option >= pages.size() || !pages[*option].enabled;
+        bool refuses = true;
+        c.inspectInstance("NavigationList::refusesPress", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& pages = PageModule::pagesOf(instance).pages;
+            refuses = *option >= pages.size() || !pages[*option].enabled;
+            return {};
+        });
+        return refuses;
     }
     // ---- Creation.
     // The index of the initial page, or why the pages are refused.

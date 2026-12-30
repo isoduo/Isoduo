@@ -51,10 +51,7 @@ ComponentSnapshot ComponentLayout::describe() const {
     return std::move(*snapshot);
 }
 ComponentWrite ComponentLayout::write() const {
-    UiState& state = UiState::foundationOf(*this);
-    Component* writable = state.find(component->id);
-    if (!writable) throw std::logic_error("Arranged component has no record");
-    return ComponentWrite(state, *writable);
+    return ComponentWrite(UiState::foundationOf(*this), *component);
 }
 ComponentRead VerbContext::read() const { return ComponentRead(UiState::foundationOf(*this), component); }
 ComponentWrite PerformContext::write() const {

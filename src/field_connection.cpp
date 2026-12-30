@@ -103,9 +103,8 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
 template <class Value, class Handle, class Write>
 bool FieldConnection<Value, Handle, Write>::admits(const ComponentRead& component, Read& latest) const {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        const auto& record = component.component();
-        if (!static_cast<const TextFieldState&>(*this).isRich()) return validTextValue(record, latest.text);
-        auto normalized = normalizeRichValue(std::move(latest), record.maxLength);
+        if (!static_cast<const TextFieldState&>(*this).isRich()) return component.acceptsTextValue(latest.text);
+        auto normalized = normalizeRichValue(std::move(latest), component.maxLength());
         if (!normalized) return false;
         latest = std::move(*normalized.get());
     }
@@ -245,7 +244,7 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
         ~Finish() {
             // This is execution cleanup. A pending or stopped original may still carry the flag.
             if (component.lifetime().expired()) return;
-            const UiState::ComponentBorrow borrow(ui, where);
+            const auto borrow = ui.borrowComponent(where);
             if (auto* state = component.state<ListInstance>()) state->connection.submitting = false;
         }
     } finish{ui, component, where};
@@ -273,7 +272,7 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
         component.invalidate();
         if (auto access = component.available(); !access) return access;
         if constexpr (std::is_same_v<Handle, SliderHandle>)
-            if (component.component().readOnly) return {Status::readOnly, u"Component is read only"};
+            if (component.readOnly()) return {Status::readOnly, u"Component is read only"};
         return submit(component, false, std::move(change));
     }
 }
@@ -327,7 +326,7 @@ Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, 
             std::string_view site;
             ~Finish() {
                 if (component.lifetime().expired()) return;
-                const UiState::ComponentBorrow borrow(ui, site);
+                const auto borrow = ui.borrowComponent(site);
                 component.state<Instance>()->connection.submitting = false;
             }
         } finish{ui, component, site};
@@ -384,7 +383,7 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
                 bool previous;
                 ~Finish() {
                     if (component.lifetime().expired()) return;
-                    const UiState::ComponentBorrow borrow(ui, "useLatest: finish edit");
+                    const auto borrow = ui.borrowComponent("useLatest: finish edit");
                     if (auto* instance = component.state<TextFieldState::Instance>())
                         instance->connection.submitting = previous;
                 }

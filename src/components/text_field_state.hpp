@@ -262,6 +262,6 @@ private:
 // A text field can be changed now: not read only, not composing, with a source and a write timing. The edit operations and the
 // editing items of the context menu both follow this one rule.
 inline bool textEditable(const ComponentRead& c, const TextFieldState& field) {
-    return !c.component().readOnly && !field.composing() && field.writable(c.hasGroupWriteTiming());
+    return !c.readOnly() && !field.composing() && field.writable(c.hasGroupWriteTiming());
 }
 }

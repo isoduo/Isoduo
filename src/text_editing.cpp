@@ -27,16 +27,18 @@ bool UiState::textComposing(std::string_view id) const {
 
 // ---- Whole edits. For no typed handle (the semantic tree, useLatest): the semantic channel, so no usage diagnostic.
 Result UiState::setValue(std::string_view id, std::u16string value) {
-    const Id target(id);
-    return detail::publicBoundary(this, [&] {
-        return runOperation(target, CallChannel::semantic, TextFieldModule::setValue(value));
+    return detail::publicBoundary(this, [&]() -> Result {
+        const auto* component = find(id);
+        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        return runOperation(identityOf(*component), CallChannel::semantic, TextFieldModule::setValue(value));
     }, "TextFieldHandle::setValue");
 }
 Result UiState::setRichValue(std::string_view id, RichText value) {
-    const Id target(id);
     Query<RichText> normal;
-    return detail::publicBoundary(this, [&] {
-        return runOperation(target, CallChannel::semantic, TextFieldModule::setRichValue(value, normal));
+    return detail::publicBoundary(this, [&]() -> Result {
+        const auto* component = find(id);
+        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        return runOperation(identityOf(*component), CallChannel::semantic, TextFieldModule::setRichValue(value, normal));
     }, "TextFieldHandle::setRichValue");
 }
 Result UiState::submitField(ComponentWrite& component, bool command) {
@@ -65,7 +67,7 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
             ~Finish() {
                 // Execution cleanup is required even when the original is pending or the UI stopped.
                 if (!ui.sameInstance(identity)) return;
-                const ComponentBorrow borrow(ui, "submitField: finish write");
+                const auto borrow = ui.borrowComponent("submitField: finish write");
                 ui.textState(identity.id_)->submitting = false;
             }
         } finish{*this, identity};
@@ -125,13 +127,15 @@ Query<unsigned> UiState::wordStop(std::string_view id, unsigned offset, bool for
 }
 // The pointer's multi-click.
 Result UiState::doubleClick(std::string_view id, unsigned offset) {
-    const Id target(id);
-    return runOperation(target, CallChannel::semantic,
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return runOperation(identityOf(*component), CallChannel::semantic,
                         TextFieldModule::selectUnit("TextFieldHandle::doubleClick", offset, TextFieldModule::Unit::word, true));
 }
 Result UiState::tripleClick(std::string_view id, unsigned offset) {
-    const Id target(id);
-    return runOperation(target, CallChannel::semantic,
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return runOperation(identityOf(*component), CallChannel::semantic,
                         TextFieldModule::selectUnit("TextFieldHandle::tripleClick", offset, TextFieldModule::Unit::paragraph, true));
 }
 
@@ -146,10 +150,11 @@ std::u16string normalizePaste(std::u16string_view text, char16_t lineBreak) {
 }
 
 // What the keyboard, the context menu, the pointer and the semantic tree call: the declarations of the typed handle on
-// the semantic channel, so no usage diagnostic. Each copies the id, which may be the focus that a callback moves.
+// the semantic channel, so no usage diagnostic. Each resolves the target before application code can move the focus.
 Result UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
-    const Id target(id);
-    return performDeclared(target, TextFieldModule::select(anchor, caret));
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return performDeclared(identityOf(*component), TextFieldModule::select(anchor, caret));
 }
 Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
     const Id target(id);
@@ -164,23 +169,27 @@ Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned car
     });
 }
 Result UiState::travel(std::string_view id, bool forward) {
-    const Id target(id);
-    return performDeclared(target, TextFieldModule::travel(forward));
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return performDeclared(identityOf(*component), TextFieldModule::travel(forward));
 }
 Result UiState::undo(std::string_view id) { return travel(id, false); }
 Result UiState::redo(std::string_view id) { return travel(id, true); }
 Result UiState::paste(std::string_view id, std::u16string_view text) {
-    const Id target(id);
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
     std::optional<std::u16string> insertion, next;
-    return performDeclared(target, TextFieldModule::paste(text, insertion, next));
+    return performDeclared(identityOf(*component), TextFieldModule::paste(text, insertion, next));
 }
 Result UiState::copy(std::string_view id) {
-    const Id target(id);
-    return performDeclared(target, TextFieldModule::copy());
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return performDeclared(identityOf(*component), TextFieldModule::copy());
 }
 Result UiState::cut(std::string_view id) {
-    const Id target(id);
-    return performDeclared(target, TextFieldModule::cut());
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return performDeclared(identityOf(*component), TextFieldModule::cut());
 }
 
 // ---- The clipboard: the application's or the host's synchronous one, or the host's asynchronous one.
@@ -303,16 +312,19 @@ Result UiState::completeClipboard(ClipboardDelivery delivery) {
 
 // ---- Style and color. For no typed handle (the semantic tree, Ctrl+B/I/U and the context menu): the semantic channel.
 Result UiState::setStyle(std::string_view id, unsigned begin, unsigned end, const StyleChange& change) {
-    const Id target(id);
-    return performDeclared(target, TextFieldModule::setStyle(begin, end, change));
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return performDeclared(identityOf(*component), TextFieldModule::setStyle(begin, end, change));
 }
 Result UiState::toggleStyle(std::string_view id, StyleAttribute attribute) {
-    const Id target(id);
-    return performDeclared(target, TextFieldModule::toggleStyle(attribute));
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return performDeclared(identityOf(*component), TextFieldModule::toggleStyle(attribute));
 }
 Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
-    const Id target(id);
-    return performDeclared(target, TextFieldModule::setTypingStyle(style));
+    const auto* component = find(id);
+    if (!component) return {Status::notFound, std::u16string(componentGone)};
+    return performDeclared(identityOf(*component), TextFieldModule::setTypingStyle(style));
 }
 Result UiState::commitStyle(std::string_view id, std::vector<StyleSpan> spans) {
     ComponentWrite write(*this, *find(id));

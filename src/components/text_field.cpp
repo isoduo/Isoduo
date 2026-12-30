@@ -151,19 +151,18 @@ public:
         return std::nullopt;
     }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        const auto& component = c.component();
-        s.multiline = component.multiline;
+        s.multiline = c.multiline();
         const auto* state = Module::state(c);
         if (!state) return;
         const auto& field = *state;
-        if (component.multiline) s.scroll = TextFieldScroll{field.scrollLine(), component.visibleLines, field.lineCount()};
+        if (s.multiline) s.scroll = TextFieldScroll{field.scrollLine(), c.visibleLines(), field.lineCount()};
         s.sourceConflict = field.sourceConflict();
         s.rich = field.isRich();
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
         const auto* state = Module::state(c);
         if (!state) return;
-        if (c.component().multiline) out.push_back(Admission::scroll);
+        if (c.multiline()) out.push_back(Admission::scroll);
         out.insert(out.end(), {Admission::select, Admission::copy});
         const auto& field = *state;
         if (textEditable(c, field)) {
@@ -229,7 +228,7 @@ public:
         const bool placed = number && *number >= 0;
         const auto at = placed ? static_cast<unsigned>(*number) : 0u;
         if (context.verb == Verb::scroll) {
-            if (!c.component().multiline) return Result{Status::notSupported, {}};
+            if (!c.multiline()) return Result{Status::notSupported, {}};
             if (!placed) return context.invalidArgument();
             return c.perform(Module::setScrollLine(at));
         }
@@ -601,9 +600,9 @@ private:
 public:
     bool handlesKey(const ComponentRead& c, KeyPress key) const override {
         // Multi-line fields also take Enter and the vertical keys; Ctrl+Enter is left to shortcuts.
-        const bool multi = c.component().multiline;
+        const bool multi = c.multiline();
         // A rich field also takes Ctrl+B / I / U before any application shortcut on them.
-        const bool styleKey = c.component().rich && (key.letter == u'B' || key.letter == u'I' || key.letter == u'U');
+        const bool styleKey = c.rich() && (key.letter == u'B' || key.letter == u'I' || key.letter == u'U');
         return key.ctrl ? (key.letter == u'A' || key.letter == u'C' || key.letter == u'X' || key.letter == u'V' || key.letter == u'Z' || key.letter == u'Y' || styleKey ||
                            (!key.letter && (key.key == Key::left || key.key == Key::right || key.key == Key::backspace || key.key == Key::del)) ||
                            (multi && !key.letter && (key.key == Key::home || key.key == Key::end))) :
@@ -707,8 +706,8 @@ Result TextFieldHandle::setVisibleLines(unsigned lines) const {
 Query<unsigned> TextFieldHandle::visibleLines() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
-        return {Status::ok, {}, c.component().visibleLines};
+        if (!c.multiline()) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
+        return {Status::ok, {}, c.visibleLines()};
     });
 }
 Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {
@@ -717,7 +716,7 @@ Result TextFieldHandle::setScrollLine(unsigned firstVisibleLine) const {
 Query<unsigned> TextFieldHandle::scrollLine() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        if (!c.component().multiline) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
+        if (!c.multiline()) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
         return {Status::ok, {}, detail::textOf(c).scrollLine()};
     });
 }

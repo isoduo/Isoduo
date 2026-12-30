@@ -147,10 +147,17 @@ public:
     ComponentRead(UiState& ui, const Component& component, Unadded)
         : ui_(ui), unadded_(&component), kind_(component.kind) {}
     // ---- The component itself.
-    // The component's record is the framework's: it moves when application code adds a component and goes when application
-    // code removes this one. Resolve the original identity on each call. A reference holds only until application
-    // code runs. A removed component reads as a disabled, read-only one without content.
-    const Component& component() const { return unadded_ ? *unadded_ : record(); }
+    // Copy configuration from the original instance. A removed component reads as disabled and read-only.
+    std::u16string label() const { return configuration().label; }
+    bool enabled() const { return configuration().enabled; }
+    bool readOnly() const { return configuration().readOnly; }
+    bool multiline() const { return configuration().multiline; }
+    bool rich() const { return configuration().rich; }
+    std::size_t maxLength() const { return configuration().maxLength; }
+    unsigned visibleLines() const { return configuration().visibleLines; }
+    WritingMode writingMode() const { return configuration().writingMode; }
+    int verticalDigits() const { return configuration().verticalDigits; }
+    bool acceptsTextValue(std::u16string_view value) const;
     const Id& id() const noexcept { return unadded_ ? unadded_->id : identity_->id_; }
     // The component's description now; nullopt when it no longer exists.
     std::optional<ComponentSnapshot> describe() const;
@@ -191,15 +198,15 @@ public:
     // operation a use error is reported under (empty on the semantic channel, which reports none).
     const WordBreaker& dictionary() const;      // the word breaker the field's word segmentation consults
     // The field can be edited now: not read only, not composing, with a source and a write timing, and no operation running.
-    Result writableText(const TextFieldState*& field, std::string_view usageOperation = {}) const;
-    Result writableRichText(const TextFieldState*& field, std::string_view usageOperation = {}) const;  // and rich
+    Result writableText(std::string_view usageOperation = {}) const;
+    Result writableRichText(std::string_view usageOperation = {}) const;  // and rich
     Result validateTextValue(std::u16string_view value, std::string_view usageOperation) const;  // within the field's limits
     std::optional<Color> namedColor(std::string_view name) const;   // a rich field's color name in the theme now
     bool popupOpen() const;             // this component's popup is open
     bool armed() const;                 // a pointer press armed this component for its release
     bool motionEnabled() const;         // animations may play now (presentation motion, system preference, a visible window)
-    // The value drag this component holds, null when it holds none.
-    const ValueDrag* valueDrag() const;
+    // The value drag this component holds, empty when it holds none.
+    std::optional<ValueDrag> valueDrag() const;
     // Where the component's own animation is now, as a share of what it moves; nothing while it is not live (see
     // ComponentType::transitionLive).
     std::optional<double> animatedRatio() const;
@@ -244,24 +251,23 @@ private:
     InstanceState* instance() const;
     std::shared_ptr<const InstanceState> sharedState() const;
     bool hasInstance() const;
+    const Component& configuration() const { return unadded_ ? *unadded_ : record(); }
     Component& record() const;  // a stand-in once the component is gone
     UiState& ui_;
     const Component* unadded_ = nullptr;
     const Placement* painted_ = nullptr;
     std::optional<ComponentIdentity> identity_;
     ComponentKind kind_;
-    bool* sourceStoppedUi_ = nullptr;
+    mutable std::optional<bool> sourceStoppedUi_;
     mutable std::shared_ptr<Component> removed_;  // the stand-in, made when first asked for
 };
 
 class ComponentWrite : public ComponentRead {
 public:
     using Action = std::function<Result()>;
-    ComponentWrite(UiState& ui, Component& component) : ComponentRead(ui, component) {}
-    using ComponentRead::component;
+    ComponentWrite(UiState& ui, const Component& component) : ComponentRead(ui, component) {}
     using ComponentRead::state;
     // ---- Change the component.
-    Component& component() { return record(); }
     class Instance {
     public:
         explicit Instance(InstanceState* state) : state_(state) {}
@@ -279,6 +285,9 @@ public:
     // ---- Owner configuration the shared services keep for the component.
     Result setError(std::u16string message);     // empty clears; the type must accept errors
     void setReadOnly(bool readOnly);
+    void setVisibleLines(unsigned lines);
+    void setWritingMode(WritingMode mode);
+    void setVerticalDigits(int digits);
     // Keeps the text flow property a check accepted, and asks the layout and the host to flow the text again.
     void storeTextFlow(TextAlign align);
     void storeTextFlow(JustifyMethod method);

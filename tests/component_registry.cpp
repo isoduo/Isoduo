@@ -305,15 +305,15 @@ template <class Layer> concept Invokes = requires(Layer& c) { c.invoke(); };
 template <class Layer> concept Enables = requires(Layer& c) { c.enable(true); };
 template <class Layer> concept Invalidates = requires(Layer& c) { c.invalidate(); };
 template <class Layer> concept Removes = requires(Layer& c) { c.removeSelf(); };
-template <class Layer> concept Relabels = requires(Layer& c) { c.component().label = u""; };
+template <class Layer> concept ExposesRecord = requires(Layer& c) { c.component(); };
 static_assert(std::is_base_of_v<detail::ComponentRead, detail::ComponentWrite>);
 static_assert(!std::is_convertible_v<detail::ComponentRead, detail::ComponentWrite>);
 static_assert(Looks<const detail::ComponentRead> && Looks<detail::ComponentWrite>);
 static_assert(!Focuses<const detail::ComponentRead> && !Invokes<const detail::ComponentRead> && !Enables<const detail::ComponentRead>);
 static_assert(!Invalidates<const detail::ComponentRead> && !Removes<const detail::ComponentRead>);
-static_assert(!Relabels<detail::ComponentRead> && !Relabels<const detail::ComponentWrite>);
+static_assert(!ExposesRecord<detail::ComponentRead> && !ExposesRecord<detail::ComponentWrite>);
 static_assert(Focuses<detail::ComponentWrite> && Invokes<detail::ComponentWrite> && Enables<detail::ComponentWrite>);
-static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite> && Relabels<detail::ComponentWrite>);
+static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite>);
 // Neither layer hands a module the way past it (ADR 0024). The read layer makes no typed handle, whose operations change the
 // component, not even through the type's own dispatch; only the write layer does. No context or usage error shows the
 // UI environment behind it, and deriving from a layer reaches neither that nor the component's mutable state.
@@ -361,7 +361,41 @@ template <class Field> concept ExposesEditingState =
     requires(Field& f) { f.past_; } || requires(Field& f) { f.future_; };
 static_assert(!ExposesEditingState<detail::TextFieldState>);
 static_assert(std::is_same_v<decltype(std::declval<detail::TextFieldState&>().editing()), const EditSession&>);
-static_assert(std::is_same_v<decltype(std::declval<detail::UiState&>().edit("field")), const EditSession*>);
+template <class State> concept ExposesEditPointer = requires(State& ui) {
+    requires std::is_pointer_v<decltype(ui.edit("field"))>;
+};
+static_assert(!ExposesEditPointer<detail::UiState>);
+static_assert(std::is_same_v<decltype(std::declval<detail::UiState&>().editSnapshot("field")),
+                             std::optional<EditSession>>);
+
+using IdentityOperation = detail::Operation<Result(*)(const detail::ComponentRead&, const detail::UsageError&),
+                                            Result(*)(detail::ComponentWrite&)>;
+template <class State, class Key> concept RunsOperation = requires(State& ui, const Key& key, IdentityOperation op) {
+    ui.runOperation(key, detail::CallChannel::typed, op);
+};
+template <class State, class Key> concept PerformsDeclaration = requires(State& ui, const Key& key, IdentityOperation op) {
+    ui.performDeclared(key, op);
+};
+static_assert(RunsOperation<detail::UiState, detail::ComponentIdentity>);
+static_assert(PerformsDeclaration<detail::UiState, detail::ComponentIdentity>);
+static_assert(!RunsOperation<detail::UiState, Id> && !RunsOperation<detail::UiState, detail::ComponentLookup>);
+static_assert(!PerformsDeclaration<detail::UiState, Id> && !PerformsDeclaration<detail::UiState, detail::ComponentLookup>);
+static_assert(!std::is_constructible_v<detail::ComponentIdentity, Id, std::weak_ptr<void>>);
+static_assert(!std::is_constructible_v<detail::ComponentWrite, detail::ComponentRead>);
+template <class Coordinator> concept AdmitsWithoutLifetime = requires(Coordinator& coordinator, const Id& id) {
+    coordinator.admission(id, false);
+};
+static_assert(!AdmitsWithoutLifetime<detail::OperationCoordinator>);
+template <class State> concept ExposesInstanceLookup = requires(State& ui, const Id& id) {
+    ui.readInstance(id);
+} || requires(State& ui, const Id& id) {
+    ui.writeInstance(id);
+} || requires(State& ui, const Id& id) {
+    ui.template instanceState<detail::InstanceState>(id);
+};
+static_assert(!ExposesInstanceLookup<detail::UiState>);
+static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead&>().valueDrag()),
+                             std::optional<detail::ValueDrag>>);
 
 template <class Layer> concept ReadsPages = requires(Layer& c, const ComponentHandle& handle) {
     c.eligiblePageMember(handle); c.pageHasError(0); c.focusInPage(0);
@@ -383,7 +417,8 @@ using PageMember = decltype(detail::PagesState::pages)::value_type;
 static_assert(std::is_same_v<decltype(PageMember::members), std::vector<Id>>, "The page state holds member handles, which change components");
 // The same state holds the callbacks that write or notify. A check step sees a state as const and must neither run one nor
 // take it out to run later; it may ask whether there is one, and read the data source.
-static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead&>().state<detail::PagesState>()), const detail::PagesState*>);
+static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead::Instance&>().state<detail::PagesState>()),
+                             const detail::PagesState*>);
 // Whether what was found in a state gives the callback itself: as it is, or through get() or hold().
 template <class Found, class Callback> concept Gives =
     std::is_constructible_v<Callback, Found> || requires(Found found) { found.get(); } || requires(Found found) { found.hold(); };
@@ -469,7 +504,7 @@ public:
     void describeAdmissions(const detail::ComponentRead& c, const ComponentSnapshot&, std::vector<detail::Admission>& out) const override {
         if (c.hasAction()) out.push_back(detail::Admission::activate);
     }
-    std::optional<std::u16string> displayText(const detail::ComponentRead& c) const override { return c.component().label + u"!"; }
+    std::optional<std::u16string> displayText(const detail::ComponentRead& c) const override { return c.label() + u"!"; }
     void describeNode(const detail::ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
         if (ref.item) return;
         if (const auto chord = c.shortcut()) n.acceleratorKey = std::u16string(1, chord->letter) + (chord->ctrl ? u" with Ctrl" : u"");
@@ -607,7 +642,7 @@ struct ButtonAdder {
     }
 };
 
-// component() names the record the framework holds now, also when application code has moved it since the layer was made.
+// The contexts retain the original identity while application code adds other components.
 void theLayerFindsItsRecordAgainAfterASourceAddsComponents() {
     auto uiOwner = test::createUi();
     auto& ui = *uiOwner;
@@ -621,9 +656,10 @@ void theLayerFindsItsRecordAgainAfterASourceAddsComponents() {
     check(read && read->readSource(detail::InstalledRead<int>([&] { adder(); return 1; }), "add buttons") == 1,
           "the source ran");
     check(adder.added == 64, "the source added every button");
-    check(&read->component() == host.find("original"), "the read layer names the record where it is now");
-    check(read->component().label == u"A label long enough to live on the heap", "the read layer reads the same field");
-    check(&write.component() == host.find("written"), "the write layer names the record where it is now");
+    check(read->id() == "original", "the read layer still identifies the original");
+    check(read->label() == u"A label long enough to live on the heap", "the read layer reads the same field");
+    check(write.id() == "written" && write.label() == u"Another label long enough for the heap",
+          "the write layer still identifies its original field");
 }
 
 // A type whose describe() reads a source and then asks the same layer about its record.
@@ -640,7 +676,7 @@ public:
         const auto read = c.readSource(source, "AsksAfterItsRead::describe: read");
         if (!read) return;
         s.numericValue = *read;
-        s.name = c.component().label;
+        s.name = c.label();
     }
 };
 constexpr auto asksAfterItsReadKind = static_cast<ComponentKind>(104);
@@ -852,8 +888,7 @@ void theLayerAnswersForARecordItsSourceRemoved() {
     check(read && read->readSource(detail::InstalledRead<bool>([&] { return bool(field.remove()); }), "remove") == true,
           "the source removed the component");
     check(!detail::access(ui).find("original"), "the record is gone");
-    const auto& record = read->component();
-    check(record.id == "original" && record.label.empty() && !record.enabled && record.readOnly,
+    check(read->id() == "original" && read->label().empty() && !read->enabled() && read->readOnly(),
           "a removed component reads as a disabled, read-only one without content");
 }
 
@@ -1297,11 +1332,18 @@ void theReadLayerReadsTheSourceAsApplicationCode() {
     detail::ScopedComponentType registration(layeredKind, layered);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
-    auto* state = host.instanceState<LayeredState>("layered");
-    check(state != nullptr, "the framework keeps the state the type created");
-    state->source = detail::InstalledRead<int>([] { return 8; });
+    detail::ComponentWrite context(host, *host.find("layered"));
+    const auto install = [&](detail::InstalledRead<int> source) {
+        check(bool(context.updateInstance("Install layered test source", [&](detail::ComponentWrite::Instance& instance) -> Result {
+            auto* state = instance.state<LayeredState>();
+            check(state != nullptr, "the framework keeps the state the type created");
+            state->source = std::move(source);
+            return {};
+        })), "the layered source was installed");
+    };
+    install(detail::InstalledRead<int>([] { return 8; }));
     check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 8, "the source is read through the read layer");
-    state->source = detail::InstalledRead<int>([]() -> int { throw std::runtime_error("source failed"); });
+    install(detail::InstalledRead<int>([]() -> int { throw std::runtime_error("source failed"); }));
     check(!ui.semantics().get({"layered"}) && host.stopped(), "a source that throws stops the UI environment (ADR 0022), though the layer is read-only");
 }
 
@@ -1397,7 +1439,15 @@ void aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDra
     detail::ScopedComponentType registration(choosingKind, choosing);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     detail::TestProbe::seedTestComponents(host, {{choosingKind, {.id = "choosing", .label = u"Choosing"}}});
-    const auto events = [&] { return host.instanceState<ChoosingState>("choosing")->events; };
+    const auto events = [&] {
+        const auto context = detail::readOf(host, {"choosing"});
+        std::vector<std::string> result;
+        context->inspectInstance("Read choosing test events", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            result = instance.state<ChoosingState>()->events;
+            return {};
+        });
+        return result;
+    };
     const auto has = [&](const std::string& event) {
         const auto all = events(); return std::find(all.begin(), all.end(), event) != all.end();
     };
@@ -1596,9 +1646,15 @@ static_assert(Shows<const detail::ComponentRead> && Shows<detail::ComponentWrite
 static_assert(!KeepsConfiguration<const detail::ComponentRead> && !TakesScroll<const detail::ComponentRead> && !AsksForFrames<const detail::ComponentRead>);
 static_assert(KeepsConfiguration<detail::ComponentWrite> && TakesScroll<detail::ComponentWrite> && AsksForFrames<detail::ComponentWrite>);
 // A text field's editing rules are what the read layer checks; changing its content, view and clipboard is the write layer's.
-template <class Layer> concept ChecksText = requires(Layer& c, const detail::TextFieldState*& field) {
-    c.dictionary(); c.writableText(field, ""); c.writableRichText(field, ""); c.validateTextValue(u"", ""); c.namedColor("red");
+template <class Layer> concept ChecksText = requires(Layer& c) {
+    c.dictionary(); c.writableText(""); c.writableRichText(""); c.validateTextValue(u"", ""); c.namedColor("red");
 };
+template <class Layer> concept ExposesWritableText = requires(Layer& c, const detail::TextFieldState*& field) {
+    c.writableText(field);
+} || requires(Layer& c, const detail::TextFieldState*& field) {
+    c.writableRichText(field);
+};
+static_assert(!ExposesWritableText<const detail::ComponentRead> && !ExposesWritableText<detail::ComponentWrite>);
 template <class Layer> concept EditsText = requires(Layer& c, TextFieldView& view) {
     c.commitReplacement(0, 0, 0, std::u16string{}, nullptr); c.replaceRange(0, 0, u"", nullptr); c.commitStyle({});
     c.writeSelection(detail::ClipboardAction::copy); c.pasteClipboard(); c.deleteSelection(); c.editKey(KeyPress{});
@@ -1621,7 +1677,7 @@ public:
     void builtinMenuEntries(const detail::ComponentRead& c, bool clipboardText, std::vector<detail::MenuEntry>& out) const override {
         asked.push_back(c.id());
         clipboardAsked = clipboardText;
-        out.push_back({"isoduo.menued", c.component().label, u"Ctrl+G", true, false, u'G'});
+        out.push_back({"isoduo.menued", c.label(), u"Ctrl+G", true, false, u'G'});
     }
     Result runBuiltinMenu(detail::ComponentWrite& c, std::string_view command) const override {
         ran.push_back(c.id() + ":" + std::string(command));
@@ -1629,7 +1685,7 @@ public:
         return {};
     }
     std::optional<Rect> keyboardAnchor(const detail::ComponentRead& c, const Placement&, const std::optional<OptionValue>&, int rowInset) const override {
-        return Rect{static_cast<int>(c.component().label.size()), rowInset, 0, 4};
+        return Rect{static_cast<int>(c.label().size()), rowInset, 0, 4};
     }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }

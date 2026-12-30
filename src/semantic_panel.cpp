@@ -1,8 +1,18 @@
 #include "semantic_panel.hpp"
+#include "component_type.hpp"
 #include "core_internal.hpp"
 #include "menu_ids.hpp"
 
 namespace isoduo::detail {
+std::optional<Result> SemanticPanel::perform(const ComponentType& type, const NodeRef& ref, Verb verb,
+                                             const Argument& argument, const NodeSnapshot& node,
+                                             std::function<Result()> invalidArgument) {
+    return type.perform({ui_, ref, verb, argument, node, std::move(invalidArgument)});
+}
+bool SemanticPanel::confirmPending(const ComponentType& type, std::string_view id) const {
+    const auto read = readOf(ui_, {id});
+    return read && type.confirmPending(*read);
+}
 Query<NodeSnapshot> SemanticPanel::semanticGet(const NodeRef& ref, std::optional<std::uint64_t> expected) {
     return ui_.semanticGet(ref, expected);
 }
@@ -67,7 +77,7 @@ Result SemanticPanel::simulateHover(std::string_view id, const std::optional<Opt
 }
 Result SemanticPanel::clearSimulatedHover() { return ui_.clearSimulatedHover(); }
 
-const EditSession* SemanticPanel::edit(std::string_view id) const { return ui_.edit(id); }
+std::optional<EditSession> SemanticPanel::edit(std::string_view id) const { return ui_.editSnapshot(id); }
 NodeRef SemanticPanel::semanticParent(const NodeRef& ref) const { return ui_.semanticParent(ref); }
 std::vector<unsigned> SemanticPanel::wordUnitBoundaries(std::string_view id) const { return ui_.wordUnitBoundaries(id); }
 std::vector<unsigned> SemanticPanel::paragraphBoundaries(std::string_view id) const { return ui_.paragraphBoundaries(id); }

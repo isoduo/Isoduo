@@ -186,16 +186,18 @@ public:
     template <class Handle, class Validate, class Apply>
     static Result execute(const Handle& handle, Operation<Validate, Apply> operation, std::u16string_view gone = componentGone) {
         return operateHandle(handle, [&]() -> Result {
-            return handle.ui_->runOperation(handle.id_, CallChannel::typed, std::move(operation));
+            auto& ui = *handle.ui_;
+            if constexpr (std::is_constructible_v<ComponentHandle, Handle>) {
+                const ComponentIdentity identity(handle.id_, handle.lifetime_);
+                return ui.runOperation(identity, CallChannel::typed, std::move(operation));
+            } else {
+                const auto* target = ui.find(handle.id_);
+                if (!target) return {Status::notFound, std::u16string(componentGone)};
+                return ui.runOperation(ui.identityOf(*target), CallChannel::typed, std::move(operation));
+            }
         }, gone, operation.name, false);
     }
     // The executor for a live component: validate, semantic capture, validate again, apply.
-    template <class Validate, class Apply>
-    Result runOperation(const Id& id, CallChannel channel, Operation<Validate, Apply> operation) {
-        const auto* component = find(id);
-        if (!component) return {Status::notFound, std::u16string(componentGone)};
-        return runOperation(identityOf(*component), channel, std::move(operation));
-    }
     template <class Validate, class Apply>
     Result runOperation(const ComponentIdentity& identity, CallChannel channel, Operation<Validate, Apply> operation) {
         const auto& id = identity.id_;
@@ -252,7 +254,7 @@ public:
                 return answer;
             }
             if (!alive || lifetime.expired() ||
-                (component && state->operations_.admission(handle.id_, false, &lifetime) != Status::ok)) {
+                (component && state->operations_.admission(handle.id_, false, lifetime) != Status::ok)) {
                 R answer;
                 answer.status = Status::notFound;
                 answer.message = std::u16string(gone);
@@ -394,6 +396,7 @@ public:
     }
     // The typed handle of the component with this id, which must exist.
     template <class Handle> Handle handleFor(std::string_view id) { return Handle(this, componentLifetime(id), std::string(id)); }
+private:
     // The state a component's type keeps for it; null when the component has none of this class.
     ComponentWrite::Instance writeInstance(std::string_view id) {
         const auto entry = components_.find(id);
@@ -403,8 +406,7 @@ public:
         const auto entry = components_.find(id);
         return ComponentRead::Instance(!entry ? nullptr : entry->state.get());
     }
-    template <class State> State* instanceState(std::string_view id) { return writeInstance(id).state<State>(); }
-    template <class State> const State* instanceState(std::string_view id) const { return readInstance(id).state<State>(); }
+public:
     // A pointer press arms its component with the row under the press (and that row's value); the release over the
     // same component then reaches pointerUp of its type. A key press arms the component for the release of Space.
     void armPointer(const Id& id, std::optional<std::size_t> option = std::nullopt, std::optional<OptionValue> value = std::nullopt) {
@@ -447,7 +449,7 @@ public:
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     // Current display text: field content, or label text (bound provider wins over static value).
     std::u16string text(std::string_view id);
-    const EditSession* edit(std::string_view id);
+    std::optional<EditSession> editSnapshot(std::string_view id);
     std::optional<EditSession> hostEdit(std::string_view id);
     Result setValue(std::string_view id, std::u16string value);  // an edit of a text field, for no typed handle
     // Whether invoke would run the component's action now; invoke asks the same.
@@ -549,7 +551,8 @@ public:
     // Multi-line view state. arrange hands over the lines it measured and gets the settled first
     // visible line back (view.first): layout is the only place that knows where lines break.
     void settleLines(std::string_view id, TextFieldView& view, int textSize, int width);
-    const TextFieldView* fieldView(std::string_view id) const;  // lines as last arranged; null for other kinds
+    std::optional<TextFieldView> fieldView(std::string_view id) const;
+    std::optional<unsigned> arrangedFirstLine(std::string_view id) const;
     ScrollState& lineScroll(const Id& id);  // writable for the shared scrolling (TextFieldState::lineScroll says why)
     bool scrollLinesTo(std::string_view id, unsigned first);  // clamps; true when the position changed
     // A pointer click or drag: like select, but may place the caret at the end of a wrapped line.
@@ -634,38 +637,28 @@ public:
         });
     }
 private:
-    // Scope names are literals so recording the active local work needs no allocation.
-    class ComponentBorrow {
-    public:
-        ComponentBorrow(UiState& ui, std::string_view site)
-            : ui_(ui), previous_(std::exchange(ui.activeComponentBorrow_, site)) {}
-        ~ComponentBorrow() { ui_.activeComponentBorrow_ = previous_; }
-        ComponentBorrow(const ComponentBorrow&) = delete;
-        ComponentBorrow& operator=(const ComponentBorrow&) = delete;
-    private:
-        UiState& ui_;
-        std::string_view previous_;
-    };
+    OperationCoordinator::Borrow borrowComponent(std::string_view site) { return {operations_, site}; }
     // Only foundation-local steps receive a record. Results carry owned status and text.
     template <class Read>
     Result withComponentRead(const ComponentIdentity& identity, std::string_view site, Read&& read) {
         static_assert(std::is_same_v<std::invoke_result_t<Read&, const Component&>, Result>);
         if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
-        ComponentBorrow borrow(*this, site);
+        const auto borrow = borrowComponent(site);
         return read(std::as_const(*find(identity.id_)));
     }
     template <class Write>
     Result withComponentWrite(const ComponentIdentity& identity, std::string_view site, Write&& write) {
         static_assert(std::is_same_v<std::invoke_result_t<Write&, Component&>, Result>);
         if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
-        ComponentBorrow borrow(*this, site);
+        const auto borrow = borrowComponent(site);
         return write(*find(identity.id_));
     }
-    std::string_view activeComponentBorrow_;
     bool rejectApplicationDuringBorrow(std::string_view callbackSite) {
-        if (!ownedByCallingThread(this) || activeComponentBorrow_.empty()) return false;
+        if (!ownedByCallingThread(this)) return false;
+        const auto borrowSite = operations_.borrowSite();
+        if (borrowSite.empty()) return false;
 #ifndef NDEBUG
-        const auto site = std::string(callbackSite) + " during component borrow at " + std::string(activeComponentBorrow_);
+        const auto site = std::string(callbackSite) + " during component borrow at " + std::string(borrowSite);
         stop(StopReasonKind::internalError, site, {});
 #else
         stop(StopReasonKind::internalError, callbackSite, {});
@@ -828,7 +821,7 @@ private:
         if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
             return textState(id);
         } else {
-            auto* state = instanceState<FieldInstance<ConnectionOf<Handle>>>(id);
+            auto* state = writeInstance(id).state<FieldInstance<ConnectionOf<Handle>>>();
             return state ? &state->connection : nullptr;
         }
     }
@@ -849,11 +842,6 @@ private:
     void storeTextFlow(std::string_view id, int dip);
     template <class Value> void storeTextFlowValue(std::string_view id, Value ComponentConfig::*property, Value value);
     // runOperation for a semantic request. As with a typed handle call, an internal stop names the declared operation.
-    template <class Validate, class Apply>
-    Result performDeclared(const Id& id, Operation<Validate, Apply> operation) {
-        const auto name = operation.name;
-        return detail::publicBoundary(this, [&] { return runOperation(id, CallChannel::semantic, std::move(operation)); }, name);
-    }
     template <class Validate, class Apply>
     Result performDeclared(const ComponentIdentity& identity, Operation<Validate, Apply> operation) {
         const auto name = operation.name;

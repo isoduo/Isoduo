@@ -30,14 +30,16 @@ struct ComponentCalls {
     }
     static Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {
         return UiState::operateRef(handle, true, true, [&]() -> Result {
-            return handle.ui_->runOperation(handle.id_, CallChannel::typed,
+            const ComponentIdentity identity(handle.id_, handle.lifetime_);
+            return handle.ui_->runOperation(identity, CallChannel::typed,
                                            Operation{operation.name, operation.validate, operation.apply});
         }, gone, operation.name, false);
     }
     static Result executeDeclaredRead(const HandleRef& handle, ErasedOperation operation) {
         const auto name = operation.name;
         return UiState::operateRef(handle, true, false, [&]() -> Result {
-            return handle.ui_->runOperation(handle.id_, CallChannel::typed,
+            const ComponentIdentity identity(handle.id_, handle.lifetime_);
+            return handle.ui_->runOperation(identity, CallChannel::typed,
                                            Operation{operation.name, operation.validate, operation.apply});
         }, componentGone, name, false);
     }

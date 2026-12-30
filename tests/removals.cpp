@@ -1330,7 +1330,7 @@ void staleComponentContextCannotRetarget() {
     auto trigger = test::requireValue(ui->addButton({.id = "trigger"}));
     trigger.bind([&] {
         check(bool(original.remove()), "Request removal during a callback");
-        check(context.component().label == u"Original", "Pending removal preserves the original record");
+        check(context.label() == u"Original", "Pending removal preserves the original record");
         check(context.available().status == Status::notFound, "Pending removal rejects new work");
         return Result{};
     });

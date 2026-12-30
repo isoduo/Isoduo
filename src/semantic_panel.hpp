@@ -12,6 +12,8 @@
 #include <vector>
 
 namespace isoduo::detail {
+class ComponentType;
+
 class SemanticPanel {
 public:
     SemanticPanel(UiState& ui) : ui_(ui) {}
@@ -57,14 +59,14 @@ public:
     Result clearSimulatedHover();
 
     // What the platform accessibility providers read.
-    const EditSession* edit(std::string_view id) const;
+    std::optional<EditSession> edit(std::string_view id) const;
     NodeRef semanticParent(const NodeRef& ref) const;
     std::vector<unsigned> wordUnitBoundaries(std::string_view id) const;
     std::vector<unsigned> paragraphBoundaries(std::string_view id) const;
 
-    // The environment itself, only to hand to a component type's own functions (ComponentType::perform and
-    // confirmPending), which see all of it. A reader of this panel cannot name a member through it.
-    UiState& environment() const { return ui_; }
+    std::optional<Result> perform(const ComponentType& type, const NodeRef& ref, Verb verb, const Argument& argument,
+                                  const NodeSnapshot& node, std::function<Result()> invalidArgument);
+    bool confirmPending(const ComponentType& type, std::string_view id) const;
 
 private:
     UiState& ui_;

@@ -196,7 +196,7 @@ Query<bool> Frame::selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y)
     return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [&]() -> Query<bool> {
         const auto* p = find(handle);
         if (!p || owner.retiredComponent(p->component)) return {Status::ok, {}, false};
-        auto* session = owner.edit(p->id);
+        const auto session = owner.editSnapshot(p->id);
         if (!session) return {Status::ok, {}, false};
         const auto before = session->selection;
         const bool upstreamBefore = session->caretUpstream;
@@ -211,9 +211,8 @@ Query<bool> Frame::selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y)
             cell = p->run.cell(static_cast<float>(double(x) - p->bounds.x - p->textField.editor.x) - p->shift + p->offset);
         } else {
             const auto& view = p->view;
-            const auto* current = owner.fieldView(p->id);  // this frame may be older than the last scroll
             const unsigned count = static_cast<unsigned>(view.lines.size());
-            unsigned first = current ? current->first : view.first;
+            unsigned first = owner.arrangedFirstLine(p->id).value_or(view.first);  // the frame may predate the last scroll
             const int top = view.text.y;
             const auto bottom = std::int64_t(top) + view.text.h;
             if (y < top && first > 0 && (scrolled = owner.scrollLinesTo(p->id, first - 1))) --first;

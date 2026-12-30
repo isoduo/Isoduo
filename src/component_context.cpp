@@ -1,6 +1,7 @@
 // The members of the component context (component_context.hpp) that reach into UiState. Everything here is the shared UI
 // foundation speaking for a component; a module sees only the declarations.
 #include "component_context.hpp"
+#include "component_calls.hpp"
 #include "component_type.hpp"
 #include "components/text_field_state.hpp"
 #include "core_internal.hpp"
@@ -74,7 +75,8 @@ bool ComponentRead::invoking() const { return ui_.invoking_; }
 bool ComponentRead::stopped() const { return ui_.stopped(); }
 bool ComponentRead::readApplication(std::string_view where, const std::function<void()>& call) const {
     if (ui_.stopped() || !hasInstance()) return false;
-    const auto answered = ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call, sourceStoppedUi_);
+    const auto answered = ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call,
+                                              sourceStoppedUi_ ? &*sourceStoppedUi_ : nullptr);
     return answered && !ui_.stopped();
 }
 std::optional<Shortcut> ComponentRead::shortcut() const {
@@ -92,9 +94,9 @@ bool ComponentRead::armed() const {
     return ui_.pointerArmed_ == id();
 }
 bool ComponentRead::motionEnabled() const { return ui_.motionEnabled(); }
-const ValueDrag* ComponentRead::valueDrag() const {
-    if (!hasInstance()) return nullptr;
-    return ui_.sliderDrag_ && ui_.sliderDrag_->id == id() ? &*ui_.sliderDrag_ : nullptr;
+std::optional<ValueDrag> ComponentRead::valueDrag() const {
+    if (!hasInstance() || !ui_.sliderDrag_ || ui_.sliderDrag_->id != id()) return std::nullopt;
+    return ui_.sliderDrag_;
 }
 std::optional<double> ComponentRead::animatedRatio() const {
     if (!hasInstance()) return {};
@@ -140,7 +142,7 @@ std::u16string ComponentRead::text() const {
 }
 std::optional<std::u16string> ComponentRead::labelTargetError() const {
     if (!hasInstance()) return {};
-    const UiState::ComponentBorrow borrow(ui_, "Label::targetError");
+    const auto borrow = ui_.borrowComponent("Label::targetError");
     const auto* label = ui_.find(id());
     if (!label || label->kind != ComponentKind::label || label->labelKind != LabelKind::error) return {};
     const auto shown = ui_.errors_.find(label->target);
@@ -169,26 +171,25 @@ Result ComponentRead::checkTextFlow(int dip, const UsageError& usage) const {
 const WordBreaker& ComponentRead::dictionary() const { return ui_.dictionary(); }
 // The checks that report a use error run application code (the diagnostic callback), which may add components and move this
 // one: they keep their own copy of the id.
-Result ComponentRead::writableText(const TextFieldState*& field, std::string_view usageOperation) const {
+Result ComponentRead::writableText(std::string_view usageOperation) const {
     if (!hasInstance()) return missingComponent();
     const Id target = id();
     TextFieldState* state = nullptr;
-    auto result = ui_.writable(target, state, usageOperation);
-    if (result) field = state;
-    return result;
+    return ui_.writable(target, state, usageOperation);
 }
-Result ComponentRead::writableRichText(const TextFieldState*& field, std::string_view usageOperation) const {
+Result ComponentRead::writableRichText(std::string_view usageOperation) const {
     if (!hasInstance()) return missingComponent();
     const Id target = id();
     TextFieldState* state = nullptr;
-    auto result = ui_.richWritable(target, state, usageOperation);
-    if (result) field = state;
-    return result;
+    return ui_.richWritable(target, state, usageOperation);
 }
 Result ComponentRead::validateTextValue(std::u16string_view value, std::string_view usageOperation) const {
     if (!hasInstance()) return missingComponent();
     const Id target = id();
     return ui_.validateTextValue(target, value, usageOperation);
+}
+bool ComponentRead::acceptsTextValue(std::u16string_view value) const {
+    return validTextValue(configuration(), value);
 }
 std::optional<Color> ComponentRead::namedColor(std::string_view name) const {
     if (!hasInstance()) return {};
@@ -214,7 +215,7 @@ std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
 Result ComponentRead::inspectInstance(std::string_view site,
         const std::function<Result(const Instance&, bool readOnly)>& inspect) const {
     if (!hasInstance()) return missingComponent();
-    const UiState::ComponentBorrow borrow(ui_, site);
+    const auto borrow = ui_.borrowComponent(site);
     return inspect(Instance(instance()), record().readOnly);
 }
 Result ComponentWrite::updateInstance(std::string_view site, const std::function<Result(Instance&)>& update) {
@@ -236,6 +237,19 @@ void ComponentWrite::setReadOnly(bool readOnly) {
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return;
     ui_.setReadOnly(id(), readOnly);
+}
+void ComponentWrite::setVisibleLines(unsigned lines) {
+    if (hasInstance()) record().visibleLines = lines;
+}
+void ComponentWrite::setWritingMode(WritingMode mode) {
+    if (!hasInstance() || writingMode() == mode) return;
+    record().writingMode = mode;
+    invalidate();
+}
+void ComponentWrite::setVerticalDigits(int digits) {
+    if (!hasInstance() || verticalDigits() == digits) return;
+    record().verticalDigits = digits;
+    invalidate();
 }
 void ComponentWrite::storeTextFlow(TextAlign align) {
     if (!hasInstance()) return;
@@ -455,7 +469,7 @@ bool ComponentWrite::runApplication(std::string_view where, const std::function<
 Result ComponentWrite::completeSourceInstallation(std::string_view site, const std::function<Result(Instance&)>& publish) {
     if (ui_.stopped()) return {Status::failed, {}};
     if (!hasInstance()) return missingComponent();
-    const UiState::ComponentBorrow borrow(ui_, site);
+    const auto borrow = ui_.borrowComponent(site);
     Instance current(instance());
     return publish(current);
 }

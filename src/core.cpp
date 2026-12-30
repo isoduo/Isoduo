@@ -239,11 +239,11 @@ std::function<void()> detail::UiState::sourceNotification(
         const auto stillCurrent = current;
         const auto alive = lifetime;
         detail::publicOperation(&ui, [&] {
-            if (ui.operations_.admission(*kept, ui.stopped(), &alive) != Status::ok) return;
+            if (ui.operations_.admission(*kept, ui.stopped(), alive) != Status::ok) return;
             if (handler) {
                 OperationScope operation(&ui);
                 // Semantic capture can replace the source or remove the component.
-                if (ui.operations_.admission(*kept, ui.stopped(), &alive) != Status::ok ||
+                if (ui.operations_.admission(*kept, ui.stopped(), alive) != Status::ok ||
                     !(*stillCurrent)()) return;
                 auto* component = ui.find(*kept);
                 if (!component) throw std::logic_error("Component has no record");
@@ -255,7 +255,8 @@ std::function<void()> detail::UiState::sourceNotification(
     };
 }
 Result detail::UiState::componentAdmission(std::string_view id, const std::weak_ptr<void>* lifetime) const {
-    const auto admission = operations_.admission(id, stopped(), lifetime);
+    const auto admission = lifetime ? operations_.admission(id, stopped(), *lifetime) :
+                                      operations_.lookupAdmission(id, stopped());
     if (admission == Status::failed) return {admission, u"UI is stopped"};
     if (admission == Status::notFound) return {admission, std::u16string(componentGone)};
     return {};
@@ -1055,7 +1056,10 @@ Result detail::UiState::focusError(const ComponentIdentity& identity) {
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
         const Id owner = member->second.first;
         auto page = PageModule::value(readInstance(owner), member->second.second);
-        if (auto result = runOperation(owner, CallChannel::semantic, PageModule::activate(page, {})); !result) return result;
+        const auto* record = find(owner);
+        if (!record) return {Status::notFound, std::u16string(componentGone)};
+        if (auto result = runOperation(identityOf(*record), CallChannel::semantic, PageModule::activate(page, {})); !result)
+            return result;
     }
     if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
     return focus(id);
@@ -1128,7 +1132,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
                 for (const auto& member : batch.members) {
                     std::visit([&](const auto& handle) {
                         if (!components_.matches(member.id, handle.lifetime_)) return;
-                        const ComponentBorrow borrow(*this, site);
+                        const auto borrow = borrowComponent(site);
                         fieldAt<std::decay_t<decltype(handle)>>(member.id).submitting = submitting;
                     }, member.field);
                 }
@@ -1301,11 +1305,10 @@ std::u16string detail::UiState::text(std::string_view id) {
     ComponentRead read(*this, *component);
     const auto identity = identityOf(*component);
     const auto kind = component->kind;
-    bool sourceStoppedUi = false;
-    if (kind == ComponentKind::label) read.sourceStoppedUi_ = &sourceStoppedUi;
+    if (kind == ComponentKind::label) read.sourceStoppedUi_ = false;
     if (auto shown = componentType(kind).displayText(read)) return *shown;
     // An admitted label read can finish with its stored value when its source stops the UI.
-    if (stopped() && !sourceStoppedUi) return {};
+    if (stopped() && !read.sourceStoppedUi_.value_or(false)) return {};
     if (!sameInstance(identity)) return {};
     return find(identity.id_)->value;
 }
@@ -1315,9 +1318,10 @@ detail::Component* detail::UiState::find(std::string_view id) {
 const detail::Component* detail::UiState::find(std::string_view id) const {
     return components_.find(id);
 }
-const EditSession* detail::UiState::edit(std::string_view id) {
+std::optional<EditSession> detail::UiState::editSnapshot(std::string_view id) {
     OperationScope operation(this);
-    auto* state = textState(id); return !state ? nullptr : &state->editing();
+    if (const auto* state = textState(id)) return state->editing();
+    return std::nullopt;
 }
 std::optional<EditSession> detail::UiState::hostEdit(std::string_view id) {
     if (!componentAdmission(id)) return std::nullopt;
@@ -1472,9 +1476,15 @@ float detail::UiState::textOffset(std::string_view id) const {
     auto* state = textState(id);
     return !state ? 0.f : state->textOffset();
 }
-const TextFieldView* detail::UiState::fieldView(std::string_view id) const {
-    auto* state = textState(id);
-    return state ? state->view() : nullptr;
+std::optional<TextFieldView> detail::UiState::fieldView(std::string_view id) const {
+    if (const auto* state = textState(id))
+        if (const auto* view = state->view()) return *view;
+    return std::nullopt;
+}
+std::optional<unsigned> detail::UiState::arrangedFirstLine(std::string_view id) const {
+    if (const auto* state = textState(id))
+        if (const auto* view = state->view()) return view->first;
+    return std::nullopt;
 }
 void detail::UiState::settleLines(std::string_view id, TextFieldView& view, int textSize, int width) {
     const auto* component = find(id);
