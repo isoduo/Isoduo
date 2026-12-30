@@ -70,7 +70,7 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     // The two halves of a text field's edit, around the change its edit session makes to the draft: a new draft
     // starts from the source value (an unaccepted one keeps its origin), and an immediate write runs afterwards.
     void startDraft();
-    Result writeDraft(ComponentWrite& component);
+    static Result writeDraft(ComponentWrite& component);
     // A confirmation group's two halves of a write: the change record of the draft (a rich field's carries its
     // styles), and, once the group's entry accepted the batch, that record's value as the new origin.
     ConfirmFieldChange draftChange(const Handle& handle) const;

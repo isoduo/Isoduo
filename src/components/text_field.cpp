@@ -342,29 +342,44 @@ public:
         anchor(label, p.textField.label); anchor(description, p.textField.description); anchor(error, p.textField.error);
         p.labelLines = std::move(label); p.descriptionLines = std::move(description); p.errorLines = std::move(error);
         p.bounds = {0, 0, c.width, p.textField.height};
-        const auto& field = *Module::state(read);
-        const auto& session = field.editing();
         if (component->multiline) { arrangeLines(c, line, row); return; }
-        p.run = c.measure.measure(compositionText(session), p.textSize);
+        std::u16string visibleText;
+        std::uint64_t revision = 0, selectionChanges = 0;
+        unsigned visibleCaret = 0, textAnchor = 0;
+        float offset = 0.f;
+        const bool focused = read.focused();
+        if (!read.inspectInstance("arrangeTextField: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& field = *TextFieldState::from(instance);
+                const auto& session = field.editing();
+                visibleText = compositionText(session);
+                revision = session.revision;
+                selectionChanges = session.selectionChanges;
+                visibleCaret = session.visibleCaret();
+                textAnchor = field.textAnchor(p.textSize);
+                offset = field.textOffset() * c.scale;
+                return {};
+            })) return;
+        p.run = c.measure.measure(visibleText, p.textSize);
         p.textTop = (row - line) / 2;
-        float offset = field.textOffset() * c.scale;
-        if (!read.focused()) {
-            // The anchor of the size the offset was set at: a different text size keeps the same text on screen.
-            const unsigned textAnchor = field.textAnchor(p.textSize);
-            if (textAnchor) offset = p.run.x(textAnchor);
-        }
+        // The anchor of the size the offset was set at: a different text size keeps the same text on screen.
+        if (!focused && textAnchor) offset = p.run.x(textAnchor);
         float room = static_cast<float>(p.textField.editor.w - static_cast<int>(std::lround(c.presentation().inset * c.scale)));
-        if (read.focused()) {
-            float caret = p.run.x(session.visibleCaret());
+        if (focused) {
+            float caret = p.run.x(visibleCaret);
             if (caret - offset > room) offset = caret - room;
             if (caret < offset) offset = caret;
         }
         offset = std::clamp(offset, 0.f, std::max(0.f, p.run.width - room));
-        if (c.settle) {
-            auto write = c.write();
-            auto& settled = Module::field(write);
-            auto stop = std::find_if(p.run.stops.begin(), p.run.stops.end(), [offset](const auto& item) { return item.second >= offset - 0.01f; });
-            settled.settleOffset(offset / c.scale, p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
+        if (c.settle && focused == read.focused()) {
+            const auto stop = std::find_if(p.run.stops.begin(), p.run.stops.end(), [offset](const auto& item) { return item.second >= offset - 0.01f; });
+            c.write().updateInstance("arrangeTextField: settle", [&](ComponentWrite::Instance& instance) -> Result {
+                auto& field = *TextFieldState::from(instance);
+                const auto& session = field.editing();
+                if (revision == session.revision && selectionChanges == session.selectionChanges &&
+                    visibleCaret == session.visibleCaret() && visibleText == compositionText(session))
+                    field.settleOffset(offset / c.scale, p.textSize, stop == p.run.stops.end() ? 0 : stop->first);
+                return {};
+            });
         }
         p.offset = offset;
         // Text that fits is placed by its alignment; text that does not fit scrolls from its start as before.
@@ -388,12 +403,18 @@ public:
         if (!c.settle) return;  // a measurement probe only needs the fixed height
         const int slack = scaled(c.scale, c.presentation().inset);  // room for a caret at a line end
         const int wrapWidth = std::max(1, view.text.w - slack);
-        const auto& field = *Module::state(read);
-        const auto visibleText = compositionText(field.editing());
-        if (c.component->rich) {  // wrap and measure every run in its own face
-            const auto styles = field.visibleStyleSpans();
-            view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, &styles);
-        } else view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth);
+        std::u16string visibleText;
+        std::vector<StyleSpan> styles;
+        std::uint64_t revision = 0;
+        if (!read.inspectInstance("arrangeLines: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& field = *TextFieldState::from(instance);
+                visibleText = compositionText(field.editing());
+                revision = field.editing().revision;
+                styles = field.visibleStyleSpans();
+                return {};
+            })) return;
+        // Wrap and measure each rich run in its own face.
+        view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, c.component->rich ? &styles : nullptr);
         const auto align = drawnTextAlign(*c.component, read.settings());
         // Rows: one per line, a paragraph gap after each hard line. Alignment: centered in the text area,
         // right-aligned to the wrap edge (which keeps the caret's slack free at the right).
@@ -423,7 +444,14 @@ public:
             }
             for (auto& piece : item.pieces) piece.x += item.shift;  // rich runs are drawn where the aligned line is (a justified line has no shift)
         }
-        c.write().settleLines(view, p.textSize, wrapWidth);
+        bool current = false;
+        if (!read.inspectInstance("arrangeLines: verify", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& field = *TextFieldState::from(instance);
+                current = revision == field.editing().revision && visibleText == compositionText(field.editing()) &&
+                          styles == field.visibleStyleSpans();
+                return {};
+            })) return;
+        if (current) c.write().settleLines(view, p.textSize, wrapWidth);
         const int count = static_cast<int>(view.lines.size()), visible = static_cast<int>(view.visible);
         if (count > visible) {
             const int extent = count * row, maximum = (count - visible) * row;

@@ -423,6 +423,110 @@ TextFieldHandle connectPlain(Ui& ui, ComponentConfig component) {
     return field;
 }
 
+void cutRechecksSelectionAfterClipboardWrite() {
+    struct ReentrantClipboard final : Clipboard {
+        std::u16string copied;
+        std::function<void()> afterWrite;
+        bool writeText(std::u16string_view text) override {
+            copied = text;
+            afterWrite();
+            return true;
+        }
+        Query<std::u16string> readText() override { return {Status::notSupported, {}, {}}; }
+    } clipboard;
+    auto ui = test::createUi();
+    auto field = connectPlain(*ui, {.id = "note", .value = u"abcd"});
+    detail::access(*ui).setClipboard(&clipboard);
+    check(bool(field.select(0, 2)), "Select the part to cut");
+    Result nested;
+    clipboard.afterWrite = [&] { nested = field.select(2, 4); };
+
+    const auto cut = field.cut();
+    check(bool(nested) && clipboard.copied == u"ab", "Clipboard published the original selection");
+    check(cut.status == Status::busy, "Cut refuses to delete a newer selection");
+    check(test::requireValue(field.draft()) == u"abcd", "The stale cut leaves the draft intact");
+    const auto node = test::requireValue(ui->semantics().get({"note"}));
+    check(node.textSelection && node.textSelection->anchor == 2 && node.textSelection->caret == 4,
+          "The newer selection survives");
+    check(field.undo().status == Status::emptyHistory, "The stale cut creates no undo step");
+}
+
+
+void pasteRechecksIntentAfterClipboardReads() {
+    struct ReentrantClipboard final : Clipboard {
+        std::function<void()> afterRead, afterRichRead;
+        unsigned richReads = 0;
+        bool writeText(std::u16string_view) override { return false; }
+        Query<std::u16string> readText() override {
+            if (afterRead) afterRead();
+            return {Status::ok, {}, u"X"};
+        }
+        Query<std::string> readRichText() override {
+            ++richReads;
+            if (afterRichRead) afterRichRead();
+            return {Status::notSupported, {}, {}};
+        }
+    };
+
+    for (const bool changeFocus : {false, true}) {
+        ReentrantClipboard clipboard;
+        auto ui = test::createUi();
+        auto field = connectRich(*ui, richComponent("note", u"abcd"));
+        auto other = connectPlain(*ui, {.id = "other", .value = u"wxyz"});
+        auto& host = detail::access(*ui);
+        host.setClipboard(&clipboard);
+        check(bool(field.focus()) && bool(field.select(0, 2)) && bool(other.select(0, 2)), "Prepare both paste targets");
+        Result nested;
+        if (changeFocus) {
+            clipboard.afterRead = [&] { nested = other.focus(); };
+        } else {
+            clipboard.afterRichRead = [&] {
+                nested = field.select(2, 4);
+                if (nested) nested = field.select(0, 2);
+            };
+        }
+
+        const auto paste = host.keyDown({.ctrl = true, .letter = u'V'});
+        check(bool(nested), "The clipboard callback changed editing intent");
+        check(paste.status == Status::busy, "Paste refuses a stale editing intent");
+        check(clipboard.richReads == (changeFocus ? 0u : 1u), "Only the current intent requests a rich payload");
+        check(test::requireValue(field.draft()) == u"abcd" && test::requireValue(other.draft()) == u"wxyz",
+              "Neither field receives stale clipboard data");
+        check(field.undo().status == Status::emptyHistory && other.undo().status == Status::emptyHistory,
+              "The stale paste creates no undo step");
+    }
+}
+
+
+void richWriterAcceptsOnlySubmittedStyles() {
+    auto ui = test::createUi();
+    auto field = test::requireValue(ui->addTextField(richComponent("note", u"abcd")));
+    check(bool(field.connectRichSource({[] { return RichText{u"abcd", {}}; }, test::ignoreNotifications})),
+          "Connect the original rich source");
+    std::vector<RichText> origins, submitted;
+    int changes = 0;
+    Result nested;
+    check(bool(ui->onChange([&] { ++changes; })), "Observe data changes");
+    check(bool(field.connectRichImmediate([&](const auto& change) {
+        origins.push_back(change.origin);
+        submitted.push_back(change.value);
+        if (submitted.size() == 1) nested = field.setStyle(0, 2, {.italic = true});
+        return Result{Status::ok, u"saved"};
+    })), "Connect the immediate writer");
+
+    const auto outer = field.setStyle(0, 2, {.bold = true});
+    check(bool(outer) && outer.message == u"saved" && bool(nested), "The outer write and nested draft both complete");
+    check(submitted == std::vector<RichText>{{u"abcd", {bold(0, 2)}}} && changes == 2,
+          "The nested edit announces its draft without reentering the writer");
+    const auto newerDraft = test::requireValue(field.richValue());
+    check(newerDraft.spans.size() == 1 && newerDraft.spans.front().bold && newerDraft.spans.front().italic,
+          "The nested draft retains both styles");
+    check(bool(field.setStyle(2, 4, {.italic = true})), "Submit a later edit");
+    check(origins.size() == 2 && origins[1] == submitted[0], "The later origin includes only the submitted styles");
+    check(bool(field.undo()) && test::requireValue(field.richValue()) == newerDraft, "Undo restores the newer draft");
+}
+
+
 struct DeferredClipboard final : detail::AsyncClipboard {
     std::uint64_t request = 0;
     detail::ClipboardData offered;
@@ -434,6 +538,157 @@ struct DeferredClipboard final : detail::AsyncClipboard {
         return {};
     }
 };
+
+void failedClipboardStartPreservesNestedRequest() {
+    struct ReentrantClipboard final : detail::AsyncClipboard {
+        std::function<void()> nested;
+        std::vector<std::uint64_t> requests;
+        bool hasText() const override { return true; }
+        Result read(std::uint64_t id, bool) override {
+            requests.push_back(id);
+            if (requests.size() != 1) return {};
+            nested();
+            return {Status::failed, u"first request failed"};
+        }
+        Result write(std::uint64_t, detail::ClipboardData) override { return {Status::notSupported, {}}; }
+    } clipboard;
+    auto ui = test::createUi();
+    auto field = connectPlain(*ui, {.id = "note", .value = u"abcd"});
+    auto& host = detail::access(*ui);
+    host.setAsyncClipboard(&clipboard);
+    check(bool(field.focus()) && bool(field.select(0, 2)), "Prepare the clipboard target");
+    Result nested;
+    clipboard.nested = [&] { nested = host.keyDown({.ctrl = true, .letter = u'V'}); };
+
+    const auto first = host.keyDown({.ctrl = true, .letter = u'V'});
+    check(first.status == Status::failed && first.message == u"first request failed" && bool(nested) &&
+          clipboard.requests.size() == 2, "The original start fails after the nested start succeeds");
+    check(host.completeClipboard({clipboard.requests[0], {}, {u"stale", {}}}).status == Status::notFound,
+          "The first request no longer owns the delivery");
+    const detail::ClipboardDelivery latest{clipboard.requests[1], {}, {u"X", {}}};
+    check(bool(host.completeClipboard(latest)), "The nested request still owns its delivery");
+    check(test::requireValue(field.draft()) == u"Xcd" && host.completeClipboard(latest).status == Status::notFound,
+          "The nested request edits the original selection once");
+    check(bool(field.undo()) && test::requireValue(field.draft()) == u"abcd", "The delivered edit has one undo step");
+}
+
+void cursorRelayoutPreservesNestedEditing() {
+    for (const auto key : {Key::home, Key::down}) {
+        auto ui = test::createUi();
+        auto field = connectRich(*ui, richComponent("note", u"abcd\nefgh"));
+        auto& host = detail::access(*ui);
+        check(bool(field.focus()) && bool(field.select(3, 3)), "Prepare the multiline cursor");
+        int calls = 0;
+        Result nested;
+        host.onRelayout([&] {
+            ++calls;
+            nested = field.setStyle(0, 2, {.bold = true});
+            if (nested) nested = field.select(2, 2);
+        });
+        const auto move = host.keyDown({.key = key});
+        check(calls == 1 && bool(nested), "Relayout changed the style and selection");
+        check(move.status == Status::busy, "Cursor motion refuses to resume a stale editing intent");
+        const auto node = test::requireValue(ui->semantics().get({"note"}));
+        check(node.textSelection && node.textSelection->anchor == 2 && node.textSelection->caret == 2 &&
+              spansOf(field) == Spans{bold(0, 2)}, "The nested cursor and styled draft survive");
+    }
+}
+
+
+void clipboardContinuationRechecksReadOnly() {
+    struct ReentrantClipboard final : Clipboard {
+        std::function<void()> changeAdmission;
+        unsigned calls = 0;
+        bool writeText(std::u16string_view) override {
+            ++calls;
+            changeAdmission();
+            return true;
+        }
+        Query<std::u16string> readText() override {
+            ++calls;
+            changeAdmission();
+            return {Status::ok, {}, u"X"};
+        }
+    };
+    for (const bool cut : {false, true}) {
+        ReentrantClipboard clipboard;
+        auto ui = test::createUi();
+        auto field = connectPlain(*ui, {.id = "note", .value = u"abcd"});
+        auto& host = detail::access(*ui);
+        host.setClipboard(&clipboard);
+        check(bool(field.focus()) && bool(field.select(0, 2)), "Prepare the clipboard target");
+        unsigned changes = 0;
+        check(bool(ui->onChange([&] { ++changes; })), "Observe completed edits");
+        Result readOnly;
+        clipboard.changeAdmission = [&] { readOnly = field.readOnly(true); };
+        const auto result = cut ? ui->semantics().perform({"note"}, Verb::cut)
+                                : host.keyDown({.ctrl = true, .letter = u'V'});
+        check(bool(readOnly) && clipboard.calls == 1 && result.status == Status::readOnly,
+              "Clipboard continuation checks the live field's read-only admission");
+        check(test::requireValue(field.draft()) == u"abcd" && changes == 0, "No edit reached the read-only field");
+        check(bool(field.readOnly(false)) && field.undo().status == Status::emptyHistory, "The refusal creates no undo step");
+    }
+}
+
+
+void sourceReadKeepsNestedDraftAndLatestValue() {
+    for (const bool rich : {false, true}) {
+        auto ui = test::createUi();
+        auto configuration = rich ? richComponent("note", u"abcd") : ComponentConfig{.id = "note", .value = u"abcd"};
+        auto field = test::requireValue(ui->addTextField(std::move(configuration)));
+        std::function<void()> changed;
+        auto subscribe = [&](std::function<void()> callback) { changed = std::move(callback); return [] {}; };
+        unsigned reads = 0;
+        Result nested;
+        auto read = [&]() -> std::u16string {
+            if (++reads == 1) return u"abcd";
+            nested = rich ? field.setStyle(0, 2, {.bold = true}) : field.setValue(u"draft");
+            return u"latest";
+        };
+        if (rich) {
+            check(bool(field.connectRichSource({[&] { return RichText{read(), {}}; }, subscribe})), "Connect the rich source");
+            check(bool(field.connectRichConfirmed([](const auto&) { return Result{}; })), "Connect a confirmed rich writer");
+        } else {
+            check(bool(field.connectSource({read, subscribe})), "Connect the plain source");
+            check(bool(field.connectConfirmed([](const auto&) { return Result{}; })), "Connect a confirmed plain writer");
+        }
+
+        changed();
+        check(bool(nested) && reads == 2, "The source runs one notification read and accepts a nested edit");
+        check(test::requireValue(field.draft()) == (rich ? u"abcd" : u"draft"), "The outer delivery preserves the nested draft");
+        if (rich) check(spansOf(field) == Spans{bold(0, 2)}, "A style-only edit also preserves its draft");
+        check(test::requireValue(field.sourceConflict()), "The delivered value is available for conflict checking");
+        check(bool(field.resetToSource()) && test::requireValue(field.draft()) == u"latest" && reads == 2,
+              "Reset uses the delivered value without another read");
+        check(field.undo().status == Status::emptyHistory, "Reset discards the old draft history");
+    }
+}
+
+void completedTextWriteSurvivesNotificationFailure() {
+    auto ui = test::createUi();
+    auto field = test::requireValue(ui->addTextField({.id = "note", .value = u"old"}));
+    check(bool(field.connectSource({[] { return std::u16string(u"old"); }, test::ignoreNotifications})), "Connect the original source");
+    std::vector<std::u16string> accepted;
+    check(bool(field.connectImmediate([&](const auto& change) {
+        accepted.push_back(change.value);
+        return Result{};
+    })), "Connect the immediate writer");
+    unsigned notifications = 0;
+    check(bool(ui->onChange([&] {
+        ++notifications;
+        throw std::runtime_error("data update failed");
+    })), "Connect the failing notification");
+
+    const auto edit = ui->semantics().perform({"note"}, Verb::setValue, std::u16string(u"new"));
+    check(edit.status == Status::failed && accepted == std::vector<std::u16string>{u"new"} && notifications == 1,
+          "Notification failure preserves the single completed model write");
+    const auto& stop = ui->stopReason();
+    check(stop && stop->kind == StopReasonKind::applicationException && stop->where == "notify: data update",
+          "The notification remains the original stop reason");
+    check(field.undo().status == Status::failed && accepted.size() == 1 && notifications == 1,
+          "A stopped environment refuses further edits");
+}
+
 
 void delayedPasteRequiresOriginalSelection() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -710,6 +965,38 @@ Lines linesOf(const Placement& p) {
     return out;
 }
 
+void measurementDoesNotSettleObsoleteStyledLines() {
+    struct EditingMeasure final : TextMeasure {
+        test::FakeMeasure fake;
+        std::function<void()> changeStyle;
+        TextRun measureText(std::u16string_view text, int pixels) override {
+            if (text.starts_with(u"aaaa") && changeStyle) std::exchange(changeStyle, {})();
+            return fake.measureText(text, pixels);
+        }
+        TextRun measureStyledText(std::u16string_view text, int pixels, FontStyle style) override {
+            if (text.starts_with(u"aaaa") && changeStyle) std::exchange(changeStyle, {})();
+            return fake.measureStyledText(text, pixels, style);
+        }
+        int measureLineHeight(int pixels) override { return fake.measureLineHeight(pixels); }
+    } measure;
+
+    auto ui = test::createUi();
+    auto field = connectRich(*ui, richComponent("note", std::u16string(20, u'a'), 1));
+    check(bool(field.focus()) && bool(field.select(19, 19)), "Prepare the caret near the wrap");
+    Result nested{Status::failed, {}};
+    measure.changeStyle = [&] { nested = field.setStyle(0, 10, {.bold = true}); };
+    ScrollState scroll;
+    const auto answer = [&] { return test::requireValue(ui->semantics().get({"note"})).scroll.value(); };
+    const auto interrupted = arrange(layout::component(field), *ui, webAppearance(), measure, 200, 400, 1.f, scroll);
+    check(bool(interrupted.result) && bool(nested), "Measurement changes the styles during arrangement");
+    check(answer().lineCount == 0, "Geometry measured before the style edit does not settle the view");
+
+    const Laid current(*ui, field);
+    check(linesOf(*current.field) == Lines{{0, 17}, {17, 20}}, "A clean frame wraps the new styled value");
+    check(answer().lineCount == 2 && answer().firstLine == 1, "The settled scroll reveals the original caret after wrapping");
+}
+
+
 void wrappingAndCaretStopsFollowTheWidthOfBoldText() {
     auto plainUiOwner = test::createUi(); auto& plainUi = *plainUiOwner;
     auto plain = connectRich(plainUi, richComponent("note", std::u16string(20, u'a')));
@@ -888,6 +1175,42 @@ TEST(richtext, delayed_paste_requires_original_selection) {
 
 TEST(richtext, delayed_clipboard_respects_editing_admission) {
     delayedClipboardRespectsEditingAdmission();
+}
+
+TEST(richtext, cut_rechecks_selection_after_clipboard_write) {
+    cutRechecksSelectionAfterClipboardWrite();
+}
+
+TEST(richtext, paste_rechecks_intent_after_clipboard_reads) {
+    pasteRechecksIntentAfterClipboardReads();
+}
+
+TEST(richtext, rich_writer_accepts_only_submitted_styles) {
+    richWriterAcceptsOnlySubmittedStyles();
+}
+
+TEST(richtext, failed_clipboard_start_preserves_nested_request) {
+    failedClipboardStartPreservesNestedRequest();
+}
+
+TEST(richtext, cursor_relayout_preserves_nested_editing) {
+    cursorRelayoutPreservesNestedEditing();
+}
+
+TEST(richtext, measurement_does_not_settle_obsolete_styled_lines) {
+    measurementDoesNotSettleObsoleteStyledLines();
+}
+
+TEST(richtext, clipboard_continuation_rechecks_read_only) {
+    clipboardContinuationRechecksReadOnly();
+}
+
+TEST(richtext, source_read_keeps_nested_draft_and_latest_value) {
+    sourceReadKeepsNestedDraftAndLatestValue();
+}
+
+TEST(richtext, completed_text_write_survives_notification_failure) {
+    completedTextWriteSurvivesNotificationFailure();
 }
 
 TEST(richtext, normalization_merges_sorts_and_drops_empty_spans) {

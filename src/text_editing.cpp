@@ -39,23 +39,61 @@ Result UiState::setRichValue(std::string_view id, RichText value) {
         return runOperation(target, CallChannel::semantic, TextFieldModule::setRichValue(value, normal));
     }, "TextFieldHandle::setRichValue");
 }
-Result UiState::submitField(std::string_view id, TextFieldState& field, const TextFieldWrite& write, bool command) {
-    const auto installation = field.source.installation();
-    return field.submit(handleFor<TextFieldHandle>(id), write, [&](auto invokeWrite, auto accept) -> Result {
-        const auto result = callApplication(Stop{"submitField: write"},
-                                            std::array{&field.submitting, command ? &invoking_ : nullptr}, invokeWrite);
-        if (!result) return {Status::failed, u"Modification failed"};
-        if (stopped()) return {Status::failed, {}};
-        if (field.source.installation() == installation) {
-            if (*result) {
-                accept();
-                setError(id, u"");
+Result UiState::submitField(ComponentWrite& component, bool command) {
+    const auto identity = *component.identity_;
+    const auto& id = identity.id_;
+    std::shared_ptr<TextFieldWrite> writer;
+    std::shared_ptr<const void> installation;
+    std::optional<ConfirmFieldChange> change;
+    constexpr auto site = "submitField: write";
+    if (auto access = withComponentWrite(identity, site, [&](Component&) -> Result {
+            auto& field = *textState(id);
+            if (field.submitting) return {};
+            writer = command ? field.confirmed.hold() : field.immediate.hold();
+            if (!writer) return {};
+            installation = field.source.installation();
+            change = field.changeFor(handleFor<TextFieldHandle>(id));
+            field.submitting = true;
+            return {};
+        }); !access) return access;
+    if (!writer) return notify();
+
+    const auto result = [&] {
+        struct Finish {
+            UiState& ui;
+            const ComponentIdentity& identity;
+            ~Finish() {
+                // Execution cleanup is required even when the original is pending or the UI stopped.
+                if (!ui.sameInstance(identity)) return;
+                const ComponentBorrow borrow(ui, "submitField: finish write");
+                ui.textState(identity.id_)->submitting = false;
             }
-            else { setError(id, result->message); if (command) focus(id); }
+        } finish{*this, identity};
+        return callApplication(Stop{site}, std::array{command ? &invoking_ : nullptr}, [&] {
+            if (const auto* rich = std::get_if<RichTextWrite>(&writer->callback))
+                return (*rich)(std::get<Change<TextFieldHandle, RichText>>(*change));
+            return std::get<PlainTextWrite>(writer->callback)(std::get<Change<TextFieldHandle>>(*change));
+        });
+    }();
+    if (!result) return {Status::failed, u"Modification failed"};
+    if (stopped()) return {Status::failed, {}};
+    bool current = false;
+    withComponentWrite(identity, site, [&](Component&) -> Result {
+        auto& field = *textState(id);
+        current = field.source.installation() == installation;
+        if (current && *result) {
+            if (auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&*change))
+                field.acceptValue(std::move(rich->value));
+            else field.acceptValue({std::move(std::get<Change<TextFieldHandle>>(*change).value), {}});
         }
-        auto notification = notify();
-        return notification ? *result : notification;
+        return {};
     });
+    if (current) {
+        setError(id, *result ? std::u16string{} : result->message);
+        if (!*result && command) focus(id);
+    }
+    auto notification = notify();
+    return notification ? *result : notification;
 }
 void UiState::replaceRich(std::string_view id, RichText rich) {
     OperationScope operation(this);
@@ -114,10 +152,16 @@ Result UiState::select(std::string_view id, unsigned anchor, unsigned caret) {
     return performDeclared(target, TextFieldModule::select(anchor, caret));
 }
 Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned caret, bool upstream) {
-    OperationScope operation(this);
-    if (auto result = select(id, anchor, caret); !result) return result;
-    fieldAt<TextFieldHandle>(id).placeCaret(caret, upstream);
-    return {};
+    const Id target(id);
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(target); !access) return access;
+    if (auto access = available(target); !access) return access;
+    const auto identity = identityOf(*find(target));
+    if (auto result = performDeclared(identity, TextFieldModule::select(anchor, caret)); !result) return result;
+    return withComponentWrite(identity, "selectPointer: affinity", [&](Component&) -> Result {
+        textState(target)->placeCaret(caret, upstream);
+        return {};
+    });
 }
 Result UiState::travel(std::string_view id, bool forward) {
     const Id target(id);
@@ -140,35 +184,90 @@ Result UiState::cut(std::string_view id) {
 }
 
 // ---- The clipboard: the application's or the host's synchronous one, or the host's asynchronous one.
-Result UiState::writeSelection(std::string_view id, TextFieldState& field, ClipboardAction action) {
-    if (field.editing().begin() == field.editing().end()) return {};
-    auto data = field.selectionData();
-    if (!clipboard_ && asyncClipboard_) return beginClipboard(id, field, action, std::move(data));
-    const bool written = clipboard_ && (field.isRich()
-        ? clipboardCallback("Clipboard::writeRich", [&] { return clipboard_->writeRichText(data.text, data.rich); })
-        : clipboardCallback("Clipboard::write", [&] { return clipboard_->writeText(data.text); }));
+void UiState::captureTextIntent(TextIntent& intent, const TextFieldState& field) const {
+    intent.revision = field.editing().revision;
+    intent.selectionChanges = field.editing().selectionChanges;
+    intent.session = textSession_;
+}
+
+Result UiState::continueTextIntent(const TextIntent& intent, bool editing) {
+    const auto& id = intent.identity.id_;
+    return withComponentRead(intent.identity, "continueTextIntent", [&](const Component&) -> Result {
+        if (editing) {
+            TextFieldState* field = nullptr;
+            if (auto access = writable(id, field); !access) return access;
+        } else if (auto access = available(id); !access) return access;
+        const auto& field = *std::as_const(*this).textState(id);
+        if (field.composing() || textSession_ != intent.session || field.editing().revision != intent.revision ||
+            field.editing().selectionChanges != intent.selectionChanges)
+            return {Status::busy, u"Text or selection has changed"};
+        return {};
+    });
+}
+
+Result UiState::writeSelection(const ComponentIdentity& identity, ClipboardAction action) {
+    const auto& target = identity.id_;
+    TextIntent intent{identity};
+    std::optional<ClipboardData> data;
+    bool rich = false;
+    if (auto access = withComponentRead(identity, "writeSelection: capture", [&](const Component&) -> Result {
+            const auto& field = *std::as_const(*this).textState(target);
+            if (field.editing().begin() == field.editing().end()) return {};
+            data = field.selectionData();
+            rich = field.isRich();
+            captureTextIntent(intent, field);
+            return {};
+        }); !access) return access;
+    if (!data) return {};
+    if (!clipboard_ && asyncClipboard_) return beginClipboard(intent, action, rich, std::move(*data));
+
+    const auto generation = clipboardGeneration_;
+    auto* const clipboard = clipboard_;
+    const bool written = clipboard && (rich
+        ? clipboardCallback("Clipboard::writeRich", [&] { return clipboard->writeRichText(data->text, data->rich); })
+        : clipboardCallback("Clipboard::write", [&] { return clipboard->writeText(data->text); }));
     if (stopped()) return {Status::failed, {}};
     if (!written) return {Status::failed, u"Cannot write to the clipboard"};
-    // The clipboard is application code: a cut still has to change the field, which it may have removed.
-    if (action == ClipboardAction::cut && removalPending(id)) return {Status::notFound, std::u16string(componentGone)};
-    return action == ClipboardAction::cut ? replaceSelection(id, field, u"") : Result{};
+    if (action != ClipboardAction::cut) return {};
+    if (auto access = continueTextIntent(intent, true); !access) return access;
+    if (generation != clipboardGeneration_) return {Status::busy, u"Clipboard has changed"};
+    return replaceSelection(target, u"");
 }
 Result UiState::pasteClipboard(std::string_view id) {
+    const Id target(id);
     OperationScope operation(this);
-    if (!clipboard_) {
-        if (!asyncClipboard_) return {Status::notSupported, u"Clipboard is unavailable"};
-        TextFieldState* field = nullptr;
-        if (auto result = writable(id, field); !result) return result;
-        return beginClipboard(id, *field, ClipboardAction::paste);
-    }
-    auto content = clipboardCallback("Clipboard::read", [&] { return clipboard_->readText(); });
+    if (!clipboard_ && !asyncClipboard_) return {Status::notSupported, u"Clipboard is unavailable"};
+    if (auto access = available(target); !access) return access;
+    const auto identity = identityOf(*find(target));
+    TextIntent intent{identity};
+    bool rich = false;
+    if (auto access = withComponentRead(identity, "pasteClipboard: capture", [&](const Component&) -> Result {
+            TextFieldState* field = nullptr;
+            if (auto access = writable(target, field); !access) return access;
+            captureTextIntent(intent, *field);
+            rich = field->isRich();
+            return {};
+        }); !access) return access;
+    if (!clipboard_) return beginClipboard(intent, ClipboardAction::paste, rich);
+
+    auto* const clipboard = clipboard_;
+    const auto generation = clipboardGeneration_;
+    const auto revalidate = [&]() -> Result {
+        if (auto access = continueTextIntent(intent, true); !access) return access;
+        if (generation != clipboardGeneration_) return {Status::busy, u"Clipboard has changed"};
+        return {};
+    };
+    auto content = clipboardCallback("Clipboard::read", [&] { return clipboard->readText(); });
     if (stopped()) return {Status::failed, {}};
     if (!content) return {content.status, std::move(content.message)};
-    auto payload = isRich(id)
-        ? clipboardCallback("Clipboard::readRich", [&] { return clipboard_->readRichText(); })
-        : Query<std::string>{};
-    if (stopped()) return {Status::failed, {}};
-    return applyClipboard(id, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
+    if (auto access = revalidate(); !access) return access;
+    Query<std::string> payload;
+    if (rich) {
+        payload = clipboardCallback("Clipboard::readRich", [&] { return clipboard->readRichText(); });
+        if (stopped()) return {Status::failed, {}};
+        if (auto access = revalidate(); !access) return access;
+    }
+    return applyClipboard(target, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
 }
 // The private payload must describe the same text as its plain representation.
 Result UiState::applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload) {
@@ -177,18 +276,18 @@ Result UiState::applyClipboard(std::string_view id, std::u16string_view text, st
         if (rich && rich->text == normalizePaste(text, u'\n')) {
             TextFieldState* field = nullptr;
             if (auto result = writable(id, field); !result) return result;
-            return replaceRange(id, *field, field->editing().begin(), field->editing().end(), rich->text, &rich->spans);
+            return replaceRange(identityOf(*find(id)), field->editing().begin(), field->editing().end(), rich->text, &rich->spans);
         }
     }
     return paste(id, text);
 }
-Result UiState::beginClipboard(std::string_view id, TextFieldState& field, ClipboardAction action, ClipboardData data) {
+Result UiState::beginClipboard(TextIntent intent, ClipboardAction action, bool rich, ClipboardData data) {
     const auto request = ++nextClipboardRequest_;
-    auto lifetime = componentLifetime(id);
-    pendingClipboard_ = {request, action, Id(id), lifetime, field.editing().revision, field.editing().selectionChanges};
-    auto result = action == ClipboardAction::paste ? asyncClipboard_->read(request, field.isRich())
-                                                   : asyncClipboard_->write(request, std::move(data));
-    if (!result) pendingClipboard_.reset();
+    pendingClipboard_ = {request, action, intent.identity.id_, std::move(intent)};
+    auto* const clipboard = asyncClipboard_;
+    auto result = action == ClipboardAction::paste ? clipboard->read(request, rich)
+                                                   : clipboard->write(request, std::move(data));
+    if (!result && pendingClipboard_ && pendingClipboard_->request == request) pendingClipboard_.reset();
     return result;
 }
 Result UiState::completeClipboard(ClipboardDelivery delivery) {
@@ -197,12 +296,8 @@ Result UiState::completeClipboard(ClipboardDelivery delivery) {
         return {Status::notFound, u"Clipboard request has already ended"};
     auto pending = *std::exchange(pendingClipboard_, std::nullopt);
     if (!delivery.result || pending.action == ClipboardAction::copy) return delivery.result;
-    if (pending.lifetime.expired()) return {Status::notFound, u"Component no longer exists"};
-    TextFieldState* field = nullptr;
-    if (auto result = writable(pending.target, field); !result) return result;
-    if (field->editing().revision != pending.revision || field->editing().selectionChanges != pending.selectionChanges)
-        return {Status::busy, u"Text or selection has changed"};
-    if (pending.action == ClipboardAction::cut) return replaceSelection(pending.target, *field, u"");
+    if (auto access = continueTextIntent(pending.intent, true); !access) return access;
+    if (pending.action == ClipboardAction::cut) return replaceSelection(pending.target, u"");
     return applyClipboard(pending.target, delivery.data.text, delivery.data.rich);
 }
 
@@ -219,11 +314,14 @@ Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
     const Id target(id);
     return performDeclared(target, TextFieldModule::setTypingStyle(style));
 }
-Result UiState::commitStyle(std::string_view id, TextFieldState& field, std::vector<StyleSpan> spans) {
-    OperationScope operation(this);
-    if (!field.applyStyle(std::move(spans))) return {};
+Result UiState::commitStyle(std::string_view id, std::vector<StyleSpan> spans) {
     ComponentWrite write(*this, *find(id));
-    return field.writeDraft(write);
+    bool changed = false;
+    if (auto access = write.updateInstance("commitStyle", [&](ComponentWrite::Instance& instance) -> Result {
+            changed = TextFieldState::from(instance)->applyStyle(std::move(spans));
+            return {};
+        }); !access) return access;
+    return changed ? TextFieldState::writeDraft(write) : Result{};
 }
 std::optional<Color> UiState::namedColor(std::string_view id, std::string_view name) const {
     auto* state = textState(id);
