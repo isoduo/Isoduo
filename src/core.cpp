@@ -1142,17 +1142,23 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
                 return ComponentIdentity(handle.id_, handle.lifetime_);
             }, member.field);
         };
+        // The source installation each batch member was submitted from, in batch order.
+        std::vector<std::shared_ptr<const void>> installations;
         const auto batch = confirmationGroups_.snapshot(button.id_, button,
             [&](const ConfirmationMember& member) -> std::optional<ConfirmFieldChange> {
                 std::optional<ConfirmFieldChange> change;
+                std::shared_ptr<const void> installation;
                 const auto identity = identityOfMember(member);
                 if (!componentAdmission(identity.id_, &identity.lifetime_)) return change;
                 inspectOriginalInstance(identity, site, [&](const ComponentRead::Instance& instance, bool) -> Result {
                     change = std::visit([&](const auto& handle) {
-                        return detail::fieldAt<std::decay_t<decltype(handle)>>(instance).draftChange(handle);
+                        const auto& field = detail::fieldAt<std::decay_t<decltype(handle)>>(instance);
+                        installation = field.source.installation();
+                        return field.draftChange(handle);
                     }, member.field);
                     return {};
                 });
+                if (change) installations.push_back(std::move(installation));
                 return change;
             });
         if (batch.members.empty()) return Result{};
@@ -1175,7 +1181,22 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
             return callApplication(Stop{site}, std::array<bool*, 0>{}, [&] { return submit(batch.changes); });
         }();
         if (!answer || stopped()) return Result{Status::failed, {}};
-        batch.complete(*answer,
+        // A result belongs to the source it was submitted from. A member pending removal is left to the admission
+        // checks below.
+        const auto sourceReplaced = [&](const ConfirmationMember& member) {
+            const auto identity = identityOfMember(member);
+            if (!componentAdmission(identity.id_, &identity.lifetime_)) return false;
+            const auto& submitted = installations[static_cast<std::size_t>(&member - batch.members.data())];
+            bool replaced = false;
+            inspectOriginalInstance(identity, site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                replaced = std::visit([&](const auto& handle) {
+                    return detail::fieldAt<std::decay_t<decltype(handle)>>(instance).source.installation() != submitted;
+                }, member.field);
+                return {};
+            });
+            return replaced;
+        };
+        batch.complete(*answer, sourceReplaced,
             [&](const ConfirmationMember& member, const ConfirmFieldChange& change) {
                 const auto identity = identityOfMember(member);
                 if (!componentAdmission(identity.id_, &identity.lifetime_)) return;

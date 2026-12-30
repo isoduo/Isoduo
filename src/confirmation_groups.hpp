@@ -24,17 +24,20 @@ public:
         Members members;
         std::vector<ConfirmFieldChange> changes;
 
-        template <class Accept, class SetError, class FocusError>
-        void complete(const ConfirmationResult& outcome, Accept accept, SetError setError, FocusError focusError) const {
+        // An obsolete member takes nothing from this result: no value, origin, error or focus.
+        template <class Obsolete, class Accept, class SetError, class FocusError>
+        void complete(const ConfirmationResult& outcome, Obsolete obsolete, Accept accept, SetError setError,
+                      FocusError focusError) const {
             if (outcome.result) {
-                for (std::size_t i = 0; i < members.size(); ++i) accept(members[i], changes[i]);
+                for (std::size_t i = 0; i < members.size(); ++i)
+                    if (!obsolete(members[i])) accept(members[i], changes[i]);
                 return;
             }
 
             auto first = members.end();
             for (const auto& error : outcome.errors) {
                 const auto member = std::ranges::find(members, error.field, &ConfirmationMember::field);
-                if (member == members.end()) continue;
+                if (member == members.end() || obsolete(*member)) continue;
                 setError(*member, error.message);
                 if (!error.message.empty() && member < first) first = member;
             }

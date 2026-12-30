@@ -523,6 +523,142 @@ template <class Kind> void groupSubmitThrows() {
     check(stop && stop->where == "connectConfirmation: submit" && stop->message == "submit failed", "The UI stops");
 }
 
+// A group of two members: the submit callback can replace the source of the first one; the second keeps its own.
+template <class Kind> struct ReplacingGroup {
+    // A source's owner outlives the Ui, which cancels its subscription when it is destroyed.
+    Model<typename Kind::Value> keptModel{Kind::first, {}, 0};
+    Model<typename Kind::Value> next{Kind::first, {}, 0};
+    Model<typename Kind::Value> middle{Kind::second, {}, 0};
+    Fixture<Kind> f;
+    typename Kind::Handle kept = Kind::add(*f.ui, "kept");
+    ButtonHandle apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    ConfirmationResult answer{{Status::ok, u"Saved"}, {}};
+    std::function<void()> during{};  // runs inside the next submission only
+    std::vector<Record<Kind>> handed{};
+    int calls = 0;
+
+    // Connects both members with a draft of the second value over a source holding the first one.
+    void connect(const Source<typename Kind::Value>& source) {
+        check(bool(f.field.connectSource(source)) && bool(kept.connectSource(keptModel.source())), "The sources connect");
+        check(bool(f.ui->connectConfirmation(apply, {f.field, kept}, [this](const std::vector<ConfirmFieldChange>& changes) {
+            ++calls;
+            handed.clear();
+            for (const auto& change : changes) handed.push_back(std::get<Record<Kind>>(change));
+            if (during) std::exchange(during, {})();
+            return answer;
+        })), "Connect the group");
+        Kind::edit(f.field);
+        Kind::edit(kept);
+    }
+    void replaceWith(const Source<typename Kind::Value>& source) {
+        check(bool(f.field.connectSource(source)), "Replace the source during the submission");
+    }
+    bool record(std::size_t index, typename Kind::Value value, typename Kind::Value origin) const {
+        return handed.size() == 2 && handed[index].value == value && handed[index].origin == origin;
+    }
+};
+
+template <class Kind> std::u16string errorOf(const typename Kind::Handle& field) {
+    return test::requireValue(field.describe()).error;
+}
+template <class Kind> bool focused(const typename Kind::Handle& field) { return test::requireValue(field.describe()).focused; }
+
+enum class Replacement { once, twice, sameSource };
+
+template <class Kind> void groupAcceptanceLeavesAReplacedMember() {
+    for (const auto replacement : {Replacement::once, Replacement::twice, Replacement::sameSource}) {
+        ReplacingGroup<Kind> g;
+        const auto original = g.f.model.source();
+        g.connect(original);
+        g.during = [&] {
+            if (replacement == Replacement::sameSource) return g.replaceWith(original);
+            if (replacement == Replacement::twice) g.replaceWith(g.middle.source());
+            g.replaceWith(g.next.source());
+        };
+        const auto saved = g.apply.invoke();
+        check(saved && saved.message == u"Saved" && g.calls == 1, "The callback completes once and answers the button");
+        check(g.f.shows(Kind::second) && !g.f.conflicted() && errorOf<Kind>(g.f.field).empty(),
+              "The replaced member keeps its draft, with the origin the old batch found");
+        check(bool(g.apply.invoke()) && g.record(0, Kind::second, Kind::first),
+              "The replaced member's next record does not start from the old batch");
+        check(g.record(1, Kind::second, Kind::second), "The member that kept its source starts from the accepted value");
+    }
+}
+
+template <class Kind> void groupRejectionLeavesAReplacedMember() {
+    ReplacingGroup<Kind> g;
+    g.connect(g.f.model.source());
+    g.answer = {{Status::invalidValue, u"Rejected"}, {{g.kept, u"Kept rejected"}, {g.f.field, u"Old rejected"}}};
+    g.during = [&] { g.replaceWith(g.next.source()); };
+    const auto refused = g.apply.invoke();
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected" && g.calls == 1,
+          "The button answers with the refusal");
+    check(errorOf<Kind>(g.f.field).empty() && !focused<Kind>(g.f.field), "The replaced member takes no error and no focus");
+    check(errorOf<Kind>(g.kept) == u"Kept rejected" && focused<Kind>(g.kept),
+          "The first refused member that is still current takes the focus");
+    check(g.f.shows(Kind::second), "The replaced member keeps its draft");
+
+    // With no other refused member, the focus stays where it was.
+    ReplacingGroup<Kind> only;
+    only.connect(only.f.model.source());
+    only.answer = {{Status::invalidValue, u"Rejected"}, {{only.f.field, u"Old rejected"}}};
+    only.during = [&] { only.replaceWith(only.next.source()); };
+    check(!only.apply.invoke() && errorOf<Kind>(only.f.field).empty() && !focused<Kind>(only.f.field) &&
+              !focused<Kind>(only.kept),
+          "A refusal of only a replaced member moves no focus");
+}
+
+// A replacement that fails keeps the source that was submitted, so the batch still applies to the member.
+void groupAcceptsAMemberWhoseReplacementFailed() {
+    ReplacingGroup<Checkbox> g;
+    g.connect(g.f.model.source());
+    g.during = [&] {
+        const Source<bool> failing{[] { return false; }, [](std::function<void()>) -> std::function<void()> {
+                                       throw std::runtime_error("subscribe failed");
+                                   }};
+        check(g.f.field.connectSource(failing).status == Status::failed, "The replacement fails");
+    };
+    check(bool(g.apply.invoke()) && bool(g.apply.invoke()) && g.record(0, Checkbox::second, Checkbox::second),
+          "The member's accepted value is its next origin");
+}
+
+// The new source's own error stays: the accepted old batch does not clear it.
+void groupAcceptanceKeepsTheErrorOfAReplacedSource() {
+    ReplacingGroup<Slider> g;
+    g.connect(g.f.model.source());
+    std::u16string refusal;
+    g.during = [&] {
+        g.replaceWith(g.next.source());
+        g.next.value = 99;  // outside the slider's range
+        g.next.changed();
+        refusal = errorOf<Slider>(g.f.field);
+    };
+    check(bool(g.apply.invoke()) && !refusal.empty() && errorOf<Slider>(g.f.field) == refusal,
+          "The accepted old batch leaves the new source's error");
+}
+
+// The member is left as a single-field confirm leaves one whose writer replaced its source, also when the new source
+// holds a value of its own.
+template <class Kind> void groupLeavesAReplacedMemberAsASingleConfirmDoes() {
+    ReplacingGroup<Kind> g;
+    g.next.value = Kind::third;
+    g.connect(g.f.model.source());
+    g.during = [&] { g.replaceWith(g.next.source()); };
+    check(bool(g.apply.invoke()) && bool(g.apply.invoke()), "Both batches are accepted");
+
+    Model<typename Kind::Value> next{Kind::third, {}, 0};
+    Fixture<Kind> single;
+    Write<Kind> write{single};
+    check(bool(single.field.connectSource(single.model.source())) && bool(single.field.connectConfirmed(write.callback())),
+          "Connect a single field");
+    Kind::edit(single.field);
+    write.during = [&] { check(bool(single.field.connectSource(next.source())), "Replace the source"); };
+    check(bool(single.field.confirm()), "The single write is accepted");
+    check(bool(single.field.confirm()) && write.last && g.handed.size() == 2 && g.handed[0].value == write.last->value &&
+              g.handed[0].origin == write.last->origin && g.handed[0].origin == Kind::first,
+          "Group and single confirmation hand over the same next record");
+}
+
 // One batch of every kind a group takes: one entry receives them in group order, and answers for all of them or names
 // the fields it refuses.
 void groupSubmitsEveryKindAsOneBatch() {
@@ -2158,6 +2294,23 @@ TEST(field_connection, replacementWithoutUsableText_RichTextKind_false) { replac
 TEST(field_connection, groupAcceptsSubmittedTextWhileNewerEditsSurvive) { groupAcceptsSubmittedTextWhileNewerEditsSurvive(); }
 TEST(field_connection, notificationRequiresCurrentInstallation_ShownProgress) { notificationRequiresCurrentInstallation<ShownProgress>(); }
 TEST(field_connection, notificationDisplacedDuringSemanticCapture) { notificationDisplacedDuringSemanticCapture(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_Checkbox) { groupAcceptanceLeavesAReplacedMember<Checkbox>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_Checkbox) { groupRejectionLeavesAReplacedMember<Checkbox>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_PlainText) { groupAcceptanceLeavesAReplacedMember<PlainText>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_PlainText) { groupRejectionLeavesAReplacedMember<PlainText>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_RichTextKind) { groupAcceptanceLeavesAReplacedMember<RichTextKind>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_RichTextKind) { groupRejectionLeavesAReplacedMember<RichTextKind>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_RadioGroup) { groupAcceptanceLeavesAReplacedMember<RadioGroup>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_RadioGroup) { groupRejectionLeavesAReplacedMember<RadioGroup>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_Slider) { groupAcceptanceLeavesAReplacedMember<Slider>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_Slider) { groupRejectionLeavesAReplacedMember<Slider>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_Dropdown) { groupAcceptanceLeavesAReplacedMember<Dropdown>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_Dropdown) { groupRejectionLeavesAReplacedMember<Dropdown>(); }
+TEST(field_connection, groupAcceptsAMemberWhoseReplacementFailed) { groupAcceptsAMemberWhoseReplacementFailed(); }
+TEST(field_connection, groupAcceptanceKeepsTheErrorOfAReplacedSource) { groupAcceptanceKeepsTheErrorOfAReplacedSource(); }
+TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_RadioGroup) { groupLeavesAReplacedMemberAsASingleConfirmDoes<RadioGroup>(); }
+TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_Dropdown) { groupLeavesAReplacedMemberAsASingleConfirmDoes<Dropdown>(); }
+TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_RichTextKind) { groupLeavesAReplacedMemberAsASingleConfirmDoes<RichTextKind>(); }
 TEST(field_connection, writerCompletesAcrossSourceReplacement) { writerCompletesAcrossSourceReplacement(); }
 TEST(field_connection, cancellationRemovingTheFieldSkipsRefresh) { cancellationRemovingTheFieldSkipsRefresh(); }
 TEST(field_connection, stoppedFieldConnectionEndsAtTeardown) { stoppedFieldConnectionEndsAtTeardown(); }
