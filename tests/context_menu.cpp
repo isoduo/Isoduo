@@ -761,7 +761,7 @@ void multiLineFieldMenuHangsFromTheCaretLine() {
     const auto* panel = frame.menuPanel();
     check(panel && caret.y > field->view.text.y && panel->bounds.x == caret.x && panel->bounds.y == caret.y + caret.h, "it hangs from the second line's caret, under that line");
     ui.closeContextMenu();
-    check(bool(core(ui).menuPointerOpen("note", std::nullopt, 2, {30, 30})) && core(ui).edit("note")->selection.caret == 2, "right button moves the caret to the point");
+    check(bool(core(ui).menuPointerOpen("note", std::nullopt, 2, {30, 30})) && core(ui).editSnapshot("note")->selection.caret == 2, "right button moves the caret to the point");
     ui.invokeMenuItem("isoduo.paste");
     check(*model == u"fix\nyrst\nsecond\nthird", "paste inserts the clipboard text with its line break at the caret");
     // Copy and cut over a selection that spans lines: the same functions as the shortcuts, so the clipboard seam

@@ -48,7 +48,7 @@ struct World {
                          .replacePreedit = true});
         sync(false);
     }
-    const EditSession& edit(std::string_view id) { return *claim.state().edit(id); }
+    EditSession edit(std::string_view id) { return claim.state().editSnapshot(id).value(); }
 };
 
 // A text field that keeps its edits and counts what it would write.

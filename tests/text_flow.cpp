@@ -272,11 +272,11 @@ void verticalKeysKeepTheDrawnHorizontalPositionOfAlignedLines() {
     check(x == 172, "The caret is at the end of the right-aligned line");
     check(bool(host.keyDown({.key = Key::down})), "Down");
     Laid below(ui, handle);
-    const auto caret = host.edit("t")->selection.caret;
+    const auto caret = host.editSnapshot("t")->selection.caret;
     check(caret == 11 && below.frame.find(handle)->caretX(caret) == 172, "The caret lands under the same drawn x, at the end of the shorter line");
     check(bool(host.keyDown({.key = Key::up})), "Up");
     Laid above(ui, handle);
-    check(host.edit("t")->selection.caret == 8 && above.frame.find(handle)->caretX(8) == 172, "And back");
+    check(host.editSnapshot("t")->selection.caret == 8 && above.frame.find(handle)->caretX(8) == 172, "And back");
 }
 
 // Code review 2026-11-12 item 9: the lines cursor keys use are the last arrange's. A property change without a
@@ -298,9 +298,9 @@ void verticalKeysAfterAPropertyChangeDoNotUseTheOldLines() {
     // Line 0 is 64 px wide and drawn from 108, so the caret at its end is at x = 172. Line 1 "ab" is drawn from 144
     // (16 px wide, flush right): x = 172 is past its end, so the caret lands at the end of "ab". Up then returns under
     // the same drawn x, at the end of the long line.
-    check(host.edit("t")->selection.caret == 11, "Down lands at the end of the shorter line");
+    check(host.editSnapshot("t")->selection.caret == 11, "Down lands at the end of the shorter line");
     check(bool(host.keyDown({.key = Key::up})), "Up");
-    check(host.edit("t")->selection.caret == 8, "And back to the end of the long line");
+    check(host.editSnapshot("t")->selection.caret == 8, "And back to the end of the long line");
     // The same for every other property that moves lines: each makes the next key relayout exactly once.
     struct Change { const char* name; std::function<Result()> apply; };
     const Change changes[] = {
@@ -477,11 +477,11 @@ void scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount() {
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
     host.select("t", 0, 0);
-    check(bool(host.keyDown({.key = Key::pageDown})) && host.edit("t")->selection.caret == 6, "Page Down moves by the three visible lines");
+    check(bool(host.keyDown({.key = Key::pageDown})) && host.editSnapshot("t")->selection.caret == 6, "Page Down moves by the three visible lines");
     Laid after(ui, handle);
     check(test::requireValue(handle.scrollLine()) == 3, "The first visible line follows the page");
     check(after.frame.find(handle)->caretRect(6).y == after.frame.find(handle)->view.text.y, "The caret's line is now the top row");
-    check(bool(host.keyDown({.key = Key::pageUp})) && host.edit("t")->selection.caret == 0, "Page Up goes back");
+    check(bool(host.keyDown({.key = Key::pageUp})) && host.editSnapshot("t")->selection.caret == 0, "Page Up goes back");
 }
 
 void aLargerTextSizeScalesTheRowOfAFieldProportionally() {
@@ -511,8 +511,8 @@ void draggingSelectsByTheDrawnPositionOfAlignedLines() {
     const auto* p = laid.frame.find(handle);
     // Line 1 "ef" (16 px) is right-aligned: drawn from 12 + 144 = 156, stops at 156, 164, 172.
     check(test::requireValue(laid.frame.selectTo(ui, handle, 164, p->view.text.y + 24 + 5)), "Drag into the second row");
-    check(host.edit("t")->selection.anchor == 0 && host.edit("t")->selection.caret == 6, "The caret is one character into the drawn line");
-    check(test::requireValue(laid.frame.selectTo(ui, handle, 20, p->view.text.y + 24 + 5)) && host.edit("t")->selection.caret == 5, "Dragging left of the text selects up to its start");
+    check(host.editSnapshot("t")->selection.anchor == 0 && host.editSnapshot("t")->selection.caret == 6, "The caret is one character into the drawn line");
+    check(test::requireValue(laid.frame.selectTo(ui, handle, 20, p->view.text.y + 24 + 5)) && host.editSnapshot("t")->selection.caret == 5, "Dragging left of the text selects up to its start");
 }
 
 void theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField() {
@@ -524,7 +524,7 @@ void theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField() {
         check(bool(host.compositionUpdate(u"ㄅ", 1)), "Start composing one wide character (16 px)");
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
-        const auto caret = host.edit("t")->visibleCaret();
+        const auto caret = host.editSnapshot("t")->visibleCaret();
         // The composition is 16 px wide: centered it starts (area - 16) / 2 in, and the caret follows it.
         const int start = multiline ? p->view.text.x + (p->view.text.w - 16) / 2 : p->bounds.x + p->textField.editor.x + (p->textField.editor.w - 16) / 2;
         const auto rect = p->caretRect(caret);

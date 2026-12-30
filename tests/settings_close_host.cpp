@@ -120,7 +120,7 @@ static void compositionClose(const Appearance& appearance) {
     // Replace the fixture host so the observer runs in the actual WM_CLOSE callback.
     f.desktop.reset();
     options.onCloseRequested=[&](Desktop& d) {
-        auto* edit=detail::access(f.demo.ui).edit("general.name"); composing=edit && edit->composing;
+        auto edit=detail::access(f.demo.ui).editSnapshot("general.name"); composing=edit && edit->composing;
         callbackDraft=f.demo.name.draft().value.value_or(u"");
         return f.controller.request(d,f.prompt);
     };

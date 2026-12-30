@@ -54,9 +54,9 @@ struct World {
         host->paint();
     }
     LRESULT send(UINT message, WPARAM w = 0, LPARAM l = 0) { return SendMessageW(host->window(), message, w, l); }
-    const EditSession& session() {
-        const auto* value = detail::access(ui).edit("name");
-        check(value != nullptr, "The field has an edit session");
+    EditSession session() {
+        const auto value = detail::access(ui).editSnapshot("name");
+        check(value.has_value(), "The field has an edit session");
         return *value;
     }
     // The field takes the focus and the host follows it with the input method, as it does before a user types.

@@ -310,7 +310,7 @@ void multilineFieldFollowsTypingWheelAndThumb() {
     world.page = [&] { return layout::column({layout::component(note)}, 12, 12); };
     world.session.arrange();
     auto line = [&] { return test::requireValue(note.scrollLine()); };
-    auto caret = [&] { return world.claim.state().edit("note")->selection.caret; };
+    auto caret = [&] { return world.claim.state().editSnapshot("note")->selection.caret; };
     check(line() == 0, "The field starts at its first line");
 
     const auto view = placed(world, note).view;

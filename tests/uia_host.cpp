@@ -76,7 +76,7 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
             default: return 0;
             }
         }
-        case 30: { auto e = isoduo::detail::access(activeForm->ui).edit("form.name"); return e && e->composing ? 1 : 0; }
+        case 30: { auto e = isoduo::detail::access(activeForm->ui).editSnapshot("form.name"); return e && e->composing ? 1 : 0; }
         case 31: return static_cast<LRESULT>(activeForm->handles.name.setValue(u"UIA baseline").status);
         case 34: {
             auto focused = activeForm->handles.region.focus(); if (!focused) return static_cast<LRESULT>(focused.status);

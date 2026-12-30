@@ -194,7 +194,7 @@ void enterInsertsALineFeedAndNoEnterShortcutFires() {
     host.select("note", 1, 1);
     host.keyDown(press(Key::enter));
     check(valueOf(form.ui, "note") == u"\n\na\n", "Enter inserts at the caret");
-    check(host.edit("note")->selection.caret == 2 && host.edit("note")->selection.anchor == 2, "The caret follows the inserted break");
+    check(host.editSnapshot("note")->selection.caret == 2 && host.editSnapshot("note")->selection.anchor == 2, "The caret follows the inserted break");
     host.select("note", 0, 3);
     host.keyDown(press(Key::enter));
     check(valueOf(form.ui, "note") == u"\n\n", "Enter replaces the selection (three of four characters) with one break");
@@ -233,7 +233,7 @@ void enterDuringCompositionDoesNotBreakTheLine() {
     host.textInput(u"a");
     check(bool(host.compositionUpdate(u"ㄅㄉ", 2)), "Start composing");
     auto result = host.keyDown(press(Key::enter));
-    check(result.status == Status::busy && host.edit("note")->composing, "Enter during composition is left to the input method");
+    check(result.status == Status::busy && host.editSnapshot("note")->composing, "Enter during composition is left to the input method");
     check(valueOf(form.ui, "note") == u"a" && form.plain == 0 && form.scoped == 0, "No break and no shortcut");
     check(bool(host.compositionCommit(u"你")) && valueOf(form.ui, "note") == u"a你", "The input method commits the chosen text");
     check(bool(host.keyDown(press(Key::enter))) && valueOf(form.ui, "note") == u"a你\n", "Enter breaks the line again after the composition");
@@ -246,22 +246,22 @@ void inputMethodReplacementIsOneUndoEntry() {
     field.focus();
     host.select("replace", 3, 5);
     host.compositionUpdate(u"中", 1);
-    check(field.draft().value == u"甲🙂舊文乙" && test::requireValue(host.edit("replace")->visible()) == u"甲🙂中乙",
+    check(field.draft().value == u"甲🙂舊文乙" && test::requireValue(host.editSnapshot("replace")->visible()) == u"甲🙂中乙",
           "Preedit temporarily replaces the selection only in visible text");
     check(field.setValue(u"other").status == Status::busy && host.keyDown(press(Key::enter)).status == Status::busy,
           "Competing edits and Enter leave the composition alone");
     check(bool(host.compositionCommit(u"中文", 2, 0)) && field.draft().value == u"甲中文乙",
           "The IME can replace the selection and a supplementary character before it");
     check(bool(host.undo("replace")) && field.draft().value == u"甲🙂舊文乙" &&
-          host.edit("replace")->selection.anchor == 3 && host.edit("replace")->selection.caret == 5,
+          host.editSnapshot("replace")->selection.anchor == 3 && host.editSnapshot("replace")->selection.caret == 5,
           "One undo restores the original text and selection");
     host.compositionUpdate(u"取消", 2);
     host.compositionCancel();
     const auto beforeRejectedCommit = field.draft().value;
     host.compositionUpdate(u"preedit", 7);
     check(host.compositionCommit(u"x\ty", 2, 0).status == Status::invalidValue, "Reject an invalid IME commit as a whole");
-    check(field.draft().value == beforeRejectedCommit && !host.edit("replace")->composing &&
-          host.edit("replace")->selection.anchor == 3 && host.edit("replace")->selection.caret == 5,
+    check(field.draft().value == beforeRejectedCommit && !host.editSnapshot("replace")->composing &&
+          host.editSnapshot("replace")->selection.anchor == 3 && host.editSnapshot("replace")->selection.caret == 5,
           "A rejected IME commit ends the composition without editing or moving the selection");
     check(bool(host.redo("replace")) && field.draft().value == u"甲中文乙",
           "Cancel and a rejected commit preserve the redo entry");
@@ -416,8 +416,8 @@ struct Editor {
     const Placement& placed() const { return *frame.find(field); }
     void key(Key k, bool shift = false, bool control = false) { host().keyDown(press(k, shift, control)); layout(); }
     void put(unsigned anchor, unsigned caret) { check(bool(host().select("note", anchor, caret)), "Select"); layout(); }
-    unsigned caret() { return host().edit("note")->selection.caret; }
-    unsigned anchor() { return host().edit("note")->selection.anchor; }
+    unsigned caret() { return host().editSnapshot("note")->selection.caret; }
+    unsigned anchor() { return host().editSnapshot("note")->selection.anchor; }
     unsigned first() const { return placed().view.first; }
 private:
     int width_;
@@ -455,13 +455,13 @@ void verticalKeysFollowWrappedLines() {
     check(e.caret() == 20, "Home on a wrapped piece goes to the piece's start, not the paragraph's");
     e.put(3, 3);
     e.key(Key::end);
-    check(e.caret() == 20 && e.host().edit("note")->caretUpstream, "End on a wrapped piece stops at its end, upstream");
+    check(e.caret() == 20 && e.host().editSnapshot("note")->caretUpstream, "End on a wrapped piece stops at its end, upstream");
     check(e.placed().caretY(e.caret()) == e.placed().view.text.y, "The upstream caret is drawn on the first line");
     e.key(Key::right);
-    check(e.caret() == 21 && !e.host().edit("note")->caretUpstream && e.placed().caretY(21) == e.placed().view.text.y + 24, "Right leaves the wrap point");
+    check(e.caret() == 21 && !e.host().editSnapshot("note")->caretUpstream && e.placed().caretY(21) == e.placed().view.text.y + 24, "Right leaves the wrap point");
     e.put(25, 25);
     e.key(Key::end);
-    check(e.caret() == 30 && !e.host().edit("note")->caretUpstream, "End on the last piece is the end of the text");
+    check(e.caret() == 30 && !e.host().editSnapshot("note")->caretUpstream, "End on the last piece is the end of the text");
 }
 
 void homeAndEndUseTheCurrentLineAndCtrlUsesTheWholeText() {
@@ -716,7 +716,7 @@ void compositionWrapsAndTheCandidatePositionFollowsTheCaretLine() {
     e.layout();
     const auto& p = e.placed();
     check(spans(p) == Spans{{0, 19}, {19, 20}}, "The composed text wraps like committed text");
-    const auto rect = p.caretRect(e.host().edit("note")->visibleCaret());
+    const auto rect = p.caretRect(e.host().editSnapshot("note")->visibleCaret());
     check(rect.y == p.view.text.y + 24 && rect.x == p.view.text.x + 16 && rect.h == 24, "The candidate window anchors at the caret's wrapped line");
     check(bool(e.host().compositionCommit(u"你好")) && e.host().text("note") == std::u16string(18, u'a') + u"你好", "Commit it");
 
@@ -724,10 +724,10 @@ void compositionWrapsAndTheCandidatePositionFollowsTheCaretLine() {
     s.put(2, 2);
     check(bool(s.host().compositionUpdate(u"x", 1)), "Compose on the second line");
     s.layout();
-    check(s.placed().caretRect(s.host().edit("note")->visibleCaret()).y == s.placed().view.text.y + 24, "On the second row of the view");
+    check(s.placed().caretRect(s.host().editSnapshot("note")->visibleCaret()).y == s.placed().view.text.y + 24, "On the second row of the view");
     check(bool(s.field.setScrollLine(1)), "Scroll one line while composing");
     s.layout();
-    check(s.placed().caretRect(s.host().edit("note")->visibleCaret()).y == s.placed().view.text.y && s.host().edit("note")->composing,
+    check(s.placed().caretRect(s.host().editSnapshot("note")->visibleCaret()).y == s.placed().view.text.y && s.host().editSnapshot("note")->composing,
           "The anchor follows the caret to the first row and the composition goes on");
 }
 }

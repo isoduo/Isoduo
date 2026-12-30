@@ -41,7 +41,7 @@ struct World {
         send(PointerAction::rightPress, x, y);
         send(PointerAction::rightRelease, x, y);
     }
-    Selection selection(std::string_view id) { return claim.state().edit(id)->selection; }
+    Selection selection(std::string_view id) { return claim.state().editSnapshot(id)->selection; }
 };
 
 template <class Handle> const Placement& placed(const auto& world, const Handle& handle) {

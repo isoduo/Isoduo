@@ -460,7 +460,7 @@ static void failure(const Appearance& appearance, bool reset, bool handled, bool
     check(bool(form.handles.name.setValue(u"workstation A")), "prepare draft");
     check(bool(form.handles.name.focus()) && bool(form.handles.name.select(0,11)), "prepare selection");
     if (modal) check(bool(form.handles.dialog.open(form.handles.name)), "prepare modal");
-    auto selection=access(form.ui).edit(form.ids().name)->selection;
+    auto selection=access(form.ui).editSnapshot(form.ids().name)->selection;
     RendererTestHooks hooks; hooks.hideKhrDebug=true; hooks.errorAtFrame=reset?0:2; hooks.resetAtFrame=reset?2:0; hooks.failRebuildOnce=handled;
     DesktopConfig config;
     if (vulkan) {
@@ -477,7 +477,7 @@ static void failure(const Appearance& appearance, bool reset, bool handled, bool
         check(std::this_thread::get_id()==owner, "notification on UI thread");
         check(f.kind==(reset?RendererFailureKind::deviceReset:RendererFailureKind::frameError), "failure kind");
         check(rendererFailurePreservesDraft(form.handles.name,u"workstation A"), "failed edit preserves draft");
-        check(access(form.ui).edit(form.ids().name)->selection.anchor==selection.anchor && access(form.ui).edit(form.ids().name)->selection.caret==selection.caret, "selection preserved");
+        check(access(form.ui).editSnapshot(form.ids().name)->selection.anchor==selection.anchor && access(form.ui).editSnapshot(form.ids().name)->selection.caret==selection.caret, "selection preserved");
         check(rendererFailureOmitsInteractiveVerbs(test::requireValue(form.handles.name.describe())), "failed focus, editing and selection verbs omitted");
         check(form.handles.dialog.open().status==Status::rendererFailed, "dialog blocked");
         check(host.rebuildRenderer().status==Status::failed && host.rendererFailed(), "RF07 failed rebuild");

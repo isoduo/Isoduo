@@ -1237,7 +1237,7 @@ void itemNoteIsRichWithAStyleBar() {
     test::check(bool(demo.itemNoteBold.invoke()), "press the bold button");
     auto spans = [&] { return test::requireValue(demo.itemNote.richValue()).spans; };
     test::check(spans() == std::vector<StyleSpan>{{.start = 0, .length = 2, .bold = true}}, "the selection is bold");
-    test::check(host.focused() == "items.dialog.note" && host.edit("items.dialog.note")->selection.anchor == 0 && host.edit("items.dialog.note")->selection.caret == 2,
+    test::check(host.focused() == "items.dialog.note" && host.editSnapshot("items.dialog.note")->selection.anchor == 0 && host.editSnapshot("items.dialog.note")->selection.caret == 2,
                 "the focus is back in the note and the selection is unchanged");
     host.focus("items.dialog.note.italic"); demo.itemNoteItalic.invoke();
     host.focus("items.dialog.note.underline"); demo.itemNoteUnderline.invoke();

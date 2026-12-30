@@ -347,7 +347,7 @@ void clicksAndDragsLandOnTheDrawnCharactersOfAJustifiedLine() {
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
     host.select("t", 0, 0);
-    check(test::requireValue(laid.frame.selectTo(ui, handle, x + 52, y1)) && host.edit("t")->selection.anchor == 0 && host.edit("t")->selection.caret == 12, "A drag into the second line selects up to the character under the pointer");
+    check(test::requireValue(laid.frame.selectTo(ui, handle, x + 52, y1)) && host.editSnapshot("t")->selection.anchor == 0 && host.editSnapshot("t")->selection.caret == 12, "A drag into the second line selects up to the character under the pointer");
     // The selection highlight is drawn from stop to stop: line 0 whole, line 1 up to 50.25 px.
     Laid after(ui, handle, 190);
     auto probe = painted(ui, after.frame, handle, "t");
@@ -365,11 +365,11 @@ void verticalKeysAndTheInputMethodFollowTheStretchedPositions() {
     check(bool(host.keyDown({.key = Key::up})), "Up");
     // The stretched line's stops: 2 * 16.75 = 33.5 is the nearest to 32, so the caret lands before the third character.
     Laid above(ui, handle, 190);
-    check(host.edit("t")->selection.caret == 11, "Up keeps the drawn x: the nearest stop of the stretched line");
+    check(host.editSnapshot("t")->selection.caret == 11, "Up keeps the drawn x: the nearest stop of the stretched line");
     check(bool(host.keyDown({.key = Key::down})), "Down");
     Laid below(ui, handle, 190);
     // From stop 33.5 down to the last line, whose stops are 0, 16, 32: the nearest is 32, the end.
-    check(host.edit("t")->selection.caret == 20, "And back to the end of the last line");
+    check(host.editSnapshot("t")->selection.caret == 20, "And back to the end of the last line");
     // The input method anchors at the caret as drawn.
     host.select("t", 3, 3);
     Laid laid(ui, handle, 190);
@@ -595,7 +595,7 @@ void aDoubleClickOnAJustifiedLineSelectsTheWordUnderThePointer() {
             host.textPointerDown("t", detail::placementTextHit(laid.frame, "t", x, y), detail::placementTextCell(laid.frame, "t", x, y), x, y, false);
             now += 100;
             host.textPointerDown("t", detail::placementTextHit(laid.frame, "t", x, y), detail::placementTextCell(laid.frame, "t", x, y), x, y, false);
-            const auto s = host.edit("t")->selection;
+            const auto s = host.editSnapshot("t")->selection;
             return TextSpan{std::min(s.anchor, s.caret), std::max(s.anchor, s.caret)};
         };
         check(doubleClickOn(12) == TextSpan{12, 15}, "A double click on the drawn 'ee' selects ee and the space after it");
@@ -714,7 +714,7 @@ void aCompositionOnAJustifiedLineIsAnchoredAtTheStretchedCaret() {
         check(bool(host.compositionUpdate(u"測", 1)), "Start a composition of one character");
         Laid laid(ui, handle, 190);
         const auto* p = laid.frame.find(handle);
-        const auto* session = host.edit("t");
+        const auto session = host.editSnapshot("t");
         check(session && session->composing && session->visibleCaret() == 4, "The caret is after the preedit character (visible offset 4)");
         // 21 characters now: nine on the first line, 6 px spare over eight gaps, so the stop before character k is 16.75 * k.
         const float wrap = static_cast<float>(p->view.text.w - inset);

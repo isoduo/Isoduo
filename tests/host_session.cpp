@@ -180,7 +180,7 @@ void clickRunsTheButton() {
     check(runs == 1, "A release away from the pressed button runs nothing");
 }
 
-Selection selectionOf(World& world, std::string_view id) { return world.claim.state().edit(id)->selection; }
+Selection selectionOf(World& world, std::string_view id) { return world.claim.state().editSnapshot(id)->selection; }
 
 void textDragSelects() {
     World world;
@@ -1149,7 +1149,7 @@ struct Typing {
         world.session.editIme({.target = target(), .preedit = std::move(text), .cursor = cursor, .replacePreedit = true});
         sync(false);
     }
-    const EditSession& edit() { return *world.claim.state().edit("name"); }
+    EditSession edit() { return world.claim.state().editSnapshot("name").value(); }
 };
 
 void imeEditsReachTheTarget() {
@@ -1177,7 +1177,7 @@ void imeEditForAnEarlierTargetIsDropped() {
     check(bool(other.focus()), "Focus the other field");
     typing.sync();
     typing.world.session.editIme({.target = stale, .commit = u"late"});
-    check(typing.world.claim.state().edit("other")->text.empty() && typing.edit().text == u"one",
+    check(typing.world.claim.state().editSnapshot("other")->text.empty() && typing.edit().text == u"one",
           "Neither field takes the old target's text");
 }
 void imeEditCannotReachAReusedIdentifier() {

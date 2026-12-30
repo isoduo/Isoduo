@@ -54,8 +54,8 @@ struct ImeHostWorld {
             sync(false);
         }
     }
-    std::u16string text(std::string_view id) { return claim.state().edit(id)->text; }
-    std::u16string preedit(std::string_view id) { return claim.state().edit(id)->preedit; }
+    std::u16string text(std::string_view id) { return claim.state().editSnapshot(id)->text; }
+    std::u16string preedit(std::string_view id) { return claim.state().editSnapshot(id)->preedit; }
 
 private:
     isoduo::TextFieldHandle addField(const char* id, std::u16string value) {

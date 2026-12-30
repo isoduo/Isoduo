@@ -237,7 +237,7 @@ void presentationBeforeInput(const Appearance& appearance, Report& report) {
     int y = field ? field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2 : 0;
     SendMessageW(f.host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
     SendMessageW(f.host.window(), WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-    auto* session = detail::access(f.form.ui).edit(f.ids.name);
+    auto session = detail::access(f.form.ui).editSnapshot(f.ids.name);
     report.check("PS09", bool(result) && geometry && session && session->selection.caret == 2,
                  "IME query and pointer use updated layout before paint");
 }
@@ -1643,14 +1643,14 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report, 
     int y = field.bounds.y + field.textField.editor.y + field.textField.editor.h / 2;
     f.mouse(WM_LBUTTONDOWN, {xOf(5), y}, MK_LBUTTON);
     f.mouse(WM_LBUTTONUP, {xOf(5), y});
-    auto placed = detail::access(ui).edit(f.ids.name)->selection;
+    auto placed = detail::access(ui).editSnapshot(f.ids.name)->selection;
     f.mouse(WM_LBUTTONDOWN, {xOf(8), y}, MK_LBUTTON | MK_SHIFT);
     f.mouse(WM_LBUTTONUP, {xOf(8), y});
-    auto extended = detail::access(ui).edit(f.ids.name)->selection;
+    auto extended = detail::access(ui).editSnapshot(f.ids.name)->selection;
     f.mouse(WM_LBUTTONDOWN, {xOf(0), y}, MK_LBUTTON);
     f.mouse(WM_MOUSEMOVE, {xOf(5), y}, MK_LBUTTON);
     f.mouse(WM_LBUTTONUP, {xOf(5), y});
-    auto dragged = detail::access(ui).edit(f.ids.name)->selection;
+    auto dragged = detail::access(ui).editSnapshot(f.ids.name)->selection;
     detail::WindowsClipboard clipboard(f.host.window());
     auto saved = clipboard.read();
     if (saved.status != Status::ok && saved.status != Status::notSupported) {
@@ -1693,7 +1693,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     auto xOf = [&](unsigned offset) { return name.bounds.x + name.textField.editor.x + static_cast<int>(name.run.x(offset) - name.offset); };
     auto panel = [&]() -> const Placement* { return f.host.frame().menuPanel(); };
     auto open = [&] { return core.menuOpen(); };
-    auto selection = [&] { return core.edit(field)->selection; };
+    auto selection = [&] { return core.editSnapshot(field)->selection; };
     auto highlighted = [&]() -> std::string {
         auto menu = ui.contextMenu();
         if (menu) for (const auto& item : test::requireValue(menu).items) if (item.highlighted) return item.id;
@@ -1867,7 +1867,7 @@ void multilineNative(const Appearance& appearance, Report& report, const std::fi
         SetKeyboardState(state);
     };
     auto placed = [&]() { return *detail::findPlacement(host.frame(), "note"); };  // a copy: repaints replace the frame
-    auto caret = [&]() { return detail::access(ui).edit("note")->selection; };
+    auto caret = [&]() { return detail::access(ui).editSnapshot("note")->selection; };
     auto line = [&] { return note.scrollLine().value.value_or(~0u); };
     note.focus(); host.pump(); host.paint();
     for (char16_t digit = u'1'; digit <= u'6'; ++digit) {
@@ -2082,7 +2082,7 @@ void wordSelectNative(const Appearance& appearance, Report& report) {
         SetKeyboardState(state);
     };
     auto placed = [&](const char* id) { return *detail::findPlacement(host.frame(), id); };  // a copy: repaints replace the frame
-    auto selection = [&](const char* id) { return detail::access(ui).edit(id)->selection; };
+    auto selection = [&](const char* id) { return detail::access(ui).editSnapshot(id)->selection; };
     // The middle of the character starting at `offset` in the single-line field.
     auto atChar = [&](unsigned offset) { auto p = placed("line"); return POINT{(p.caretX(offset) + p.caretX(offset + 1)) / 2, p.bounds.y + p.textField.editor.y + p.textField.editor.h / 2}; };
     auto click = [&](POINT point) { post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y)); post(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y)); };
@@ -2142,7 +2142,7 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
     auto hwnd = host.window();
     auto post = [&](UINT message, WPARAM w, LPARAM l) { PostMessageW(hwnd, message, w, l); host.pump(); host.paint(); };
     auto placed = [&](const char* id) { return *detail::findPlacement(host.frame(), id); };  // a copy: repaints replace the frame
-    auto caret = [&]() { return detail::access(ui).edit("note")->selection; };
+    auto caret = [&]() { return detail::access(ui).editSnapshot("note")->selection; };
     detail::Text shaper; detail::ShapedMeasure measure(shaper);
 
     // JU01: the label. Every line but the last is stretched, its visible text ends at the label's right edge.
@@ -4008,7 +4008,7 @@ struct Live {
         return n;
     }
     std::string state() {
-        const auto* s = detail::access(form.ui).edit(ids.name);
+        const auto s = detail::access(form.ui).editSnapshot(ids.name);
         return "draft='" + narrow(s->text) + "' composing=" + (s->composing ? "1" : "0") + " preedit='" + narrow(s->preedit) +
                "' focus=" + detail::access(form.ui).focused() + " history=" + std::to_string(history()) + " applies=" + std::to_string(form.applies());
     }
@@ -4019,9 +4019,9 @@ struct Live {
         return out;
     }
     void clearComposition() {
-        for (int i = 0; i < 3 && detail::access(form.ui).edit(ids.name)->composing; ++i) tap(VK_ESCAPE);
+        for (int i = 0; i < 3 && detail::access(form.ui).editSnapshot(ids.name)->composing; ++i) tap(VK_ESCAPE);
         wait(150);
-        if (detail::access(form.ui).edit(ids.name)->composing) throw Blocked("a composition survived three Escape presses");
+        if (detail::access(form.ui).editSnapshot(ids.name)->composing) throw Blocked("a composition survived three Escape presses");
     }
     void startInName() {
         clearComposition();
@@ -4052,7 +4052,7 @@ int runUiaIme(const std::filesystem::path& folder, const std::wstring& appearanc
             ImmSetConversionStatus(imc, conversion | IME_CMODE_NATIVE, sentence); ImmReleaseContext(live.host.window(), imc);
         }
         live.type("JI3");
-        const auto* edit = detail::access(live.form.ui).edit(live.ids.name);
+        auto edit = detail::access(live.form.ui).editSnapshot(live.ids.name);
         if (!edit || !edit->composing || edit->preedit.empty()) throw Blocked("Bopomofo composition did not start");
         const auto committed = edit->text; const auto preedit = edit->preedit;
         wchar_t module[MAX_PATH]{}; GetModuleFileNameW(nullptr, module, MAX_PATH);
@@ -4066,7 +4066,7 @@ int runUiaIme(const std::filesystem::path& folder, const std::wstring& appearanc
         if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT) { TerminateProcess(process.hProcess, 1); WaitForSingleObject(process.hProcess, 5000); }
         else GetExitCodeProcess(process.hProcess, &code);
         CloseHandle(process.hProcess); live.wait(100);
-        edit = detail::access(live.form.ui).edit(live.ids.name);
+        edit = detail::access(live.form.ui).editSnapshot(live.ids.name);
         bool intact = edit && edit->composing && edit->preedit == preedit && edit->text == committed;
         report.check("UIA21", code == 0 && intact, "UIA SetValue rejected; committed Value unchanged; Bopomofo preedit intact; client exit=" + std::to_string(code));
         live.clearComposition();
@@ -4118,12 +4118,13 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         }
 
         live.type("JI3");
-        auto* session = detail::access(ui).edit(ids.name);
-        bool composing = session->composing && session->text == u"測試使用者" && !session->preedit.empty();
+        auto edit = [&] { return detail::access(ui).editSnapshot(ids.name).value(); };
+        const auto started = edit();
+        bool composing = started.composing && started.text == u"測試使用者" && !started.preedit.empty();
         record("F02-compose", composing, "ㄨㄛˇ updates the preedit only; committed text unchanged");
         live.tap(VK_RETURN);
         live.wait(200);
-        record("F02-confirm", detail::access(ui).text(ids.name) == u"測試使用者我" && !session->composing && live.history() == 1 && live.form.applies() == 0,
+        record("F02-confirm", detail::access(ui).text(ids.name) == u"測試使用者我" && !edit().composing && live.history() == 1 && live.form.applies() == 0,
                "Enter confirms one character once, one history entry, no apply");
         live.tap(VK_RETURN);
         record("F02-enter-after", live.form.applies() == 0 && detail::access(ui).text(ids.name) == u"測試使用者我", "A second Enter does not apply");
@@ -4133,8 +4134,8 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.type("JI3");
         live.tap(VK_ESCAPE);
         live.wait(200);
-        if (session->composing) { live.tap(VK_ESCAPE); live.wait(200); }
-        bool redoKept = !session->composing && detail::access(ui).text(ids.name) == u"測試使用者" && ([](const auto& s) { return std::find(s.verbs.begin(), s.verbs.end(), Verb::redo) != s.verbs.end(); })(*detail::access(live.form.ui).describe(ids.name));
+        if (edit().composing) { live.tap(VK_ESCAPE); live.wait(200); }
+        bool redoKept = !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者" && ([](const auto& s) { return std::find(s.verbs.begin(), s.verbs.end(), Verb::redo) != s.verbs.end(); })(*detail::access(live.form.ui).describe(ids.name));
         record("E01-cancel", redoKept, "Escape cancels the composition; committed text and the redo position survive");
 
         // Switch pages through the real tab during an active Microsoft Bopomofo composition.
@@ -4147,8 +4148,8 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         const auto targetTab = tabPlacement->options[1];
         live.clickPoint({targetTab.x + targetTab.w / 2, targetTab.y + targetTab.h / 2});
         auto pageAfter = test::requireValue(live.form.handles.tabs.active()).id;
-        bool switched = test::requireValue(live.form.handles.tabs.active()) == OptionValue{"v02"} && !session->composing &&
-            session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && test::requireValue(live.form.handles.tabs.describe()).focused && live.form.applies() == 0;
+        bool switched = test::requireValue(live.form.handles.tabs.active()) == OptionValue{"v02"} && !edit().composing &&
+            edit().text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && test::requireValue(live.form.handles.tabs.describe()).focused && live.form.applies() == 0;
         live.form.handles.tabs.activate({"v01"});
         live.wait(100);
         record("E01-page-switch", switched && live.history() == 1,
@@ -4161,7 +4162,7 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.host.paint();
         live.form.handles.dialog.open(live.form.handles.name);
         bool opened = test::requireValue(live.form.handles.dialog.isOpen()) && test::requireValue(live.form.handles.dialogCancel.describe()).focused &&
-            !session->composing && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" &&
+            !edit().composing && edit().text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" &&
             live.form.progress() == 50 && live.form.dialogConfirmations() == 0;
         if (test::requireValue(live.form.handles.dialog.isOpen())) live.form.handles.dialogCancel.invoke();
         record("E01-dialog-open", opened && live.history() == 1 && test::requireValue(live.form.handles.name.describe()).focused,
@@ -4182,14 +4183,14 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.wait(200);
         bool untouched = detail::access(ui).text(ids.name) == u"測試使用者" && live.history() == 0;
         record("E01-shortcut-while-composing", untouched, "Ctrl+Z during composition goes to the IME and leaves committed history alone");
-        if (session->composing) { live.tap(VK_ESCAPE); live.wait(150); }
-        if (session->composing) { live.tap(VK_ESCAPE); live.wait(150); }
+        if (edit().composing) { live.tap(VK_ESCAPE); live.wait(150); }
+        if (edit().composing) { live.tap(VK_ESCAPE); live.wait(150); }
 
         live.startInName();
         live.type("JI3");
         live.tap(VK_TAB);
         live.wait(300);
-        record("E01-tab", session->composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者" && live.form.applies() == 0,
+        record("E01-tab", edit().composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者" && live.form.applies() == 0,
                "Tab during composition is consumed by the IME: preedit kept, focus stays, nothing committed or applied");
         live.clearComposition();
         record("E01-tab-then-escape", detail::access(ui).text(ids.name) == u"測試使用者" && live.history() == 0, "Escape then discards that preedit cleanly");
@@ -4198,7 +4199,7 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.type("JI3");
         auto before = live.state();
         live.click(ids.longText);
-        record("E01-pointer", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.longText && live.form.applies() == 0,
+        record("E01-pointer", !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.longText && live.form.applies() == 0,
                "Clicking another component commits the preedit once, then focus moves; before: " + before);
 
         live.startInName();
@@ -4207,18 +4208,18 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         SetForegroundWindow(live.helper);
         live.wait(500);
         auto away = live.state();
-        report.check("E01-window-deactivate", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && live.form.applies() == 0,
+        report.check("E01-window-deactivate", !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && live.form.applies() == 0,
                      "The IME commits on native deactivation, once; before: " + before + " => " + away);
         events << "E01-window-deactivate\t" << live.events() << '\n';
         live.foreground(live.host.window());
-        record("E01-window-return", !session->composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1,
+        record("E01-window-return", !edit().composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1,
                "Back in the window: focus kept on the name, nothing composing, the commit kept");
 
         live.startInName();
         live.type("JI3");
         before = live.state();
         live.click(ids.name, -100);
-        record("E01-pointer-same-field", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.name && live.form.applies() == 0,
+        record("E01-pointer-same-field", !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.name && live.form.applies() == 0,
                "Clicking inside the composing field commits once, then places the caret; before: " + before);
 
         live.progress = &events;
@@ -4264,13 +4265,14 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         if (!profiles.chinese()) throw Blocked("Microsoft Bopomofo could not be reactivated for close");
         live.startInName();
         live.type("JI3");
-        bool closeStarted = session->composing && !session->preedit.empty();
+        const auto beforeClose = edit();
+        bool closeStarted = beforeClose.composing && !beforeClose.preedit.empty();
         auto closeBefore = live.state();
         PostMessageW(live.host.window(), WM_CLOSE, 0, 0);
         int runResult = live.host.run();
         events << "E01-close-before-destroy\t" << live.events() << '\n';
         live.owner.reset();
-        bool closeOk = closeStarted && runResult == 0 && !session->composing &&
+        bool closeOk = closeStarted && runResult == 0 && !edit().composing &&
                         detail::access(ui).text(ids.name) == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && live.history() == 1 && live.form.applies() == 0;
         report.check("E01-close", closeOk,
                      "WM_CLOSE exits the real host loop and destroys its window; before: " + closeBefore +
@@ -4371,7 +4373,7 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
             before = dpiMessages;
             second = move(monitors[1]);
         }
-        auto* session = detail::access(ui).edit(ids.name);
+        auto session = detail::access(ui).editSnapshot(ids.name);
         auto* field = live.host.frame().find(live.form.handles.name);
         bool state = field && session && session->text == u"測試使用者" && session->selection.anchor == 1 &&
                      session->selection.caret == 3 && detail::access(ui).focused() == ids.name && GetFocus() == live.host.window();
@@ -4382,7 +4384,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         bool hit = hitItem && hitItem->id == ids.name;
         unsigned expectedCaret = hit ? live.host.frame().textOffset(live.form.handles.name, hitX) : 0;
         if (hit) live.clickPoint({hitX, hitY});
-        bool pointer = hit && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
+        session = detail::access(ui).editSnapshot(ids.name);
+        bool pointer = hit && session && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
         report.check("D01-selection-forward", first != second && dpiMessages > before && state && hit && pointer,
                      narrow(std::wstring(monitors[0].szDevice)) + " " + std::to_string(first) + " -> " +
                      narrow(std::wstring(monitors[1].szDevice)) + " " + std::to_string(second) +
@@ -4395,7 +4398,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         UINT selectionReturn = move(monitors[0]);
         auto atlasAfterReturn = live.host.atlasClears();
         field = live.host.frame().find(live.form.handles.name);
-        bool selectionBack = field && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005" &&
+        session = detail::access(ui).editSnapshot(ids.name);
+        bool selectionBack = field && session && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005" &&
                               session->selection.anchor == 1 && session->selection.caret == 3 &&
                               detail::access(ui).focused() == ids.name && GetFocus() == live.host.window();
         hitX = field ? field->bounds.x + field->textField.editor.x + field->textField.editor.w / 2 : 0;
@@ -4404,7 +4408,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         hit = hitItem && hitItem->id == ids.name;
         expectedCaret = hit ? live.host.frame().textOffset(live.form.handles.name, hitX) : 0;
         if (hit) live.clickPoint({hitX, hitY});
-        pointer = hit && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
+        session = detail::access(ui).editSnapshot(ids.name);
+        pointer = hit && session && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
         report.check("D01-selection-return", selectionReturn == first && dpiMessages > before && selectionBack && hit && pointer,
                      "Return: selection/focus=" + std::to_string(selectionBack) + "; physical click caret=" + std::to_string(pointer));
         // GA05 uses the actual 100% -> 150% leg, irrespective of monitor ordering.
@@ -4429,7 +4434,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
             ImmReleaseContext(live.host.window(), imc);
         }
         live.type("JI3");
-        bool composingBefore = session->composing && !session->preedit.empty();
+        session = detail::access(ui).editSnapshot(ids.name);
+        bool composingBefore = session && session->composing && !session->preedit.empty();
         auto checkCompositionMove = [&](const MONITORINFOEXW& monitor, UINT expectedDpi, const char* caseName) {
             int prior = dpiMessages;
             UINT actual = move(monitor);
@@ -4437,19 +4443,20 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
             IMECHARPOSITION position{}; position.dwSize = sizeof(position);
             bool query = SendMessageW(live.host.window(), WM_IME_REQUEST, IMR_QUERYCHARPOSITION,
                                       reinterpret_cast<LPARAM>(&position)) != 0;
-            POINT caret{field ? field->caretX(session->begin()) : 0,
+            session = detail::access(ui).editSnapshot(ids.name);
+            POINT caret{field && session ? field->caretX(session->begin()) : 0,
                         field ? field->bounds.y + field->textField.editor.y : 0};
             ClientToScreen(live.host.window(), &caret);
             CANDIDATEFORM candidate{}; bool candidateOk = false;
             if (auto imc = ImmGetContext(live.host.window())) {
                 candidate.dwIndex = 0;
-                candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field &&
+                candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field && session &&
                                candidate.ptCurrentPos.x == field->caretX(session->visibleCaret()) &&
                                candidate.ptCurrentPos.y == field->bounds.y + field->textField.editor.y + field->textField.editor.h;
                 ImmReleaseContext(live.host.window(), imc);
             }
             bool caretOk = query && position.pt.x == caret.x && position.pt.y == caret.y;
-            bool composition = composingBefore && session->composing && detail::access(ui).focused() == ids.name;
+            bool composition = composingBefore && session && session->composing && detail::access(ui).focused() == ids.name;
             report.check(caseName, actual == expectedDpi && dpiMessages > prior && composition && caretOk && candidateOk,
                          "WM_DPICHANGED=" + std::to_string(dpiMessages - prior) + "; composition=" + std::to_string(composition) +
                          "; IMR caret=" + std::to_string(caretOk) + "; candidate placement request=" + std::to_string(candidateOk));
@@ -4836,7 +4843,7 @@ int runPresentationIdle(const std::filesystem::path& folder) {
             auto settings = live.form.ui.presentation(); settings.fontFamily = u"Microsoft JhengHei";
             if (!live.form.ui.setPresentation(settings)) throw Blocked("initial font setting rejected");
             live.startInName(); live.type("JI3");
-            auto* session = detail::access(live.form.ui).edit(live.ids.name);
+            auto session = detail::access(live.form.ui).editSnapshot(live.ids.name);
             bool composing = session && session->composing && !session->preedit.empty();
             if (!composing) throw Blocked("Microsoft Bopomofo did not start composition");
             bool positions = composing;
@@ -4849,17 +4856,19 @@ int runPresentationIdle(const std::filesystem::path& folder) {
                 auto* field = live.host.frame().find(live.form.handles.name);
                 IMECHARPOSITION position{}; position.dwSize = sizeof(position);
                 bool query = SendMessageW(live.host.window(), WM_IME_REQUEST, IMR_QUERYCHARPOSITION, reinterpret_cast<LPARAM>(&position)) != 0;
-                POINT caret{field ? field->caretX(session->begin()) : 0, field ? field->bounds.y + field->textField.editor.y : 0};
+                session = detail::access(live.form.ui).editSnapshot(live.ids.name);
+                POINT caret{field && session ? field->caretX(session->begin()) : 0, field ? field->bounds.y + field->textField.editor.y : 0};
                 ClientToScreen(live.host.window(), &caret);
                 CANDIDATEFORM candidate{}; bool candidateOk = false;
                 if (auto imc = ImmGetContext(live.host.window())) {
                     candidate.dwIndex = 0;
-                    candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field && candidate.ptCurrentPos.x == field->caretX(session->visibleCaret()) && candidate.ptCurrentPos.y == field->bounds.y + field->textField.editor.y + field->textField.editor.h;
+                    candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field && session && candidate.ptCurrentPos.x == field->caretX(session->visibleCaret()) && candidate.ptCurrentPos.y == field->bounds.y + field->textField.editor.y + field->textField.editor.h;
                     ImmReleaseContext(live.host.window(), imc);
                 }
-                positions &= session->composing && query && position.pt.x == caret.x && position.pt.y == caret.y && candidateOk;
+                positions &= session && session->composing && query && position.pt.x == caret.x && position.pt.y == caret.y && candidateOk;
             }
             live.tap(VK_RETURN); live.wait(250);
+            session = detail::access(live.form.ui).editSnapshot(live.ids.name);
             bool committed = session && !session->composing && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && live.history() == 1;
             report.check("PR01", composing && positions && committed, profiles.active() + "; IMTCTIP " + fileVersion(LR"(C:\Windows\System32\IME\IMETC\IMTCTIP.DLL)") + "; candidates and caret=" + std::to_string(positions) + "; single commit and undo=" + std::to_string(committed));
         } catch (const Blocked& error) { report.check("PR01", false, error.what()); }

@@ -812,7 +812,7 @@ void fontSwitchReflowsActiveComposition() {
         if (change == 2) settings.variant = ThemeVariant::dark();
         if (change == 3) settings.density = Density::compact;
         check(bool(form.ui.setPresentation(settings)), "PS03 presentation change accepted");
-        auto frame = draw(); auto* field = frame.find(form.handles.name); auto* edit = state.edit(ids.name);
+        auto frame = draw(); auto* field = frame.find(form.handles.name); auto edit = state.editSnapshot(ids.name);
         check(field && edit && edit->composing && edit->preedit == u"\u6e2c" && edit->preeditCaret == 1 && test::requireValue(form.handles.name.describe()).focused, "PS03 composition and focus survive presentation change");
         check(field && edit && frame.textOffset(form.handles.name, field->caretX(edit->begin())) == 1 &&
               frame.textOffset(form.handles.name, field->caretX(edit->visibleCaret())) == 2,
@@ -828,14 +828,14 @@ void presentationReflowPreservesEditAndPopup() {
     h.name.setValue(u"ABCDE"); h.name.focus(); h.name.select(1, 3); draw(ids.name);
     for (int size : {28, 12}) {
         auto settings = form.ui.presentation(); settings.textSize = size; check(bool(form.ui.setPresentation(settings)), "PS02 size accepted");
-        auto frame = draw(ids.name); auto* field = frame.find(h.name); auto* session = state.edit(ids.name);
+        auto frame = draw(ids.name); auto* field = frame.find(h.name); auto session = state.editSnapshot(ids.name);
         check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 && session->selection.caret == 3 && test::requireValue(h.name.describe()).focused, "PS02 selection and focus survive");
         check(frame.textOffset(h.name, field->caretX(2)) == 2, "PS02 new caret hit");
     }
     check(bool(state.compositionUpdate(u"xy", 1)), "PS03 composition starts");
     auto settings = form.ui.presentation(); settings.textSize = 28; form.ui.setPresentation(settings);
-    auto frame = draw(ids.name); auto* session = state.edit(ids.name); auto* field = frame.find(h.name);
-    check(field && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 && frame.textOffset(h.name, field->caretX(session->visibleCaret())) == 2, "PS03 composition preserved");
+    auto frame = draw(ids.name); auto session = state.editSnapshot(ids.name); auto* field = frame.find(h.name);
+    check(field && session && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 && frame.textOffset(h.name, field->caretX(session->visibleCaret())) == 2, "PS03 composition preserved");
     state.compositionCancel(); h.region.focus(); draw(ids.region); h.region.open(); state.keyDown({Key::down}); state.keyDown({Key::down});
     settings.textSize = 12; form.ui.setPresentation(settings); draw(ids.region); settings.textSize = 28; form.ui.setPresentation(settings); frame = draw(ids.region);
     check(test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).candidate == OptionValue{"south"} && bool(test::popupInClient(frame, {0,0,640,480}, ids.region)), "PS04 popup follows reflow");
@@ -2555,21 +2555,23 @@ void d01TextSurvivesScaleChange() {
         check(initial.find(h.name), "D01 initial field is laid out");
         auto moved = draw(scales.second);
         auto* field = moved.find(h.name);
-        auto* session = host.edit(ids.name);
+        auto session = host.editSnapshot(ids.name);
         check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 &&
               session->selection.caret == 3 && test::requireValue(h.name.describe()).focused, "D01 scale change preserves text, selection and focus");
         int x = field->caretX(2), y = field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2;
         auto* hit = test::hitAt(moved, x, y);
         check(hit && hit->id == ids.name && moved.textOffset(h.name, x) == 2, "D01 scaled field hits the expected caret position");
         check(bool(host.pointerDown(hit->id)) && bool(host.select(hit->id, moved.textOffset(h.name, x), moved.textOffset(h.name, x))) &&
-              bool(host.pointerUp(hit->id)) && session->selection.anchor == 2 && session->selection.caret == 2,
+              bool(host.pointerUp(hit->id)), "D01 pointer placement succeeds");
+        session = host.editSnapshot(ids.name);
+        check(session && session->selection.anchor == 2 && session->selection.caret == 2,
               "D01 pointer placement selects the expected caret");
 
         h.name.select(1, 3);
         check(bool(host.compositionUpdate(u"xy", 1)), "D01 composition starts");
         draw(scales.first);
         moved = draw(scales.second);
-        field = moved.find(h.name); session = host.edit(ids.name);
+        field = moved.find(h.name); session = host.editSnapshot(ids.name);
         check(field && session && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 &&
               session->selection.anchor == 1 && session->selection.caret == 3 && test::requireValue(h.name.describe()).focused,
               "D01 composition and focus survive scale change");

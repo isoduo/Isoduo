@@ -98,23 +98,23 @@ void menuTakesEveryPointerActionWhileOpen() {
     check(!detail::routeMenuPointer(state, frame, PointerAction::press, all.x + 2, all.y + 2) && test::requireValue(ui.contextMenuOpen()),
           "a press on a row keeps the menu open");
     check(!detail::routeMenuPointer(state, frame, PointerAction::release, undo.x + 2, undo.y + 2) && test::requireValue(ui.contextMenuOpen()) &&
-          core(ui).edit("note")->selection.anchor == core(ui).edit("note")->selection.caret,
+          core(ui).editSnapshot("note")->selection.anchor == core(ui).editSnapshot("note")->selection.caret,
           "releasing over another row runs nothing");
     check(!detail::routeMenuPointer(state, frame, PointerAction::press, all.x + 2, all.y + 2) &&
           !detail::routeMenuPointer(state, frame, PointerAction::release, all.x + 2, all.y + 2) && !test::requireValue(ui.contextMenuOpen()) &&
-          core(ui).edit("note")->selection.anchor == 0 && core(ui).edit("note")->selection.caret == 11,
+          core(ui).editSnapshot("note")->selection.anchor == 0 && core(ui).editSnapshot("note")->selection.caret == 11,
           "a press and release on one row runs it");
     check(bool(field.select(0, 0)) && bool(ui.openContextMenu(field, MenuPosition{100, 60})), "open again");
     frame = layoutOf(ui, nodes(), scroll);
     check(!detail::routeMenuPointer(state, frame, PointerAction::rightPress, all.x + 2, all.y + 2) && test::requireValue(ui.contextMenuOpen()),
           "a right press inside the menu keeps it open");
     check(!detail::routeMenuPointer(state, frame, PointerAction::rightRelease, all.x + 2, all.y + 2) && !test::requireValue(ui.contextMenuOpen()) &&
-          core(ui).edit("note")->selection.caret == 11, "a right release on a row runs it at once");
+          core(ui).editSnapshot("note")->selection.caret == 11, "a right release on a row runs it at once");
     for (auto action : {PointerAction::press, PointerAction::rightPress}) {
         check(bool(field.select(0, 0)) && bool(ui.openContextMenu(field, MenuPosition{100, 60})), "open again");
         frame = layoutOf(ui, nodes(), scroll);
         check(detail::routeMenuPointer(state, frame, action, 99, 59) && !test::requireValue(ui.contextMenuOpen()) &&
-              core(ui).edit("note")->selection.caret == 0, "a press outside only closes the menu and asks the host to swallow its release");
+              core(ui).editSnapshot("note")->selection.caret == 0, "a press outside only closes the menu and asks the host to swallow its release");
     }
 }
 
@@ -132,7 +132,7 @@ void rightClickOpensTheMenuAtTheLineUnderThePointer() {
     const auto target = detail::pointerMenuTarget(core(ui), frame, x, y);
     check(target && target->id == "lines" && target->kind == ComponentKind::textField, "the field under the pointer is the target");
     check(bool(detail::openPointerMenu(core(ui), frame, *target, x, y)) && test::requireValue(ui.contextMenuOpen()), "its menu opens");
-    check(core(ui).edit("lines")->selection.caret == 6, "the caret moves to the start of the third line");
+    check(core(ui).editSnapshot("lines")->selection.caret == 6, "the caret moves to the start of the third line");
     check(!detail::pointerMenuTarget(core(ui), frame, 599, 399), "empty space opens nothing");
 }
 

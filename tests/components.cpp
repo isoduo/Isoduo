@@ -112,7 +112,7 @@ void typingRecordsOneHistoryEntryPerInput() {
     check(detail::access(ui).undo("alias") && detail::access(ui).text("alias") == u"別名", "Each field keeps its own history");
 }
 
-Selection selection(Ui& ui, std::string_view id) { return detail::access(ui).edit(id)->selection; }
+Selection selection(Ui& ui, std::string_view id) { return detail::access(ui).editSnapshot(id)->selection; }
 bool at(Ui& ui, unsigned anchor, unsigned caret) {
     auto s = selection(ui, detail::access(ui).focused());
     return s.anchor == anchor && s.caret == caret;
@@ -278,17 +278,17 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).focus("name");
     detail::access(ui).select("name", 5, 5);
     detail::access(ui).compositionUpdate(u"ㄨㄛˇ", 3);
-    check(test::requireValue(detail::access(ui).edit("name")->visible()) == u"測試使用者ㄨㄛˇ" && detail::access(ui).text("name") == u"測試使用者",
+    check(test::requireValue(detail::access(ui).editSnapshot("name")->visible()) == u"測試使用者ㄨㄛˇ" && detail::access(ui).text("name") == u"測試使用者",
           "Preedit is shown but not committed");
     check(detail::access(ui).keyDown(ctrl(u'Z')).status == Status::busy && detail::access(ui).keyDown(press(Key::backspace)).status == Status::busy,
           "Editing keys belong to the IME while composing");
     check(detail::access(ui).invoke("apply").status == Status::busy && applies == 0, "No command runs while composing");
-    check(detail::access(ui).select("name", 0, 0).status == Status::busy && detail::access(ui).edit("name")->composing,
+    check(detail::access(ui).select("name", 0, 0).status == Status::busy && detail::access(ui).editSnapshot("name")->composing,
           "Moving the selection cannot silently drop a composition the IME still holds");
     detail::access(ui).compositionUpdate(u"我", 1);
     detail::access(ui).compositionCommit(u"我");
     detail::access(ui).keyDown(press(Key::enter));
-    check(detail::access(ui).text("name") == u"測試使用者我" && !detail::access(ui).edit("name")->composing && applies == 0,
+    check(detail::access(ui).text("name") == u"測試使用者我" && !detail::access(ui).editSnapshot("name")->composing && applies == 0,
           "Commit inserts once; neither commit nor a later Enter applies");
     detail::access(ui).undo("name");
     check(detail::access(ui).text("name") == u"測試使用者", "One commit is one undo entry");
@@ -304,7 +304,7 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).select("name", 5, 5);
     detail::access(ui).compositionUpdate(u"我", 1);
     detail::access(ui).focus("apply");
-    check(detail::access(ui).text("name") == u"工作使用者我" && !detail::access(ui).edit("name")->composing && applies == 0,
+    check(detail::access(ui).text("name") == u"工作使用者我" && !detail::access(ui).editSnapshot("name")->composing && applies == 0,
           "E01: focus leaving commits the preedit once, the same default the native IME showed");
     detail::access(ui).focus("name");
     detail::access(ui).undo("name");
@@ -323,7 +323,7 @@ void compositionPageSwitchPointer() {
     host.compositionUpdate(u"\u6211", 1);
     check(bool(host.pointerDown("tabs", 1)) && bool(host.pointerUp("tabs", 1)), "Tab pointer press succeeds during composition");
     check(test::requireValue(tabs.active()) == OptionValue{"two"} && test::requireValue(tabs.describe()).focused &&
-          host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && !host.edit("name")->composing,
+          host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && !host.editSnapshot("name")->composing,
           "Tab click commits composition once and switches page");
     host.focus("name"); host.undo("name");
     check(host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "Composition is one undo entry");
@@ -799,7 +799,7 @@ void sourceUpdateDuringCompositionKeepsPreedit() {
     detail::access(ui).compositionUpdate(u"preedit", 7);
     model = u"external";
     changed();
-    check(detail::access(ui).edit("ime.source")->composing && detail::access(ui).edit("ime.source")->preedit == u"preedit",
+    check(detail::access(ui).editSnapshot("ime.source")->composing && detail::access(ui).editSnapshot("ime.source")->preedit == u"preedit",
           "Source updates never discard an active composition");
     detail::access(ui).compositionCommit(u"text");
     check(test::requireValue(field.describe()).value == u"textone" && field.sourceConflict().value.value_or(false),

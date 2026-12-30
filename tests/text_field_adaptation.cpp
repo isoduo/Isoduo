@@ -266,7 +266,7 @@ Outcome editing(const Appearance& look) {
     page.connect();
     Outcome outcome;
     auto record = [&] {
-        const auto* session = page.state().edit("name");
+        const auto session = page.state().editSnapshot("name");
         outcome.values.push_back(test::requireValue(session->visible()));
         outcome.selections.push_back({session->selection.anchor, session->selection.caret});
     };
@@ -294,7 +294,7 @@ Outcome editing(const Appearance& look) {
     frame = page.arrange(look);
     record();
     const auto& composing = page.placed(frame);
-    check(composing.caretX(page.state().edit("name")->visibleCaret()) == x(7), "The composition caret is inside the editor's area");
+    check(composing.caretX(page.state().editSnapshot("name")->visibleCaret()) == x(7), "The composition caret is inside the editor's area");
     check(page.state().keyDown({.key = Key::backspace}).status == Status::busy, "Editing keys belong to the input method while composing");
     check(bool(page.state().compositionCommit(u"xy")), "Commit");
     record();
@@ -317,7 +317,7 @@ std::pair<unsigned, unsigned> secondLineHit(const Appearance& look) {
     check(item.view.text.x == item.bounds.x + item.textField.editor.x && item.view.text.h == item.textField.editor.h, "Lines fill the editor's area");
     const int x = item.view.text.x + 8 * 2, y = item.view.text.y + item.view.rowHeight + 1;
     check(bool(press(page, frame, x, y)), "Press on the second line");
-    const auto selection = page.state().edit("name")->selection;
+    const auto selection = page.state().editSnapshot("name")->selection;
     return {selection.anchor, selection.caret};
 }
 void editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement() {
@@ -386,7 +386,7 @@ void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
     const auto compact = page.arrange(look);
     check(compact.result.status == Status::ok && !page.ui.stopReason(), "The arrangement still passes the framework's checks");
     check(page.placed(compact).textField.editor.x < before, "The editor moved at the compact density");
-    const auto* session = page.state().edit("name");
+    const auto session = page.state().editSnapshot("name");
     check(test::requireValue(page.field.describe()).focused && session->composing && session->selection.anchor == 2 && session->selection.caret == 5 &&
               test::requireValue(session->visible()) == u"heab world",
           "Focus, selection and composition stay");

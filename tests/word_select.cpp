@@ -56,7 +56,7 @@ struct Field {
         check(bool(handle.setWordSegmentation(mode)), "Choose the segmentation");
     }
     detail::UiState& host() { return detail::access(ui); }
-    Selection selection() { return host().edit("t")->selection; }
+    Selection selection() { return host().editSnapshot("t")->selection; }
     std::u16string text() { return host().text("t"); }
     // The selected range after a double click on the character starting at `offset`.
     TextSpan doubleClicked(unsigned offset) {
@@ -358,7 +358,7 @@ void clicksCountByTimeDistanceAndTarget() {
     auto pressAt = [&](std::uint64_t time, int x, int y, std::string_view id = "t") {
         now = time;
         host.textPointerDown(id, {1, false}, 4, x, y, false);
-        auto s = host.edit(id)->selection;
+        auto s = host.editSnapshot(id)->selection;
         return TextSpan{std::min(s.anchor, s.caret), std::max(s.anchor, s.caret)};
     };
     check(pressAt(0, 10, 10) == TextSpan{1, 1}, "The first press places the caret at the nearest stop");
@@ -375,7 +375,7 @@ void clicksCountByTimeDistanceAndTarget() {
     check(pressAt(1800, 13, 12) == TextSpan{3, 6}, "One pixel vertically is inside it");
     now = 1850;
     host.textPointerDown("u", {1, false}, 4, 13, 12, false);
-    check(host.edit("u")->selection.anchor == 1 && host.edit("u")->selection.caret == 1, "A press on another field starts a new run");
+    check(host.editSnapshot("u")->selection.anchor == 1 && host.editSnapshot("u")->selection.caret == 1, "A press on another field starts a new run");
     // Without a clock there is no multi-click.
     Field plain(u"aa bb cc");
     plain.host().textPointerDown("t", {1, false}, 4, 10, 10, false);
@@ -610,7 +610,7 @@ struct Pointer {
     }
 };
 TextSpan selected(Ui& ui, std::string_view id) {
-    auto s = detail::access(ui).edit(id)->selection;
+    auto s = detail::access(ui).editSnapshot(id)->selection;
     return {std::min(s.anchor, s.caret), std::max(s.anchor, s.caret)};
 }
 

@@ -29,7 +29,7 @@ struct Walk {
         auto loaded=store.load(); if(loaded.document) demo.loadDocument(*loaded.document);
         demo.onSave([this](const auto& document) { return store.save(document); });
         demo.onDirtyChanged([this](bool dirty) { SetWindowTextW(window,dirty ? L"*Demo" : L"Demo"); });
-        host.onCloseRequest([this] { if (observeClose) { auto* edit=detail::access(demo.ui).edit("general.name"); callbackComposing=edit && edit->composing; callbackDraft=demo.name.draft().value.value_or(u""); } if (demo.requestClose()) { closed=true; return CloseDecision::close; } return CloseDecision::keepOpen; });
+        host.onCloseRequest([this] { if (observeClose) { auto edit=detail::access(demo.ui).editSnapshot("general.name"); callbackComposing=edit && edit->composing; callbackDraft=demo.name.draft().value.value_or(u""); } if (demo.requestClose()) { closed=true; return CloseDecision::close; } return CloseDecision::keepOpen; });
         demo.onClose([this] { closed=true; host.requestQuit(); });
         if (realInput) {
             ShowWindow(window,SW_SHOW); SetForegroundWindow(window); wait(300);
@@ -117,7 +117,7 @@ int wmain(int argc,wchar_t** argv) {
             catch(const std::exception& e) { if(!realInput) throw; kw<<"KW02\t"<<test::requireValue(appearance->name())<<"\tFAIL\t"<<e.what()<<"\n"; events<<e.what()<<'\n'; failed=true; profiles->us(); }  // real runs record every case in one idle session
             if(realInput) try {
                 Walk w(*appearance,base/(std::string(test::requireValue(appearance->name()))+"-close")); w.demo.name.focus(); w.demo.name.setValue(u"Before"); check(profiles->chinese(),"Microsoft Bopomofo unavailable"); w.wait(300); if(auto imc=ImmGetContext(w.window)) { DWORD c=0,s=0; ImmGetConversionStatus(imc,&c,&s); ImmSetConversionStatus(imc,c|IME_CMODE_NATIVE,s); ImmReleaseContext(w.window,imc); }
-                w.tap('J'); w.tap('I'); w.tap('3'); auto* edit=detail::access(w.demo.ui).edit("general.name"); check(edit && edit->composing && !edit->preedit.empty(),"composition did not start"); w.observeClose=true; w.altF4(); // E01: the host asks the IME to complete; Microsoft Bopomofo delivers 我 synchronously, so the handler reads the committed draft.
+                w.tap('J'); w.tap('I'); w.tap('3'); auto edit=detail::access(w.demo.ui).editSnapshot("general.name"); check(edit && edit->composing && !edit->preedit.empty(),"composition did not start"); w.observeClose=true; w.altF4(); // E01: the host asks the IME to complete; Microsoft Bopomofo delivers 我 synchronously, so the handler reads the committed draft.
                 check(!w.callbackComposing && w.callbackDraft==u"Before我","CR09 E01 result mismatch"); cr<<"CR09-real\t"<<test::requireValue(appearance->name())<<"\tPASS\tcomposition completed before callback; draft=Before我\n"; profiles->us();
             } catch (const std::exception& e) { cr << "CR09-real\t" << test::requireValue(appearance->name()) << "\tFAIL\t" << e.what() << "\n"; failed=true; profiles->us(); }
         }
