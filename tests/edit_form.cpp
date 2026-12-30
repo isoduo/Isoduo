@@ -2437,7 +2437,7 @@ void x04GroupConflictsAtEachSizeAndScale() {
             PaintTextProbe actionPaint(detail::access(form.ui), *action, test::requireValue(actionSemantic), *appearance, scale, true);
             detail::componentType(action->kind).paint(actionPaint);
             check(actionPaint.drawn.find(test::requireValue(actionSemantic).name) != std::u16string::npos, (message + " latest paint").c_str());
-            check(bool(latest.invoke()) && !x04::describe(entry.handle)->sourceConflict &&
+            check(bool(latest.invoke()) && !x04::describe(entry.handle).value().sourceConflict &&
                   bool(form.handles.reset.invoke()) && x04::baselineContext(form), (message + " restore").c_str());
         }
     }
@@ -2856,11 +2856,11 @@ void v03ResetRestoresTheTemporarySourceAndKeepsOtherPages() {
     auto oldSource = h.dialogTemporary;
     h.dialogTemporary.invoke(); h.dialogTemporary.remove(); h.dialogConfirm.invoke();
     h.progressFull.invoke();
-    check(form.progress() == 100 && form.dialogConfirmations() == 1 && !oldSource.describe(),
+    check(form.progress() == 100 && form.dialogConfirmations() == 1 && oldSource.describe().status == Status::notFound,
           "The confirmed result and removed temporary source precede reset");
     h.resetV03.invoke();
     check(form.progress() == 50 && form.dialogConfirmations() == 0 && test::requireValue(h.dialogResult.describe()).value.find(u"No result") != std::u16string::npos &&
-          h.dialogTemporary.describe() && !oldSource.describe(), "Reset restores the initial model and creates a fresh temporary source");
+          h.dialogTemporary.describe() && oldSource.describe().status == Status::notFound, "Reset restores the initial model and creates a fresh temporary source");
     h.tabs.activate({"v01"});
     check(test::requireValue(h.name.draft()) == u"Retained V01 draft", "Resetting V03 preserves the V01 draft");
 }

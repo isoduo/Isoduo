@@ -20,11 +20,10 @@ inline std::vector<Entry> inventory(isoduo::Ui& ui) {
     std::vector<Entry> result;
     auto& state = isoduo::detail::access(ui);
     auto visit = [&](auto&& self, const isoduo::NodeRef& parent) -> void {
-        auto children = ui.semantics().children(parent);
-        if (!children) return;
-        for (const auto& ref : test::requireValue(children)) {
-            auto node = ui.semantics().get(ref);
-            if (!node) continue;
+        const auto children = test::requireValue(ui.semantics().children(parent));
+        for (const auto& ref : children) {
+            const auto node = ui.semantics().get(ref);
+            test::requireValue(node);
             const auto page = state.semanticPage(ref.id);
             if (!ref.item && test::requireValue(node).role != isoduo::Role::dialog && test::requireValue(node).role != isoduo::Role::tooltip)
                 result.push_back({page, state.layoutHandle(ref.id)});
@@ -52,14 +51,14 @@ inline std::vector<std::string> pages(editForm::Form& form) {
     std::vector<std::string> result;
     auto tabs = form.handles.tabs.describe();
     auto children = form.ui.semantics().children({test::requireValue(tabs).id});
-    if (children) for (const auto& ref : test::requireValue(children)) if (ref.item) result.push_back(ref.item->id);
+    for (const auto& ref : test::requireValue(children)) if (ref.item) result.push_back(ref.item->id);
     return result;
 }
 inline std::optional<isoduo::ComponentSnapshot> describe(const isoduo::ComponentHandle& value) {
     return std::visit([](const auto& handle) -> std::optional<isoduo::ComponentSnapshot> {
         using T = std::decay_t<decltype(handle)>;
         if constexpr (std::is_same_v<T, std::monostate>) return std::nullopt;
-        else return handle.describe().value;
+        else return test::requireValue(handle.describe());  // empty only for no handle, never for a failed query
     }, value);
 }
 inline const isoduo::Placement* placement(const isoduo::Frame& frame, const isoduo::ComponentHandle& value) {

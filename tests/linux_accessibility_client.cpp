@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace {
@@ -32,9 +33,10 @@ struct Node {
         return call(bus, name.c_str(), path.c_str(), iface, method, args);
     }
 
-    std::vector<Node> children(GDBusConnection* bus) const {
+    // Empty means the query failed: a node with no children answers with an empty list.
+    std::optional<std::vector<Node>> children(GDBusConnection* bus) const {
         auto reply = request(bus, accessible, "GetChildren");
-        if (!reply) return {};
+        if (!reply) return std::nullopt;
         Variant items(g_variant_get_child_value(reply.get(), 0), g_variant_unref);
         std::vector<Node> nodes;
         const gchar* sender;
@@ -56,9 +58,12 @@ struct Node {
                 id == g_variant_get_string(value.get(), nullptr)) return path;
         }
         if (depth < 6) {
-            for (const auto& child : children(bus)) {
-                auto match = child.find(bus, id, depth + 1);
-                if (!match.empty()) return match;
+            // A node can disappear while the tree is walked, so a failed query only means no match here.
+            if (const auto nodes = children(bus)) {
+                for (const auto& child : *nodes) {
+                    auto match = child.find(bus, id, depth + 1);
+                    if (!match.empty()) return match;
+                }
             }
         }
         return {};
@@ -177,8 +182,8 @@ int run(const char* executable, const char* protocol, std::string_view scenario)
     Node closeButton;
     await("Host undiscoverable on AT-SPI registry", [&] {
         const auto apps = Node{registry, root}.children(bus);
-        if (apps.size() != 1) return false;
-        application = apps.front();
+        if (!apps || apps->size() != 1) return false;
+        application = apps->front();
         button = {application.name, application.find(bus, "fixture.invoke")};
         field = {application.name, application.find(bus, "fixture.text")};
         closeButton = {application.name, application.find(bus, "fixture.close")};
@@ -201,7 +206,9 @@ int run(const char* executable, const char* protocol, std::string_view scenario)
             seen[0].offset == 1 && seen[1].offset == 0 && seen[2].offset == 1 && seen[3].offset == 0 &&
             seen[0].path == seen[1].path && seen[2].path == seen[3].path &&
             seen[0].path != seen[2].path, "Menu event order or identity mismatch");
-        require(field.children(bus).empty(), "Menu remained exposed after dismissal");
+        const auto exposed = field.children(bus);
+        require(exposed.has_value(), "GetChildren failed after menu dismissal");
+        require(exposed->empty(), "Menu remained exposed after dismissal");
     } else if (scenario == "replacement") {
         Node current{application.name, {}};
         await("Missing fresh text object and its edit", [&] {

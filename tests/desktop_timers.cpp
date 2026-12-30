@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 using namespace isoduo;
@@ -529,6 +530,11 @@ TEST(DesktopDeferredFrames, retryAnimating) {
 }
 
 int main(int argc, char** argv) {
+    // The case inventory lists the cases without any of the setup below.
+    if (argc == 2 && std::string_view(argv[1]) == "--gtest_list_tests") {
+        testing::InitGoogleTest(&argc, argv);
+        return RUN_ALL_TESTS();
+    }
     if (argc != 2) return 1;
     backend = std::strcmp(argv[1], "vulkan") == 0 ? RenderBackendKind::vulkan : RenderBackendKind::openGL;
     std::cout << std::unitbuf;

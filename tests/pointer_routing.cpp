@@ -114,7 +114,7 @@ void menuTakesEveryPointerActionWhileOpen() {
         check(bool(field.select(0, 0)) && bool(ui.openContextMenu(field, MenuPosition{100, 60})), "open again");
         frame = layoutOf(ui, nodes(), scroll);
         check(detail::routeMenuPointer(state, frame, action, 99, 59) && !test::requireValue(ui.contextMenuOpen()) &&
-              core(ui).editSnapshot("note")->selection.caret == 0, "a press outside only closes the menu and asks the host to swallow its release");
+              core(ui).editSnapshot("note").value().selection.caret == 0, "a press outside only closes the menu and asks the host to swallow its release");
     }
 }
 

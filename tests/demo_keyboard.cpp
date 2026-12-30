@@ -29,7 +29,7 @@ struct Walk {
         auto loaded=store.load(); if(loaded.document) demo.loadDocument(*loaded.document);
         demo.onSave([this](const auto& document) { return store.save(document); });
         demo.onDirtyChanged([this](bool dirty) { SetWindowTextW(window,dirty ? L"*Demo" : L"Demo"); });
-        host.onCloseRequest([this] { if (observeClose) { auto edit=detail::access(demo.ui).editSnapshot("general.name"); callbackComposing=edit && edit->composing; callbackDraft=demo.name.draft().value.value_or(u""); } if (demo.requestClose()) { closed=true; return CloseDecision::close; } return CloseDecision::keepOpen; });
+        host.onCloseRequest([this] { if (observeClose) { auto edit=detail::access(demo.ui).editSnapshot("general.name"); callbackComposing=!edit || edit->composing; callbackDraft=demo.name.draft().value.value_or(u""); } if (demo.requestClose()) { closed=true; return CloseDecision::close; } return CloseDecision::keepOpen; });
         demo.onClose([this] { closed=true; host.requestQuit(); });
         if (realInput) {
             ShowWindow(window,SW_SHOW); SetForegroundWindow(window); wait(300);

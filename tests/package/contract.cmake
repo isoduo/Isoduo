@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
+# Said first, because CTest cuts the end of a passing test's output.
+if(DESKTOP OR NOT BUILD_TYPE STREQUAL "Release" OR MULTI_CONFIG)
+  message(STATUS "SKIPPED: headless consumer and reviewed image checks run only in a single-configuration "
+    "Release build without Desktop (DESKTOP=${DESKTOP}, BUILD_TYPE=${BUILD_TYPE}, MULTI_CONFIG=${MULTI_CONFIG})")
+endif()
 set(prefix "${BUILD_DIR}/package-prefix")
 set(work "${BUILD_DIR}/package-contract")
 file(REMOVE_RECURSE "${work}")
@@ -119,6 +124,9 @@ if(DESKTOP)
 endif()
 
 file(GLOB public_headers RELATIVE "${prefix}/include" "${prefix}/include/isoduo/*.hpp")
+if(NOT public_headers)
+  message(FATAL_ERROR "No installed public headers under ${prefix}/include")
+endif()
 set(header_sources)
 foreach(header IN LISTS public_headers)
   file(READ "${prefix}/include/${header}" content HEX)

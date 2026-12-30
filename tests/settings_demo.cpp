@@ -456,7 +456,7 @@ void accentFollowsTheExistingAppearanceComponentsInTabOrder() {
     auto at = [&](const char* id) { return std::find(order.begin(), order.end(), std::string(id)) - order.begin(); };
     test::check(at("appearance.text_size") < at("appearance.dark") && at("appearance.dark") < at("appearance.compact") && at("appearance.compact") < at("appearance.accent") && at("appearance.accent") < at("appearance.reset"), "accent dropdown comes after the existing components so their keyboard order is unchanged");
 }
-void exercise() {
+void settingsWalkthrough() {
     settingsDemo::Demo demo;
     test::check(test::requireValue(demo.nav.selected()).id == "general", "general selected initially");
     auto navigation = demo.ui.semantics().get({"app.nav"});
@@ -637,7 +637,7 @@ void itemSearchCountAndEmptyState() {
                 test::check(std::find(paint.drawn.begin(), paint.drawn.end(), u"No items") != paint.drawn.end(), "empty-list message is painted");
             }
             test::check(state.describe("app.status")->value == status, "search keeps status");
-            test::check(!state.describe("app.undo")->enabled, "search does not create history");
+            test::check(!state.describe("app.undo").value().enabled, "search does not create history");
         }
     }
 }
@@ -721,7 +721,7 @@ void it03UnchangedEditHasNoHistory() {
     test::check(bool(state.invoke("app.undo")), "undo changed edit");
     items=test::requireValue(demo.itemsList.describe()).items;
     test::check(items[4].label==u"Shared Template" && items[5].label==u"Shared Template", "one undo restores T006");
-    test::check(!state.describe("app.undo")->enabled, "unchanged edit adds no history step");
+    test::check(!state.describe("app.undo").value().enabled, "unchanged edit adds no history step");
 }
 
 void hs03ValueEqualityAndSavedName() {
@@ -729,15 +729,15 @@ void hs03ValueEqualityAndSavedName() {
     std::u16string title; demo.onDirtyChanged([&](bool value) { title = value ? u"*Settings Demo" : u"Settings Demo"; });
     demo.volume.focus(); demo.volume.setValue(45); demo.nav.focus();
     demo.volume.focus(); demo.volume.setValue(40); demo.nav.focus();
-    test::check(title==u"Settings Demo" && !state.describe("app.save")->enabled, "returned volume equals baseline");
+    test::check(title==u"Settings Demo" && !state.describe("app.save").value().enabled, "returned volume equals baseline");
     test::check(bool(state.invoke("app.undo")) && test::requireValue(demo.volume.draft())==45, "undo second focus period");
     test::check(bool(state.invoke("app.undo")) && test::requireValue(demo.volume.draft())==40, "undo first focus period");
-    test::check(!state.describe("app.undo")->enabled, "exactly two volume steps");
+    test::check(!state.describe("app.undo").value().enabled, "exactly two volume steps");
     demo.notices.toggle(); test::check(bool(state.invoke("app.save")), "save changed baseline");
     demo.name.focus(); demo.name.setValue(u"New name"); demo.nav.focus();
     test::check(title==u"*Settings Demo", "name change marks title dirty");
     test::check(bool(state.invoke("app.undo")), "undo name after save");
-    test::check(title==u"Settings Demo" && !state.describe("app.save")->enabled, "undo to saved value clears title marker");
+    test::check(title==u"Settings Demo" && !state.describe("app.save").value().enabled, "undo to saved value clears title marker");
     test::check(state.describe("app.status")->value == u"All changes saved", "saved status restored");
 }
 
@@ -751,7 +751,7 @@ void hs02UndoRedoSequence() {
     test::check(bool(state.invoke("app.redo")), "redo notices");
     test::check(!test::requireValue(demo.notices.draft()) && test::requireValue(demo.mode.draft()) == OptionValue{"normal"}, "notices redone");
     test::check(bool(demo.region.select({"south"})), "change region");
-    test::check(test::requireValue(demo.region.draft()) == OptionValue{"south"} && !state.describe("app.redo")->enabled, "new region clears redo");
+    test::check(test::requireValue(demo.region.draft()) == OptionValue{"south"} && !state.describe("app.redo").value().enabled, "new region clears redo");
 }
 
 void historyDeleteRestore() {
@@ -786,10 +786,10 @@ void historyLimitAndBranch() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     for (int i=0; i<101; ++i) test::check(bool(demo.notices.toggle()), "toggle step");
     for (int i=0; i<100; ++i) test::check(bool(state.invoke("app.undo")), "undo retained step");
-    test::check(!state.describe("app.undo")->enabled && !test::requireValue(demo.notices.draft()), "oldest step is discarded");
+    test::check(!state.describe("app.undo").value().enabled && !test::requireValue(demo.notices.draft()), "oldest step is discarded");
     test::check(bool(state.invoke("app.redo")), "redo retained step");
     demo.volume.setValue(45);
-    test::check(!state.describe("app.redo")->enabled, "new step clears redo");
+    test::check(!state.describe("app.redo").value().enabled, "new step clears redo");
 }
 
 void historyPresentation() {
@@ -825,9 +825,9 @@ void historySaveFocusedName() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     demo.name.focus(); demo.name.setValue(u"Station");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'S'})), "save commits focused name");
-    test::check(!state.describe("app.save")->enabled, "saved draft is clean");
+    test::check(!state.describe("app.save").value().enabled, "saved draft is clean");
     demo.nav.focus();
-    test::check(!state.describe("app.save")->enabled, "blur after save remains clean");
+    test::check(!state.describe("app.save").value().enabled, "blur after save remains clean");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "name save keeps history");
     test::check(test::requireValue(demo.name.draft()) == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "undo returns old name");
 }
@@ -884,7 +884,7 @@ void historySaveRevert() {
     demo.notices.toggle();
     test::check(state.describe("app.save")->enabled, "changed document can be saved");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'S'})), "save shortcut");
-    test::check(!state.describe("app.save")->enabled, "save clears dirty state");
+    test::check(!state.describe("app.save").value().enabled, "save clears dirty state");
     state.keyUp(Key::other);
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "undo after save");
     test::check(test::requireValue(demo.notices.draft()), "undo restores original value");
@@ -1749,8 +1749,8 @@ TEST(SettingsDemo, aboutVerticalLabel) {
 }
 
 // Legacy case: settings demo
-TEST(SettingsDemo, exercise) {
-    exercise();
+TEST(SettingsDemo, settingsWalkthrough) {
+    settingsWalkthrough();
 }
 
 // Legacy case: IT01 search count and empty state

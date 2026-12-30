@@ -19,62 +19,16 @@ foreach(row IN LISTS crosswalk)
     list(APPEND expected "${name}")
   endif()
 endforeach()
-# Cases added after the fixed legacy crosswalk.
-list(APPEND expected
-  application_calls.motionNotificationStopsAfterNestedFailure
-  application_calls.nestedChangeNotification
-  application_calls.replacingButtonActionSemantically
-  application_calls.removingInvokedButton
-  application_calls.removingInvokedButtonSemantically
-  components.confirmationMembershipControlsTextEditing
-  components.plainConfirmationTextEditingParity
-  components.richConfirmationTextEditingParity
-  field_connection.displayReadKeepsOriginalInstance
-  field_connection.groupAcceptsSubmittedTextWhileNewerEditsSurvive
-  field_connection.notificationRequiresCurrentInstallation_ShownProgress
-  field_connection.notificationDisplacedDuringSemanticCapture
-  field_connection.writerCompletesAcrossSourceReplacement
-  field_connection.cancellationRemovingTheFieldSkipsRefresh
-  field_connection.stoppedFieldConnectionEndsAtTeardown
-  field_connection.fieldNotificationRequiresCurrentInstallation_Checkbox
-  field_connection.fieldNotificationRequiresCurrentInstallation_PlainText
-  field_connection.fieldNotificationRequiresCurrentInstallation_RichTextKind
-  field_connection.fieldNotificationRequiresCurrentInstallation_RadioGroup
-  field_connection.fieldNotificationRequiresCurrentInstallation_Slider
-  field_connection.fieldNotificationRequiresCurrentInstallation_Dropdown
-  field_connection.fieldNotificationRequiresCurrentInstallation_List
-  field_connection.listWriterReplacingItsSource
-  field_connection.semanticListSelectionKeepsNestedCandidate
-  handles.componentStoreKeepsSurvivorAddresses
-  removals.focusTargetDisabledByTheCompositionWriteBack
-  removals.addingPageMemberRechecksTheOriginal
-  removals.confirmedCheckboxRefusalAfterRemoval
-  removals.mixedConfirmationKeepsOriginalBatch
-  removals.listSelectionRechecksAdmissionAfterReading
-  removals.completedListSelectionDoesNotRepaintPendingList
-  removals.menuRowWriteRemovesItsList
-  removals.blurDisablingTheDropdownPreventsOpening
-  removals.popupChoiceCompletesWhenItsWriterRemovesTheDropdown
-  removals.semanticDescriptionKeepsLiveLabels
-  removals.retiredDescriptionSkipsLaterReaders
-  removals.semanticDeliveryKeepsHistoricalInstances
-  removals.semanticCaptureKeepsUnvisitedIdentity
-  removals.semanticHoverRechecksModalAdmission
-  removals.scrollLeavesAStateOwnedRegionRetiredByItsCapture
-  removals.scrollLeavesATextFieldRetiredByItsCapture
-  removals.scrollLeavesADropdownPopupRetiredByItsCapture
-  removals.wheelLeavesAContextMenuClosedByItsCapture
-  removals.scrollRechecksItsDecisionAfterTheCapture
-  removals.hostTextStaysOutOfTheFieldAReadGaveTheInputTo
-  removals.typedTextFollowsTheMenuItWasDeliveredTo
-  removals.hoverRefreshForgetsAPointerThatLeftDuringItsCapture
-  sem01.typedInvokeAcrossCapture
-  sem01.semanticInvokeAcrossCapture
-  sem01.descriptionCannotRetargetDuringCapture
-  sem01.hoverCannotRetargetDuringCapture
-  sem01.menuCannotRetargetDuringCapture)
 list(REMOVE_DUPLICATES prefixes)
 list(JOIN prefixes "|" prefix_pattern)
+# Cases added after the fixed legacy crosswalk, for the suites it names.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/case_inventory_later.tsv" later REGEX "^(${prefix_pattern})[.]")
+foreach(row IN LISTS later)
+  if(NOT row MATCHES "^([^\t]+)\tAll\t.+$")
+    message(FATAL_ERROR "A later component case needs scope All: ${row}")
+  endif()
+  list(APPEND expected "${CMAKE_MATCH_1}")
+endforeach()
 string(JSON count LENGTH "${inventory}" tests)
 set(actual)
 if(count GREATER 0)

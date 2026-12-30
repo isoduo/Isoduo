@@ -27,8 +27,9 @@ The timeout in seconds includes session startup and command execution.
 Use a short, writable local TMPDIR for Unix sockets. The command gets a
 private home, runtime directory and software graphics. Start any needed
 services inside it, for example with `dbus-run-session --`. The launcher
-returns the command status, 77 for unavailable session setup or 124 for
-a timeout. Keep helpers in the session process group.
+returns the command status, 77 when a session program is not installed, 1
+when the session cannot start or 124 for a timeout. Keep helpers in the
+session process group.
 
 ## Evidence and limits
 

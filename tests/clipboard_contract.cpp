@@ -5,6 +5,7 @@
 #include "check.hpp"
 #include "clipboard_text.hpp"
 #include <cstring>
+#include <string_view>
 #include <system_error>
 
 namespace {
@@ -100,6 +101,11 @@ TEST(ClipboardContract, privateWin32Clipboard) {
 }
 
 int main(int argc, char** argv) {
+    // The case inventory lists the cases without any of the setup below.
+    if (argc == 2 && std::string_view(argv[1]) == "--gtest_list_tests") {
+        testing::InitGoogleTest(&argc, argv);
+        return RUN_ALL_TESTS();
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--isolated") {
         try { isolateClipboard(); }
         catch (const std::exception& error) {

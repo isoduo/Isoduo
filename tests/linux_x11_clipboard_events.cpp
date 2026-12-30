@@ -9,6 +9,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <cstdlib>
+#include <string_view>
 #undef Status  // Xlib's name for int; isoduo::Status is meant below
 
 using namespace isoduo;
@@ -887,6 +888,11 @@ TEST(LinuxX11ClipboardEvents, staleAndRepeatedNotificationsAreIgnored) {
 }
 
 int main(int argc, char** argv) {
+    // The case inventory lists the cases without any of the setup below.
+    if (argc == 2 && std::string_view(argv[1]) == "--gtest_list_tests") {
+        testing::InitGoogleTest(&argc, argv);
+        return RUN_ALL_TESTS();
+    }
     if (!std::getenv("ISODUO_ISOLATED_X11")) {
         std::cout << "Run through CTest (tests/xvfb_session.cmake): this test replaces the X server's clipboard\n";
         return 1;

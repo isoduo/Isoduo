@@ -40,12 +40,14 @@ struct ApplicationCallProbe {
     static bool dialogTransitioning(Ui& ui) { return access(ui).dialogTransitioning_; }
     static bool switching(Ui& ui, const char* id) {
         const auto context = readOf(access(ui), {id});
-        bool switching = false;
-        context->inspectInstance("Check page switch cleanup", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            switching = !instance.state<PagesState>()->switching.expired();
+        if (!context) throw std::logic_error("Component has no record");
+        std::optional<bool> switching;
+        const auto result = context->inspectInstance("Check page switch cleanup", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* pages = instance.state<PagesState>()) switching = !pages->switching.expired();
             return {};
         });
-        return switching;
+        if (!result || !switching) throw std::logic_error("Component has no page state");
+        return *switching;
     }
     static std::size_t listSize(Ui& ui, const char* id) {
         return readField<ListHandle>(ui, id, [](const auto& field) { return field.policy.items.size(); });

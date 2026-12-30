@@ -145,6 +145,7 @@ using VariantPtr = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
 
 enum class CallKind { text, itemCount };
 struct CallOutcome {
+    bool connected = false;  // false: the call was never sent, which says nothing about the bridge
     bool ok = false;
     std::string text;
 };
@@ -158,6 +159,7 @@ CallOutcome syncCall(const char* address, const char* destination, const char* p
     BusPtr bus(g_dbus_connection_new_for_address_sync(address,
         GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
         nullptr, nullptr, nullptr), g_object_unref);
+    outcome.connected = bool(bus);
     if (bus) {
         GError* error = nullptr;
         VariantPtr reply(g_dbus_connection_call_sync(bus.get(), destination, path, iface, method, nullptr, replyType,
@@ -356,6 +358,10 @@ int runAtSpiAfterFree() {
         std::cerr << "Queued calls did not complete after the bridge was destroyed\n";
         return 4;
     }
+    if (!queuedIntrospect.connected || !queuedCache.connected) {
+        std::cerr << "A queued call was never sent\n";
+        return 4;
+    }
     if ((queuedIntrospect.ok && queuedIntrospect.text.find("org.a11y.atspi.Accessible") != std::string::npos) ||
         (queuedCache.ok && queuedCache.text != "0")) {
         std::cerr << "A queued call still reached the destroyed bridge\n";
@@ -371,7 +377,7 @@ int runAtSpiAfterFree() {
     });
     const bool freshFinished = pumpContextUntil(context, [&] { return freshDone.load(); }, 8s);
     freshThread.join();
-    if (!freshFinished) {
+    if (!freshFinished || !freshIntrospect.connected) {
         std::cerr << "A call sent after destruction did not complete\n";
         return 4;
     }
@@ -427,7 +433,7 @@ int runAtSpiDestroyedInCallback(std::string_view entry) {
         });
         const bool finished = pumpContextUntil(context, [&] { return done.load(); }, 20s);
         client.join();
-        if (!finished) return 4;
+        if (!finished || !reply.connected) return 4;
         if (reply.ok) {
             std::cerr << "The destroyed bridge answered the call\n";
             return 5;
