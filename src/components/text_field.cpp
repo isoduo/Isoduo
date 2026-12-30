@@ -96,38 +96,44 @@ public:
     bool labelsInPlacement() const override { return true; }
     // The caret's own line, also in a multi-line field.
     std::optional<Rect> keyboardAnchor(const ComponentRead& c, const Placement& target, const std::optional<OptionValue>&, int) const override {
-        if (const auto* field = Module::state(c)) {
-            const auto caret = target.caretRect(field->editing().visibleCaret());
-            return Rect{caret.x, caret.y, 0, caret.h};
-        }
-        return Rect{target.bounds.x, target.bounds.y + target.textField.editor.y, 0, target.textField.editor.h};
+        Rect anchor{target.bounds.x, target.bounds.y + target.textField.editor.y, 0, target.textField.editor.h};
+        Module::inspectText(c, "keyboardAnchor", [&](const TextFieldState* field) -> Result {
+            if (field) {
+                const auto caret = target.caretRect(field->editing().visibleCaret());
+                anchor = {caret.x, caret.y, 0, caret.h};
+            }
+            return {};
+        });
+        return anchor;
     }
     bool hasBuiltinMenu() const override { return true; }
     void builtinMenuEntries(const ComponentRead& c, bool clipboardText, std::vector<MenuEntry>& raw) const override {
-        const auto* state = Module::state(c);
-        if (!state) throw std::logic_error("Component has no field state");
-        const auto& field = *state;
-        const bool editable = textEditable(c, field);
-        const bool selected = field.editing().begin() != field.editing().end();
-        auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
-        auto add = [&](const char* id, std::u16string label, char16_t key, std::u16string hint, bool enabled) {
-            raw.push_back({id, std::move(label), std::move(hint), enabled, false, key});
-        };
-        add(menuUndo, u"Undo", u'U', u"Ctrl+Z", editable && field.canTravel(false));
-        add(menuRedo, u"Redo", u'R', u"Ctrl+Y", editable && field.canTravel(true));
-        separator();
-        add(menuCut, u"Cut", u'T', u"Ctrl+X", editable && selected);
-        add(menuCopy, u"Copy", u'C', u"Ctrl+C", selected);
-        add(menuPaste, u"Paste", u'P', u"Ctrl+V", editable && clipboardText);
-        add(menuDelete, u"Delete", u'D', u"Del", editable && selected);
-        separator();
-        add(menuSelectAll, u"Select All", u'A', u"Ctrl+A", true);
-        if (field.isRich()) {  // Windows rich-edit style: the character styles follow the editing items. U is shared with Undo.
+        Module::inspectText(c, "builtinMenuEntries", [&](const TextFieldState* state) -> Result {
+            if (!state) throw std::logic_error("Component has no field state");
+            const auto& field = *state;
+            const bool editable = textEditable(c, field);
+            const bool selected = field.editing().begin() != field.editing().end();
+            auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
+            auto add = [&](const char* id, std::u16string label, char16_t key, std::u16string hint, bool enabled) {
+                raw.push_back({id, std::move(label), std::move(hint), enabled, false, key});
+            };
+            add(menuUndo, u"Undo", u'U', u"Ctrl+Z", editable && field.canTravel(false));
+            add(menuRedo, u"Redo", u'R', u"Ctrl+Y", editable && field.canTravel(true));
             separator();
-            add(menuBold, u"Bold", u'B', u"Ctrl+B", editable);
-            add(menuItalic, u"Italic", u'I', u"Ctrl+I", editable);
-            add(menuUnderline, u"Underline", u'U', u"Ctrl+U", editable);
-        }
+            add(menuCut, u"Cut", u'T', u"Ctrl+X", editable && selected);
+            add(menuCopy, u"Copy", u'C', u"Ctrl+C", selected);
+            add(menuPaste, u"Paste", u'P', u"Ctrl+V", editable && clipboardText);
+            add(menuDelete, u"Delete", u'D', u"Del", editable && selected);
+            separator();
+            add(menuSelectAll, u"Select All", u'A', u"Ctrl+A", true);
+            if (field.isRich()) {  // Windows rich-edit style: the character styles follow the editing items. U is shared with Undo.
+                separator();
+                add(menuBold, u"Bold", u'B', u"Ctrl+B", editable);
+                add(menuItalic, u"Italic", u'I', u"Ctrl+I", editable);
+                add(menuUnderline, u"Underline", u'U', u"Ctrl+U", editable);
+            }
+            return {};
+        });
     }
     Result runBuiltinMenu(ComponentWrite& c, std::string_view command) const override {
         if (command == menuUndo) return c.perform(Module::travel(false));
@@ -140,51 +146,65 @@ public:
         if (command == menuItalic) return c.perform(Module::toggleStyle(StyleAttribute::italic));
         if (command == menuUnderline) return c.perform(Module::toggleStyle(StyleAttribute::underline));
         if (command == menuSelectAll) {
-            const auto* field = Module::state(c);
-            if (!field) return {Status::invalidValue, u"Component is not a text field"};
-            return c.perform(Module::select(0, static_cast<unsigned>(field->editing().text.size())));
+            unsigned end = 0;
+            if (auto access = Module::inspectText(c, "Select All", [&](const TextFieldState* field) -> Result {
+                    if (!field) return {Status::invalidValue, u"Component is not a text field"};
+                    end = static_cast<unsigned>(field->editing().text.size());
+                    return {};
+                }); !access) return access;
+            return c.perform(Module::select(0, end));
         }
         return {Status::notFound, u"Menu item not found"};
     }
     std::optional<std::u16string> displayText(const ComponentRead& c) const override {
-        if (const auto* field = Module::state(c)) return field->editing().text;
-        return std::nullopt;
+        std::optional<std::u16string> text;
+        Module::inspectText(c, "displayText", [&](const TextFieldState* field) -> Result {
+            if (field) text = field->editing().text;
+            return {};
+        });
+        return text;
     }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
         s.multiline = c.multiline();
-        const auto* state = Module::state(c);
-        if (!state) return;
-        const auto& field = *state;
-        if (s.multiline) s.scroll = TextFieldScroll{field.scrollLine(), c.visibleLines(), field.lineCount()};
-        s.sourceConflict = field.sourceConflict();
-        s.rich = field.isRich();
+        Module::inspectText(c, "describe", [&](const TextFieldState* state) -> Result {
+            if (!state) return {};
+            const auto& field = *state;
+            if (s.multiline) s.scroll = TextFieldScroll{field.scrollLine(), c.visibleLines(), field.lineCount()};
+            s.sourceConflict = field.sourceConflict();
+            s.rich = field.isRich();
+            return {};
+        });
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        const auto* state = Module::state(c);
-        if (!state) return;
-        if (c.multiline()) out.push_back(Admission::scroll);
-        out.insert(out.end(), {Admission::select, Admission::copy});
-        const auto& field = *state;
-        if (textEditable(c, field)) {
-            out.insert(out.end(), {Admission::edit, Admission::cut, Admission::paste});
-            if (field.isRich()) out.push_back(Admission::style);
-            if (field.canTravel(false)) out.push_back(Admission::undo);
-            if (field.canTravel(true)) out.push_back(Admission::redo);
-        }
+        Module::inspectText(c, "describeAdmissions", [&](const TextFieldState* state) -> Result {
+            if (!state) return {};
+            if (c.multiline()) out.push_back(Admission::scroll);
+            out.insert(out.end(), {Admission::select, Admission::copy});
+            const auto& field = *state;
+            if (textEditable(c, field)) {
+                out.insert(out.end(), {Admission::edit, Admission::cut, Admission::paste});
+                if (field.isRich()) out.push_back(Admission::style);
+                if (field.canTravel(false)) out.push_back(Admission::undo);
+                if (field.canTravel(true)) out.push_back(Admission::redo);
+            }
+            return {};
+        });
     }
     void describeNode(const ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
-        const auto* state = Module::state(c);
-        if (!state) return;
-        const auto& field = *state;
-        n.textSelection = field.editing().selection; n.textRevision = field.editing().revision;
-        if (field.isRich()) {
-            n.styles = field.styles();
-            n.typingStyle = field.insertionStyle(field.editing().begin(), field.editing().end());
-        }
-        if (!ref.item) {
-            n.wordSegmentation = field.segmentation();
-            n.wordSegmentationInUse = field.segmentationInUse(c.dictionary());
-        }
+        Module::inspectText(c, "describeNode", [&](const TextFieldState* state) -> Result {
+            if (!state) return {};
+            const auto& field = *state;
+            n.textSelection = field.editing().selection; n.textRevision = field.editing().revision;
+            if (field.isRich()) {
+                n.styles = field.styles();
+                n.typingStyle = field.insertionStyle(field.editing().begin(), field.editing().end());
+            }
+            if (!ref.item) {
+                n.wordSegmentation = field.segmentation();
+                n.wordSegmentationInUse = field.segmentationInUse(c.dictionary());
+            }
+            return {};
+        });
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         ComponentType::verbs(c, out);
@@ -205,8 +225,12 @@ public:
             add(wordVerb, c.admits(Admission::select));
     }
     bool confirmPending(const ComponentRead& c) const override {
-        const auto* field = Module::state(c);
-        return field && bool(field->confirmed);
+        bool pending = false;
+        Module::inspectText(c, "confirmPending", [&](const TextFieldState* field) -> Result {
+            pending = field && bool(field->confirmed);
+            return {};
+        });
+        return pending;
     }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: not this type's verb.
     std::optional<Result> perform(const PerformContext& context) const override {
@@ -250,7 +274,7 @@ public:
         if (!context.ref.item) {
             if (context.verb == Verb::focus) return c.perform(Module::focus());
             // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
-            if (context.verb == Verb::confirm && Module::field(c).confirmed) {
+            if (context.verb == Verb::confirm && confirmPending(c)) {
                 return c.perform(Module::confirm());
             }
             if (context.verb == Verb::setValue) {
@@ -612,9 +636,16 @@ public:
     Result keyDown(ComponentWrite& c, KeyPress key) const override { return c.editKey(key); }
 };
 // The state of a component known to be a text field; a missing one is an internal framework error.
-inline const TextFieldState& textOf(const ComponentRead& c) {
-    if (const auto* state = TypeModule<TextFieldHandle>::state(c)) return *state;
-    throw std::logic_error("Component has no field state");
+template<class Value, class Read>
+Query<Value> queryText(const ComponentRead& c, std::string_view site, Read read) {
+    Query<Value> value;
+    if (auto access = c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto* field = TextFieldState::from(instance);
+            if (!field) throw std::logic_error("Component has no field state");
+            value = read(*field);
+            return {};
+        }); !access) return {access.status, std::move(access.message), std::nullopt};
+    return value;
 }
 const ComponentType& textFieldType() {
     static const TextField type;
@@ -659,9 +690,10 @@ Result TextFieldHandle::setRichValue(RichText value) const {
 Query<RichText> TextFieldHandle::richValue() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<RichText> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = detail::textOf(c);
-        if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-        return {Status::ok, {}, field.draftValue()};
+        return detail::queryText<RichText>(c, "TextFieldHandle::richValue", [](const detail::TextFieldState& field) -> Query<RichText> {
+            if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+            return {Status::ok, {}, field.draftValue()};
+        });
     });
 }
 Result TextFieldHandle::resetToSource() const {
@@ -717,7 +749,9 @@ Query<unsigned> TextFieldHandle::scrollLine() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<unsigned> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
         if (!c.multiline()) return {Status::notSupported, u"Not a multi-line field", std::nullopt};
-        return {Status::ok, {}, detail::textOf(c).scrollLine()};
+        return detail::queryText<unsigned>(c, "TextFieldHandle::scrollLine", [&](const detail::TextFieldState& field) -> Query<unsigned> {
+            return {Status::ok, {}, field.scrollLine()};
+        });
     });
 }
 Result TextFieldHandle::setTextAlign(TextAlign align) const {
@@ -742,13 +776,17 @@ Result TextFieldHandle::setWordSegmentation(WordSegmentation mode) const {
 Query<WordSegmentation> TextFieldHandle::wordSegmentation() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        return {Status::ok, {}, detail::textOf(c).segmentation()};
+        return detail::queryText<WordSegmentation>(c, "TextFieldHandle::wordSegmentation", [&](const detail::TextFieldState& field) -> Query<WordSegmentation> {
+            return {Status::ok, {}, field.segmentation()};
+        });
     });
 }
 Query<WordSegmentation> TextFieldHandle::wordSegmentationInUse() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WordSegmentation> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        return {Status::ok, {}, detail::textOf(c).segmentationInUse(c.dictionary())};
+        return detail::queryText<WordSegmentation>(c, "TextFieldHandle::wordSegmentationInUse", [&](const detail::TextFieldState& field) -> Query<WordSegmentation> {
+            return {Status::ok, {}, field.segmentationInUse(c.dictionary())};
+        });
     });
 }
 Query<TextSpan> TextFieldHandle::wordAt(unsigned offset) const {
@@ -814,9 +852,10 @@ Result TextFieldHandle::applyStyle(StyleChange change) const {
 Query<TextStyle> TextFieldHandle::typingStyle() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<TextStyle> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = detail::textOf(c);
-        if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-        return {Status::ok, {}, field.insertionStyle(field.editing().begin(), field.editing().end())};
+        return detail::queryText<TextStyle>(c, "TextFieldHandle::typingStyle", [](const detail::TextFieldState& field) -> Query<TextStyle> {
+            if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+            return {Status::ok, {}, field.insertionStyle(field.editing().begin(), field.editing().end())};
+        });
     });
 }
 Result TextFieldHandle::setTypingStyle(TextStyle style) const {
@@ -828,9 +867,10 @@ Result TextFieldHandle::setColors(std::vector<NamedColor> colors) const {
 Query<std::vector<NamedColor>> TextFieldHandle::colors() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::vector<NamedColor>> {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, std::nullopt};
-        const auto& field = detail::textOf(c);
-        if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
-        return {Status::ok, {}, field.colors()};
+        return detail::queryText<std::vector<NamedColor>>(c, "TextFieldHandle::colors", [](const detail::TextFieldState& field) -> Query<std::vector<NamedColor>> {
+            if (!field.isRich()) return {Status::notSupported, u"Not a rich text field", std::nullopt};
+            return {Status::ok, {}, field.colors()};
+        });
     });
 }
 }

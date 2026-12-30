@@ -21,7 +21,7 @@ const TextFieldState* UiState::textState(std::string_view id) const {
     return TextFieldState::from(readInstance(id));
 }
 bool UiState::textComposing(std::string_view id) const {
-    const auto* field = textState(id);
+    const auto* field = TextFieldState::from(readInstance(id));
     return field && field->composing();
 }
 
@@ -48,8 +48,8 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     std::shared_ptr<const void> installation;
     std::optional<ConfirmFieldChange> change;
     constexpr auto site = "submitField: write";
-    if (auto access = withComponentWrite(identity, site, [&](Component&) -> Result {
-            auto& field = *textState(id);
+    if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+            auto& field = *TextFieldState::from(instance);
             if (field.submitting) return {};
             writer = command ? field.confirmed.hold() : field.immediate.hold();
             if (!writer) return {};
@@ -68,7 +68,7 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
                 // Execution cleanup is required even when the original is pending or the UI stopped.
                 if (!ui.sameInstance(identity)) return;
                 const auto borrow = ui.borrowComponent("submitField: finish write");
-                ui.textState(identity.id_)->submitting = false;
+                TextFieldState::from(ui.writeInstance(identity.id_))->submitting = false;
             }
         } finish{*this, identity};
         return callApplication(Stop{site}, std::array{command ? &invoking_ : nullptr}, [&] {
@@ -80,8 +80,8 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     if (!result) return {Status::failed, u"Modification failed"};
     if (stopped()) return {Status::failed, {}};
     bool current = false;
-    withComponentWrite(identity, site, [&](Component&) -> Result {
-        auto& field = *textState(id);
+    component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+        auto& field = *TextFieldState::from(instance);
         current = field.source.installation() == installation;
         if (current && *result) {
             if (auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&*change))
@@ -99,11 +99,18 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
 }
 void UiState::replaceRich(std::string_view id, RichText rich) {
     OperationScope operation(this);
-    auto* component = find(id);
-    auto* state = textState(id);
-    if (!component || !state || !validTextValue(*component, rich.text)) throw std::invalid_argument("Invalid owner refresh");
-    if (composing_ == component->id) compositionCancel();
-    state->refresh(std::move(rich));
+    const auto* component = find(id);
+    if (!component) throw std::invalid_argument("Invalid owner refresh");
+    const auto identity = identityOf(*component);
+    {
+        const auto borrow = borrowComponent("replaceRich: validate");
+        if (!TextFieldState::from(readInstance(identity.id_)) || !validTextValue(*component, rich.text))
+            throw std::invalid_argument("Invalid owner refresh");
+    }
+    if (composing_ == identity.id_) compositionCancel();
+    if (!sameInstance(identity)) return;
+    const auto borrow = borrowComponent("replaceRich: refresh");
+    TextFieldState::from(writeInstance(identity.id_))->refresh(std::move(rich));
 }
 
 // ---- The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
@@ -114,7 +121,12 @@ Query<Value> UiState::textAnswer(std::string_view id, unsigned offset, TextField
     const UsageError usage{*this, {}, id, CallChannel::semantic};
     if (auto result = TextFieldModule::positionAccess(component, offset, usage); !result)
         return {result.status, std::move(result.message), std::nullopt};
-    return {Status::ok, {}, read(component, *TextFieldModule::state(component), offset)};
+    Value value{};
+    if (auto access = TextFieldModule::inspectText(component, "textAnswer", [&](const TextFieldState* field) -> Result {
+            value = read(component, *field, offset);
+            return {};
+        }); !access) return {access.status, std::move(access.message), std::nullopt};
+    return {Status::ok, {}, std::move(value)};
 }
 Query<TextSpan> UiState::wordAt(std::string_view id, unsigned offset) {
     return textAnswer<TextSpan>(id, offset, TextFieldModule::word);
@@ -164,7 +176,7 @@ Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned car
     const auto identity = identityOf(*find(target));
     if (auto result = performDeclared(identity, TextFieldModule::select(anchor, caret)); !result) return result;
     return withComponentWrite(identity, "selectPointer: affinity", [&](Component&) -> Result {
-        textState(target)->placeCaret(caret, upstream);
+        TextFieldState::from(writeInstance(target))->placeCaret(caret, upstream);
         return {};
     });
 }
@@ -201,12 +213,11 @@ void UiState::captureTextIntent(TextIntent& intent, const TextFieldState& field)
 
 Result UiState::continueTextIntent(const TextIntent& intent, bool editing) {
     const auto& id = intent.identity.id_;
-    return withComponentRead(intent.identity, "continueTextIntent", [&](const Component&) -> Result {
+    return withComponentRead(intent.identity, "continueTextIntent", [&](const Component& component) -> Result {
         if (editing) {
-            TextFieldState* field = nullptr;
-            if (auto access = writable(id, field); !access) return access;
+            if (auto access = ComponentRead(*this, component).writableText(); !access) return access;
         } else if (auto access = available(id); !access) return access;
-        const auto& field = *std::as_const(*this).textState(id);
+        const auto& field = *TextFieldState::from(readInstance(id));
         if (field.composing() || textSession_ != intent.session || field.editing().revision != intent.revision ||
             field.editing().selectionChanges != intent.selectionChanges)
             return {Status::busy, u"Text or selection has changed"};
@@ -220,7 +231,7 @@ Result UiState::writeSelection(const ComponentIdentity& identity, ClipboardActio
     std::optional<ClipboardData> data;
     bool rich = false;
     if (auto access = withComponentRead(identity, "writeSelection: capture", [&](const Component&) -> Result {
-            const auto& field = *std::as_const(*this).textState(target);
+            const auto& field = *TextFieldState::from(readInstance(target));
             if (field.editing().begin() == field.editing().end()) return {};
             data = field.selectionData();
             rich = field.isRich();
@@ -250,9 +261,9 @@ Result UiState::pasteClipboard(std::string_view id) {
     const auto identity = identityOf(*find(target));
     TextIntent intent{identity};
     bool rich = false;
-    if (auto access = withComponentRead(identity, "pasteClipboard: capture", [&](const Component&) -> Result {
-            TextFieldState* field = nullptr;
-            if (auto access = writable(target, field); !access) return access;
+    if (auto access = withComponentRead(identity, "pasteClipboard: capture", [&](const Component& component) -> Result {
+            if (auto access = ComponentRead(*this, component).writableText(); !access) return access;
+            const auto* field = TextFieldState::from(readInstance(target));
             captureTextIntent(intent, *field);
             rich = field->isRich();
             return {};
@@ -336,11 +347,11 @@ Result UiState::commitStyle(std::string_view id, std::vector<StyleSpan> spans) {
     return changed ? TextFieldState::writeDraft(write) : Result{};
 }
 std::optional<Color> UiState::namedColor(std::string_view id, std::string_view name) const {
-    auto* state = textState(id);
+    const auto* state = TextFieldState::from(readInstance(id));
     return state ? state->namedColor(name, presentation_.variant == ThemeVariant::dark()) : std::nullopt;
 }
 std::vector<StyleSpan> UiState::visibleStyleSpans(std::string_view id) const {
-    auto* state = textState(id);
+    const auto* state = TextFieldState::from(readInstance(id));
     return state ? state->visibleStyleSpans() : std::vector<StyleSpan>{};
 }
 }

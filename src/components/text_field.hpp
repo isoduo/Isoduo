@@ -12,14 +12,20 @@ namespace isoduo::detail {
 template <> struct TypeModule<TextFieldHandle> {
     using State = TextFieldState::Instance;
     using Unit = TextFieldState::Unit;
-    // The state of a component known to be a text field; a missing one is an internal framework error.
-    static const TextFieldState* state(const ComponentRead& c) {
-        const auto* instance = c.state<State>();
-        return instance ? &instance->connection : nullptr;
+    template<class Read>
+    static Result inspectText(const ComponentRead& c, std::string_view site, Read read) {
+        return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+            return read(TextFieldState::from(instance));
+        });
     }
-    static TextFieldState& field(ComponentWrite& c) {
-        if (auto* instance = c.state<State>()) return instance->connection;
-        throw std::logic_error("Component has no field state");
+    template<class Write>
+    static Result updateText(ComponentWrite& c, std::string_view site, Write write) {
+        return c.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+            auto* field = TextFieldState::from(instance);
+            if (!field) throw std::logic_error("Component has no field state");
+            write(*field);
+            return {};
+        });
     }
     // The name core's admission checks report a usage error under: empty, and so none, on the semantic channel.
     static std::string_view reportedAs(const UsageError& usage) {
@@ -113,14 +119,23 @@ template <> struct TypeModule<TextFieldHandle> {
         return Operation{"TextFieldHandle::resetToSource",
             [](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
-                const auto* text = state(c);
-                if (!text || !text->connected) return usage(u"Text source is not connected");
-                return {};
+                bool connected = false;
+                if (auto access = inspectText(c, usage.operation, [&](const TextFieldState* text) -> Result {
+                        connected = text && text->connected;
+                        return {};
+                    }); !access) return access;
+                return connected ? Result{} : usage(u"Text source is not connected");
             },
             [](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                c.replaceRich(text.latestValue());
-                text.rememberSource();
+                RichText latest;
+                if (auto access = inspectText(c, "TextFieldHandle::resetToSource", [&](const TextFieldState* text) -> Result {
+                        latest = text->latestValue();
+                        return {};
+                    }); !access) return access;
+                c.replaceRich(std::move(latest));
+                if (auto access = updateText(c, "TextFieldHandle::resetToSource", [](TextFieldState& text) {
+                        text.rememberSource();
+                    }); !access) return access;
                 return c.setError(u"");
             }};
     }
@@ -207,8 +222,10 @@ template <> struct TypeModule<TextFieldHandle> {
         return Operation{"TextFieldHandle::copy",
             [](const ComponentRead& c, const UsageError&) -> Result {
                 if (auto access = c.available(); !access) return access;
-                if (!state(c)) return {Status::invalidValue, u"Component is not a text field"};
-                return {};
+                return inspectText(c, "TextFieldHandle::copy", [](const TextFieldState* text) -> Result {
+                    if (!text) return {Status::invalidValue, u"Component is not a text field"};
+                    return {};
+                });
             },
             [](ComponentWrite& c) { return c.writeSelection(ClipboardAction::copy); }};
     }
@@ -228,10 +245,17 @@ template <> struct TypeModule<TextFieldHandle> {
         };
     }
     static Result styleRange(ComponentWrite& c, unsigned begin, unsigned end, const StyleChange& change) {
-        return c.commitStyle(applyStyleChange(field(c).styles(), begin, end, change));
+        std::vector<StyleSpan> spans;
+        if (auto access = inspectText(c, "TextFieldHandle::setStyle", [&](const TextFieldState* field) -> Result {
+                spans = applyStyleChange(field->styles(), begin, end, change);
+                return {};
+            }); !access) return access;
+        return c.commitStyle(std::move(spans));
     }
-    static Result typeIn(ComponentWrite& c, TextFieldState& text, TextStyle style) {
-        text.setTypingStyle(std::move(style));
+    static Result typeIn(ComponentWrite& c, TextStyle style) {
+        if (auto access = updateText(c, "TextFieldHandle::setTypingStyle", [&](TextFieldState& text) {
+                text.setTypingStyle(std::move(style));
+            }); !access) return access;
         c.invalidate();
         return {};
     }
@@ -259,37 +283,56 @@ template <> struct TypeModule<TextFieldHandle> {
     static auto applyStyle(const StyleChange& change) {
         return Operation{"TextFieldHandle::applyStyle", styleAdmission(),
             [&change](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                const auto first = text.editing().begin(), last = text.editing().end();
-                if (first != last) return styleRange(c, first, last, change);
-                return typeIn(c, text, changed(text.insertionStyle(first, last), change));
+                return styleSelection(c, [&](const TextFieldState&, unsigned, unsigned) { return change; });
             }};
+    }
+    template<class ChangeFor>
+    static Result styleSelection(ComponentWrite& c, ChangeFor changeFor) {
+        std::optional<std::vector<StyleSpan>> spans;
+        TextStyle typing;
+        if (auto access = inspectText(c, "TextFieldHandle: style selection", [&](const TextFieldState* field) -> Result {
+                const auto first = field->editing().begin(), last = field->editing().end();
+                const auto change = changeFor(*field, first, last);
+                if (first != last) spans = applyStyleChange(field->styles(), first, last, change);
+                else typing = changed(field->insertionStyle(first, last), change);
+                return {};
+            }); !access) return access;
+        if (spans) return c.commitStyle(std::move(*spans));
+        return typeIn(c, std::move(typing));
     }
     // Off when the whole selection, or without one the typing style, has the attribute; else on.
     static auto toggleStyle(StyleAttribute attribute) {
         return Operation{"TextFieldHandle::toggleStyle", styleAdmission(),
             [attribute](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                const auto first = text.editing().begin(), last = text.editing().end();
-                auto flip = [&](bool on) { StyleChange change; (attribute == StyleAttribute::bold ? change.bold : attribute == StyleAttribute::italic ? change.italic : change.underline) = on; return change; };
-                if (first != last)
-                    return styleRange(c, first, last, flip(!allHave(text.styles(), text.editing().text, first, last, attribute)));
-                const auto current = text.insertionStyle(first, last);
-                const bool on = attribute == StyleAttribute::bold ? current.bold : attribute == StyleAttribute::italic ? current.italic : current.underline;
-                return typeIn(c, text, changed(current, flip(!on)));
+                return styleSelection(c, [attribute](const TextFieldState& text, unsigned first, unsigned last) {
+                    bool on = false;
+                    if (first != last) {
+                        on = allHave(text.styles(), text.editing().text, first, last, attribute);
+                    } else {
+                        const auto current = text.insertionStyle(first, last);
+                        on = attribute == StyleAttribute::bold ? current.bold
+                            : attribute == StyleAttribute::italic ? current.italic : current.underline;
+                    }
+                    StyleChange change;
+                    (attribute == StyleAttribute::bold ? change.bold
+                        : attribute == StyleAttribute::italic ? change.italic : change.underline) = !on;
+                    return change;
+                });
             }};
     }
     static auto setTypingStyle(TextStyle& style) {
         return Operation{"TextFieldHandle::setTypingStyle", styleAdmission(),
-            [&style](ComponentWrite& c) { return typeIn(c, field(c), std::move(style)); }};
+            [&style](ComponentWrite& c) { return typeIn(c, std::move(style)); }};
     }
     // Owner configuration.
     static auto setColors(std::vector<NamedColor>& colors) {
         return Operation{"TextFieldHandle::setColors",
             [&colors](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
-                const auto* text = state(c);
-                if (!text || !text->isRich()) return {Status::notSupported, u"Not a rich text field"};
+                if (auto access = inspectText(c, usage.operation, [](const TextFieldState* text) -> Result {
+                        if (!text || !text->isRich()) return {Status::notSupported, u"Not a rich text field"};
+                        return {};
+                    }); !access) return access;
                 std::set<std::string> names;
                 for (const auto& color : colors)
                     if (color.name.empty() || !names.insert(color.name).second)
@@ -297,7 +340,9 @@ template <> struct TypeModule<TextFieldHandle> {
                 return {};
             },
             [&colors](ComponentWrite& c) -> Result {
-                field(c).setColors(std::move(colors));
+                if (auto access = updateText(c, "TextFieldHandle::setColors", [&](TextFieldState& text) {
+                        text.setColors(std::move(colors));
+                    }); !access) return access;
                 c.invalidate();
                 return {};
             }};
@@ -317,7 +362,11 @@ template <> struct TypeModule<TextFieldHandle> {
             [lines](ComponentWrite& c) -> Result {
                 c.setVisibleLines(lines);
                 // Keeps the position valid for the new page size until the next arrange settles it.
-                if (const auto first = field(c).resizeLines(lines)) c.scrollLinesTo(*first);
+                std::optional<unsigned> first;
+                if (auto access = updateText(c, "setVisibleLines", [&](TextFieldState& text) {
+                        first = text.resizeLines(lines);
+                    }); !access) return access;
+                if (first) c.scrollLinesTo(*first);
                 c.invalidate();
                 return {};
             }};
@@ -327,21 +376,24 @@ template <> struct TypeModule<TextFieldHandle> {
             [first](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
                 if (!c.multiline()) return {Status::notSupported, u"Not a multi-line field"};
-                const auto* text = state(c);
-                if (!text) return {Status::notSupported, u"Not a text field"};
-                if (text->canScrollTo(first)) return {};
+                bool canScroll = false;
+                if (auto access = inspectText(c, usage.operation, [&](const TextFieldState* text) -> Result {
+                        if (!text) return {Status::notSupported, u"Not a text field"};
+                        canScroll = text->canScrollTo(first);
+                        return {};
+                    }); !access || canScroll) return access;
                 // The semantic scroll words the refusal for its own caller.
                 if (usage.channel == CallChannel::semantic) return {Status::invalidValue, u"No such scroll position"};
                 return usage(u"firstVisibleLine is past the last scroll position");
             },
             [first](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                if (!text.view()) {  // clamped by the first arrange
-                    text.requestScrollLine(first);
-                    c.invalidate();
-                    return {};
-                }
-                c.scrollLinesTo(first);
+                bool placed = false;
+                if (auto access = updateText(c, "TextFieldHandle::setScrollLine", [&](TextFieldState& text) {
+                        placed = text.view() != nullptr;
+                        if (!placed) text.requestScrollLine(first);
+                    }); !access) return access;
+                if (placed) c.scrollLinesTo(first);
+                else c.invalidate();
                 return {};
             }};
     }
@@ -355,8 +407,9 @@ template <> struct TypeModule<TextFieldHandle> {
                 return {};
             },
             [mode](ComponentWrite& c) -> Result {
-                field(c).setSegmentation(mode);
-                return {};
+                return updateText(c, "setWordSegmentation", [mode](TextFieldState& text) {
+                    text.setSegmentation(mode);
+                });
             }};
     }
     // Selects the word or paragraph at the offset; `arm`: as a double or triple click, so that a drag grows it.
@@ -364,17 +417,20 @@ template <> struct TypeModule<TextFieldHandle> {
         return Operation{name,
             [offset](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                const auto* text = state(c);
-                if (!text) return {Status::invalidValue, u"Component is not a text field"};
-                if (text->composing()) return {Status::busy, u"Finish or cancel text composition first"};
-                if (offset > text->editing().text.size()) return usage(pastTheEnd);
-                return {};
+                bool valid = false;
+                if (auto access = inspectText(c, usage.operation, [&](const TextFieldState* text) -> Result {
+                        if (!text) return {Status::invalidValue, u"Component is not a text field"};
+                        if (text->composing()) return {Status::busy, u"Finish or cancel text composition first"};
+                        valid = offset <= text->editing().text.size();
+                        return {};
+                    }); !access) return access;
+                return valid ? Result{} : usage(pastTheEnd);
             },
-            [offset, unit, arm](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                const TextSpan span = unit == Unit::word ? text.wordAt(offset, c.dictionary()) : text.paragraphAt(offset);
-                text.selectUnit(unit, span, arm);
-                return {};
+            [name, offset, unit, arm](ComponentWrite& c) -> Result {
+                return updateText(c, name, [&](TextFieldState& text) {
+                    const TextSpan span = unit == Unit::word ? text.wordAt(offset, c.dictionary()) : text.paragraphAt(offset);
+                    text.selectUnit(unit, span, arm);
+                });
             }};
     }
     // ---- Reading words and paragraphs: the text is not changed, and a disabled or read-only field answers.
@@ -394,10 +450,13 @@ template <> struct TypeModule<TextFieldHandle> {
     }
     static Result positionAccess(const ComponentRead& c, unsigned offset, const UsageError& usage) {
         if (auto access = c.configurationAccess(true); !access) return access;
-        const auto* text = state(c);
-        if (!text) return {Status::notSupported, u"Not a text field"};
-        if (offset > text->editing().text.size()) return usage(pastTheEnd);
-        return {};
+        bool valid = false;
+        if (auto access = inspectText(c, usage.operation, [&](const TextFieldState* text) -> Result {
+                if (!text) return {Status::notSupported, u"Not a text field"};
+                valid = offset <= text->editing().text.size();
+                return {};
+            }); !access) return access;
+        return valid ? Result{} : usage(pastTheEnd);
     }
     // The typed reads run through the executor, whose apply step leaves the answer in `value`.
     template <class Value>
@@ -405,7 +464,12 @@ template <> struct TypeModule<TextFieldHandle> {
         Value value{};
         return executeRead(handle, value, Operation{name,
             [offset](const ComponentRead& c, const UsageError& usage) { return positionAccess(c, offset, usage); },
-            [&](ComponentWrite& c) -> Result { value = read(c, *state(c), offset); return {}; }});
+            [&](ComponentWrite& c) {
+                return inspectText(c, name, [&](const TextFieldState* text) -> Result {
+                    value = read(c, *text, offset);
+                    return {};
+                });
+            }});
     }
 
     // ---- The data connection.
@@ -417,8 +481,11 @@ template <> struct TypeModule<TextFieldHandle> {
         return Operation{
             rich ? FieldPolicy<TextFieldHandle>::richSourceConnection : FieldPolicy<TextFieldHandle>::sourceConnection,
             [&next, rich](const ComponentRead& c, const UsageError& usage) -> Result {
-                const auto* text = state(c);
-                const bool isRich = text && text->isRich();
+                bool isRich = false;
+                if (auto access = inspectText(c, usage.operation, [&](const TextFieldState* text) -> Result {
+                        isRich = text && text->isRich();
+                        return {};
+                    }); !access) return access;
                 // The plain connection refuses a rich field before it asks for access, the rich one after.
                 if (!rich && isRich) return {Status::notSupported, u"A rich field connects with connect_rich_source"};
                 if (auto access = c.configurationAccess(); !access) return access;
@@ -428,7 +495,10 @@ template <> struct TypeModule<TextFieldHandle> {
                                                  : FieldPolicy<TextFieldHandle>::sourceRefusal));
             },
             [&next](ComponentWrite& c) -> Result {
-                auto& text = field(c);
+                // The shared field engine still owns source installation and callback lifetime.
+                auto* state = c.state<State>();
+                if (!state) throw std::logic_error("Component has no field state");
+                auto& text = state->connection;
                 if (auto* plain = std::get_if<Source<std::u16string>>(&next))
                     return text.connect(c, {[read = std::move(plain->read)] { return RichText{read(), {}}; },
                                             std::move(plain->subscribe)});
@@ -438,12 +508,13 @@ template <> struct TypeModule<TextFieldHandle> {
     // The engine's write connection of this field, after the checks of the field's own.
     static auto connectWrite(PlainTextWrite write, bool immediate) {
         return checkedWriteOperation<TextFieldHandle>(TextFieldWrite{std::move(write)}, immediate, {},
-            [immediate](const ComponentRead& c, const UsageError&) -> Result {
-                const auto* text = state(c);
-                if (text && text->isRich())
-                    return {Status::notSupported, immediate ? u"A rich field connects with connect_rich_immediate"
-                                                            : u"A rich field connects with connect_rich_confirmed"};
-                return {};
+            [immediate](const ComponentRead& c, const UsageError& usage) {
+                return inspectText(c, usage.operation, [immediate](const TextFieldState* text) -> Result {
+                    if (text && text->isRich())
+                        return {Status::notSupported, immediate ? u"A rich field connects with connect_rich_immediate"
+                                                                : u"A rich field connects with connect_rich_confirmed"};
+                    return {};
+                });
             });
     }
     static auto connectRichWrite(RichTextWrite write, bool immediate) {
@@ -454,8 +525,10 @@ template <> struct TypeModule<TextFieldHandle> {
         return checkedWriteOperation<TextFieldHandle>(TextFieldWrite{std::move(write)}, immediate, name,
             [provided](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
-                const auto* text = state(c);
-                if (!text || !text->isRich()) return {Status::notSupported, u"Not a rich text field"};
+                if (auto access = inspectText(c, usage.operation, [](const TextFieldState* text) -> Result {
+                        if (!text || !text->isRich()) return {Status::notSupported, u"Not a rich text field"};
+                        return {};
+                    }); !access) return access;
                 if (!provided) return usage(u"A write callback is required");
                 return {};
             });
