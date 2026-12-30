@@ -6,6 +6,7 @@ namespace isoduo::detail {
 // The current installation is owned by the component. A read may outlive that
 // installation, and a notification retained by the application owns neither.
 template <class T> class ReadConnection {
+    struct Installation;
 public:
     ReadConnection() = default;
     ReadConnection(const ReadConnection&) = delete;
@@ -19,11 +20,27 @@ public:
         bool current = false;
     };
 
+    // Owns only the reader installation, so running it requires no borrowed component state.
+    class Reader {
+    public:
+        Reader() = default;
+        explicit operator bool() const { return bool(installation_); }
+        bool matches(const ReadConnection& source) const { return installation_ == source.installed_; }
+        ReadResult read(const ComponentRead& component, std::string_view where) const {
+            if (!installation_) return {};
+            auto value = component.readSource(installation_->reader, where);
+            return {std::move(value), installation_->current};
+        }
+    private:
+        friend class ReadConnection;
+        explicit Reader(std::shared_ptr<const Installation> installation) : installation_(std::move(installation)) {}
+        std::shared_ptr<const Installation> installation_;
+    };
+
+    Reader hold() const { return Reader(installed_); }
+
     ReadResult read(const ComponentRead& component, std::string_view where) const {
-        const auto running = installed_;
-        if (!running) return {};
-        auto value = component.readSource(running->reader, where);
-        return {std::move(value), running->current};
+        return hold().read(component, where);
     }
 
     Result replace(ComponentWrite& component, Source<T> source, std::string_view bareUnsubscribeSite,

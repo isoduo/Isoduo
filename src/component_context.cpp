@@ -210,6 +210,20 @@ std::shared_ptr<const InstanceState> ComponentRead::sharedState() const {
     return entry->state;
 }
 
+Result ComponentRead::inspectInstance(std::string_view site,
+        const std::function<Result(const Instance&, bool readOnly)>& inspect) const {
+    if (!hasInstance()) return missingComponent();
+    const UiState::ComponentBorrow borrow(ui_, site);
+    return inspect(Instance(instance()), record().readOnly);
+}
+Result ComponentWrite::updateInstance(std::string_view site, const std::function<Result(Instance&)>& update) {
+    if (!identity_) return missingComponent();
+    return ui_.withComponentWrite(*identity_, site, [&](Component&) {
+        Instance current(instance());
+        return update(current);
+    });
+}
+
 Result ComponentWrite::setError(std::u16string message) {
     if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
