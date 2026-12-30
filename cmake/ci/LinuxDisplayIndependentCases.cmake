@@ -2,6 +2,8 @@
 # Update this list alongside changes to the selected registrations.
 set(linux_display_independent_cases
   host_session.HostSession.applicationFrameRequestIsScheduled
+  host_session.HostSession.appearanceMutationKeepsSurvivingArrangement
+  host_session.HostSession.appearanceRetirementSkipsPaintAndKeepsOrder
   host_session.HostSession.arrangePageLeavesTheFrame
   host_session.HostSession.arrangePageTakesAnotherScrollState
   host_session.HostSession.arrangeUpdatesTheFrame
@@ -30,6 +32,7 @@ set(linux_display_independent_cases
   host_session.HostSession.layoutKeepsItsOwnCopyOfTheTarget
   host_session.HostSession.leaveKeepsHoverOnlyDuringADrag
   host_session.HostSession.losingTheTargetCancelsTheComposition
+  host_session.HostSession.measurementStopEndsArrangement
   host_session.HostSession.menuOrMissingPlacementLeavesNoTarget
   host_session.HostSession.moveWithTheButtonUpDragsNothing
   host_session.HostSession.pacedWindowGetsNoFrameTime
@@ -59,6 +62,8 @@ set(linux_display_independent_cases
   host_session.HostSession.sliderReleaseTargetsTheSliderThatStartedTheDrag
   host_session.HostSession.sourceRemovingAComponentDuringASemanticCaptureKeepsTheHostGoing
   host_session.HostSession.sourceRemovingAComponentWhileArrangingOrPaintingKeepsTheHostGoing
+  host_session.HostSession.staleFrameDoesNotHitAReplacement
+  host_session.HostSession.staleFrameDoesNotReadAReplacement
   host_session.HostSession.stoppedAnimationsScheduleNothing
   host_session.HostSession.tabToACutOffRadioGroupScrollsItIntoView
   host_session.HostSession.tabToAnOffScreenFieldScrollsItIntoView
@@ -89,6 +94,7 @@ set(linux_display_independent_cases
   host_session_frame.source_read_retires_a_component_from_the_frame
   host_session_frame.stop_discards_an_unfinished_frame_and_requests
   host_session_frame.stop_during_initial_layout_skips_dispatch
+  host_session_frame.stopped_frame_leaves_independent_session_running
   host_session_frame.thrown_callback_skips_later_callbacks_and_layout
   host_session_pointer.HostSessionPointer.actionThatClosesTheHostEndsThePointerEvent
   host_session_pointer.HostSessionPointer.canceledTextDragStopsRepeatingAndSelecting

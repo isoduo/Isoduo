@@ -635,7 +635,7 @@ void DesktopHost::paintFrame(HostSession::FrameOpportunity opportunity) {
     if (prepared.disposition != HostSession::FrameDisposition::draw) return;
     // Layout and callbacks can invalidate while preparing. This paint satisfies that region
     // unless the final layout pass left more work for another frame.
-    if (prepared.scheduleFrame && hostSession_.layoutNeeded()) requestRedraw();
+    if (prepared.redrawNextFrame) requestRedraw();
     else ValidateRect(window_, nullptr);
     scheduleTimer();
     // Draw at the size the current frame was arranged for.
@@ -645,7 +645,7 @@ void DesktopHost::paintFrame(HostSession::FrameOpportunity opportunity) {
     RecordingCanvas recording(width, height, detail::access(ui_).effectivePalette(appearance_).background);
     paintObservations_.clear();
     recording.countInk = observePaint_;
-    HostInput{claim_.state()}.withFrameTime(*prepared.time, [&](auto) {
+    hostSession_.drawPreparedFrame(prepared, [&] {
         draw(recording, hostSession_.frame(), s, GetFocus() == window_);
     });
     if (stopReason()) return;

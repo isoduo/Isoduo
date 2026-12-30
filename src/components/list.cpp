@@ -373,7 +373,7 @@ public:
     bool requiresTypedCreation() const override { return true; }
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<ListHandle>(); }
     void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement; auto s = *c.read().describe();
+        auto& p = c.placement; auto s = c.describe();
         // A row is tall enough for its ring, and its text starts a ring's thickness from the edge, focused or not.
         const int ring = c.read().focusRingWidth(c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gap), ring);
         int line = c.measure.lineHeight(p.textSize), row = std::max(line + scaled(c.scale, c.presentation().rowPadding), line + 2 * ring);

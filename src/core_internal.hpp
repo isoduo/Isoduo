@@ -674,6 +674,10 @@ public:
     Result mutationAccess() const;
     bool drawing() const { return drawing_; }
     Result creationAccess() const;
+    static UiState* frameOwner(const Frame& frame) noexcept {
+        return frame.ownerThread_ == std::this_thread::get_id() && !frame.ownerLifetime_.expired()
+            ? frame.ownerState_ : nullptr;
+    }
     void bindFrameOwner(Frame& frame) noexcept {
         frame.ownerState_ = this;
         frame.ownerLifetime_ = lifetime_;
@@ -1000,14 +1004,6 @@ private:
     }
     bool modal_ = false, dispatching_ = false, invoking_ = false, rendererFailed_ = false;
 };
-template<class Body> std::invoke_result_t<Body&> LayoutMeasure::invoke(const char* where, Body&& body) {
-    if (!ui_ || measure_.framework_) return body();
-    return *ui_->callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
-}
-template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const char* where, Body&& body) const {
-    if (isBuiltinAppearance(appearance_)) return body();
-    return *ui_.callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
-}
 void outputStandaloneUsage(const char* message) noexcept;
 }
 }

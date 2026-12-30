@@ -330,6 +330,41 @@ void requestsShareOneNondecreasingSample() {
           "The callback alone leaves the session idle");
 }
 
+void stoppedFrameLeavesIndependentSessionRunning() {
+    Session stopped;
+    Session independent;
+    auto later = test::requireValue(stopped.ui.addDrawingArea({.id = "later"}));
+    stopped.other = later;
+    stopped.host.invalidateLayout();
+    stopped.host.arrange();
+
+    int laterCalls = 0, independentCalls = 0;
+    bool independentCompleted = false;
+    independent.window.time += std::chrono::milliseconds(33);
+    const auto independentTime = independent.window.time;
+    check(later.onFrame([&](const FrameInfo&) { ++laterCalls; return Result{}; }) &&
+          independent.area.onFrame([&](const FrameInfo& frame) {
+              ++independentCalls;
+              check(frame.time == independentTime, "The other session samples its own clock");
+              return Result{};
+          }), "Install the surviving and skipped callbacks");
+    check(stopped.area.onFrame([&](const FrameInfo&) -> Result {
+        const auto prepared = independent.host.prepareFrame();
+        independentCompleted = prepared.disposition == Disposition::complete && !prepared.scheduleFrame;
+        check(bool(stopped.area.requestRedraw()), "Accept redraw before stopping");
+        throw std::runtime_error("frame callback stops this session");
+    }) && stopped.area.requestFrame() && later.requestFrame() && independent.area.requestFrame(),
+        "Accept the requests in both sessions");
+
+    const auto failed = stopped.host.prepareFrame();
+    check(failed.disposition == Disposition::stopped && !failed.scheduleFrame && laterCalls == 0,
+          "The stopped frame skips later application callbacks, drawing and scheduling");
+    check(stopped.ui.stopReason() && stopped.ui.stopReason()->message == "frame callback stops this session",
+          "The original frame exception stops the session");
+    check(independentCompleted && independentCalls == 1 && !independent.ui.stopReason(),
+          "A session with the same area identifier completes independently inside the stopped frame");
+}
+
 void lastTransitionHandsOffItsEndpoint() {
     Session session;
     auto slider = test::requireValue(session.ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}));
@@ -437,10 +472,10 @@ void callbackLayoutPassYieldsWithAnInvalidation() {
 
     const auto first = session.host.prepareFrame();
     const auto* placement = session.host.frame().find(session.area);
-    check(first.disposition == Disposition::draw && first.scheduleFrame && layouts == 2 &&
+    check(first.disposition == Disposition::draw && first.scheduleFrame && first.redrawNextFrame && layouts == 2 &&
           placement && placement->bounds.h == 40, "One post-callback layout shows the change and leaves work scheduled");
     const auto next = session.host.prepareFrame();
-    check(next.disposition == Disposition::draw && !next.scheduleFrame && layouts == 3,
+    check(next.disposition == Disposition::draw && !next.scheduleFrame && !next.redrawNextFrame && layouts == 3,
           "The next frame consumes the invalidation from the final layout pass");
 }
 
@@ -529,6 +564,10 @@ TEST(host_session_frame, callbacks_can_continue_without_drawing) {
 
 TEST(host_session_frame, requests_share_one_nondecreasing_sample) {
     requestsShareOneNondecreasingSample();
+}
+
+TEST(host_session_frame, stopped_frame_leaves_independent_session_running) {
+    stoppedFrameLeavesIndependentSessionRunning();
 }
 
 TEST(host_session_frame, last_transition_hands_off_its_endpoint) {

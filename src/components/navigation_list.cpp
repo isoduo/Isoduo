@@ -91,7 +91,7 @@ public:
     }
     void arrange(ComponentLayout& c) const override {
         const auto read = c.read();
-        auto semantic = *read.describe();
+        auto semantic = c.describe();
         int line = c.measure.lineHeight(c.placement.textSize);
         bool material = read.appearanceCalls(c.appearance).name() == "Material-inspired";
         int padding = material ? 32 : 16;

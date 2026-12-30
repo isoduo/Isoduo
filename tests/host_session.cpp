@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "check.hpp"
+#include "adaptation_fixture.hpp"
 #include "core_internal.hpp"
 #include "desktop_paint.hpp"
 #include "fake_measure.hpp"
@@ -991,30 +992,35 @@ void transitionAdvancesFrameByFrame() {
     timed.step();
     check(timed.session.animationDue(), "The first frame of a transition is due at once");
     timed.session.arrange();
-    check(timed.session.beginAnimationFrame(), "The frame advances the transition");
-    check(timed.session.layoutNeeded(), "A transition frame needs a new layout");
+    const auto first = timed.session.prepareFrame();
+    check(first.disposition == detail::HostSession::FrameDisposition::draw, "The frame advances the transition");
+    check(!timed.session.layoutNeeded(), "A transition frame hands off current layout");
     const double start = timed.thumb();
     check(timed.wait() == milliseconds(16), "The session reports when the next frame is due");
     timed.advance(15);
     check(!timed.session.animationDue(), "The next frame is not due yet");
     timed.advance(1);
     check(timed.session.animationDue(), "The next frame is due at the reported time");
-    check(timed.session.beginAnimationFrame(), "The second frame advances the transition");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "The second frame advances the transition");
     check(timed.thumb() > start, "The thumb moved with the fake time");
     timed.advance(200);
     timed.session.arrange();
     check(!timed.claim.state().animationRunning() && timed.session.animationDue(), "The landed position is still undrawn");
-    check(timed.session.beginAnimationFrame(), "One more frame draws the landed position");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "One more frame draws the landed position");
     check(!timed.session.animationDue() && !timed.wait(), "A finished transition schedules nothing");
     timed.session.arrange();
-    check(!timed.session.beginAnimationFrame() && !timed.session.layoutNeeded(), "A still frame keeps its layout");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::complete &&
+          !timed.session.layoutNeeded(), "A still frame keeps its layout");
 }
 
 void pacedWindowGetsNoFrameTime() {
     Timed timed;
     timed.window.paced = true;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The frame advances the transition");
+    check(timed.session.prepareFrame().disposition == detail::HostSession::FrameDisposition::draw,
+          "The frame advances the transition");
     check(timed.session.animationDue(), "The window system decides when the next frame is drawn");
     check(!timed.wait(), "The session reports no frame time to a paced window");
 }
@@ -1022,16 +1028,20 @@ void pacedWindowGetsNoFrameTime() {
 void applicationFrameRequestIsScheduled() {
     Timed timed;
     check(!timed.session.animationDue() && !timed.wait(), "No frame is wanted yet");
+    check(bool(timed.area.onFrame([&](const FrameInfo&) { return timed.area.requestFrame(); })),
+          "Continue the callback without changing the layout");
     check(bool(timed.area.requestFrame()), "Request a frame");
     check(timed.session.animationDue() && timed.wait() == milliseconds(0), "The requested frame is due");
-    check(!timed.session.beginAnimationFrame(), "A frame request alone is no transition");
-    check(timed.wait() == milliseconds(16), "An unanswered request is retried after one frame interval");
+    const auto frame = timed.session.prepareFrame();
+    check(frame.disposition == detail::HostSession::FrameDisposition::complete && frame.scheduleFrame,
+          "A callback can continue without drawing");
+    check(timed.wait() == milliseconds(16), "The continuation is due after one frame interval");
 }
 
 void stoppedAnimationsScheduleNothing() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     timed.session.stopAnimations();
     check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
     check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");
@@ -1056,7 +1066,7 @@ void coveredWindowIsLookedAtAgain() {
 void firedTimerCountsAsReached() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     const auto next = timed.session.nextDeadline(false);
     check(next.has_value(), "The next frame has a time");
     timed.advance(10);  // a native timer may fire before the window's clock gets there
@@ -1071,15 +1081,19 @@ void firedTimerCountsAsReached() {
 }
 
 void transitionFramesAreToldApartFromRequests() {
+    using Disposition = detail::HostSession::FrameDisposition;
     Timed timed;
-    check(bool(timed.area.requestFrame()) && !timed.session.transitionFramePending(), "A request alone draws nothing");
+    check(bool(timed.area.requestFrame()), "Queue one callback");
+    check(timed.session.prepareFrame().disposition == Disposition::complete, "A request alone draws nothing");
     timed.step();
-    check(timed.session.transitionFramePending(), "A running transition has to be drawn");
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    const auto running = timed.session.prepareFrame();
+    check(running.disposition == Disposition::draw, "A running transition has to be drawn");
+    check(running.scheduleFrame, "The transition runs");
     timed.advance(200);
     timed.session.arrange();
-    check(timed.session.transitionFramePending(), "The landed position still has to be drawn");
-    check(timed.session.beginAnimationFrame() && !timed.session.transitionFramePending(), "Then nothing is left to draw");
+    const auto endpoint = timed.session.prepareFrame();
+    check(endpoint.disposition == Disposition::draw, "The landed position still has to be drawn");
+    check(!endpoint.scheduleFrame, "Then nothing is left to draw");
 }
 }
 
@@ -1318,7 +1332,7 @@ void rendererFailureAbandonsTheDrag() {
 void rendererFailureLandsAnimations() {
     Timed timed;
     timed.step();
-    check(timed.session.beginAnimationFrame(), "The transition runs");
+    check(timed.session.prepareFrame().scheduleFrame, "The transition runs");
     failRenderer(timed.claim, timed.session);
     check(!test::requireValue(timed.ui.animating()), "The transition lands at once");
     check(!timed.session.animationDue() && !timed.wait(), "Nothing is left to schedule");
@@ -1433,6 +1447,133 @@ int removeAtEachReadOfAHostFrame(Shown shown, Remover remover) {
         const auto next = paint();
         check(!world.ui.stopReason() && drawsOthersOnly(next) && drawsKeep(next), "The next frame goes on without it");
     }
+}
+
+void staleFrameDoesNotReadAReplacement() {
+    World world;
+    const auto original = test::requireValue(world.ui.addLabel({.id = "reused", .value = u"Original"}));
+    world.more.push_back([original] { return layout::component(original); });
+    world.session.arrange();
+    const Frame retained = world.session.frame();
+    check(retained.find(original), "The retained frame contains the original label");
+    check(bool(original.remove()), "Retire the original label");
+    const auto replacement = test::requireValue(world.ui.addLabel({.id = "reused", .value = u"Replacement"}));
+    int reads = 0;
+    check(bool(replacement.connectSource({[&] { ++reads; return std::u16string(u"Replacement"); },
+                                         test::ignoreNotifications})), "Connect the replacement source");
+    reads = 0;
+    detail::Text text;
+    detail::ShapedMeasure shaped(text);
+    detail::RecordingCanvas canvas(600, 400, {0, 0, 0});
+    detail::paintDesktop(canvas, retained, 1.f, true, world.ui, webAppearance(), text, shaped);
+    check(reads == 0, "A stale placement never reads the replacement source");
+    check(std::none_of(canvas.list.commands.begin(), canvas.list.commands.end(), [](const auto& command) {
+        return command.type == detail::DrawCommand::Type::beginGroup && command.owner == "reused";
+    }), "A stale placement contributes no paint group");
+}
+
+void staleFrameDoesNotHitAReplacement() {
+    World world;
+    const auto original = test::requireValue(world.ui.addButton({.id = "reused", .label = u"Original"}));
+    world.buttons.push_back(original);
+    world.session.arrange();
+    const Frame retained = world.session.frame();
+    const auto* item = retained.find(original);
+    check(item, "The original button was arranged");
+    const int x = item->bounds.x + 1, y = item->bounds.y + 1;
+    check(test::hitAt(retained, x, y) == item, "The original geometry can be hit while live");
+    check(bool(original.remove()), "Retire the original button");
+    const auto replacement = test::requireValue(world.ui.addButton({.id = "reused", .label = u"Replacement"}));
+    check(retained.hit(x, y).status == Status::notFound, "Old geometry cannot be hit after identifier reuse");
+    world.buttons = {replacement};
+    world.session.arrange();
+    const auto& fresh = world.session.frame();
+    check(fresh.find(replacement) && test::hitAt(fresh, x, y) == fresh.find(replacement),
+          "A fresh arrangement can hit the replacement");
+}
+
+void appearanceRetirementSkipsPaintAndKeepsOrder() {
+    World world;
+    for (const auto* id : {"earlier", "current", "after", "last"}) {
+        const auto label = test::requireValue(world.ui.addLabel({.id = id, .value = u"Label"}));
+        world.more.push_back([label] { return layout::component(label); });
+    }
+    world.session.arrange();
+    const Frame retained = world.session.frame();
+    struct ReentrantLook : test::Look {
+        ReentrantLook() : Look("Reentrant paint") {}
+        mutable int palettes = 0;
+        std::function<void()> change;
+        Palette onPalette() const override {
+            if (++palettes == 3) change();
+            return Look::onPalette();
+        }
+    } look;
+    look.change = [&] {
+        check(bool(std::get<LabelHandle>(retained.items[0].component).remove()), "Retire the earlier label");
+        check(bool(std::get<LabelHandle>(retained.items[1].component).remove()), "Retire the current label");
+        for (int i = 0; i < 64; ++i)
+            test::requireValue(world.ui.addLabel({.id = "new" + std::to_string(i), .label = u"New"}));
+    };
+    detail::Text text;
+    detail::ShapedMeasure shaped(text);
+    detail::RecordingCanvas canvas(600, 400, {0, 0, 0});
+    detail::paintDesktop(canvas, retained, 1.f, true, world.ui, look, text, shaped);
+    check(look.palettes == 5 && !world.ui.stopReason(), "Painting continues through the surviving placements");
+    std::vector<Id> painted;
+    for (const auto& command : canvas.list.commands)
+        if (command.type == detail::DrawCommand::Type::beginGroup) painted.push_back(command.owner);
+    check(painted == std::vector<Id>{"earlier", "after", "last"}, "The current label contributes no paint and the order is retained");
+}
+
+void appearanceMutationKeepsSurvivingArrangement() {
+    auto ui = test::createUi();
+    const auto earlier = test::requireValue(ui->addButton({.id = "earlier", .label = u"Earlier"}));
+    const auto current = test::requireValue(ui->addButton({.id = "current", .label = u"Current"}));
+    const auto after = test::requireValue(ui->addButton({.id = "after", .label = u"After"}));
+    const auto last = test::requireValue(ui->addButton({.id = "last", .label = u"Last"}));
+    const auto root = layout::column({layout::component(earlier), layout::component(current),
+                                      layout::component(after), layout::component(last)}, 0, 0);
+    struct ReentrantLook : test::Look {
+        ReentrantLook() : Look("Reentrant arrangement") {}
+        mutable int heights = 0;
+        std::function<void()> change;
+        int onButtonHeight(int line, float scale) const override {
+            if (++heights == 2 && change) change();
+            return Look::onButtonHeight(line, scale);
+        }
+    } look;
+    test::FakeMeasure measure;
+    ScrollState scroll;
+    const auto control = arrange(root, *ui, look, measure, 600, 400, 1.f, scroll);
+    check(control.result && control.items.size() == 4, "The control arranges four buttons");
+    look.heights = 0;
+    look.change = [&] {
+        check(bool(earlier.remove()) && bool(current.remove()), "Retire the earlier and current buttons");
+        for (int i = 0; i < 64; ++i)
+            test::requireValue(ui->addButton({.id = "new" + std::to_string(i), .label = u"New"}));
+    };
+    const auto frame = arrange(root, *ui, look, measure, 600, 400, 1.f, scroll);
+    check(frame.result && look.heights == 4 && frame.items.size() == 4, "Pending removal allows safe completion");
+    for (std::size_t i = 2; i < frame.items.size(); ++i) {
+        check(frame.items[i].id == control.items[i].id && frame.items[i].bounds == control.items[i].bounds,
+              "Survivors retain their order and geometry");
+    }
+}
+
+void measurementStopEndsArrangement() {
+    auto ui = test::createUi();
+    const auto label = test::requireValue(ui->addLabel({.id = "label", .value = u"Label"}));
+    const auto reader = test::requireValue(ui->addLabel({.id = "reader", .label = u"Reader"}));
+    check(bool(reader.connectSource({[]() -> std::u16string { throw std::runtime_error("Read failed"); },
+                                    test::ignoreNotifications})), "Connect the on-demand reader");
+    test::CallingMeasure measure;
+    int calls = 0;
+    measure.call = [&] { if (++calls == 1) (void)reader.describe(); };
+    ScrollState scroll;
+    const auto frame = arrange(layout::component(label), *ui, webAppearance(), measure, 600, 400, 1.f, scroll);
+    check(frame.result.status == Status::failed && ui->stopReason(), "The failed source stops the arrangement");
+    check(calls == 1, "Measurement stops calling application code after the environment stops");
 }
 
 constexpr Shown everyShown[] = {Shown::field, Shown::scrollbar, Shown::menu, Shown::tooltip};
@@ -1786,6 +1927,31 @@ TEST(HostSession, rendererFailureLandsAnimations) {
 // Legacy case: renderer_failure_stops_timers_and_drops_the_frame
 TEST(HostSession, rendererFailureStopsTimersAndDropsTheFrame) {
     rendererFailureStopsTimersAndDropsTheFrame();
+}
+
+// Legacy case: A stale frame does not read a replacement
+TEST(HostSession, staleFrameDoesNotReadAReplacement) {
+    staleFrameDoesNotReadAReplacement();
+}
+
+// Legacy case: A stale frame does not hit a replacement
+TEST(HostSession, staleFrameDoesNotHitAReplacement) {
+    staleFrameDoesNotHitAReplacement();
+}
+
+// Legacy case: Appearance retirement skips paint and keeps order
+TEST(HostSession, appearanceRetirementSkipsPaintAndKeepsOrder) {
+    appearanceRetirementSkipsPaintAndKeepsOrder();
+}
+
+// Legacy case: Appearance mutation keeps surviving arrangement
+TEST(HostSession, appearanceMutationKeepsSurvivingArrangement) {
+    appearanceMutationKeepsSurvivingArrangement();
+}
+
+// Legacy case: Measurement stop ends arrangement
+TEST(HostSession, measurementStopEndsArrangement) {
+    measurementStopEndsArrangement();
 }
 
 // Legacy case: #337 a source removes a component while arranging or painting

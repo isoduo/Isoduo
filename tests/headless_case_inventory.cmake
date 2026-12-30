@@ -9,6 +9,13 @@ if(DEFINED ADDITIONS)
     "list_page.focusUsesReplacementSelection\tAll\tFocus uses replacement selection"
     "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections")
   foreach(name IN ITEMS
+      drawing_measurement_keeps_requested_text
+      drawing_measurement_stops_before_more_callbacks
+      palette_retires_drawing_area
+      running_frame_keeps_original_callback)
+    list(APPEND crosswalk "drawing_area.${name}\tAll\t${name}")
+  endforeach()
+  foreach(name IN ITEMS
       cut_rechecks_selection_after_clipboard_write
       paste_rechecks_intent_after_clipboard_reads
       rich_writer_accepts_only_submitted_styles
@@ -35,6 +42,7 @@ if(DEFINED ADDITIONS)
       source_read_retires_a_component_from_the_frame
       stop_discards_an_unfinished_frame_and_requests
       stop_during_initial_layout_skips_dispatch
+      stopped_frame_leaves_independent_session_running
       thrown_callback_skips_later_callbacks_and_layout)
     list(APPEND crosswalk "host_session_frame.${name}\tDesktop\t${name}")
   endforeach()

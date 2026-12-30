@@ -1,6 +1,8 @@
 #pragma once
 #include "isoduo/appearance.hpp"
 
+namespace isoduo { struct Placement; }
+
 namespace isoduo::detail {
 class UiState;
 
@@ -12,7 +14,8 @@ inline bool isBuiltinAppearance(const Appearance& appearance) noexcept {
 
 class AppearanceCalls {
 public:
-    AppearanceCalls(const Appearance& appearance, UiState& ui) noexcept : appearance_(appearance), ui_(ui) {}
+    AppearanceCalls(const Appearance& appearance, UiState& ui, const Placement* painted = nullptr) noexcept
+        : appearance_(appearance), ui_(ui), painted_(painted) {}
 
     std::string_view name() const;
     bool supports(const ThemeVariant& variant) const;
@@ -24,9 +27,10 @@ public:
     const ComponentPresentation& componentPresentation() const;
     ComponentPresentation componentPresentation(Density density) const;
 private:
-    // Defined in core_internal.hpp, after UiState, and used only by appearance_calls.cpp.
+    // Defined and used only in appearance_calls.cpp.
     template<class Body> std::invoke_result_t<Body&> call(const char* where, Body&& body) const;
     const Appearance& appearance_;
     UiState& ui_;
+    const Placement* painted_;
 };
 }

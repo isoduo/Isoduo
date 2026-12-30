@@ -253,7 +253,7 @@ public:
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<DropdownHandle>(); }
     void arrange(ComponentLayout& c) const override {
         const auto read = c.read();
-        auto& p = c.placement; auto s = *read.describe();
+        auto& p = c.placement; auto s = c.describe();
         // The box (and its ring) frames the name, the value row and any error text: all of it keeps a ring's thickness
         // from the edge, focused or not.
         const int ring = read.focusRingWidth(c.appearance, c.scale);

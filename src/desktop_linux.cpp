@@ -376,14 +376,14 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             }
             if (prepared.disposition != Disposition::draw) return;
             // A handoff satisfies redraws through the final layout. Keep work raised by that layout.
-            dirty = hostSession.layoutNeeded();
+            dirty = prepared.redrawNextFrame;
             const auto listStart = measureFrame ? PerfClock::now() : PerfClock::time_point{};
             const auto [width, height, scale] = hostSession.geometry();
             prepareAtlas(scale);
             RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::displayList);
             std::optional<RecordingCanvas> recording;
             try {
-                HostInput{state}.withFrameTime(prepared.time, [&](auto) {
+                hostSession.drawPreparedFrame(prepared, [&] {
                     recording.emplace(width, height, state.effectivePalette(appearance).background);
                     paintDesktop(*recording, hostSession.frame(), scale, focused, ui, appearance, text, measure);
                 });

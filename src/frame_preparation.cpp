@@ -5,6 +5,11 @@ HostSession::PreparedFrame HostSession::prepareFrame(bool redraw, bool hidden, F
     return preparation_.prepare(*this, redraw, hidden, opportunity);
 }
 
+void HostSession::drawPreparedFrame(const PreparedFrame& frame, const std::function<void()>& draw) {
+    if (frame.disposition != FrameDisposition::draw || !frame.time) return;
+    hostInput().withFrameTime(frame.time, [&](Clock::time_point) { draw(); });
+}
+
 void HostSession::setFrameHidden(bool hidden) {
     preparation_.windowHidden = hidden;
     if (hidden) {
@@ -95,7 +100,8 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
         if (interrupted()) return;
 
         transitionPending = state.animationRunning();
-        result.scheduleFrame = transitionPending || state.framesReady() || host.layoutNeeded();
+        result.redrawNextFrame = host.layoutNeeded();
+        result.scheduleFrame = transitionPending || state.framesReady() || result.redrawNextFrame;
         result.disposition = redrawPending ? FrameDisposition::draw : FrameDisposition::complete;
         if (redrawPending) result.time = time;
         deferredTime.reset();

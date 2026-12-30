@@ -15,8 +15,8 @@ std::optional<ComponentRead> readOf(UiState& ui, ComponentLookup lookup) {
     if (const auto* component = ui.find(lookup.id)) return ComponentRead(ui, *component);
     return std::nullopt;
 }
-ComponentRead::ComponentRead(UiState& ui, const Component& component)
-    : ui_(ui), identity_(ui.identityOf(component)), kind_(component.kind) {}
+ComponentRead::ComponentRead(UiState& ui, const Component& component, const Placement* painted)
+    : ui_(ui), painted_(painted), identity_(ui.identityOf(component)), kind_(component.kind) {}
 bool ComponentRead::hasInstance() const {
     return identity_ && ui_.sameInstance(*identity_);
 }
@@ -135,7 +135,7 @@ bool ComponentRead::focusInPage(std::size_t page) const {
     return member != ui_.pageMembers_.end() && member->second.first == id() && member->second.second == page;
 }
 std::u16string ComponentRead::text() const {
-    if (!hasInstance()) return {};
+    if (!hasInstance() || (painted_ && (ui_.stopped() || ui_.retiredComponent(painted_->component)))) return {};
     return ui_.text(id());
 }
 std::u16string ComponentRead::labelTargetError() const {
@@ -194,9 +194,9 @@ std::optional<Color> ComponentRead::namedColor(std::string_view name) const {
     return ui_.namedColor(id(), name);
 }
 const PresentationSettings& ComponentRead::settings() const { return ui_.presentation(); }
-AppearanceCalls ComponentRead::appearanceCalls(const Appearance& appearance) const { return AppearanceCalls(appearance, ui_); }
+AppearanceCalls ComponentRead::appearanceCalls(const Appearance& appearance) const { return AppearanceCalls(appearance, ui_, painted_); }
 int ComponentRead::focusRingWidth(const Appearance& appearance, float scale) const {
-    return detail::focusRingWidth(ui_, appearance, scale);
+    return detail::focusRingWidth(ui_, appearance, scale, painted_);
 }
 InstanceState* ComponentRead::instance() const {
     if (!hasInstance()) return nullptr;

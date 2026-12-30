@@ -24,14 +24,18 @@ detail::TextHit textHit(const Placement& p, int x, int y) noexcept {
 }
 }
 const Placement* detail::hitPlacement(const Frame& frame, int x, int y) {
-    return findHit(frame, [&](const Placement& p) { return componentType(p.kind).hit(p, x, y); });
+    const auto* owner = UiState::frameOwner(frame);
+    return findHit(frame, [&](const Placement& p) {
+        return (!owner || !owner->retiredComponent(p.component)) && componentType(p.kind).hit(p, x, y);
+    });
 }
 Query<const Placement*> Frame::hit(int x, int y) const noexcept {
-    auto* owner = ownerThread_ == std::this_thread::get_id() && !ownerLifetime_.expired() ? ownerState_ : nullptr;
+    auto* owner = detail::UiState::frameOwner(*this);
     return detail::publicOperation(owner, [&]() -> Query<const Placement*> {
         if (!result) return {result.status, result.message, {}};
         bool invalid = false;
         const auto* placement = findHit(*this, [&](const Placement& p) {
+            if (owner && owner->retiredComponent(p.component)) return false;
             if (const auto* type = detail::findComponentType(p.kind)) return type->hit(p, x, y);
             return invalid = true;
         });
