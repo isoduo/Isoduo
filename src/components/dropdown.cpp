@@ -54,10 +54,14 @@ template <> struct TypeModule<DropdownHandle> {
                 return {};
             },
             [&value](ComponentWrite& c) -> Result {
-                auto& field = at(c).connection;
-                if (field.value == value) return {};
+                bool same = false;
+                if (auto access = c.inspectInstance("DropdownHandle::select", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        same = instance.state<State>()->connection.value == value;
+                        return {};
+                    }); !access) return access;
+                if (same) return {};
                 (void)c.setError(u"");  // choosing an item clears the error even when no write answers
-                return field.edit(c, value);
+                return DropdownConnection::edit(c, value);
             }};
     }
     static auto open() {
@@ -68,19 +72,21 @@ template <> struct TypeModule<DropdownHandle> {
                 return {};
             },
             [](ComponentWrite& c) -> Result {
-                auto& state = at(c);
                 if (auto r = c.focus(); !r) return r;
-                if (auto r = c.configurationAccess(true); !r) return r;  // focus runs application code
-                c.openPopup();
-                const auto& value = state.connection.value;
-                const auto& items = state.connection.policy.items;
-                auto current = std::find_if(items.begin(), items.end(), [&](const auto& o) { return o.enabled && value && o.value == *value; });
-                if (current == items.end()) current = std::find_if(items.begin(), items.end(), [](const auto& o) { return o.enabled; });
-                state.reveal = true;
-                state.scroll.offset = 0;
-                state.candidate = current == items.end() ? std::nullopt : std::optional<OptionValue>(current->value);
-                c.invalidate();
-                return {};
+                if (auto r = c.openPopup(); !r) return r;
+                const auto result = c.updateInstance("DropdownHandle::open", [](ComponentWrite::Instance& instance) -> Result {
+                    auto& state = *instance.state<State>();
+                    const auto& value = state.connection.value;
+                    const auto& items = state.connection.policy.items;
+                    auto current = std::find_if(items.begin(), items.end(), [&](const auto& o) { return o.enabled && value && o.value == *value; });
+                    if (current == items.end()) current = std::find_if(items.begin(), items.end(), [](const auto& o) { return o.enabled; });
+                    state.reveal = true;
+                    state.scroll.offset = 0;
+                    state.candidate = current == items.end() ? std::nullopt : std::optional<OptionValue>(current->value);
+                    return {};
+                });
+                if (result) c.invalidate();
+                return result;
             }};
     }
     static auto cancel() {
@@ -111,12 +117,20 @@ template <> struct TypeModule<DropdownHandle> {
                 return {};
             },
             [&value](ComponentWrite& c) -> Result {
-                auto& state = at(c);
                 if (auto r = c.focus(); !r) return r;
-                state.candidate = value;
-                state.reveal = true;
-                c.invalidate();
-                return {};
+                if (auto r = c.available(); !r) return r;
+                if (!c.popupOpen() || !c.focused()) return {Status::busy, u"The dropdown is no longer active"};
+                const auto result = c.updateInstance("DropdownHandle::focus", [&](ComponentWrite::Instance& instance) -> Result {
+                    auto& state = *instance.state<State>();
+                    const auto* option = item(state, value);
+                    if (!option) return {Status::invalidValue, u"Unknown option"};
+                    if (!option->enabled) return {Status::disabled, {}};
+                    state.candidate = value;
+                    state.reveal = true;
+                    return {};
+                });
+                if (result) c.invalidate();
+                return result;
             }};
     }
     static auto confirm() { return confirmOperation<DropdownHandle>("DropdownHandle::confirm"); }
@@ -143,12 +157,11 @@ template <> struct TypeModule<DropdownHandle> {
     static Result openByInput(ComponentWrite& c) { return c.handle<DropdownHandle>().open(); }
     static Result keyDown(ComponentWrite& c, KeyPress key) {
         return c.scoped([&]() -> Result {
-            auto& state = at(c);
             if (key.key == Key::escape) { c.closePopup(); return {}; }
             if (key.key == Key::enter || key.key == Key::space) {
                 if (key.repeat) return {};
                 if (!c.popupOpen()) return openByInput(c);
-                const auto candidate = state.candidate;
+                const auto candidate = at(c).candidate;
                 c.closePopup();
                 return candidate ? choose(c, *candidate) : Result{};
             }
@@ -157,6 +170,7 @@ template <> struct TypeModule<DropdownHandle> {
             if (key.key == Key::home) direction = 1;
             if (key.key == Key::end) direction = -1;
             if (!direction) return {};
+            auto& state = at(c);
             const auto& items = state.connection.policy.items;
             int n = static_cast<int>(items.size()), index = direction > 0 ? -1 : n;
             if (key.key != Key::home && key.key != Key::end)
@@ -174,9 +188,12 @@ template <> struct TypeModule<DropdownHandle> {
         c.armPointer(option, c.popupOpen() && option && *option < items.size() ? std::optional<OptionValue>(items[*option].value) : std::nullopt);
     }
     static Result pointerUp(ComponentWrite& c, const PointerRelease& release) {
-        const auto& items = at(c).connection.policy.items;
         if (release.pressedValue) {
-            if (!c.popupOpen() || !release.option || *release.option >= items.size() || items[*release.option].value != *release.pressedValue) return {};
+            {
+                const auto& items = at(c).connection.policy.items;
+                if (!c.popupOpen() || !release.option || *release.option >= items.size() ||
+                    items[*release.option].value != *release.pressedValue) return {};
+            }
             c.closePopup();
             return choose(c, *release.pressedValue);
         }
