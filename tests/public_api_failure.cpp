@@ -4195,15 +4195,19 @@ TEST(public_api_failure_allocation, Source_notification_contains_framework_alloc
     const auto text = test::requireValue(ui->addTextField({.id = "text"}));
     bool inject = false;
     int reads = 0;
-    check(bool(text.connectSource({[&] {
+    const std::function<void()> ignoreDisconnect = [] {};
+    Source<std::u16string> textSource;
+    textSource.read = [&] {
         ++reads;
         std::u16string value(inject ? 256 : 128, u'a');
         if (inject) allocationsBeforeFailure = 0;
         return value;
-    }, [&](std::function<void()> notification) {
+    };
+    textSource.subscribe = [&](std::function<void()> notification) {
         changed = std::move(notification);
-        return [] {};
-    }})), "Connect an application text source");
+        return ignoreDisconnect;
+    };
+    check(bool(text.connectSource(std::move(textSource))), "Connect an application text source");
     inject = true;
     {
         RejectAllocations reject(-1, true);
