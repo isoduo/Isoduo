@@ -126,6 +126,10 @@ function(expect event base tested expected_classification expected_reason diagno
       expect_field(ordinary checks ${id}@windows-clang-cl-release scope)
       expect_field(ON checks ${id}@windows-clang-cl-release actual)
     endforeach()
+    foreach(preset IN ITEMS windows-clang-cl-release windows-clang-cl-debug)
+      expect_field(trial checks windows_diagnostic_trial@${preset} status)
+      expect_field(ordinary checks windows_diagnostic_trial@${preset} scope)
+    endforeach()
     # Trials are listed beside the required inventory and never join it.
     set(required 0)
     string(JSON size LENGTH "${plan}" checks)

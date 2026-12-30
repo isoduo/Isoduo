@@ -278,6 +278,16 @@ handshake. Record first-attempt results and elapsed time for both configurations
 against the tested revision. Keep real device resets and RenderDoc inspection
 as separate trials.
 
+Render runs the two capture checks in its Debug and Release jobs as the advisory
+trial `windows_diagnostic_trial`. The required test selection leaves them out.
+PR verification lists the trial once per configuration, and each run, including
+`main` and tag pushes, uploads
+`windows-diagnostic-trial-<preset>-<sha>-<run>-<attempt>` with the JUnit result.
+Before promotion require 20 consecutive distinct eligible revisions on which
+both checks pass on the first attempt in both configurations. Investigate a
+failure or an unavailable observer and restart the count. Hosted results, a
+controlled failure and runner cost are pending.
+
 ## Release candidates only
 
 [Release](../.github/workflows/release.yml) currently checks eligibility and

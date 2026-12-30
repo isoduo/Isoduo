@@ -102,10 +102,25 @@ jobs:
       - name: Install pinned Vulkan test tools
         run: cmake -P cmake/InstallVulkanTools.cmake
       - name: Configure Release
-        run: cmake --preset windows-clang-cl-release -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON
+        run: cmake --preset windows-clang-cl-release -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON -DISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT=ON
       - name: Build Release
         id: build
         run: cmake --build --preset windows-clang-cl-release
+      - name: Trial the Windows diagnostic output (DG03)
+        id: diagnostic_trial
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          ctest --preset windows-clang-cl-release -C Release --timeout 900 --no-tests=error -V -R '^windows_diagnostic_'
+          --output-junit windows-diagnostic-trial.xml
+      - name: Keep the diagnostic output trial result
+        if: ${{ !cancelled() && steps.diagnostic_trial.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diagnostic-trial-windows-clang-cl-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/Release/windows-diagnostic-trial.xml
+          if-no-files-found: error
       - name: Check startup failure without Mesa
         run: cmake -E env -- build/Release/isoduo_renderer_failure_tests.exe --gdi-version
       - name: Test Vulkan startup before registering lavapipe
@@ -136,7 +151,7 @@ jobs:
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: >-
           ctest --preset windows-clang-cl-release --timeout 900
-          -LE '^(package-consumer|static-analysis)$' -E "$env:NATIVE_TESTS|^vulkan_no_driver$"
+          -LE '^(package-consumer|static-analysis)$' -E "$env:NATIVE_TESTS|^vulkan_no_driver$|^windows_diagnostic_"
       - name: Check desktop package and consumers
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -195,6 +210,7 @@ jobs:
             windows-clang-cl-release ${{ steps.static.outcome }} exception_checks
             windows-clang-cl-release ${{ steps.gallery.outcome != 'success' && steps.gallery.outcome || steps.gallery_verify.outcome }} pr04_gallery_trial
             windows-clang-cl-release ${{ steps.pr03.outcome }} pr03_font_trial
+            windows-clang-cl-release ${{ steps.diagnostic_trial.outcome }} windows_diagnostic_trial
 
   validation:
     name: Rendering and Vulkan validation / Windows Debug
@@ -220,7 +236,7 @@ jobs:
       - name: Register Khronos validation layer
         run: cmake -DKIND=ExplicitLayers "-DMANIFEST=${{ runner.temp }}/isoduo-vulkan-tools/sdk/Bin/VkLayer_khronos_validation.json" -P cmake/RegisterVulkanManifest.cmake
       - name: Configure Debug validation
-        run: cmake --preset windows-clang-cl-debug -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON -DISODUO_TEST_VULKAN_VALIDATION=ON
+        run: cmake --preset windows-clang-cl-debug -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON -DISODUO_TEST_VULKAN_VALIDATION=ON -DISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT=ON
       - name: Build Debug render tests
         id: build
         run: >-
@@ -230,6 +246,26 @@ jobs:
           isoduo_renderer_failure_tests isoduo_renderer_internal_error_tests
           isoduo_desktop_stop_tests isoduo_desktop_timers_tests isoduo_diagnostic_queue_tests
           isoduo_diagnostics_tests isoduo_settings_demo_revision
+      - name: Build the diagnostic output trial
+        id: diagnostic_build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: cmake --build --preset windows-clang-cl-debug --target isoduo_windows_diagnostic_output
+      - name: Trial the Windows diagnostic output (DG03)
+        id: diagnostic_trial
+        if: ${{ !cancelled() && steps.diagnostic_build.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          ctest --preset windows-clang-cl-debug -C Debug --timeout 900 --no-tests=error -V -R '^windows_diagnostic_'
+          --output-junit windows-diagnostic-trial.xml
+      - name: Keep the diagnostic output trial result
+        if: ${{ !cancelled() && steps.diagnostic_trial.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diagnostic-trial-windows-clang-cl-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/Debug/windows-diagnostic-trial.xml
+          if-no-files-found: error
       - name: Check identifier names
         id: naming
         run: ctest --preset windows-clang-cl-debug -R '^identifier_naming'
@@ -272,3 +308,4 @@ jobs:
             windows-clang-cl-debug ${{ steps.startup.outcome }} vulkan_no_driver
             windows-clang-cl-debug ${{ steps.diagnostics.outcome }} renderer_failure
             windows-clang-cl-debug ${{ steps.validation.outcome }} vulkan
+            windows-clang-cl-debug ${{ steps.diagnostic_build.outcome != 'success' && steps.diagnostic_build.outcome || steps.diagnostic_trial.outcome }} windows_diagnostic_trial
