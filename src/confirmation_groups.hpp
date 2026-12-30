@@ -81,17 +81,7 @@ public:
 
     void removeButton(const Id& button) { groups_.erase(button); }
 
-    std::optional<Id> removeField(const Id& field) {
-        for (auto group = groups_.begin(); group != groups_.end(); ++group) {
-            auto& members = group->second.members;
-            if (!std::erase_if(members, [&](const auto& member) { return member.id == field; }))
-                continue;
-            if (!members.empty()) return std::nullopt;
-            auto dissolved = groups_.extract(group);
-            return std::move(dissolved.key());
-        }
-        return std::nullopt;
-    }
+    std::optional<Id> removeField(const Id& field);
 
 private:
     struct Group {
