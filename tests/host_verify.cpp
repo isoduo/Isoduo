@@ -1210,6 +1210,10 @@ int demoCompare(const std::filesystem::path& evidence) {
 
 void tabsNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder) {
     Fixture f(appearance, true);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("C09-native", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& h = f.form.handles;
     h.name.setValue(u"draft");
     h.tabs.focus(); f.settle();
@@ -1402,6 +1406,10 @@ void hoverNative(const Appearance& appearance, Report& report) {
 // Native twin of the core focus-visibility cases (#72): real window messages drive the display state.
 void focusVisibilityNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance, true);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("F72-native-focus-visibility", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& state = detail::access(f.form.ui);
     BOOL systemOn = FALSE; SystemParametersInfoW(SPI_GETKEYBOARDCUES, 0, &systemOn, 0);
     auto shown = [&] { return f.form.ui.focusIndicatorVisible(); };
@@ -1565,6 +1573,10 @@ void longDropdownNative(const Appearance& appearance, Report& report) {
     auto root=layout::row({layout::component(dropdown)},8);
     DesktopConfig settings; DesktopHost host(ui,appearance,[&] { return root; },scroll,settings,false,true);
     ShowWindow(host.window(),SW_SHOWNOACTIVATE); host.forceScale(1.f); host.clientSize(640,480);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("DD-native", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     dropdown.open(); host.pump(); host.paint();
     auto post=[&](UINT message,WPARAM w,LPARAM l) { PostMessageW(host.window(),message,w,l); host.pump(); };
     auto region=host.frame().regions.back();
@@ -1663,6 +1675,10 @@ void enterActivatesOnce(const Appearance& appearance, Report& report) {
 
 void pointerActivationRules(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("AC06-F10-N02", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     f.form.handles.apply.focus(); f.settle();
     auto apply = f.center(f.ids.apply);
     f.mouse(WM_LBUTTONDOWN, apply, MK_LBUTTON);
@@ -1715,6 +1731,10 @@ bool checkClipboardTrial(Fixture& f, Report& report, detail::WindowsClipboard& c
 void pointerSelectionAndClipboard(const Appearance& appearance, Report& report, bool trial = false) {
     Fixture f(appearance);
     if (trial && !beginClipboardTrial(f, report)) return;
+    if (!trial && !focusFixtureWindow(f.host.window())) {
+        report.check("AC08-pointer-clipboard", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& ui = f.form.ui;
     detail::access(ui).setValue(f.ids.name, u"Alpha 中文");
     f.host.paint();
@@ -2370,6 +2390,10 @@ void clipboardContention(const Appearance& appearance, Report& report, bool tria
 
 void sliderNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("F09-slider", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     f.form.handles.volume.focus(); f.settle();
     f.tap(VK_RIGHT);
     bool step = test::requireValue(f.form.handles.volume.draft()) == 45 && f.form.volumeApplied() == 40;
