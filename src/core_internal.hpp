@@ -529,6 +529,7 @@ public:
     Result pasteClipboard(std::string_view id);  // Ctrl+V: styles come along when the clipboard holds a matching payload
     Result copy(std::string_view id);  // writes the selection to the clipboard
     Result cut(std::string_view id);
+    Clipboard* clipboard() const { return clipboard_; }
     void setClipboard(Clipboard* clipboard) { pendingClipboard_.reset(); ++clipboardGeneration_; clipboard_ = clipboard; }
     void setAsyncClipboard(AsyncClipboard* clipboard) { pendingClipboard_.reset(); ++clipboardGeneration_; asyncClipboard_ = clipboard; }
     Result completeClipboard(ClipboardDelivery delivery);

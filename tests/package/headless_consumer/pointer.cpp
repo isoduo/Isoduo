@@ -1,6 +1,7 @@
 #include <isoduo/testing.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 #include "fixed_measure.hpp"
 
 using namespace isoduo;
@@ -228,6 +229,110 @@ void rejectedCallsAreDiagnosed() {
           "An ambiguous single query is diagnosed");
 }
 
+// Handlers reach the clipboard through the session's substitute, whichever way the test triggers them.
+void handlersUseTheSubstituteClipboard() {
+    using namespace std::chrono_literals;
+    enum class Outcome { success, rejection, failure };
+    struct Service final : Clipboard {
+        Outcome outcome = Outcome::success;
+        int writes = 0;
+        int reads = 0;
+        std::u16string written;
+        bool writeText(std::u16string_view text) override {
+            ++writes;
+            if (outcome == Outcome::failure) throw std::runtime_error("substitute failure");
+            written = text;
+            return outcome == Outcome::success;
+        }
+        Query<std::u16string> readText() override {
+            ++reads;
+            return {Status::ok, {}, u"Z"};
+        }
+    };
+    for (const bool byClick : {true, false}) {
+        for (const auto outcome : {Outcome::success, Outcome::rejection, Outcome::failure}) {
+            FixedMeasure measure;
+            auto clipboard = std::make_unique<Service>();
+            auto& service = *clipboard;
+            service.outcome = outcome;
+            auto created = TestingSession::createWithClipboard(std::move(clipboard));
+            check(bool(created), "Create a session with a substitute");
+            auto& session = **created.get();
+            auto& ui = **session.ui().get();
+            auto field = ui.addTextField({.id = "field"});
+            auto button = ui.addButton({.id = "button", .label = u"Copy"});
+            check(field && button &&
+                  field.get()->connectSource({[] { return std::u16string(u"abc"); },
+                                              [](std::function<void()>) { return [] {}; }}) &&
+                  field.get()->connectImmediate([](const Change<TextFieldHandle>&) { return Result{}; }) &&
+                  ui.semantics().perform({"field"}, Verb::select, Selection{0, 3}), "Select the text to copy");
+            Status handled = Status::busy;
+            check(bool(button.get()->bind([&] {
+                auto copied = field.get()->copy();
+                handled = copied.status;
+                return copied;
+            })), "Bind a copying handler");
+            check(bool(session.setPointerPage(webAppearance(), measure, [&] {
+                return layout::column({layout::component(*field.get()), layout::component(*button.get())});
+            }, 320, 240)), "Attach pointer input");
+            const auto target = session.node({"button"});
+            check(bool(target), "Resolve the copy button");
+
+            if (byClick) static_cast<void>(session.click(*target.get()));
+            else static_cast<void>(session.perform(*target.get(), Verb::invoke));
+            const auto expected = outcome == Outcome::success ? Status::ok : Status::failed;
+            check(service.writes == 1 && handled == expected,
+                  byClick ? "A click copies to the substitute" : "A semantic action copies to the substitute");
+            check((service.written == u"abc") == (outcome != Outcome::failure), "The substitute received the selection");
+            check(bool(ui.stopReason()) == (outcome == Outcome::failure), "Only a thrown failure stops the UI");
+            if (outcome != Outcome::failure)
+                check(!field.get()->copy() && service.writes == 1, "The substitute is removed after the call");
+        }
+    }
+
+    auto clipboard = std::make_unique<Service>();
+    auto& service = *clipboard;
+    auto created = TestingSession::createWithClipboard(std::move(clipboard));
+    check(bool(created), "Create a session for the timeline and nesting");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    std::u16string value = u"abc";
+    auto field = ui.addTextField({.id = "field"});
+    auto button = ui.addButton({.id = "button", .label = u"Copy"});
+    auto area = ui.addDrawingArea({.id = "frames"});
+    check(field && button && area &&
+          field.get()->connectSource({[&] { return value; }, [](std::function<void()>) { return [] {}; }}) &&
+          field.get()->connectImmediate([&](const Change<TextFieldHandle>& change) {
+              value = change.value;
+              return Result{};
+          }) && ui.semantics().perform({"field"}, Verb::select, Selection{0, 3}), "Create the targets");
+    FixedMeasure measure;
+    check(session.setPointerPage(webAppearance(), measure, [&] {
+        return layout::column({layout::component(*field.get()), layout::component(*button.get()),
+                               layout::drawingArea(*area.get(), 20)});
+    }, 320, 240) && session.pointer(PointerEventKind::move, -1, -1), "Lay the targets out");
+    check(area.get()->onFrame([&](const FrameInfo&) { return field.get()->copy(); }) &&
+          area.get()->requestFrame() && session.runFrame() && service.writes == 1,
+          "A frame callback copies to the substitute");
+    check(area.get()->requestFrame() && session.runUntilIdle(2, 1ms) && service.writes == 2,
+          "An idle wait copies to the substitute");
+    check(bool(button.get()->bind([&] {
+        const auto nested = session.perform(*session.node({"field"}).get(), Verb::copy);
+        if (!nested) return nested;
+        return field.get()->copy();
+    })), "Bind a nesting handler");
+    const auto target = session.node({"button"});
+    check(target && session.perform(*target.get(), Verb::invoke) && service.writes == 4,
+          "A nested session call leaves the substitute installed for its caller");
+
+    const auto editor = session.node({"field"});
+    const auto menu = menuNodeId("field");
+    check(editor && menu && session.perform(*editor.get(), Verb::contextMenu), "Open the context menu");
+    const auto paste = session.node({*menu.get(), OptionValue{menuPaste}});
+    check(paste && paste.get()->enabled && session.perform(*paste.get(), Verb::invoke) && value == u"Z",
+          "A semantic paste reads the substitute");
+}
+
 int main() {
     const auto counts = combinedInputAndFrames();
     TestingTrace trace(TraceFixtureKind::editor);
@@ -248,4 +353,5 @@ int main() {
     occlusionAndEvents();
     scrollAndVisibility();
     rejectedCallsAreDiagnosed();
+    handlersUseTheSubstituteClipboard();
 }

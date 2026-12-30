@@ -143,6 +143,26 @@ Result TestingSession::setPointerPage(const Appearance& appearance, TextMeasure&
 }
 
 namespace {
+// Installs a session's substitute for one simulated call and puts back what was there. It does
+// nothing without a substitute, so a borrowed UI keeps its own clipboard, or in a nested call.
+class SubstituteClipboard {
+public:
+    SubstituteClipboard(detail::UiState& state, Clipboard* substitute)
+        : state_(state), previous_(state.clipboard()), installed_(substitute && substitute != previous_) {
+        if (installed_) state_.setClipboard(substitute);
+    }
+    ~SubstituteClipboard() {
+        if (installed_) state_.setClipboard(previous_);
+    }
+    SubstituteClipboard(const SubstituteClipboard&) = delete;
+    SubstituteClipboard& operator=(const SubstituteClipboard&) = delete;
+
+private:
+    detail::UiState& state_;
+    Clipboard* previous_;
+    bool installed_;
+};
+
 PointerResult pointerFailure(Status status, std::u16string message = {}) {
     return {{status, std::move(message)}, {}, false, {}};
 }
@@ -174,6 +194,7 @@ PointerResult TestingSession::routePointer(Operation operation) {
     auto& state = detail::access(**current.get());
     return pointerOperation(state, [&]() -> PointerResult {
         const PointerState::InputScope scope(input.sending);
+        const SubstituteClipboard clipboard(state, clipboard_.get());
         return operation(input, state);
     });
 }
@@ -345,7 +366,9 @@ Query<NodeSnapshot> TestingSession::findOne(
 Result TestingSession::perform(const NodeSnapshot& target, Verb verb, Argument argument) const {
     auto current = ui();
     if (!current) return {current.status, std::move(current.message)};
-    return (*current.get())->semantics().performImpl(
+    auto& environment = **current.get();
+    const SubstituteClipboard clipboard(detail::access(environment), clipboard_.get());
+    return environment.semantics().performImpl(
         target.ref, verb, std::move(argument), target.instance, std::source_location::current());
 }
 
@@ -354,6 +377,7 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&] {
+        const SubstituteClipboard clipboard(state, clipboard_.get());
         auto result = state.advanceFrameTime(advance, true, PointerState::claimOf(pointer_));
         if (result.status == Status::invalidValue)
             return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
@@ -366,6 +390,7 @@ Result TestingSession::runFrame() noexcept {
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&]() -> Result {
+        const SubstituteClipboard clipboard(state, clipboard_.get());
         if (auto result = state.advanceFrameTime({}, false, PointerState::claimOf(pointer_)); !result)
             return result;
         return state.dispatchFrames();
@@ -378,6 +403,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&]() -> Result {
+        const SubstituteClipboard clipboard(state, clipboard_.get());
         using Clock = std::chrono::steady_clock;
         if (frameInterval <= Clock::duration::zero())
             return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
@@ -417,13 +443,12 @@ Result TestingSession::routeInput(Action action) const {
         std::atomic_flag& claim;
         PointerState* pointer;
         ~Release() {
-            state.setClipboard(nullptr);
             if (pointer) pointer->sending = false;
             else claim.clear(std::memory_order_release);
         }
     } release{state, state.hostClaimed_, pointer_.get()};
     if (pointer_) pointer_->sending = true;
-    state.setClipboard(clipboard_.get());
+    const SubstituteClipboard clipboard(state, clipboard_.get());
     return detail::publicOperation(&state, [&] { return action(state); });
 }
 

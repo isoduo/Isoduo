@@ -163,8 +163,9 @@ using TraceReplayDriver = std::function<void(TraceReplayStep, std::chrono::milli
 class TestingSession {
 public:
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> create() noexcept;
-    // Owns a substitute used during simulated input. With no substitute,
-    // clipboard requests have no backend.
+    // Owns a substitute installed while this session performs an action, routes input or
+    // runs the timeline, including the application handlers those calls run. With no
+    // substitute, clipboard requests have no backend. The system clipboard is never used.
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> createWithClipboard(
         std::unique_ptr<Clipboard> clipboard) noexcept;
     // The application retains ownership. Destroying the session detaches it.

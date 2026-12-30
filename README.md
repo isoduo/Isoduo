@@ -957,6 +957,13 @@ frame limit diagnostic.
 Requests for areas outside the current layout wait until those areas are
 visible. A UI with a desktop host continues to use the host's timeline.
 
+`TestingSession::createWithClipboard(substitute)` gives a session-owned UI its
+own clipboard. The substitute is installed while the session performs a
+semantic action, routes pointer or keyboard input, or runs the timeline, so
+application handlers reached that way use it too. It is removed when the call
+returns. Calls made directly on the UI or its handles have no clipboard. A
+borrowed UI keeps its own, and the system clipboard is never used by a session.
+
 #### Synthetic scenario traces
 
 `TestingTrace` is an opt-in journal in `Isoduo::Testing`. A fixture records
