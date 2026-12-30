@@ -60,6 +60,14 @@ list(APPEND expected
   removals.semanticDeliveryKeepsHistoricalInstances
   removals.semanticCaptureKeepsUnvisitedIdentity
   removals.semanticHoverRechecksModalAdmission
+  removals.scrollLeavesAStateOwnedRegionRetiredByItsCapture
+  removals.scrollLeavesATextFieldRetiredByItsCapture
+  removals.scrollLeavesADropdownPopupRetiredByItsCapture
+  removals.wheelLeavesAContextMenuClosedByItsCapture
+  removals.scrollRechecksItsDecisionAfterTheCapture
+  removals.hostTextStaysOutOfTheFieldAReadGaveTheInputTo
+  removals.typedTextFollowsTheMenuItWasDeliveredTo
+  removals.hoverRefreshForgetsAPointerThatLeftDuringItsCapture
   sem01.typedInvokeAcrossCapture
   sem01.semanticInvokeAcrossCapture
   sem01.descriptionCannotRetargetDuringCapture

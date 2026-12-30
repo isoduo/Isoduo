@@ -88,8 +88,10 @@ Query<bool> frameInput(const Frame& frame, detail::UiState& owner, bool ownsFram
     }, site);
 }
 
-Query<bool> scrollRegion(const Frame& frame, detail::UiState& owner, const ScrollRegion& region,
-                         std::int64_t requestedOffset) {
+// `requested` answers the offset asked for, from the offset the region is at: a wheel moves from wherever that is once
+// the application's reads have run.
+template<class Requested>
+Query<bool> scrollRegion(const Frame& frame, detail::UiState& owner, const ScrollRegion& region, Requested requested) {
     if (!region.state || owner.retiredComponent(region.component)) return {Status::ok, {}, false};
     if (region.maximum < 0) {
         auto error = owner.rejectUsage("Frame::scrollTo", u"Scroll maximum must be nonnegative");
@@ -99,13 +101,25 @@ Query<bool> scrollRegion(const Frame& frame, detail::UiState& owner, const Scrol
         return p.dropdownPanel && p.component == region.component;
     });
     const bool popupScroll = popup != frame.overlays.end();
-    if (popupScroll && !owner.popupOpen(popup->id)) return {Status::ok, {}, false};
-    // An open dialog blocks the page behind it, but scrolls its own content.
-    if ((frame.modal || owner.modal()) && !popupScroll && !region.modalContent) return {Status::ok, {}, false};
+    const auto popupRevision = owner.popupRevision();
+    const auto admits = [&] {
+        if (owner.stopped() || owner.retiredComponent(region.component)) return false;
+        if (popupScroll && (!owner.popupOpen(popup->id) || owner.popupRevision() != popupRevision)) return false;
+        // An open dialog blocks the page behind it, but scrolls its own content.
+        return popupScroll || region.modalContent || (!frame.modal && !owner.modal());
+    };
+    // The state may belong to the component: it is read only while the region is admitted.
+    const auto target = [&] {
+        return static_cast<int>(std::clamp<std::int64_t>(requested(region.state->offset), 0, region.maximum));
+    };
+    if (!admits() || target() == region.state->offset) return {Status::ok, {}, false};
+    // The capture runs application reads, which may remove the component and its state: ask again before using either.
+    detail::UiState::OperationScope operation(&owner, true);
+    if (!operation.beginRechecked([&] { return admits() ? Result{} : Result{Status::notFound}; }))
+        return {Status::ok, {}, false};
     auto& state = *region.state;
-    const int next = static_cast<int>(std::clamp<std::int64_t>(requestedOffset, 0, region.maximum));
+    const int next = target();
     if (next == state.offset) return {Status::ok, {}, false};
-    detail::UiState::OperationScope operation(&owner);
     if (!region.textField.empty()) {
         // A text field's scrollbar moves by whole lines, at least one per request.
         const int step = std::max(1, region.step);
@@ -128,8 +142,9 @@ Query<bool> scrollRegions(const Frame& frame, detail::UiState& owner, int x, int
         if (!it->clip.contains(x, y) || (blocked && !it->modalContent) || (horizontalOnly && !it->horizontal)) continue;
         if (owner.retiredComponent(it->component)) break;
         if (!it->state) continue;
-        auto moved = scrollRegion(frame, owner, *it, std::int64_t(it->state->offset) - delta);
+        auto moved = scrollRegion(frame, owner, *it, [delta](int offset) { return std::int64_t(offset) - delta; });
         if (!moved || *moved.get()) return moved;
+        if (owner.retiredComponent(it->component)) break;  // removed by a read: the wheel does not pass behind it
     }
     return {Status::ok, {}, false};
 }
@@ -145,7 +160,7 @@ Query<bool> Frame::scrollTo(Ui& ui, const ScrollRegion& region, int requestedOff
     return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [&]() -> Query<bool> {
         if (std::none_of(regions.begin(), regions.end(), [&](const ScrollRegion& r) { return &r == &region; }))
             return {Status::ok, {}, false};
-        return scrollRegion(*this, owner, region, requestedOffset);
+        return scrollRegion(*this, owner, region, [requestedOffset](int) { return std::int64_t(requestedOffset); });
     });
 }
 Query<bool> Frame::wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly) const noexcept {
@@ -154,16 +169,27 @@ Query<bool> Frame::wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly) con
         // An open context menu owns the wheel: it scrolls itself and never the page behind it.
         if (const auto* menu = menuPanel()) {
             if (owner.retiredComponent(menu->component)) return {Status::ok, {}, false};
-            auto* state = owner.menuScroll();
+            const auto* state = owner.menuScroll();
             if (!state || !menu->bounds.contains(x, y)) return {Status::ok, {}, false};
             if (menu->menuMaximum < 0) {
                 auto error = owner.rejectUsage("Frame::wheel", u"Menu scroll maximum must be nonnegative");
                 return {error.status, std::move(error.message), {}};
             }
-            const int next = static_cast<int>(std::clamp<std::int64_t>(std::int64_t(state->offset) - delta, 0, menu->menuMaximum));
-            if (next == state->offset) return {Status::ok, {}, false};
-            detail::UiState::OperationScope operation(&owner);
-            state->offset = next;
+            const int maximum = menu->menuMaximum;
+            const auto target = [&](int offset) {
+                return static_cast<int>(std::clamp<std::int64_t>(std::int64_t(offset) - delta, 0, maximum));
+            };
+            if (target(state->offset) == state->offset) return {Status::ok, {}, false};
+            // A read during the capture may close this menu, or open another in its place.
+            const auto revision = owner.menuRevision();
+            detail::UiState::OperationScope operation(&owner, true);
+            if (!operation.beginRechecked([&] {
+                    return !owner.stopped() && owner.menuRevision() == revision ? Result{} : Result{Status::notFound};
+                })) return {Status::ok, {}, false};
+            auto& scroll = *owner.menuScroll();
+            const int next = target(scroll.offset);
+            if (next == scroll.offset) return {Status::ok, {}, false};
+            scroll.offset = next;
             owner.popupScrolled();
             return {Status::ok, {}, true};
         }
@@ -182,7 +208,7 @@ Query<bool> Frame::wheel(Ui& ui, int x, int y, int delta, bool sidewaysOnly) con
                 return owner.ownsPopupScroll(*it, r);
             });
             if (region == regions.end()) return {Status::ok, {}, false};
-            return scrollRegion(*this, owner, *region, std::int64_t(region->state->offset) - delta);
+            return scrollRegion(*this, owner, *region, [delta](int offset) { return std::int64_t(offset) - delta; });
         }
         return scrollRegions(*this, owner, x, y, delta, sidewaysOnly);
     });
