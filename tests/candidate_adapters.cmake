@@ -86,4 +86,14 @@ foreach(adapter IN ITEMS RunClipboardCandidate RunUiaCandidate)
   # An eligible dispatch whose build fails leaves no receipt.
   run("${adapter} without a build" "failed|execute_process" "${root}/${adapter}" -P "${ci}/${adapter}.cmake")
 endforeach()
+# A build which fails still leaves a table saying nothing ran.
+set(table "${root}/RunUiaCandidate/uia-900-2/outcomes.tsv")
+set(rows "")
+if(EXISTS "${table}")
+  file(READ "${table}" rows)
+endif()
+if(NOT rows MATCHES "\nweb\t0\tpreflight\tnot-started\n" OR
+   NOT rows MATCHES "\nmaterial\t20\titeration\tnot-started\n" OR rows MATCHES "passed")
+  message(SEND_ERROR "Expected an unstarted outcome table: ${rows}")
+endif()
 file(REMOVE_RECURSE "${root}")

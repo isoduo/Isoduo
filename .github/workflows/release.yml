@@ -104,17 +104,27 @@ jobs:
           persist-credentials: false
       - name: Run the UIA stress suite
         id: stress
+        # Shorter than the job, so the outcome table is still uploaded.
+        timeout-minutes: 105
         env:
           RELEASE_DECISION: ${{ needs.decide.result }}
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: cmake -P cmake/ci/RunUiaCandidate.cmake
-      # The UIA evidence directory stays on the discarded runner.
+      # The evidence directory stays on the discarded runner. Only the derived
+      # outcome table and the receipt leave it.
       - name: Upload the receipt
         uses: actions/upload-artifact@v4
         with:
           name: release-stress-${{ github.run_attempt }}-uia
           path: ${{ runner.temp }}/uia-${{ github.run_id }}-${{ github.run_attempt }}/receipt/
           if-no-files-found: error
+      - name: Upload the case outcomes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-${{ github.run_attempt }}-uia
+          path: ${{ runner.temp }}/uia-${{ github.run_id }}-${{ github.run_attempt }}/outcomes.tsv
+          if-no-files-found: warn
       - uses: ./.github/actions/report-checks
         if: always()
         with:

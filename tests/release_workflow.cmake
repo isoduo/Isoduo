@@ -60,6 +60,16 @@ foreach(name script check IN ZIP_LISTS names scripts checks)
     "windows-clang-cl-release \${{ steps.stress.outcome }} ${check}")
 endforeach()
 
+# The UIA job publishes its derived table and receipt, never the evidence. The
+# suite's step times out before the job does, so the uploads still run.
+job(uia "${release}" uia-stress)
+expect(uia-stress uia "\n        timeout-minutes: 105\n"
+  "        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          name: release-evidence-\${{ github.run_attempt }}-uia\n          path: \${{ runner.temp }}/uia-\${{ github.run_id }}-\${{ github.run_attempt }}/outcomes.tsv\n")
+string(REGEX MATCHALL "\n          path: [^\n]*" uploads "${uia}")
+if(NOT uploads MATCHES "^\n          path: [^;]*/receipt/;\n          path: [^;]*/outcomes[.]tsv$")
+  message(SEND_ERROR "UIA uploads more than its receipt and table: ${uploads}")
+endif()
+
 # Unpromoted trials cannot delay the draft: its job does not wait for them.
 job(draft "${release}" draft)
 expect(draft draft "\n    needs: [decide, archives]\n" "needs.decide.outputs.stress == 'unpromoted'"

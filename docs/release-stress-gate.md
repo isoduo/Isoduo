@@ -33,9 +33,12 @@ first run also cancels its trials, which breaks a reliability streak.
 
 The clipboard job uploads its TSV, run record and logs as
 `release-evidence-<attempt>-clipboard`, subject to the repository's artifact
-access and retention. The UIA evidence directory is not uploaded. Its job log
-keeps the case outcomes of a failed iteration only, and passing iterations are
-not retained.
+access and retention.
+
+The UIA evidence directory never leaves its runner. The job uploads one derived
+file, `outcomes.tsv`, as `release-evidence-<attempt>-uia`, on success and on
+failure. See [the UIA trial](uia-candidate-trial.md#outcome-table). It is a
+record for people. The gate reads only the receipt.
 
 ## Promotion
 

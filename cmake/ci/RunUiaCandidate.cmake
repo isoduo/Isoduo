@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/CandidateDesktop.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/StressReceipt.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/UiaOutcomeTable.cmake")
 
 # The Release job's entry point for RunUiaStress.cmake: build the dispatch SHA,
 # write its candidate plan and run the suite once. Never a CTest registration.
@@ -15,6 +16,8 @@ if(EXISTS "${dir}")
   message(FATAL_ERROR "Refusing to overwrite first-attempt evidence in ${dir}")
 endif()
 file(MAKE_DIRECTORY "${dir}")
+# Uploaded even if the build or preflight fails. RunUiaStress.cmake fills it.
+uia_table_create("${dir}/outcomes.tsv")
 execute_process(COMMAND "${CMAKE_COMMAND}" --preset windows-clang-cl-release -B "${dir}/build"
   WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${dir}/build" --parallel 2
@@ -28,24 +31,9 @@ execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${ROOT}" "-DEVENT=$ENV{GITHUB
   -P "${CMAKE_CURRENT_LIST_DIR}/PreviewVerification.cmake" COMMAND_ERROR_IS_FATAL ANY)
 
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DELIGIBLE_REVISION=$ENV{GITHUB_SHA}" "-DPLAN=${dir}/plan.json"
-  "-DBUILD_DIR=${dir}/build" "-DEVIDENCE_DIR=${dir}/evidence" -DISOLATED_DESKTOP=ON
+  "-DBUILD_DIR=${dir}/build" "-DEVIDENCE_DIR=${dir}/evidence" -DISOLATED_DESKTOP=ON "-DTABLE=${dir}/outcomes.tsv"
   -P "${CMAKE_CURRENT_LIST_DIR}/RunUiaStress.cmake" RESULT_VARIABLE result)
 if(NOT result STREQUAL "0")
-  # The runner is discarded. Put the failed iteration's case outcomes in the
-  # job log so the first failure can still be classified.
-  file(GLOB logs "${dir}/evidence/iterations/*/ctest.log")
-  foreach(log IN LISTS logs)
-    get_filename_component(iteration "${log}" DIRECTORY)
-    set(state "")
-    if(EXISTS "${iteration}/result.txt")
-      file(READ "${iteration}/result.txt" state)
-    endif()
-    if(NOT state MATCHES "\npassed\n$")
-      file(STRINGS "${log}" lines REGEX "^[0-9]+: (UIA|Host exit)|Test +#[0-9]+:")
-      list(JOIN lines "\n" lines)
-      message(STATUS "${iteration}\n${lines}")
-    endif()
-  endforeach()
   message(FATAL_ERROR "${identity}: UIA stress did not pass")
 endif()
 write_stress_receipt("${dir}/receipt" uia-stress)

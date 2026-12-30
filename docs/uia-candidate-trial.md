@@ -35,8 +35,27 @@ SHA and dispatch attempt, the complete log and CTest XML. The full client
 asserts the normal host exit and both UIA18 host exit codes. The inventory
 checks the individual case outcomes and the logical size assertion.
 Keep the entire evidence directory private and discard the VM on success,
-timeout or cancellation. The job uploads none of it. On failure it prints the
-failed iteration's case outcomes to the job log.
+timeout or cancellation. None of its files is uploaded.
+
+## Outcome table
+
+The job uploads `outcomes.tsv` as `release-evidence-<attempt>-uia` whether the
+suite passes or fails. Keep it as the record of each first attempt. It names
+the repository, SHA, run, attempt and configuration, followed by one row per
+appearance, iteration and case.
+
+| Row | Outcomes | Meaning |
+| --- | --- | --- |
+| `preflight` (iteration 0) | `not-started`, `interrupted`, `passed`, `failed` | Whether the desktop and host were usable. Anything but `passed` is a setup or infrastructure problem. |
+| `iteration` | `not-started`, `interrupted`, `passed`, `failed` | `interrupted` was running when the job stopped. `not-started` never ran. |
+| Case, host exit or CTest result | `passed`, `failed`, `missing`, `duplicate`, `unrecognized` | Judged by the same rules as the inventory. Listed for finished iterations. |
+
+The table is rewritten as the run proceeds, and the suite's step times out
+before its job, so finished iterations survive a timeout. If the build fails,
+every row is `not-started`. Names and outcomes come from fixed lists. Log
+lines, window text, paths, user and machine names and display details are not
+copied. A case which needs its log for diagnosis must be reproduced, since the
+log is discarded with the runner.
 
 Before considering promotion, require five consecutive eligible isolated
 dispatches with 40 of 40 first attempts passing in each. Count only the
