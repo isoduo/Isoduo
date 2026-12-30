@@ -70,14 +70,21 @@ template <> struct TypeModule<TextFieldHandle> {
                 return c.validateTextValue(value, reportedAs(usage));
             },
             [&value](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                if (text.holdsPlain(value)) return {};
-                const auto end = static_cast<unsigned>(text.editing().text.size());
+                bool unchanged = false;
+                unsigned end = 0;
+                bool rich = false;
+                if (auto access = c.inspectInstance("TextFieldHandle::setValue", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto& text = *TextFieldState::from(instance);
+                        unchanged = text.holdsPlain(value);
+                        end = static_cast<unsigned>(text.editing().text.size());
+                        rich = text.isRich();
+                        return {};
+                    }); !access || unchanged) return access;
                 // On a rich field the new text is unstyled: the inserted spans are empty, not the typing style.
                 static const std::vector<StyleSpan> unstyled;
                 // Undo selects the replaced value. Leave the actual selection alone until validation succeeds.
                 const auto length = static_cast<unsigned>(value.size());
-                return c.commitReplacement(0, end, length, std::move(value), text.isRich() ? &unstyled : nullptr, Selection{0, end});
+                return c.commitReplacement(0, end, length, std::move(value), rich ? &unstyled : nullptr, Selection{0, end});
             }};
     }
     // `normal` keeps the normalized value from validation to apply.
@@ -91,9 +98,13 @@ template <> struct TypeModule<TextFieldHandle> {
                 return {};
             },
             [&normal](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                const auto end = static_cast<unsigned>(text.editing().text.size());
-                text.select(0, end);
+                unsigned end = 0;
+                if (auto access = c.updateInstance("TextFieldHandle::setRichValue", [&](ComponentWrite::Instance& instance) -> Result {
+                        auto& text = *TextFieldState::from(instance);
+                        end = static_cast<unsigned>(text.editing().text.size());
+                        text.select(0, end);
+                        return {};
+                    }); !access) return access;
                 return c.replaceRange(0, end, normal.get()->text, &normal.get()->spans);
             }};
     }
@@ -120,22 +131,28 @@ template <> struct TypeModule<TextFieldHandle> {
         return Operation{"TextFieldHandle::select",
             [anchor, caret](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                const auto* text = state(c);
-                if (!text) return {Status::invalidValue, u"Component is not a text field"};
-                if (text->composing()) return {Status::busy, u"Finish or cancel text composition first"};
-                const auto& value = text->editing().text;
-                auto boundary = [&](unsigned pos) {
-                    return pos <= value.size() && !(pos > 0 && pos < value.size() &&
-                        value[pos] >= 0xdc00 && value[pos] <= 0xdfff && value[pos - 1] >= 0xd800 && value[pos - 1] <= 0xdbff);
-                };
-                if (!boundary(anchor) || !boundary(caret)) return usage(u"anchor and caret must be valid UTF-16 offsets");
-                return {};
+                bool valid = false;
+                if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto* text = TextFieldState::from(instance);
+                        if (!text) return {Status::invalidValue, u"Component is not a text field"};
+                        if (text->composing()) return {Status::busy, u"Finish or cancel text composition first"};
+                        const auto& value = text->editing().text;
+                        auto boundary = [&](unsigned pos) {
+                            return pos <= value.size() && !(pos > 0 && pos < value.size() &&
+                                value[pos] >= 0xdc00 && value[pos] <= 0xdfff && value[pos - 1] >= 0xd800 && value[pos - 1] <= 0xdbff);
+                        };
+                        valid = boundary(anchor) && boundary(caret);
+                        return {};
+                    }); !access) return access;
+                return valid ? Result{} : usage(u"anchor and caret must be valid UTF-16 offsets");
             },
             [anchor, caret](ComponentWrite& c) -> Result {
-                auto& text = field(c);
-                text.select(anchor, caret);
-                text.endDrag();
-                return {};
+                return c.updateInstance("TextFieldHandle::select", [anchor, caret](ComponentWrite::Instance& instance) -> Result {
+                    auto& text = *TextFieldState::from(instance);
+                    text.select(anchor, caret);
+                    text.endDrag();
+                    return {};
+                });
             }};
     }
     // One step through the history: forward redoes, backward undoes.
@@ -173,9 +190,16 @@ template <> struct TypeModule<TextFieldHandle> {
                 return c.validateTextValue(*next, reportedAs(usage));
             },
             [&insertion, &next](ComponentWrite& c) -> Result {
-                auto& text = field(c);
+                unsigned begin = 0;
+                unsigned end = 0;
+                if (auto access = c.inspectInstance("TextFieldHandle::paste", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto& session = TextFieldState::from(instance)->editing();
+                        begin = session.begin();
+                        end = session.end();
+                        return {};
+                    }); !access) return access;
                 const auto length = static_cast<unsigned>(insertion->size());
-                return c.commitReplacement(text.editing().begin(), text.editing().end(), length, std::move(*next), nullptr);
+                return c.commitReplacement(begin, end, length, std::move(*next), nullptr);
             }};
     }
     // An empty selection leaves the clipboard and the text alone.
