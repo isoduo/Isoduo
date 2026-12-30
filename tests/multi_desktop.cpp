@@ -83,6 +83,9 @@ struct Window {
         };
 #ifdef _WIN32
         auto& host = DesktopHost::fromDesktop(*desktop);
+        // Each scenario advances on presentation. Windows placement cannot guarantee
+        // these fixture windows are uncovered, so supply that precondition here.
+        host.coveredSource([] { return false; });
         host.onPresented = presented;
 #else
         LinuxDesktopTest::observeFrames(*desktop, [&](const auto&, const auto&) { presented(); });
