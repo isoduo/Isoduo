@@ -3,7 +3,8 @@
 The original UI foundation is `da91afe8c6227ad41dd0e83f9d4bb3880e1544ae`.
 Use `8c5ac1bf86904cd6c1817420743b50247020327a` for a runnable baseline.
 That commit adds only the workload, its CTest checks and test registration
-to the original revision. Keep the same workload source on the candidate.
+to the original revision. Use the same workload driver on the candidate
+with its revision-specific read assertion described below.
 Compare the same compiler and version, standard library, architecture,
 Release preset, allocator instrumentation and machine under similar load.
 
@@ -61,14 +62,21 @@ the timed intervals.
   after reading the source, one immediate write and one change notification.
   The `Subscribed` variants attach one semantic subscriber before selection.
   Timing includes dispatch. The subscriber receives one list value change
-  and one item selection change. The original has one selection read and
-  four additional reads per semantic capture before and after selection.
+  and one item selection change. Both revisions read once for selection.
+  With a subscriber, the original also reads four times in each of the
+  two semantic captures, for nine reads total. The migrated capture
+  reuses the list description for its options and reads once per capture,
+  for three reads total. Use the original nine-read assertion for the
+  baseline and the three-read assertion for the candidate. Both assert
+  exactly one read without a subscriber.
   These are end-to-end operations, including command and capture costs.
 
 ## Interpret changes
 
 Compare like phases at the same size. Check completed operations, reads,
-notifications and allocation counts first. CTest repeats the 100-component
+notifications and allocation counts first. Record the six fewer source
+reads per subscribed operation as a change in work when interpreting timing.
+CTest repeats the 100-component
 case to check allocation counts within one build. For each tenfold increase
 it permits up to 12 times the preceding calls plus 16 to accommodate
 capacity changes. Release includes the 10,000-component step. Changes to
