@@ -38,9 +38,13 @@ struct Session {
         return layout::column(std::move(items), 0, 0);
     }, scroll};
 
-    Session() {
+    explicit Session(bool initiallyInvalid = false) {
         host.startClocks();
         check(bool(area.onDraw([](const DrawingEnvironment&) { return Result{}; })), "Install a drawing callback");
+        if (initiallyInvalid) {
+            other = test::requireValue(ui.addDrawingArea({.id = "missing", .label = u"Missing"}));
+            check(bool(other->remove()), "Make the initial page invalid");
+        }
         host.arrange();
         claim.state().onInvalidate([this] { host.invalidate(); });
     }
@@ -604,6 +608,33 @@ TEST(host_session_frame, deferred_paint_keeps_redraw_and_continuation) {
 
 TEST(host_session_frame, delayed_paint_uses_current_layout_and_original_time) {
     delayedPaintUsesCurrentLayoutAndOriginalTime();
+}
+
+TEST(host_session_frame, native_paint_refreshes_external_page_state) {
+    for (const bool initiallyInvalid : {true, false}) {
+        Session session(initiallyInvalid);
+        if (!initiallyInvalid) {
+            session.other = test::requireValue(session.ui.addDrawingArea({.id = "missing", .label = u"Missing"}));
+            check(bool(session.other->remove()), "Make the page invalid after a valid layout");
+            session.host.prepareFrame(true, false, FrameOpportunity::paint);
+        }
+        check(bool(session.host.frame().find(session.area)) == !initiallyInvalid,
+              "The invalid page preserves the last valid layout, if any");
+
+        int layouts = 0;
+        session.observeLayout = [&] { ++layouts; };
+        session.other.reset();
+        session.areaHeight = 30;
+        for (const int height : {30, 40}) {
+            session.areaHeight = height;
+            const auto paint = session.host.prepareFrame(true, false, FrameOpportunity::paint);
+            const auto* placement = session.host.frame().find(session.area);
+            check(paint.disposition == Disposition::draw && placement && placement->bounds.h == height,
+                  "Native paint publishes the current page after an external change");
+            check(!paint.scheduleFrame && !paint.redrawNextFrame, "A refreshed page needs no further frame");
+        }
+        check(layouts == 2, "Each native paint arranges the page once");
+    }
 }
 
 TEST(host_session_frame, stop_discards_an_unfinished_frame_and_requests) {
