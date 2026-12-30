@@ -99,6 +99,37 @@ matching evidence and review.
 | `host_session_frame` | Frame requests share a time sample, pause while hidden and discard unfinished work on stop or renderer rebuild. | Replaying the scripted frame sequence | Observe pacing, hide and restore under each compositor. |
 | `host_session_pointer` | Scripted presses, drags, popups and menus act on the frame the user saw, including close and cancel during an event. | Replaying the scripted pointer sequence | Exercise real pointer input on each desktop. |
 
+### Frame preparation scenarios
+
+This maps the twelve scenarios in
+[#198](https://github.com/isoduo/Isoduo/issues/198) to their checks for
+[#208](https://github.com/isoduo/Isoduo/issues/208). The shared cases use a
+fake window and a controlled clock and are part of the desktop builds. Names
+without a suite are in `host_session_frame`. The native checks need a desktop.
+Windows names have an `_opengl` and a `_vulkan` registration. Linux names are
+probes of the [renderer session trial](linux-renderer-session.md), except
+`drawing_frames` and `renderer_fault_sweep`, which are CTest registrations.
+A dash means that the scenario has no native check of its own there.
+
+| Scenario | Shared cases | Windows | Linux |
+| --- | --- | --- | --- |
+| 1. Delayed paint | `delayed_paint_uses_current_layout_and_original_time` | `drawing_delayed_paint`, `drawing_paint_first` | `frame-handoff` |
+| 2. Redraw and continuation | `redraw_and_continuation_are_independent` (single pass), `deferred_paint_keeps_redraw_and_continuation` (split) | `drawing_overdue_continuation` | `frame-handoff` |
+| 3. Cancellation in the gap | `delayed_paint_uses_current_layout_and_original_time`, `canceling_during_pause_keeps_redraw` | `drawing_canceled_continuation` | — |
+| 4. Overdue continuation | `deferred_paint_keeps_redraw_and_continuation` | `drawing_overdue_continuation` | — |
+| 5. Hide and restore | `hidden_window_resumes_with_fresh_time`, `minimized_window_resumes_with_current_geometry`, `occluded_window_resumes_with_fresh_time` | `drawing_restore_from_hide`, `drawing_restore_from_minimize`, `drawing_restore_from_occlusion` | `drawing_frames`, `pause-during-frame-layout` |
+| 6. Renderer failure and rebuild | `renderer_rebuild_discards_unfinished_time`, `renderer_recovery_waits_for_visibility` | `drawing_area_recovery` | `drawing_frames`, `renderer_fault_sweep` |
+| 7. Nested event loop | `nested_paint_leaves_one_handoff` | `drawing_nested_paint` | — |
+| 8. Invalidation during relayout | `callback_layout_pass_yields_with_an_invalidation`, `source_read_retires_a_component_from_the_frame` and, in `HostSessionScrolling`, `clippingDefersARequest`, `cancelingAClippedRequestPreventsDispatch`, `removingAClippedAreaPreventsDispatch` | — | `drawing_frames`, `layout-retained` |
+| 9. UI environment stop | `stop_during_initial_layout_skips_dispatch`, `thrown_callback_skips_later_callbacks_and_layout`, `stop_discards_an_unfinished_frame_and_requests` | `drawing_timer_frame_stop`, `drawing_paint_frame_stop`, `desktop_stop_admission` | `frame-stop` |
+| 10. Independent environments | `delayed_paint_uses_current_layout_and_original_time`, `nested_paint_leaves_one_handoff`, `stopped_frame_leaves_independent_session_running` | `drawing_independent_frames` | — |
+| 11. Callback-only frames | `callbacks_can_continue_without_drawing` | `drawing_frames` | `drawing_frames` |
+| 12. Idle | `last_transition_hands_off_its_endpoint`, `callbacks_can_continue_without_drawing` | `drawing_frames`, `desktop_timers` | `drawing_frames`, `frame-handoff` |
+
+[Compile probes](../tests/frame_ownership.cmake) run while CMake configures a
+build with tests. They fail if a native host can apply a frame time, advance
+the clock or dispatch callbacks itself.
+
 ## Linux desktop integration
 
 Use isolated native X11 and Wayland sessions with Release desktop builds.
