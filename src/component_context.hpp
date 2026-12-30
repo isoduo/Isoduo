@@ -136,6 +136,7 @@ struct ValueDrag {
     bool held = false;
     double seenOrigin = 0, seenWidth = 1;
     int threshold = 4;
+    std::uint64_t sequence = 0;
 };
 
 class ComponentRead {
@@ -322,7 +323,7 @@ public:
         return runApplication(where, [&] { static_cast<void>(call()); });
     }
     Result notify();             // tell the application what changed
-    void openPopup();            // the component's popup opens (any other closes)
+    Result openPopup();          // the component's popup opens (any other closes)
     void closePopup();           // the component's popup closes when it is the open one
     void animate(double from, double to);   // the component's own animation runs from where it is shown to where it goes
     void cancelAnimation();      // it is at its value now: nothing slides
@@ -356,8 +357,9 @@ private:
     // A throwing cancel stops the UI environment (ADR 0022) and returns failed.
     Result unsubscribe(std::function<void()> disconnect, std::string_view where);
     // Subscribe at the containing application boundary, then install before cancelling the displaced subscription.
-    Result replaceSubscription(std::function<void()>& disconnect, const std::function<std::function<void()>()>& subscribe,
-                               const std::function<void()>& install);
+    using PublishSubscription = std::function<Result(std::function<void()>&, std::function<void()>&)>;
+    Result replaceSubscription(const std::function<std::function<void()>()>& subscribe,
+                               const PublishSubscription& publish);
     // Keeps one operation scope open while it lives: what the component changes (a removal) commits after the outermost
     // returns.
     class OperationHold {

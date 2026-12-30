@@ -53,14 +53,31 @@ public:
             if (current) *current = next->current;
             return result;
         }
-        auto notify = component.sourceNotification([installation = std::weak_ptr<Installation>(next)] {
-            const auto held = installation.lock();
-            return held && held->current;
-        }, changed);
-        auto result = component.replaceSubscription(disconnect_,
-            [&] { return source.subscribe(std::move(notify)); },
-            [&] { install(next); });
+        auto result = replaceSubscribed(component, source, next, changed,
+            [&](auto& subscribed, auto& previous) -> Result {
+                previous = std::exchange(disconnect_, std::move(subscribed));
+                install(next);
+                return {};
+            });
         if (current) *current = next->current;
+        return result;
+    }
+
+    // An admitted field subscribes and cancels outside its borrow. Only publication needs the original instance.
+    template <class Locate>
+    static Result replaceScoped(ComponentWrite& component, Source<T> source, std::string_view site,
+                                void (*changed)(ComponentWrite&), Locate locate, bool& current) {
+        auto next = std::make_shared<Installation>(std::move(source.read));
+        auto result = replaceSubscribed(component, source, next, changed,
+            [&](auto& subscribed, auto& previous) {
+                return component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+                    auto& connection = locate(instance);
+                    previous = std::exchange(connection.disconnect_, std::move(subscribed));
+                    connection.install(next);
+                    return {};
+                });
+            });
+        current = next->current;
         return result;
     }
 
@@ -77,6 +94,16 @@ private:
         InstalledRead<T> reader;
         bool current = false;
     };
+
+    static Result replaceSubscribed(ComponentWrite& component, Source<T>& source,
+                                    const std::shared_ptr<Installation>& next, void (*changed)(ComponentWrite&),
+                                    const ComponentWrite::PublishSubscription& publish) {
+        auto notify = component.sourceNotification([installation = std::weak_ptr<Installation>(next)] {
+            const auto held = installation.lock();
+            return held && held->current;
+        }, changed);
+        return component.replaceSubscription([&] { return source.subscribe(std::move(notify)); }, publish);
+    }
 
     void install(std::shared_ptr<Installation> next) {
         if (installed_) installed_->current = false;

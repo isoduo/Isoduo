@@ -1003,13 +1003,16 @@ Query<bool> DialogHandle::isOpen() const {
         return {Status::ok, {}, ui_->modal_ && ui_->activeDialog_ == id_};
     }, detail::UiState::uiGone);
 }
-Result detail::UiState::focusError(const Id& id) {
+Result detail::UiState::focusError(const ComponentIdentity& identity) {
     OperationScope operation(this);
+    const auto& id = identity.id_;
+    if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
     if (auto member = pageMembers_.find(id); member != pageMembers_.end()) {
         const Id owner = member->second.first;
         auto page = PageModule::value(readInstance(owner), member->second.second);
         if (auto result = runOperation(owner, CallChannel::semantic, PageModule::activate(page, {})); !result) return result;
     }
+    if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
     return focus(id);
 }
 Result detail::UiState::writingSupport(const Component& component) {
@@ -1056,34 +1059,57 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
     }
     confirmationGroups_.add(button.id_, button, std::move(ordered));
     bind(button.id_, [this, button, submit = std::move(submit)] {
-        const auto live = [this](const ConfirmationMember& member) {
-            return !removalPending(member.id) && layoutId(ComponentHandle{std::visit(
-                [](const auto& handle) -> ComponentHandle { return handle; }, member.field)}).has_value();
+        constexpr auto site = "connectConfirmation: submit";
+        const auto identityOfMember = [](const ConfirmationMember& member) {
+            return std::visit([](const auto& handle) {
+                return ComponentIdentity(handle.id_, handle.lifetime_);
+            }, member.field);
         };
-        std::vector<bool*> submitting;
         const auto batch = confirmationGroups_.snapshot(button.id_, button,
             [&](const ConfirmationMember& member) -> std::optional<ConfirmFieldChange> {
-                if (!live(member)) return std::nullopt;
-                return std::visit([&](const auto& handle) {
-                    auto& field = fieldAt<std::decay_t<decltype(handle)>>(member.id);
-                    submitting.push_back(&field.submitting);
-                    return field.draftChange(handle);
-                }, member.field);
+                std::optional<ConfirmFieldChange> change;
+                withComponentRead(identityOfMember(member), site, [&](const Component&) -> Result {
+                    change = std::visit([&](const auto& handle) {
+                        return fieldAt<std::decay_t<decltype(handle)>>(member.id).draftChange(handle);
+                    }, member.field);
+                    return {};
+                });
+                return change;
             });
         if (batch.members.empty()) return Result{};
-        const auto answer = callApplication(Stop{"connectConfirmation: submit"}, submitting,
-                                            [&] { return submit(batch.changes); });
+
+        const auto answer = [&] {
+            const auto setSubmitting = [&](bool submitting) {
+                for (const auto& member : batch.members) {
+                    std::visit([&](const auto& handle) {
+                        if (!components_.matches(member.id, handle.lifetime_)) return;
+                        const ComponentBorrow borrow(*this, site);
+                        fieldAt<std::decay_t<decltype(handle)>>(member.id).submitting = submitting;
+                    }, member.field);
+                }
+            };
+            struct Finish {
+                const decltype(setSubmitting)& set;
+                ~Finish() { set(false); }
+            } finish{setSubmitting};
+            setSubmitting(true);
+            return callApplication(Stop{site}, std::array<bool*, 0>{}, [&] { return submit(batch.changes); });
+        }();
         if (!answer || stopped()) return Result{Status::failed, {}};
         batch.complete(*answer,
             [&](const ConfirmationMember& member, const ConfirmFieldChange& change) {
-                if (!live(member)) return;
-                std::visit([&](const auto& handle) {
-                    fieldAt<std::decay_t<decltype(handle)>>(member.id).acceptDraft(change);
-                }, member.field);
-                setError(member.id, u"");
+                if (withComponentWrite(identityOfMember(member), site, [&](Component&) -> Result {
+                        std::visit([&](const auto& handle) {
+                            fieldAt<std::decay_t<decltype(handle)>>(member.id).acceptDraft(change);
+                        }, member.field);
+                        return {};
+                    })) setError(member.id, u"");
             },
-            [this](const Id& id, const std::u16string& message) { setError(id, message); },
-            [this](const Id& id) { focusError(id); });
+            [&](const ConfirmationMember& member, const std::u16string& message) {
+                const auto identity = identityOfMember(member);
+                if (componentAdmission(identity.id_, &identity.lifetime_)) setError(identity.id_, message);
+            },
+            [&](const ConfirmationMember& member) { focusError(identityOfMember(member)); });
         auto notification = notify();
         return notification ? answer->result : notification;
     }, StopReasonKind::internalError);

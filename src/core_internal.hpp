@@ -287,7 +287,7 @@ public:
     // Keeps the message in diagnostics() and sends it to the platform's debug output.
     void recordDiagnostic(const std::string& message);
     Query<ComponentSnapshot> handleDescribe(std::string_view id);
-    Result focusError(const Id& id);
+    Result focusError(const ComponentIdentity& identity);
     // Whether `source` can take a tooltip with `text`, and the id of the source. A creation's validation (createValidated).
     Result planTooltip(const ComponentHandle& source, const std::u16string& text, Id& sourceId) const;
     TooltipHandle addTooltip(const ComponentHandle& source, std::u16string text, unsigned delayMs, const Id& sourceId);
@@ -906,6 +906,7 @@ private:
     std::vector<ShortcutBinding> shortcuts_;
     Id focus_, keyArmed_, pointerArmed_, composing_, executing_;
     std::optional<ValueDrag> sliderDrag_;
+    std::uint64_t sliderDragSequence_ = 0;
     AnimationClock animations_;
     Result effectiveMotionChanged(MotionPreference previous);
     MotionPreference systemMotion_ = MotionPreference::noPreference;

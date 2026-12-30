@@ -66,37 +66,38 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
                 return {};
             }) && repaint) component.invalidate();
     } else {
-        const Id id = component.id();  // the read below is application code, which may add components and move this one
-        const auto lifetime = component.lifetime();
-        if (lifetime.expired()) return;
-        auto [latest, current] = source.read(component, FieldPolicy<Handle>::readSite);
-        if (!current || !latest || lifetime.expired() || ui.removalPending(id)) return;
-        if constexpr (requires { policy.refusal(*latest); }) {
-            if (const auto refusal = policy.refusal(*latest); !refusal.empty()) {
-                if (!errorBeforeRefusal) {
-                    const auto shown = ui.errors_.find(id);
-                    errorBeforeRefusal = shown == ui.errors_.end() ? std::u16string() : shown->second;
+        using Instance = FieldInstance<FieldConnection>;
+        constexpr auto site = FieldPolicy<Handle>::readSite;
+        typename ReadConnection<Read>::Reader reader;
+        if (!component.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                reader = instance.state<Instance>()->connection.source.hold();
+                return {};
+            })) return;
+        auto [latest, current] = reader.read(component, site);
+        if (!latest || !current) return;
+
+        if (component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+                auto& field = instance.state<Instance>()->connection;
+                if constexpr (requires { field.policy.refusal(*latest); }) {
+                    const auto refusal = field.policy.refusal(*latest);
+                    if (!refusal.empty()) {
+                        if (!field.errorBeforeRefusal) {
+                            const auto shown = ui.errors_.find(component.id());
+                            field.errorBeforeRefusal = shown == ui.errors_.end() ? std::u16string() : shown->second;
+                        }
+                        ui.setError(component.id(), std::u16string(refusal));
+                        return {};
+                    }
+                    if (field.errorBeforeRefusal) {
+                        ui.setError(component.id(), std::move(*field.errorBeforeRefusal));
+                        field.errorBeforeRefusal.reset();
+                    }
                 }
-                ui.setError(id, std::u16string(refusal));
-                if (ui.invalidate_) ui.invalidate_();
-                return;
-            }
-            if (errorBeforeRefusal) {
-                ui.setError(id, std::move(*errorBeforeRefusal));
-                errorBeforeRefusal.reset();
-            }
-        }
-        if (!admits(component, *latest)) {
-            // Clearing connected can remove a conflict mark or disable editing in the open menu.
-            // A later notification with unusable text leaves both alone.
-            if (connecting && ui.invalidate_) ui.invalidate_();
-            return;
-        }
-        [[maybe_unused]] const bool changed = reconcile(component, std::move(*latest));
-        // A value the user did not move to shows at once.
-        if constexpr (std::is_same_v<Handle, SliderHandle>)
-            if (changed) ui.sliderLand(id);
-        if (ui.invalidate_) ui.invalidate_();
+                [[maybe_unused]] const bool changed = field.reconcile(component, std::move(*latest));
+                if constexpr (std::is_same_v<Handle, SliderHandle>)
+                    if (changed) ui.sliderLand(component.id());
+                return {};
+            })) component.invalidate();
     }
 }
 template <class Value, class Handle, class Write>
@@ -182,14 +183,26 @@ void FieldConnection<Value, Handle, Write>::acceptDraft(const ConfirmFieldChange
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component, Source<Read> next) {
-    // The source's subscription and reads run application code that may add components, which moves this one.
+    // Subscription and cancellation can retire this field or install another source before the first read.
     UiState& ui = UiState::foundationOf(component);
     bool current = false;
-    if (auto result = source.replace(component, std::move(next), "replaceSource: unsubscribe",
-            [](ComponentWrite& c) {
-                if constexpr (std::is_same_v<Handle, ListHandle>) refreshListSource(c);
-                else fieldAt<Handle>(c).sourceChanged(c);
-            }, &current); !result) return result;
+    const auto changed = +[](ComponentWrite& c) {
+        if constexpr (std::is_same_v<Handle, ListHandle>) refreshListSource(c);
+        else sourceChanged(c);
+    };
+    using Instance = FieldInstance<FieldConnection>;
+    constexpr auto site = FieldPolicy<Handle>::sourceConnection;
+    const auto installed = [&] {
+        if constexpr (std::is_same_v<Handle, TextFieldHandle> || std::is_same_v<Handle, ListHandle>) {
+            return source.replace(component, std::move(next), "replaceSource: unsubscribe", changed, &current);
+        } else {
+            return ReadConnection<Read>::replaceScoped(component, std::move(next), site, changed,
+                [](ComponentWrite::Instance& instance) -> ReadConnection<Read>& {
+                    return instance.state<Instance>()->connection.source;
+                }, current);
+        }
+    }();
+    if (!installed) return installed;
     if (!current) return {};
     if constexpr (std::is_same_v<Handle, ListHandle>) {
         if (component.updateInstance(FieldPolicy<ListHandle>::sourceConnection, [](ComponentWrite::Instance& instance) -> Result {
@@ -204,8 +217,10 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
                 return {};
             })) sourceChanged(component, true);
     } else {
-        this->connected = false;
-        sourceChanged(component, true);
+        if (component.updateInstance(site, [](ComponentWrite::Instance& instance) -> Result {
+                instance.state<Instance>()->connection.connected = false;
+                return {};
+            })) sourceChanged(component, true);
     }
     if (!ui.stopped()) return {};
     return {Status::failed, keepsDraft<Handle> ? u"Source read failed" : u""};
@@ -241,30 +256,25 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Value next) {
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
+    if constexpr (std::is_same_v<Handle, TextFieldHandle> || !keepsDraft<Handle>) {
         (void)component; (void)next;
-        throw std::logic_error("A text field edits through its session");
+        throw std::logic_error("This field edits through its own operation");
     } else {
-    UiState& ui = UiState::foundationOf(component);
-    // The write-back runs application code that may add components, which moves this one: keep its own copy of the id.
-    const Id id = component.id();
-    // A new draft starts from the source value; an unaccepted one keeps the origin it already has.
-    if (this->value == this->sourceValue && !this->submitting) this->origin = this->sourceValue;
-    this->value = std::move(next);
-    // An immediate write runs now (unless one is already running); otherwise the change is only announced.
-    const Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
-    if (ui.invalidate_) ui.invalidate_();
-    if (!immediate || submitting) return ui.notify();
-    const auto installation = source.installation();
-    const auto result = ui.callApplication(Stop{"writeImmediately"}, std::array{&submitting},
-                                           retainApplication(immediate.hold(), change));
-    if (!result) return {Status::failed, u"Modification failed"};
-    if (ui.stopped()) return {Status::failed, {}};
-    if (source.installation() == installation) {
-        if (*result) { this->origin = change.value; ui.setError(id, u""); }
-        else ui.setError(id, result->message);
-    }
-    auto notification = ui.notify(); return notification ? *result : notification;
+        using Instance = FieldInstance<FieldConnection>;
+        constexpr auto site = "writeImmediately";
+        std::optional<Change<Handle>> change;
+        if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+                auto& field = instance.state<Instance>()->connection;
+                if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
+                field.value = std::move(next);
+                change = Change<Handle>{component.handle<Handle>(), field.value, field.origin};
+                return {};
+            }); !access) return access;
+        component.invalidate();
+        if (auto access = component.available(); !access) return access;
+        if constexpr (std::is_same_v<Handle, SliderHandle>)
+            if (component.component().readOnly) return {Status::readOnly, u"Component is read only"};
+        return submit(component, false, std::move(change));
     }
 }
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
@@ -281,23 +291,65 @@ Result FieldConnection<Value, Handle, Write>::checkConfirm(const ComponentRead& 
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& component) {
-    UiState& ui = UiState::foundationOf(component);
-    const Id id = component.id();
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        return ui.submitField(component, true);
+        return UiState::foundationOf(component).submitField(component, true);
+    } else if constexpr (!keepsDraft<Handle>) {
+        throw std::logic_error("A list keeps no draft");
     } else {
-        Change<Handle> change{component.handle<Handle>(), this->value, this->origin};
-        const auto installation = source.installation();
-        const auto result = ui.callApplication(Stop{"confirmField: write"}, std::array{&submitting, &ui.invoking_},
-                                               retainApplication(confirmed.hold(), change));
-        if (!result) return {Status::failed, u"Modification failed"};
-        if (ui.stopped()) return {Status::failed, {}};
-        if (source.installation() == installation) {
-            if (*result) { this->origin = change.value; ui.setError(id, u""); }
-            else { ui.setError(id, result->message); ui.focus(id); }
-        }
-        auto notification = ui.notify(); return notification ? *result : notification;
+        return submit(component, true);
     }
+}
+template <class Value, class Handle, class Write>
+Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, bool command,
+        std::optional<Change<Handle>> change)
+        requires (!std::is_same_v<Handle, TextFieldHandle> && keepsDraft<Handle>) {
+    using Instance = FieldInstance<FieldConnection>;
+    UiState& ui = UiState::foundationOf(component);
+    const std::string_view site = command ? "confirmField: write" : "writeImmediately";
+    std::shared_ptr<Write> writer;
+    std::shared_ptr<const void> installation;
+    if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+            auto& field = instance.state<Instance>()->connection;
+            if (field.submitting) return {};
+            writer = (command ? field.confirmed : field.immediate).hold();
+            if (!writer) return {};
+            installation = field.source.installation();
+            if (!change) change = Change<Handle>{component.handle<Handle>(), field.value, field.origin};
+            field.submitting = true;
+            return {};
+        }); !access) return access;
+    if (!writer) return ui.notify();
+
+    const auto result = [&] {
+        struct Finish {
+            UiState& ui;
+            ComponentWrite& component;
+            std::string_view site;
+            ~Finish() {
+                if (component.lifetime().expired()) return;
+                const UiState::ComponentBorrow borrow(ui, site);
+                component.state<Instance>()->connection.submitting = false;
+            }
+        } finish{ui, component, site};
+        return ui.callApplication(Stop{site}, std::array{command ? &ui.invoking_ : nullptr},
+                                  retainApplication(writer, *change));
+    }();
+    if (!result) return {Status::failed, u"Modification failed"};
+    if (ui.stopped()) return {Status::failed, {}};
+
+    bool current = false;
+    component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+        auto& field = instance.state<Instance>()->connection;
+        current = field.source.installation() == installation;
+        if (current && *result) field.origin = change->value;
+        return {};
+    });
+    if (current) {
+        component.setError(*result ? std::u16string{} : result->message);
+        if (!*result && command) component.focus();
+    }
+    auto notification = ui.notify();
+    return notification ? *result : notification;
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::checkUseLatest(const ComponentRead& component, const UsageError& usage) const {
@@ -350,16 +402,17 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
         if (current) ui.setError(id, u"");
         return result;
     } else {
-        if constexpr (std::is_same_v<Handle, DropdownHandle>) {
-            this->value = policy.shown(this->sourceValue);
-            this->origin = this->sourceValue;
-            if (ui.invalidate_) ui.invalidate_();
-        } else {
-            if constexpr (std::is_same_v<Handle, SliderHandle>)
-                if (this->value != this->sourceValue) ui.sliderLand(id);
-            this->value = this->origin = this->sourceValue;
-        }
-        ui.setError(id, u"");
+        using Instance = FieldInstance<FieldConnection>;
+        if (auto access = component.updateInstance("useLatest", [&](ComponentWrite::Instance& instance) -> Result {
+                auto& field = instance.state<Instance>()->connection;
+                if constexpr (std::is_same_v<Handle, SliderHandle>)
+                    if (field.value != field.sourceValue) ui.sliderLand(id);
+                field.value = field.shownFor(field.sourceValue);
+                field.origin = field.sourceValue;
+                return {};
+            }); !access) return access;
+        if constexpr (std::is_same_v<Handle, DropdownHandle>) component.invalidate();
+        component.setError(u"");
         return ui.notify();
     }
 }

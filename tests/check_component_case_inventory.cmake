@@ -31,6 +31,7 @@ list(APPEND expected
   field_connection.notificationRequiresCurrentInstallation_ShownProgress
   field_connection.notificationDisplacedDuringSemanticCapture
   field_connection.writerCompletesAcrossSourceReplacement
+  field_connection.cancellationRemovingTheFieldSkipsRefresh
   field_connection.stoppedFieldConnectionEndsAtTeardown
   field_connection.fieldNotificationRequiresCurrentInstallation_Checkbox
   field_connection.fieldNotificationRequiresCurrentInstallation_PlainText
@@ -42,8 +43,12 @@ list(APPEND expected
   field_connection.listWriterReplacingItsSource
   field_connection.semanticListSelectionKeepsNestedCandidate
   handles.componentStoreKeepsSurvivorAddresses
+  removals.confirmedCheckboxRefusalAfterRemoval
+  removals.mixedConfirmationKeepsOriginalBatch
   removals.listSelectionRechecksAdmissionAfterReading
   removals.completedListSelectionDoesNotRepaintPendingList
+  removals.blurDisablingTheDropdownPreventsOpening
+  removals.popupChoiceCompletesWhenItsWriterRemovesTheDropdown
   sem01.typedInvokeAcrossCapture
   sem01.semanticInvokeAcrossCapture
   sem01.descriptionCannotRetargetDuringCapture

@@ -394,12 +394,14 @@ Result ComponentWrite::notify() {
     if (!hasInstance()) return missingComponent();
     return ui_.notify();
 }
-void ComponentWrite::openPopup() {
-    if (!hasInstance()) return;
+Result ComponentWrite::openPopup() {
+    if (auto access = available(); !access) return access;
     UiState::OperationScope scope(&ui_);
-    if (!hasInstance()) return;
     ui_.closePopup();
-    if (hasInstance()) ui_.popupSource_ = id();
+    if (auto access = available(); !access) return access;
+    if (!focused()) return {Status::busy, u"Focus changed while opening the dropdown"};
+    ui_.popupSource_ = id();
+    return {};
 }
 void ComponentWrite::closePopup() {
     if (!hasInstance() || ui_.popupSource_ != id()) return;
@@ -449,9 +451,8 @@ bool ComponentWrite::runApplication(std::string_view where, const std::function<
     if (!hasInstance()) return false;
     return bool(ui_.callApplication(Stop{where}, std::array<bool*, 0>{}, call));
 }
-Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
-                                           const std::function<std::function<void()>()>& subscribe,
-                                           const std::function<void()>& install) {
+Result ComponentWrite::replaceSubscription(const std::function<std::function<void()>()>& subscribe,
+                                           const PublishSubscription& publish) {
     if (!hasInstance()) return missingComponent();
     // Reserve cleanup ownership before subscribe can synchronously stop the UI.
     std::list<std::function<void()>> subscription(1);
@@ -466,8 +467,11 @@ Result ComponentWrite::replaceSubscription(std::function<void()>& disconnect,
         auto canceled = unsubscribe(std::move(subscription.front()), "replaceSource: unsubscribe");
         return canceled ? missingComponent() : canceled;
     }
-    auto previous = std::exchange(disconnect, std::move(subscription.front()));
-    install();
+    std::function<void()> previous;
+    if (auto result = publish(subscription.front(), previous); !result) {
+        auto canceled = unsubscribe(std::move(subscription.front()), "replaceSource: unsubscribe");
+        return canceled ? result : canceled;
+    }
     // The old subscription may still be live after its cancel threw: nothing guarantees valid state any more.
     if (auto canceled = unsubscribe(std::move(previous), "replaceSource: unsubscribe"); !canceled)
         return canceled;

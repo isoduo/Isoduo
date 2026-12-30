@@ -61,12 +61,12 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     // Reads the source and reconciles, inside the caller's operation. A read that removed the component, or asked
     // to, changes nothing; a refused value changes only the field's error, which the next accepted value restores.
     // `connecting`: a new source was just installed, so a value the field cannot hold still asks for a repaint.
-    void sourceChanged(ComponentWrite& component, bool connecting = false);
+    static void sourceChanged(ComponentWrite& component, bool connecting = false);
     // Lists retain the running writer and restore its execution flag even when application code stops the UI.
     static Result writeThrough(ComponentWrite& component, std::string_view where, const Change<Handle>& change)
         requires std::is_same_v<Handle, ListHandle>;
     // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
-    Result edit(ComponentWrite& component, Value next);
+    static Result edit(ComponentWrite& component, Value next);
     // The two halves of a text field's edit, around the change its edit session makes to the draft: a new draft
     // starts from the source value (an unaccepted one keeps its origin), and an immediate write runs afterwards.
     void startDraft();
@@ -78,12 +78,14 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     // The two halves of the handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the
     // field and focuses it. A text field also waits for its composition, and its write carries its styles.
     Result checkConfirm(const ComponentRead& component, const UsageError& usage) const;
-    Result confirmDraft(ComponentWrite& component);
+    static Result confirmDraft(ComponentWrite& component);
     // The two halves of the handle's useLatest(): the draft is dropped for the latest source value. A text field takes it as an
     // edit that is not written back, so history and styles follow; it may do so while only its configuration is accessible.
     Result checkUseLatest(const ComponentRead& component, const UsageError& usage) const;
     Result useLatest(ComponentWrite& component);
 private:
+    static Result submit(ComponentWrite& component, bool command, std::optional<Change<Handle>> change = {})
+        requires (!std::is_same_v<Handle, TextFieldHandle> && keepsDraft<Handle>);
     // The value the field shows for a source value: the value itself unless the policy has `shown`.
     Value shownFor(const Value& latest) const {
         if constexpr (requires { policy.shown(latest); }) return policy.shown(latest);
@@ -165,7 +167,7 @@ auto checkedWriteOperation(Write write, bool immediate, std::string_view name, C
 template <class Handle> auto confirmOperation(std::string_view name) {
     return Operation{name,
         [](const ComponentRead& c, const UsageError& usage) -> Result { return fieldAt<Handle>(c).checkConfirm(c, usage); },
-        [](ComponentWrite& c) -> Result { return fieldAt<Handle>(c).confirmDraft(c); }};
+        [](ComponentWrite& c) -> Result { return ConnectionOf<Handle>::confirmDraft(c); }};
 }
 template <class Handle> auto useLatestOperation(std::string_view name) {
     return Operation{name,

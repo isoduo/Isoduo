@@ -5,6 +5,7 @@ if(DEFINED ADDITIONS)
   file(STRINGS "${ADDITIONS}" additions)
   # Cases introduced after the migration inventories were frozen.
   list(APPEND crosswalk ${additions}
+    "animation.disabling_during_a_slider_press_ends_the_drag\tAll\tDisabling during a slider press ends the drag"
     "list_page.focusUsesReplacementSelection\tAll\tFocus uses replacement selection"
     "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections")
   foreach(name IN ITEMS

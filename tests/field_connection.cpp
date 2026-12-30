@@ -1453,6 +1453,38 @@ void writerCompletesAcrossSourceReplacement() {
     }
 }
 
+void cancellationRemovingTheFieldSkipsRefresh() {
+    NestingSource<bool> first{true}, second{false}, replacement{true};
+    int repaints = 0, writes = 0, repaintsAfterRemoval = -1;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = Checkbox::add(ui);
+    detail::access(ui).onInvalidate([&] { ++repaints; });
+    check(bool(original.connectSource(first.source())), "Connect the original source");
+    first.onCancel = [&] {
+        check(bool(original.remove()), "Remove the field from the displaced source's cancellation");
+        repaintsAfterRemoval = repaints;
+        first.changed();
+        second.changed();
+    };
+    second.onCancel = [&] {
+        check(repaints == repaintsAfterRemoval, "No source repaint intervenes before cancellation");
+    };
+    const auto installed = original.connectSource(second.source());
+    check(bool(installed) && first.cancelled == 1 && second.cancelled == 1,
+          "Replacement remains successful and both subscriptions cancel once");
+    check(first.reads == 1 && second.reads == 0, "Cancellation retires the field before its post-installation read");
+    const auto fresh = Checkbox::add(ui);
+    check(bool(fresh.connectSource(replacement.source())), "Connect the same-identifier replacement");
+    check(bool(fresh.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect its writer");
+    const auto before = repaints;
+    first.changed();
+    second.changed();
+    check(first.reads == 1 && second.reads == 0 && replacement.reads == 1 &&
+          repaints == before && writes == 0 && test::requireValue(fresh.draft()),
+          "Neither retired notification reaches the replacement");
+}
+
 void stoppedFieldConnectionEndsAtTeardown() {
     NestingSource<bool> model{true};
     int repaints = 0;
@@ -2086,6 +2118,7 @@ TEST(field_connection, groupAcceptsSubmittedTextWhileNewerEditsSurvive) { groupA
 TEST(field_connection, notificationRequiresCurrentInstallation_ShownProgress) { notificationRequiresCurrentInstallation<ShownProgress>(); }
 TEST(field_connection, notificationDisplacedDuringSemanticCapture) { notificationDisplacedDuringSemanticCapture(); }
 TEST(field_connection, writerCompletesAcrossSourceReplacement) { writerCompletesAcrossSourceReplacement(); }
+TEST(field_connection, cancellationRemovingTheFieldSkipsRefresh) { cancellationRemovingTheFieldSkipsRefresh(); }
 TEST(field_connection, stoppedFieldConnectionEndsAtTeardown) { stoppedFieldConnectionEndsAtTeardown(); }
 TEST(field_connection, fieldNotificationRequiresCurrentInstallation_Checkbox) { fieldNotificationRequiresCurrentInstallation<Checkbox>(); }
 TEST(field_connection, fieldNotificationRequiresCurrentInstallation_PlainText) { fieldNotificationRequiresCurrentInstallation<PlainText>(); }
