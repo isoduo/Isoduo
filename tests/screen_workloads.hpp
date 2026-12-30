@@ -23,11 +23,11 @@ public:
         }
         last = requireValue(ui->addButton({.id = "last", .label = u"Run"}));
         children.push_back(layout::component(last));
-        root = layout::scroll(layout::column(std::move(children)));
+        root_ = layout::scroll(layout::column(std::move(children)));
     }
 
     Frame arrange() {
-        return isoduo::arrange(root, *ui, webAppearance(), metrics, width, height, 1.f, scroll);
+        return isoduo::arrange(root_, *ui, webAppearance(), metrics_, width, height, 1.f, scroll);
     }
 
     std::unique_ptr<Ui> ui = test::createUi();
@@ -38,7 +38,7 @@ public:
     int height = 240;
 
 private:
-    test::FakeMeasure metrics;
-    layout::Node root;
+    test::FakeMeasure metrics_;
+    layout::Node root_;
 };
 }
