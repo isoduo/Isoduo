@@ -212,7 +212,7 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
             })) sourceChanged(component, true);
     } else {
         if (component.updateInstance(site, [](ComponentWrite::Instance& instance) -> Result {
-                instance.state<Instance>()->connection.connected = false;
+                fieldAt<Handle>(instance).connected = false;
                 return {};
             })) sourceChanged(component, true);
     }

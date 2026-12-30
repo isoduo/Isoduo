@@ -429,6 +429,8 @@ void pointerHitsMapToThePaintedCaretPositions() {
 void longTextKeepsCaretVisibleAndResetClearsOffset() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto nameField = ui.addTextField({.id = "name", .value = std::u16string(60, u'A')}).value.value();
+    auto& state = detail::access(ui);
+    const auto nameIdentity = state.layoutIdentity(*state.find("name"));
     (void)ui.addButton({.id = "apply"}).value.value();
     nameField.connectSource({[] { return std::u16string(60, u'A'); }, [](std::function<void()>) { return [] {}; }});
     nameField.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
@@ -445,7 +447,7 @@ void longTextKeepsCaretVisibleAndResetClearsOffset() {
     detail::access(ui).focus("apply");
     arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
     check(detail::access(ui).textOffset("name") > 0, "Leaving the field keeps its display offset");
-    detail::access(ui).replaceRich("name", {u"測試使用者", {}});
+    state.replaceRich(nameIdentity, {u"測試使用者", {}});
     check(detail::access(ui).textOffset("name") == 0 && detail::access(ui).undo("name").status == Status::emptyHistory, "Owner reset clears offset and history");
 }
 }

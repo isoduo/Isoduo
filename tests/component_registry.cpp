@@ -394,7 +394,8 @@ template <class State, class Key> concept PerformsDeclaration = requires(State& 
     ui.performDeclared(key, op);
 };
 static_assert(RunsOperation<detail::UiState, detail::ComponentIdentity>);
-static_assert(PerformsDeclaration<detail::UiState, detail::ComponentIdentity>);
+// The semantic channel exercises declared operations through ComponentWrite::perform.
+static_assert(!PerformsDeclaration<detail::UiState, detail::ComponentIdentity>);
 static_assert(!RunsOperation<detail::UiState, Id> && !RunsOperation<detail::UiState, detail::ComponentLookup>);
 static_assert(!PerformsDeclaration<detail::UiState, Id> && !PerformsDeclaration<detail::UiState, detail::ComponentLookup>);
 static_assert(!std::is_constructible_v<detail::ComponentIdentity, Id, std::weak_ptr<void>>);
