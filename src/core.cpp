@@ -1143,40 +1143,80 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
                 return ComponentIdentity(handle.id_, handle.lifetime_);
             }, member.field);
         };
+        // The source installation each batch member was submitted from, in batch order.
+        std::vector<std::shared_ptr<const void>> installations;
         const auto batch = confirmationGroups_.snapshot(button.id_, button,
             [&](const ConfirmationMember& member) -> std::optional<ConfirmFieldChange> {
                 std::optional<ConfirmFieldChange> change;
+                std::shared_ptr<const void> installation;
                 const auto identity = identityOfMember(member);
                 if (!componentAdmission(identity.id_, &identity.lifetime_)) return change;
                 inspectOriginalInstance(identity, site, [&](const ComponentRead::Instance& instance, bool) -> Result {
                     change = std::visit([&](const auto& handle) {
-                        return detail::fieldAt<std::decay_t<decltype(handle)>>(instance).draftChange(handle);
+                        const auto& field = detail::fieldAt<std::decay_t<decltype(handle)>>(instance);
+                        installation = field.source.installation();
+                        return field.draftChange(handle);
                     }, member.field);
                     return {};
                 });
+                if (change) installations.push_back(std::move(installation));
                 return change;
             });
         if (batch.members.empty()) return Result{};
 
+        // Each member's identity and flag access are resolved here, so that clearing the flags cannot throw.
+        struct Flag {
+            ComponentIdentity identity;
+            bool (*mark)(ComponentWrite::Instance&, bool submitting) noexcept;  // false: the instance has no such state
+        };
+        std::vector<Flag> flags;
+        flags.reserve(batch.members.size());
+        for (const auto& member : batch.members) {
+            flags.push_back({identityOfMember(member), std::visit([](const auto& handle) {
+                using Connection = ConnectionOf<std::decay_t<decltype(handle)>>;
+                return +[](ComponentWrite::Instance& instance, bool submitting) noexcept {
+                    auto* state = instance.state<FieldInstance<Connection>>();
+                    if (state) state->connection.submitting = submitting;
+                    return state != nullptr;
+                };
+            }, member.field)});
+        }
+
         const auto answer = [&] {
-            const auto setSubmitting = [&](bool submitting) {
-                for (const auto& member : batch.members) {
-                    cleanUpInstance(identityOfMember(member), site, [&](ComponentWrite::Instance& instance) {
-                        std::visit([&](const auto& handle) {
-                            detail::fieldAt<std::decay_t<decltype(handle)>>(instance).submitting = submitting;
-                        }, member.field);
-                    });
-                }
-            };
             struct Finish {
-                const decltype(setSubmitting)& set;
-                ~Finish() { set(false); }
-            } finish{setSubmitting};
-            setSubmitting(true);
+                UiState& ui;
+                const std::vector<Flag>& flags;
+                std::string_view site;
+                ~Finish() {
+                    for (const auto& flag : flags)
+                        ui.cleanUpInstance(flag.identity, site, [&](ComponentWrite::Instance& instance) {
+                            flag.mark(instance, false);
+                        });
+                }
+            } finish{*this, flags, site};
+            for (const auto& flag : flags)
+                cleanUpInstance(flag.identity, site, [&](ComponentWrite::Instance& instance) {
+                    if (!flag.mark(instance, true)) throw std::logic_error("Component has no field state");
+                });
             return callApplication(Stop{site}, std::array<bool*, 0>{}, [&] { return submit(batch.changes); });
         }();
         if (!answer || stopped()) return Result{Status::failed, {}};
-        batch.complete(*answer,
+        // A result belongs to the source it was submitted from. A member pending removal is left to the admission
+        // checks below.
+        const auto sourceReplaced = [&](const ConfirmationMember& member) {
+            const auto identity = identityOfMember(member);
+            if (!componentAdmission(identity.id_, &identity.lifetime_)) return false;
+            const auto& submitted = installations[static_cast<std::size_t>(&member - batch.members.data())];
+            bool replaced = false;
+            inspectOriginalInstance(identity, site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                replaced = std::visit([&](const auto& handle) {
+                    return detail::fieldAt<std::decay_t<decltype(handle)>>(instance).source.installation() != submitted;
+                }, member.field);
+                return {};
+            });
+            return replaced;
+        };
+        batch.complete(*answer, sourceReplaced,
             [&](const ConfirmationMember& member, const ConfirmFieldChange& change) {
                 const auto identity = identityOfMember(member);
                 if (!componentAdmission(identity.id_, &identity.lifetime_)) return;
