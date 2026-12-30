@@ -21,6 +21,13 @@ void HostSession::setFrameHidden(bool hidden) {
     if (!hidden && preparation_.redrawPending && claimed() && !ui_.stopReason()) window_.requestRedraw();
 }
 
+void HostSession::relayout() {
+    if (arranging()) return;
+    // The frame in preparation still owes a paint for the changes this layout consumes.
+    if (preparation_.active && layoutNeeded()) preparation_.redrawPending = true;
+    window_.arrangeFrame(*this);
+}
+
 HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& host, bool redraw, bool hidden, FrameOpportunity opportunity) {
     redrawPending |= redraw;
     if (active) return {FrameDisposition::busy};
@@ -75,11 +82,16 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
     }
     state.withFrameTime(sample, [&](Clock::time_point time) {
         if (!resuming) {
+            // Changes since the last layout can admit a waiting request. An animation alone moves no drawing area.
+            const bool changed = host.layoutNeeded();
             // A transition that moved in the last frame still needs its endpoint drawn.
             if (transitionPending || state.animationRunning()) host.invalidateLayout();
             if (host.layoutNeeded()) {
                 redrawPending = true;
-                host.arrangeIfNeeded();
+                // A dispatched frame is laid out again for paint, so lay it out here only to establish visibility.
+                if (opportunity != FrameOpportunity::dispatch || state.framesReady() ||
+                    (changed && state.hasFrameRequests()))
+                    host.arrangeIfNeeded();
             }
             if (interrupted()) return;
 

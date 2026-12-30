@@ -66,8 +66,6 @@ class UiState {
     friend bool ownedByCallingThread(const UiState*) noexcept;  // public_operation.hpp
     friend void stopAfterInternalError(UiState*, std::string_view, std::exception_ptr) noexcept;
     friend struct TestProbe;  // test-only entry points, defined in tests/test_probe.hpp
-    friend class DesktopHost;
-    friend class isoduo::Desktop;
     friend Frame isoduo::arrange(const layout::Node&, Ui&, const Appearance&, TextMeasure&,
                                  int, int, float, ScrollState&, std::string_view);
     std::atomic_flag hostClaimed_{};
@@ -360,6 +358,10 @@ public:
     // The one query behind Ui::animating and SemanticTree::animating (same admission and statuses).
     Query<bool> animating() const;
     using FrameClock = std::chrono::steady_clock;
+private:
+    // A frame's time and callback progress belong to HostSession, which reaches them through HostInput. No desktop
+    // host is a friend here (tests/frame_ownership.cmake).
+    friend class HostInput;
     class HostFrame {
     public:
         explicit HostFrame(UiState& state, std::optional<FrameClock::time_point> time = {}) : state_(state) {
@@ -377,6 +379,7 @@ public:
     Result advanceFrameTime(FrameClock::duration advance, bool testingTimers = false,
                             const HostClaim* testingHost = nullptr);
     bool framesReady() const;
+public:
     bool hasFrameRequests() const;
     void discardFrameRequests() noexcept;
     std::function<void()> scheduleFrames;
@@ -466,6 +469,8 @@ public:
     bool keyboardFocusCues() const { return keyboardCues_ || systemCues_ || presentation_.focusIndicator == FocusIndicatorMode::always; }
     // The per-component answer the paint code uses: focused, and either shown or an editable text field.
     bool drawsFocusIndicator(const ComponentSnapshot& semantics) const;
+    // Stops the UI environment after an error outside application code. Desktop hosts report theirs here.
+    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
     // A pointer press anywhere in the client area, including empty space and inert components.
     void pointerPressed();
     // The host mirrors Windows SPI_GETKEYBOARDCUES here (at startup and on WM_SETTINGCHANGE).
@@ -1002,7 +1007,6 @@ private:
     ReplaceableCallback<std::function<void(const Id&, const Id&)>> focusMoved_;
     ReplaceableCallback<std::function<void()>> beforeFocus_;
     void stop(std::string_view where, std::exception_ptr exception) noexcept;
-    void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
     // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.
     std::shared_ptr<std::atomic<bool>> stopAdmission_ = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<const StopReason> stopReason_;

@@ -39,6 +39,8 @@ if(DEFINED ADDITIONS)
   foreach(name IN ITEMS
       callback_layout_pass_yields_with_an_invalidation
       canceling_during_pause_keeps_redraw
+      caret_move_during_a_callback_uses_current_lines
+      changed_page_admits_a_waiting_request_at_dispatch
       deferred_paint_keeps_redraw_and_continuation
       delayed_paint_uses_current_layout_and_original_time
       failed_callback_cancels_only_its_continuation
@@ -47,13 +49,17 @@ if(DEFINED ADDITIONS)
       native_paint_refreshes_external_page_state
       nested_paint_leaves_one_handoff
       occluded_window_resumes_with_fresh_time
+      ready_callback_lays_out_before_and_after_dispatch
+      relayout_from_inside_the_page_does_not_recurse
       renderer_rebuild_discards_unfinished_time
       renderer_recovery_waits_for_visibility
+      request_made_by_paint_layout_runs_next_frame
       source_read_retires_a_component_from_the_frame
       stop_discards_an_unfinished_frame_and_requests
       stop_during_initial_layout_skips_dispatch
       stopped_frame_leaves_independent_session_running
-      thrown_callback_skips_later_callbacks_and_layout)
+      thrown_callback_skips_later_callbacks_and_layout
+      transition_lays_out_once_across_dispatch_and_paint)
     list(APPEND crosswalk "host_session_frame.${name}\tDesktop\t${name}")
   endforeach()
 endif()

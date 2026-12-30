@@ -878,7 +878,7 @@ void DesktopHost::followComposition() {
     syncIme();
 }
 void DesktopHost::relayout() {
-    if (window_ && !painting_ && !hostSession_.preparingFrame()) updateLayout();
+    if (window_ && !painting_) hostSession_.relayout();
 }
 void DesktopHost::afterInput(const Id& focusBefore) {
     if (stopReason()) return;

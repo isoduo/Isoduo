@@ -146,6 +146,9 @@ public:
     // Native visibility can change during application code or between dispatch and paint.
     void setFrameHidden(bool hidden);
     bool preparingFrame() const { return preparation_.active; }
+    // Input needs the current lines now. A host calls this outside its own paint; a frame callback that runs a
+    // nested event loop can bring such input while its frame is in preparation.
+    void relayout();
     // The next time the host has to act; empty when only a native event can bring more work. A hidden window
     // draws no frames, but its tooltip delays still expire. A covered window with a frame request is looked at
     // again after a while. A host that also needs the time it asked at passes it as now.
