@@ -283,6 +283,12 @@ void compositionCommitsOnceAndNeverApplies() {
     check(detail::access(ui).keyDown(ctrl(u'Z')).status == Status::busy && detail::access(ui).keyDown(press(Key::backspace)).status == Status::busy,
           "Editing keys belong to the IME while composing");
     check(detail::access(ui).invoke("apply").status == Status::busy && applies == 0, "No command runs while composing");
+    int commandCalls = 0;
+    const auto command = test::requireValue(ui.addButton({.id = "command"}));
+    check(bool(command.bind([&] { ++commandCalls; return Result{}; })), "Bind the command button");
+    check(command.invoke().status == Status::busy &&
+              ui.semantics().perform({"command"}, Verb::invoke).status == Status::busy && commandCalls == 0,
+          "Typed and semantic commands are both blocked during composition");
     check(detail::access(ui).select("name", 0, 0).status == Status::busy && detail::access(ui).editSnapshot("name")->composing,
           "Moving the selection cannot silently drop a composition the IME still holds");
     detail::access(ui).compositionUpdate(u"我", 1);
@@ -290,6 +296,8 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).keyDown(press(Key::enter));
     check(detail::access(ui).text("name") == u"測試使用者我" && !detail::access(ui).editSnapshot("name")->composing && applies == 0,
           "Commit inserts once; neither commit nor a later Enter applies");
+    check(bool(command.invoke()) && bool(ui.semantics().perform({"command"}, Verb::invoke)) && commandCalls == 2,
+          "Typed and semantic commands are both admitted once composition ends");
     detail::access(ui).undo("name");
     check(detail::access(ui).text("name") == u"測試使用者", "One commit is one undo entry");
     detail::access(ui).select("name", 0, 2);

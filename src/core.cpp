@@ -1679,8 +1679,13 @@ void detail::UiState::endTextDrag() {
 Result detail::UiState::invocable(std::string_view id) const {
     if (auto result = available(id); !result) return result;
     if (dispatching_ || invoking_) return {Status::busy, u"An operation is already in progress"};
-    if (components_.anyById([&](const Id& key, const ComponentStore::Record&) {
-        return textComposing(key);
+    if (components_.anyById([&](const Id&, const ComponentStore::Record& record) {
+        // Like original-instance inspection, this includes pending records with live lifetimes.
+        if (!record.lifetime) return false;
+        const auto borrow = borrowComponent("invocable: text composition");
+        const ComponentRead::Instance instance(record.state.get());
+        const auto* field = TextFieldState::from(instance);
+        return field && field->composing();
     })) return {Status::busy, u"Finish text composition first"};
     if (!actions_.contains(id)) return {Status::notSupported, u"Component does not support this action"};
     return {};
