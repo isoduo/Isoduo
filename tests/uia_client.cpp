@@ -4,6 +4,7 @@
 #include <UIAutomation.h>
 #include <wrl/client.h>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <atomic>
 #include <mutex>
@@ -114,55 +115,158 @@ bool dialogContainsCancel(IUIAutomation* automation, IUIAutomationElement* dialo
     return ok;
 }
 
+class OptionFocusReport {
+public:
+    // Diagnostic labels come from fixed fixture aliases and check names at the call sites.
+    bool check(bool passed, const char* stage, const char* expected, const char* checkName,
+               const char* resultName = nullptr, DWORD result = 0) {
+        if (!passed && !checkName_) {
+            stage_ = stage;
+            expected_ = expected;
+            checkName_ = checkName;
+            resultName_ = resultName;
+            result_ = result;
+        }
+        return passed;
+    }
+
+    bool finish(std::ostream& output, bool passed) const {
+        output << "UIA23 option focus: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (!passed && checkName_) {
+            output << "UIA23 detail: stage=" << stage_ << " expected=" << expected_ << " check=" << checkName_;
+            if (resultName_) {
+                const auto flags = output.flags();
+                output << ' ' << resultName_ << "=0x" << std::hex << result_;
+                output.flags(flags);
+            }
+            output << '\n';
+        }
+        return passed;
+    }
+
+private:
+    const char* stage_ = nullptr;
+    const char* expected_ = nullptr;
+    const char* checkName_ = nullptr;
+    const char* resultName_ = nullptr;
+    DWORD result_ = 0;
+};
+
+bool optionFocusReportTest() {
+    auto expect = [](const char* name, bool result, bool expectedResult,
+                     const std::ostringstream& output, std::string_view expectedOutput) {
+        const bool passed = result == expectedResult && output.str() == expectedOutput;
+        std::cout << name << ": " << (passed ? "PASS" : "FAIL") << '\n';
+        if (!passed) std::cout << "Expected:\n" << expectedOutput << "Actual:\n" << output.str();
+        return passed;
+    };
+
+    OptionFocusReport failure;
+    failure.check(false, "tab-arrow", "second-tab", "matching-event", "wait", WAIT_TIMEOUT);
+    failure.check(false, "dropdown-close", "region", "live-focusable", "hr", static_cast<DWORD>(E_FAIL));
+    std::ostringstream failedOutput;
+    const bool failedResult = failure.finish(failedOutput, false);
+    bool passed = expect("First failure", failedResult, false, failedOutput,
+        "UIA23 option focus: FAIL\n"
+        "UIA23 detail: stage=tab-arrow expected=second-tab check=matching-event wait=0x102\n");
+
+    OptionFocusReport commandFailure;
+    commandFailure.check(false, "tab-direct", "third-tab", "set-focus", "hr", static_cast<DWORD>(E_FAIL));
+    std::ostringstream commandOutput;
+    const bool commandResult = commandFailure.finish(commandOutput, false);
+    passed &= expect("HRESULT", commandResult, false, commandOutput,
+        "UIA23 option focus: FAIL\n"
+        "UIA23 detail: stage=tab-direct expected=third-tab check=set-focus hr=0x80004005\n");
+
+    OptionFocusReport conditionFailure;
+    conditionFailure.check(false, "dropdown-close", "north-option", "closed-focusability");
+    std::ostringstream conditionOutput;
+    const bool conditionResult = conditionFailure.finish(conditionOutput, false);
+    passed &= expect("Condition without numeric result", conditionResult, false, conditionOutput,
+        "UIA23 option focus: FAIL\n"
+        "UIA23 detail: stage=dropdown-close expected=north-option check=closed-focusability\n");
+
+    OptionFocusReport success;
+    success.check(true, "tab-arrow", "second-tab", "matching-event", "wait", WAIT_OBJECT_0);
+    std::ostringstream passedOutput;
+    const bool passedResult = success.finish(passedOutput, true);
+    passed &= expect("Success marker", passedResult, true, passedOutput, "UIA23 option focus: PASS\n");
+    return passed;
+}
+
 bool optionFocusCase(IUIAutomation* automation, IUIAutomationElement* root, HWND window) {
     auto events = new OptionFocusEvents();
     const auto subscribed = automation->AddFocusChangedEventHandler(nullptr, events);
-    auto focus = [&](const wchar_t* id) {
+    OptionFocusReport report;
+    auto focus = [&](const wchar_t* id, const char* stage, const char* expected) {
         auto element = findId(automation, root, id);
-        const bool ok = element && SUCCEEDED(element->SetFocus());
-        if (element) element->Release(); return ok;
+        if (!report.check(element != nullptr, stage, expected, "focus-target")) return false;
+        const HRESULT hr = element->SetFocus();
+        const bool ok = report.check(SUCCEEDED(hr), stage, expected, "set-focus", "hr", static_cast<DWORD>(hr));
+        element->Release();
+        return ok;
     };
     auto key = [&](WPARAM value) { SendMessageW(window, WM_KEYDOWN, value, 1); SendMessageW(window, WM_KEYUP, value, 1); };
-    auto received = [&](const wchar_t* expected, CONTROLTYPEID expectedType) {
+    auto received = [&](const wchar_t* expected, CONTROLTYPEID expectedType, const char* stage, const char* alias) {
         IUIAutomationElement* element = nullptr; BSTR id = nullptr;
         BOOL focused = FALSE, focusable = FALSE; CONTROLTYPEID type = 0;
-        const bool ok = SUCCEEDED(subscribed) && WaitForSingleObject(events->received, 5000) == WAIT_OBJECT_0 &&
-            SUCCEEDED(automation->GetFocusedElement(&element)) && element &&
-            SUCCEEDED(element->get_CurrentAutomationId(&id)) && id && std::wstring(id) == expected &&
-            SUCCEEDED(element->get_CurrentControlType(&type)) && type == expectedType &&
-            SUCCEEDED(element->get_CurrentHasKeyboardFocus(&focused)) && SUCCEEDED(element->get_CurrentIsKeyboardFocusable(&focusable)) &&
-            test::optionFocusMatches(focused != FALSE, focusable != FALSE, true);
+        auto read = [&](HRESULT hr, const char* checkName) {
+            return report.check(SUCCEEDED(hr), stage, alias, checkName, "hr", static_cast<DWORD>(hr));
+        };
+        auto matchingEvent = [&] {
+            const DWORD wait = WaitForSingleObject(events->received, 5000);
+            return report.check(wait == WAIT_OBJECT_0, stage, alias, "matching-event", "wait", wait);
+        };
+        const bool ok = read(subscribed, "subscribe") && matchingEvent() &&
+            read(automation->GetFocusedElement(&element), "get-focused-element") &&
+            report.check(element != nullptr, stage, alias, "focused-element") &&
+            read(element->get_CurrentAutomationId(&id), "get-live-id") &&
+            report.check(id && std::wstring(id) == expected, stage, alias, "live-id") &&
+            read(element->get_CurrentControlType(&type), "get-live-type") &&
+            report.check(type == expectedType, stage, alias, "live-type") &&
+            read(element->get_CurrentHasKeyboardFocus(&focused), "get-live-focus") &&
+            read(element->get_CurrentIsKeyboardFocusable(&focusable), "get-live-focusable") &&
+            report.check(test::optionFocusMatches(focused != FALSE, focusable != FALSE, true),
+                         stage, alias, "live-focus-properties");
         SysFreeString(id); if (element) element->Release(); return ok;
     };
-    bool ok = focus(L"form.title.pages.tabs");
+    bool ok = focus(L"form.title.pages.tabs", "tab-entry", "tabs");
     events->expect(L"v02", UIA_TabItemControlTypeId); key(VK_RIGHT);
-    ok = received(L"v02", UIA_TabItemControlTypeId) && ok;
+    ok = received(L"v02", UIA_TabItemControlTypeId, "tab-arrow", "second-tab") && ok;
     auto tabs = findId(automation, root, L"form.title.pages.tabs");
-    ok = test::focusPreservesSelection(selectedIdIs(tabs, L"v01"), selectedIdIs(tabs, L"v02")) && ok;
+    ok = report.check(test::focusPreservesSelection(selectedIdIs(tabs, L"v01"), selectedIdIs(tabs, L"v02")),
+                      "tab-arrow", "first-tab", "selection-preserved") && ok;
     events->expect(L"v03", UIA_TabItemControlTypeId);
-    ok = focus(L"v03") && ok;
-    ok = received(L"v03", UIA_TabItemControlTypeId) &&
-        test::focusPreservesSelection(selectedIdIs(tabs, L"v01"), selectedIdIs(tabs, L"v03")) && ok;
+    ok = focus(L"v03", "tab-direct", "third-tab") && ok;
+    ok = received(L"v03", UIA_TabItemControlTypeId, "tab-direct", "third-tab") &&
+        report.check(test::focusPreservesSelection(selectedIdIs(tabs, L"v01"), selectedIdIs(tabs, L"v03")),
+                     "tab-direct", "first-tab", "selection-preserved") && ok;
     if (tabs) tabs->Release();
-    ok = focus(L"form.region") && ok;
+    ok = focus(L"form.region", "dropdown-entry", "region") && ok;
     events->expect(L"north", UIA_ListItemControlTypeId); key(VK_RETURN);
-    ok = received(L"north", UIA_ListItemControlTypeId) && ok;
+    ok = received(L"north", UIA_ListItemControlTypeId, "dropdown-open", "north-option") && ok;
     events->expect(L"central", UIA_ListItemControlTypeId); key(VK_DOWN);
-    ok = received(L"central", UIA_ListItemControlTypeId) && ok;
+    ok = received(L"central", UIA_ListItemControlTypeId, "dropdown-arrow", "central-option") && ok;
     events->expect(L"form.region", UIA_ComboBoxControlTypeId); key(VK_ESCAPE);
-    ok = received(L"form.region", UIA_ComboBoxControlTypeId) && ok;
+    ok = received(L"form.region", UIA_ComboBoxControlTypeId, "dropdown-close", "region") && ok;
     auto closedOption = findId(automation, root, L"north"); BOOL focusable = TRUE;
-    ok = closedOption && SUCCEEDED(closedOption->get_CurrentIsKeyboardFocusable(&focusable)) &&
-        test::optionFocusabilityMatches(focusable != FALSE, true, true, false) && ok;
+    auto readClosedFocusable = [&] {
+        const HRESULT hr = closedOption->get_CurrentIsKeyboardFocusable(&focusable);
+        return report.check(SUCCEEDED(hr), "dropdown-close", "north-option", "get-closed-focusable", "hr",
+                            static_cast<DWORD>(hr));
+    };
+    ok = report.check(closedOption != nullptr, "dropdown-close", "north-option", "closed-option") &&
+        readClosedFocusable() &&
+        report.check(test::optionFocusabilityMatches(focusable != FALSE, true, true, false),
+                     "dropdown-close", "north-option", "closed-focusability") && ok;
     if (closedOption) closedOption->Release();
-    ok = focus(L"form.mode") && ok;
+    ok = focus(L"form.mode", "radio-entry", "mode") && ok;
     events->expect(L"focus", UIA_RadioButtonControlTypeId); key(VK_DOWN);
-    ok = received(L"focus", UIA_RadioButtonControlTypeId) && ok;
+    ok = received(L"focus", UIA_RadioButtonControlTypeId, "radio-arrow", "focus-option") && ok;
     selectId(automation, root, L"normal");
     if (SUCCEEDED(subscribed)) automation->RemoveFocusChangedEventHandler(events);
     events->Release();
-    std::cout << "UIA23 option focus: " << (ok ? "PASS" : "FAIL") << '\n';
-    return ok;
+    return report.finish(std::cout, ok);
 }
 
 class TextEvents final : public UiaEventHandler<TextEvents, IUIAutomationEventHandler> {
@@ -516,8 +620,54 @@ static bool providerErrorCase(const wchar_t* host) {
     return failed && stopped;
 }
 
+template<class Find, class Delay>
+static auto findTooltip(bool opened, Find find, Delay delay) {
+    // The open event is mandatory. One lookup still supplies the failure diagnostic.
+    if (!opened) return find();
+
+    decltype(find()) tip = nullptr;
+    for (int attempt = 0; attempt < 30 && !tip; ++attempt) {
+        tip = find();
+        if (!tip) delay(100);
+    }
+    return tip;
+}
+
+static bool tooltipLookupTest() {
+    const auto check = [](const char* description, bool opened, int foundOn,
+                          int expectedLookups, int expectedDelays, bool expectedFound) {
+        int element = 0;
+        int lookups = 0;
+        int delays = 0;
+        bool delayMatches = true;
+        const auto tip = findTooltip(opened, [&]() -> int* {
+            return ++lookups == foundOn ? &element : nullptr;
+        }, [&](unsigned milliseconds) {
+            ++delays;
+            delayMatches &= milliseconds == 100;
+        });
+        const bool pass = tip == (expectedFound ? &element : nullptr) &&
+                          lookups == expectedLookups && delays == expectedDelays && delayMatches;
+        std::cout << description << ": " << (pass ? "PASS" : "FAIL")
+                  << " (lookups=" << lookups << ", delays=" << delays
+                  << ", found=" << bool(tip) << ")\n";
+        return pass;
+    };
+    bool pass = check("Missing open event and element", false, 0, 1, 0, false);
+    pass &= check("Missing open event with diagnostic element", false, 1, 1, 0, true);
+    pass &= check("Open event with all lookups missing", true, 0, 30, 30, false);
+    pass &= check("Open event with element on last attempt", true, 30, 30, 29, true);
+    return pass;
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::cout << std::unitbuf;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--test-tooltip-lookup") {
+        return tooltipLookupTest() ? 0 : 1;
+    }
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--test-option-focus-report") {
+        return optionFocusReportTest() ? 0 : 1;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (argc == 3 && std::wstring(argv[1]) == L"--ime-probe") {
         if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
@@ -968,8 +1118,9 @@ int wmain(int argc, wchar_t** argv) {
         auto tipSource = findId(automation, root, L"form.title.pages.v03.half");
         auto focusTip = tipSource ? tipSource->SetFocus() : E_FAIL;
         bool tipEvent = tipSetup == 0 && SUCCEEDED(focusTip) && SUCCEEDED(tipSubscribed) && WaitForSingleObject(tipEvents->received, 3000) == WAIT_OBJECT_0;
-        IUIAutomationElement* tip = nullptr;
-        for (int attempt = 0; attempt < 30 && !tip; ++attempt) { tip = findId(automation, root, L"form.title.pages.v03.half.tip"); if (!tip) Sleep(100); }
+        auto tip = findTooltip(tipEvent, [&] {
+            return findId(automation, root, L"form.title.pages.v03.half.tip");
+        }, [](DWORD milliseconds) { Sleep(milliseconds); });
         CONTROLTYPEID tipType = 0; BSTR tipName = nullptr;
         bool tooltip = tipEvent && tip && SUCCEEDED(tip->get_CurrentControlType(&tipType)) && tipType == UIA_ToolTipControlTypeId && SUCCEEDED(tip->get_CurrentName(&tipName)) && tipName && std::wstring(tipName) == L"Adjusts demo progress without starting any background work.";
         if (!tooltip) std::cout << "tip setup=" << tipSetup << " event=" << tipEvent << " element=" << bool(tip) << " type=" << tipType << " subscribed=" << std::hex << tipSubscribed << std::dec << '\n';

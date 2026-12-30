@@ -81,7 +81,7 @@ jobs:
   render:
     name: Windows native and rendering / Release
     env:
-      NATIVE_TESTS: '^(host_|desktop_|demo_settings_smoke$|uia_)'
+      NATIVE_TESTS: '^(host_|desktop_|demo_settings_smoke$|uia_|tooltip_lookup$|option_focus_report$)'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
