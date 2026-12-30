@@ -1014,6 +1014,7 @@ Result detail::UiState::openDialog(const Id& id, const ComponentHandle* opener) 
         auto& dialog = dialogs_.at(id);
         dialog.opener = std::move(source);
         dialog.scroll = {};  // each opening starts at the top of the content
+        ++dialogRevision_;
     }
     if (auto r = moveFocus(initial, true); !r) return r;
     if (auto r = withComponentRead(*identity, "openDialog: resume initial", initialEnabled); !r) return r;
@@ -1535,25 +1536,28 @@ Result detail::UiState::notify() {
         return {Status::failed, u"Data update failed and the UI stopped"};
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
-// The host's text is meant for what had the input when it was delivered. The capture runs application reads: if they
-// removed that field, moved the input, or opened or closed a menu, the text goes nowhere.
-Result detail::UiState::beginHostText(OperationScope& operation) {
+// The host's text and keys are meant for what had the input when they were delivered. The capture runs application reads:
+// if they removed that component, moved the input, or opened or closed a menu or popup, the input goes nowhere.
+Result detail::UiState::beginHostInput(OperationScope& operation) {
     const Id target = composing_.empty() ? focus_ : composing_;
     std::optional<ComponentIdentity> identity;
     if (const auto* component = find(target)) identity.emplace(identityOf(*component));
     const auto session = textSession_;
     const auto menu = menuRevision_;
+    const Id popup = popupSource_;
+    const auto popupOpening = popupRevision_;
     return operation.beginRechecked([&]() -> Result {
         if (identity)
             if (auto access = componentAdmission(target, &identity->lifetime_); !access) return access;
         if (menu != menuRevision_) return {Status::notFound, u"Context menu has changed"};
+        if (popup != popupSource_ || popupOpening != popupRevision_) return {Status::notFound, u"The popup has changed"};
         if (session != textSession_) return {Status::busy, u"The text input target changed"};
         return {};
     });
 }
 Result detail::UiState::textInput(std::u16string_view text) {
     OperationScope operation(this, true);
-    if (auto access = beginHostText(operation); !access) return access;
+    if (auto access = beginHostInput(operation); !access) return access;
     if (menu_) return menuText(text);  // quick-key letters
     if (text.empty()) return {};
     // Keyboard commands handle Enter and Tab. A text event is one printable insertion.
@@ -1915,7 +1919,7 @@ Result detail::UiState::moveFocus(Id next, bool openingDialog) {
 }
 Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret) {
     OperationScope operation(this, true);
-    if (auto access = beginHostText(operation); !access) return access;
+    if (auto access = beginHostInput(operation); !access) return access;
     if (!composing_.empty()) if (auto result = available(composing_); !result) return result;
     if (composing_.empty()) {
         if (auto result = writable(focus_); !result) return result;
@@ -1931,7 +1935,7 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
 }
 Result detail::UiState::compositionCommit(std::u16string_view text, unsigned before, unsigned after) {
     OperationScope operation(this, true);
-    if (auto access = beginHostText(operation); !access) return access;
+    if (auto access = beginHostInput(operation); !access) return access;
     auto target = composing_.empty() ? focus_ : composing_;
     if (auto result = available(target); !result) return result;
     compositionCancel();
@@ -1995,7 +1999,8 @@ Result detail::UiState::addShortcut(Shortcut chord, ButtonHandle target, Compone
 }
 Result detail::UiState::keyDown(KeyPress key) {
     const auto revision = ++keyRevision_;
-    OperationScope operation(this);
+    OperationScope operation(this, true);
+    if (auto access = beginHostInput(operation); !access) return access;
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
     if (stopped()) return {Status::failed, u"UI is stopped"};
     if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
