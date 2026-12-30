@@ -224,8 +224,6 @@ public:
     private:
         const InstanceState* state_;
     };
-    // The state the component's type keeps for it, null when it has none of this class.
-    template <class State> const State* state() const { return Instance(instance()).state<State>(); }
     // Read local state of the original instance. Internal snapshots may still inspect a pending instance.
     Result inspectInstance(std::string_view site, const std::function<Result(const Instance&, bool readOnly)>& inspect) const;
     // ---- The application's data source. A read that throws stops the UI environment (ADR 0022): nullopt then.
@@ -266,7 +264,6 @@ class ComponentWrite : public ComponentRead {
 public:
     using Action = std::function<Result()>;
     ComponentWrite(UiState& ui, const Component& component) : ComponentRead(ui, component) {}
-    using ComponentRead::state;
     // ---- Change the component.
     class Instance {
     public:
@@ -275,10 +272,8 @@ public:
     private:
         InstanceState* state_;
     };
-    template <class State> State* state() { return Instance(instance()).state<State>(); }
     // Mutate only an admitted instance. The callback must finish before any application call.
     Result updateInstance(std::string_view site, const std::function<Result(Instance&)>& update);
-    void clearPopupInstanceCandidate(const std::function<void(Instance&)>& clear);
     // The typed handle of the component, which every handle of that type compares equal to. Its operations change the
     // component, so the read layer makes none.
     template <class Handle> Handle handle();

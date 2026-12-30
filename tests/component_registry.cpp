@@ -306,6 +306,23 @@ template <class Layer> concept Enables = requires(Layer& c) { c.enable(true); };
 template <class Layer> concept Invalidates = requires(Layer& c) { c.invalidate(); };
 template <class Layer> concept Removes = requires(Layer& c) { c.removeSelf(); };
 template <class Layer> concept ExposesRecord = requires(Layer& c) { c.component(); };
+template <class Layer> concept ExposesState = requires(Layer& c) { c.template state<detail::InstanceState>(); };
+template <class Layer> concept ExposesField = requires(Layer& c) { fieldAt<CheckboxHandle>(c); };
+template <class Layer> concept ExposesPopupCleanup = requires(Layer& c) {
+    c.clearPopupInstanceCandidate([](detail::ComponentWrite::Instance&) {});
+};
+template <class Record> concept ExposesLayoutPointer = requires(const Record& record) { record.operator->(); };
+template <class Record> concept ExposesLayoutReference = requires(const Record& record) {
+    requires std::is_reference_v<decltype(*record)>;
+};
+static_assert(!ExposesState<const detail::ComponentRead> && !ExposesState<detail::ComponentWrite>);
+static_assert(!ExposesField<const detail::ComponentRead> && !ExposesField<detail::ComponentWrite>);
+static_assert(!ExposesPopupCleanup<detail::ComponentWrite>);
+static_assert(!ExposesLayoutPointer<detail::LayoutRecord> && !ExposesLayoutReference<detail::LayoutRecord>);
+static_assert(std::same_as<decltype(std::declval<const detail::ComponentRead::Instance&>().state<detail::InstanceState>()),
+                           const detail::InstanceState*>);
+static_assert(std::same_as<decltype(std::declval<detail::ComponentWrite::Instance&>().state<detail::InstanceState>()),
+                           detail::InstanceState*>);
 static_assert(std::is_base_of_v<detail::ComponentRead, detail::ComponentWrite>);
 static_assert(!std::is_convertible_v<detail::ComponentRead, detail::ComponentWrite>);
 static_assert(Looks<const detail::ComponentRead> && Looks<detail::ComponentWrite>);

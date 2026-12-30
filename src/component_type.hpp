@@ -284,7 +284,7 @@ public:
     // Refuses (it throws) a component supplied as data (the UiState constructor, the test seam) that the type cannot hold.
     virtual void adopt(const Component&) const {}
     // The state a new component of this type keeps in its instance record (null: none). Called once per component at
-    // creation; ComponentRead::state<State>() reads it back. At the removal safe point UiState ends its subscriptions
+    // creation; ComponentRead::inspectInstance reads it back. At the removal safe point UiState ends its subscriptions
     // (InstanceState::unsubscribe) and destroys it, and does the same for every component left when it is destroyed.
     virtual std::unique_ptr<InstanceState> createState(const Component&) const { return nullptr; }
     // The type opens a popup that holds its items (a dropdown): the popup owns the wheel and a press outside it closes it, its
@@ -292,7 +292,7 @@ public:
     virtual bool opensPopup() const { return false; }
     // The parts of that popup for one component; nullopt: the component has none.
     virtual std::optional<PopupParts> popup(const ComponentRead&) const { return std::nullopt; }
-    virtual void clearPopupCandidate(ComponentWrite&) const {}
+    virtual void clearPopupCandidate(ComponentWrite::Instance&) const {}
     virtual bool settlePopup(ComponentWrite&, const PopupParts&, int, ScrollRegion*) const { return false; }
     virtual bool ownsPopupScroll(const ComponentRead&, const ScrollRegion&) const { return false; }
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a

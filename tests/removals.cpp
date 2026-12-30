@@ -1308,7 +1308,10 @@ public:
         return std::make_unique<FeedState>(feed, component.id);
     }
     void describe(const detail::ComponentRead& c, ComponentSnapshot& snapshot) const override {
-        if (const auto* state = c.state<FeedState>()) snapshot.numericValue = state->seen;
+        c.inspectInstance("Feed: describe", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* state = instance.state<FeedState>()) snapshot.numericValue = state->seen;
+            return {};
+        });
     }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint&) const override {}

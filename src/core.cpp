@@ -485,7 +485,10 @@ void detail::UiState::closePopup() {
     if (popupSource_.empty()) return;
     if (auto* component = find(popupSource_)) {
         ComponentWrite write(*this, *component);
-        componentType(component->kind).clearPopupCandidate(write);
+        const auto& type = componentType(component->kind);
+        cleanUpInstance(write, "closePopup", [&](ComponentWrite::Instance& instance) {
+            type.clearPopupCandidate(instance);
+        });
     }
     popupSource_.clear();
     if (invalidate_) invalidate_();

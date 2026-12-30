@@ -59,11 +59,6 @@ template <> struct TypeModule<DropdownHandle> {
         });
         return parts;
     }
-    static void clearPopupCandidate(ComponentWrite& c) {
-        c.clearPopupInstanceCandidate([](ComponentWrite::Instance& instance) {
-            instance.state<State>()->candidate.reset();
-        });
-    }
     static bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) {
         bool settled = false;
         c.updateInstance("Dropdown: settle popup layout", [&](ComponentWrite::Instance& instance) -> Result {
@@ -308,7 +303,9 @@ public:
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::candidate, S::error, S::conflict}); }
     bool opensPopup() const override { return true; }
     std::optional<PopupParts> popup(const ComponentRead& c) const override { return Module::popup(c); }
-    void clearPopupCandidate(ComponentWrite& c) const override { Module::clearPopupCandidate(c); }
+    void clearPopupCandidate(ComponentWrite::Instance& instance) const override {
+        instance.state<Module::State>()->candidate.reset();
+    }
     bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) const override {
         return Module::settlePopup(c, expected, offset, region);
     }
