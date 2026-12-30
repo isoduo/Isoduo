@@ -448,6 +448,7 @@ public:
     // Current display text: field content, or label text (bound provider wins over static value).
     std::u16string text(std::string_view id);
     const EditSession* edit(std::string_view id);
+    std::optional<EditSession> hostEdit(std::string_view id);
     Result setValue(std::string_view id, std::u16string value);  // an edit of a text field, for no typed handle
     // Whether invoke would run the component's action now; invoke asks the same.
     Result invocable(std::string_view id) const;
@@ -507,6 +508,8 @@ public:
     void beforeFocus(std::function<void()> callback) { beforeFocus_ = std::move(callback); }
     // Focus. Declaration order is the Tab order; labels and unavailable components are skipped.
     const Id& focused() const { return focus_; }
+    std::uint64_t focusRevision() const { return focusRevision_; }
+    std::uint64_t textSession() const { return textSession_; }
     Result focus(std::string_view id);
     std::vector<Id> focusOrder() const;
     // Input routed to the focused component. Hosts call these after translating native messages.
@@ -725,7 +728,7 @@ private:
     Result clearSimulatedHover();
     Result simulateFrame(std::chrono::steady_clock::duration advance);
     Result simulateSystemMotion(MotionPreference preference);
-    std::function<void(RenderDiagnostic)> usageDiagnostic_;
+    ReplaceableCallback<std::function<void(RenderDiagnostic)>> usageDiagnostic_;
     std::vector<RenderDiagnostic> drawingUsageDiagnostics_;
     std::map<Id, std::function<void()>, std::less<>> blurCallbacks_;
     Result configurationAccess(std::string_view id, bool readOnly = false) const;
@@ -905,6 +908,9 @@ private:
     struct ShortcutBinding { Shortcut chord; Id target, scope; };
     std::vector<ShortcutBinding> shortcuts_;
     Id focus_, keyArmed_, pointerArmed_, composing_, executing_;
+    std::uint64_t focusRevision_ = 0;
+    std::uint64_t keyRevision_ = 0;
+    std::uint64_t pointerRevision_ = 0;
     std::optional<ValueDrag> sliderDrag_;
     AnimationClock animations_;
     Result effectiveMotionChanged(MotionPreference previous);
@@ -947,8 +953,9 @@ private:
     struct ClickRun { Id id; int x = 0, y = 0; std::uint64_t time = 0; unsigned count = 0; } clickRun_;
     unsigned countClick(const Id& id, int x, int y);
     Result focusable(const Component& component) const;
-    Result moveFocus(Id next);
-    std::vector<std::pair<Id, Id>> pendingFocus_;  // focus notifications queued behind the current one
+    Result moveFocus(Id next, bool openingDialog = false);
+    struct FocusMove { Id from, to; std::weak_ptr<void> previous; };
+    std::vector<FocusMove> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;
     Result writable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
     Result richWritable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
@@ -978,8 +985,8 @@ private:
     std::shared_ptr<std::function<void()>> relayout_;
     struct TextScroll { ScrollState* state; int maximum, lineHeight; bool horizontal = false; };
     std::map<std::string, TextScroll, std::less<>> textScrolls_;
-    std::function<void(const Id&, const Id&)> focusMoved_;
-    std::function<void()> beforeFocus_;
+    ReplaceableCallback<std::function<void(const Id&, const Id&)>> focusMoved_;
+    ReplaceableCallback<std::function<void()>> beforeFocus_;
     void stop(std::string_view where, std::exception_ptr exception) noexcept;
     void stop(StopReasonKind kind, std::string_view where, std::exception_ptr exception) noexcept;
     // Desktop::post may read this gate from any thread. The reason belongs to the UI thread.

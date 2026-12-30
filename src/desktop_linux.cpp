@@ -133,8 +133,9 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     std::exception_ptr postFailure;
     std::size_t rejectedPosts = 0;
     bool accepting = true;
-    Id spaceTextTarget;
+    std::optional<std::uint64_t> spaceTextFocus;
     bool focused = false, attached = false, dirty = true, closing = false, running = false;
+    bool closingRequest = false;
     bool reportingStop = false;
     bool hidden = false;
     bool hasPresentedFrame = false;
@@ -313,14 +314,14 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         }
         for (; rejected != 0; --rejected) {
             checkPostFailure();
-            if (closing || ui.stopReason()) break;
+            if (closing || ui.stopReason() || claim.status() != Status::ok) break;
             // The worker already wrote the debug message.
             claim.state().rejectUsage("Desktop::post", emptyPostMessage, {}, false);
         }
         for (auto& item : work) {
             checkPostFailure();
-            if (closing || ui.stopReason()) break;
-            claim.state().callApplication(Stop{"post"}, std::array<bool*, 0>{}, item);
+            if (closing || ui.stopReason() || claim.status() != Status::ok) break;
+            if (!claim.state().callApplication(Stop{"post"}, std::array<bool*, 0>{}, item)) break;
         }
     }
     void configureFont() {
@@ -460,17 +461,27 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             invalidateFrame();
             return;
         case Kind::destroyed: closing = true; return;
-        case Kind::close:
+        case Kind::close: {
+            if (closingRequest || closing || claim.status() != Status::ok) return;
+            closingRequest = true;
+            struct ResetClose {
+                bool& pending;
+                ~ResetClose() { pending = false; }
+            } reset{closingRequest};
             hostSession.finishComposition();
-            if (ui.stopReason()) return;
-            if (!config.onCloseRequested ||
-                claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
-                                              [&] { return config.onCloseRequested(desktop); }) == CloseDecision::close)
+            if (closing || ui.stopReason() || claim.status() != Status::ok) return;
+            auto decision = std::optional{CloseDecision::close};
+            if (config.onCloseRequested)
+                decision = claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
+                                                        [&] { return config.onCloseRequested(desktop); });
+            if (decision == CloseDecision::close && !ui.stopReason() && claim.status() == Status::ok)
                 closing = true;
             return;
+        }
         case Kind::focus:
             if (!event.focused) {
                 hostSession.finishComposition();
+                if (closing || ui.stopReason() || claim.status() != Status::ok) return;
                 hostSession.stopIme();
             }
             focused = event.focused;
@@ -479,7 +490,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                 // A recovery prompt can take focus while the last frame is frozen.
                 if (!recovery.failed()) state.closePopup();
                 state.cancelInput();
-                spaceTextTarget.clear();
+                spaceTextFocus.reset();
                 hostSession.cancelPointer();
             }
             invalidateFrame();
@@ -506,7 +517,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                                   .nativeMessage = utf8FromUtf16(result.message)});
             }
             // A paste or a cut changes the field here, after the frame of the input that asked for it.
-            invalidateFrame();
+            if (!closing && !ui.stopReason() && claim.status() == Status::ok) invalidateFrame();
             return;
         }
         default: break;
@@ -525,24 +536,27 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         // Escape cancels a composition and does nothing else.
         if (event.kind == Kind::keyDown && event.key.key == Key::escape && hostSession.cancelComposition()) return;
         if (event.kind == Kind::keyDown) arrangeIfNeeded();
-        if (ui.stopReason()) return;
+        if (closing || ui.stopReason() || claim.status() != Status::ok) return;
         const auto previous = state.focused();
+        const auto focusRevision = state.focusRevision();
         if (event.kind == Kind::keyDown) {
             const bool menu = state.menuOpen();
             if (event.key.key == Key::space && !event.key.repeat) {
                 const auto* component = state.find(previous);
-                spaceTextTarget = !menu && component && componentType(component->kind).selectsText() ? previous : Id{};
+                spaceTextFocus = !menu && component && componentType(component->kind).selectsText()
+                    ? std::optional{focusRevision} : std::nullopt;
             }
             state.keyDown(event.key);
+            if (closing || ui.stopReason() || claim.status() != Status::ok) return;
             // Keyboard navigation can change retained viewport offsets or the
             // selection without an invalidation from the component.
             invalidateFrame();
             hostSession.revealRowCursor(event.key.key);
-            const bool typingSpace = event.key.key != Key::space || (!spaceTextTarget.empty() && spaceTextTarget == previous);
-            if (!closing && typingSpace && previous == state.focused() && !event.text.empty() && event.text.front() >= u' ' &&
+            const bool typingSpace = event.key.key != Key::space || spaceTextFocus == focusRevision;
+            if (typingSpace && focusRevision == state.focusRevision() && !event.text.empty() && event.text.front() >= u' ' &&
                 event.text.front() != u'\x7f') state.textInput(event.text);
         } else {
-            if (event.key.key == Key::space) spaceTextTarget.clear();
+            if (event.key.key == Key::space) spaceTextFocus.reset();
             state.keyUp(event.key.key);
         }
         hostSession.afterInput(previous);

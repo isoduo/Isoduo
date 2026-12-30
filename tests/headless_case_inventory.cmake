@@ -5,6 +5,7 @@ if(DEFINED ADDITIONS)
   file(STRINGS "${ADDITIONS}" additions)
   # Cases introduced after the migration inventories were frozen.
   list(APPEND crosswalk ${additions}
+    "pointer_routing.press_does_not_arm_a_replacement_list_item\tAll\tpress does not arm a replacement list item"
     "list_page.focusUsesReplacementSelection\tAll\tFocus uses replacement selection"
     "list_page.focusFallsBackForUnusableReplacementSelection\tAll\tFocus falls back for unusable replacement selections")
   foreach(name IN ITEMS

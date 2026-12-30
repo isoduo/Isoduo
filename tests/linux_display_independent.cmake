@@ -19,7 +19,7 @@ foreach(key IN ITEMS DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_RUNTIME_DIR DBUS
   set(ENV{${key}} inherited)
 endforeach()
 set(expected linux_fonts linux_preferences linux_desktop_startup linux_keys x11_ime wayland_ime
-  linux_render_verify_args linux_demo_perf_report settings_startup_linux host_session_frame)
+  linux_render_verify_args linux_demo_perf_report settings_startup_linux host_session host_session_frame host_session_pointer)
 list(LENGTH expected expectedCount)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/LinuxDisplayIndependentCases.cmake")

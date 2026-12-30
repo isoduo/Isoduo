@@ -35,13 +35,15 @@ bool routeMenuPointer(HostInput ui, const Frame& frame, PointerAction action, in
 std::optional<PointerMenuTarget> pointerMenuTarget(HostInput ui, const Frame& frame, int x, int y) {
     const auto* hit = hitPlacement(frame, x, y);
     std::optional<PointerMenuTarget> target;
-    if (hit && !hit->dropdownPanel && !hit->tooltip) target = PointerMenuTarget{hit->id, hit->kind, frame.optionAt(*hit, x, y)};
+    if (hit && !hit->dropdownPanel && !hit->tooltip && !ui.retiredComponent(hit->component))
+        target = PointerMenuTarget{hit->id, hit->component, hit->kind, frame.optionAt(*hit, x, y)};
     // Copy what the menu needs before closing the popup, so the target does not depend on frame storage.
     if (!hit || !hit->dropdownPanel) ui.closePopup();
     return target;
 }
 
 Result openPointerMenu(HostInput ui, const Frame& frame, const PointerMenuTarget& target, int x, int y) {
+    if (ui.retiredComponent(target.component)) return {Status::notFound, u"No component at the pointer"};
     std::optional<unsigned> offset;
     if (componentType(target.kind).selectsText()) offset = placementTextHit(frame, target.id, x, y).offset;
     return ui.menuPointerOpen(target.id, target.option, offset, {x, y});

@@ -29,7 +29,7 @@ Result HostInput::menuPointerOpen(std::string_view id, std::optional<std::size_t
 }
 void HostInput::closePopup() { ui_.closePopup(); }
 
-const EditSession* HostInput::edit(std::string_view id) const { return ui_.edit(id); }
+std::optional<EditSession> HostInput::edit(std::string_view id) const { return ui_.hostEdit(id); }
 Result HostInput::compositionUpdate(std::u16string preedit, unsigned caret) {
     return ui_.compositionUpdate(std::move(preedit), caret);
 }
@@ -39,6 +39,8 @@ Result HostInput::compositionCommit(std::u16string_view text, unsigned before, u
 Result HostInput::compositionCancel() { return ui_.compositionCancel(); }
 
 const Id& HostInput::focused() const { return ui_.focused(); }
+std::uint64_t HostInput::focusRevision() const { return ui_.focusRevision(); }
+std::uint64_t HostInput::textSession() const { return ui_.textSession(); }
 const Component* HostInput::find(std::string_view id) const { return ui_.find(id); }
 ComponentHandle HostInput::layoutHandle(std::string_view id) { return ui_.layoutHandle(id); }
 bool HostInput::retiredComponent(const ComponentHandle& handle) const { return ui_.retiredComponent(handle); }

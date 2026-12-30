@@ -59,6 +59,29 @@ void commandPressFollowsFocusAfterBlur() {
     check(host.focused() == "b" && callsA == 0 && callsB == 3, "each key invokes B once");
 }
 
+void pressDoesNotArmAReplacementListItem() {
+    auto ui = test::createUi();
+    auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    auto list = test::requireValue(ui->addList({.id = "list"}, {{{"a"}, u"A"}}));
+    std::optional<OptionValue> selected;
+    int writes = 0;
+    check(bool(list.connectSource({[&] { return selected; }, test::ignoreNotifications})), "Connect the list source");
+    check(bool(list.connectImmediate([&](const auto& change) {
+        selected = change.value;
+        ++writes;
+        return Result{};
+    })), "Connect the list write");
+    check(bool(field.focus()) && bool(field.onBlur([&] {
+        check(bool(list.setItems({{{"b"}, u"B"}})), "Replace the pressed row during blur");
+    })), "Arrange the focus handoff");
+    auto& host = core(*ui);
+    host.pointerDown("list", 0);
+    host.pointerUp("list", 0);
+    check(!selected && writes == 0, "A release cannot select the row that replaced the original press target");
+    check(bool(host.pointerDown("list", 0)) && bool(host.pointerUp("list", 0)) &&
+          selected == OptionValue{"b"} && writes == 1, "A fresh press and release select the replacement once");
+}
+
 void menuTakesEveryPointerActionWhileOpen() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
@@ -200,6 +223,10 @@ void anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar() {
 
 TEST(pointer_routing, command_press_follows_focus_after_blur) {
     commandPressFollowsFocusAfterBlur();
+}
+
+TEST(pointer_routing, press_does_not_arm_a_replacement_list_item) {
+    pressDoesNotArmAReplacementListItem();
 }
 
 TEST(pointer_routing, the_open_menu_takes_every_pointer_action) {

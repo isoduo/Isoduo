@@ -108,6 +108,7 @@ public:
     // the scroll alone.
     using PointerFilter = std::function<bool(const Placement*, std::optional<std::size_t>)>;
     void pointer(const PointerInput& input, const PointerFilter* filter = nullptr);
+    std::uint64_t pointerRevision() const { return pointerRevision_; }
     void wheel(const WheelInput& input);
     // The pointer left the window. A held drag keeps its hover.
     void pointerLeft();
@@ -206,7 +207,7 @@ private:
     void arrangeIfNeeded();
     // Acts on one pointer event. True when it pressed or right clicked something already visible: an option of a component,
     // or a list (pressNeedsNoReveal).
-    bool routePointer(const PointerInput& input, const PointerFilter* filter);
+    bool routePointer(const PointerInput& input, std::uint64_t revision, const PointerFilter* filter);
     void dragText(int x, int y, std::uint64_t now);
     void clearDrag();
     void capture();
@@ -226,16 +227,19 @@ private:
     bool layoutDirty_ = true;
     bool arranging_ = false;
     bool leftPressed_ = false, rightPressed_ = false;
+    std::uint64_t pointerRevision_ = 0;
     bool captured_ = false;
     std::optional<TextFieldHandle> textDrag_;
     std::optional<std::uint64_t> textScrollDeadline_;
     std::pair<int, int> textDragPoint_{};
-    Id sliderDrag_;
+    struct SliderGrab { Id id; ComponentHandle component; };
+    std::optional<SliderGrab> sliderDrag_;
     std::optional<ThumbGrab> thumbDrag_;
     bool transitionPending_ = false;  // the last frame left a transition running
     Clock::time_point nextFrameAt_;
     Id imeField_;               // the target's field; empty without a target
     std::uint64_t imeTarget_ = 0;
+    std::uint64_t imeFocusRevision_ = 0;
     bool imeComposing_ = false;  // the input method believes the target holds uncommitted text
     std::optional<Clock::time_point> nextLookAt_;  // when to look at a covered window again
 };

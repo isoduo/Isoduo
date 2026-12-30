@@ -346,7 +346,7 @@ void DesktopHost::runPosted() {
     reportRejectedPosts();
     for (auto& item : work) {
         checkPostFailure();
-        if (quit_ || !window_ || stopReason()) break;
+        if (quit_ || !window_ || !live()) break;
         if (!access(ui_).callApplication(detail::Stop{"post"}, std::array<bool*, 0>{}, item)) break;
     }
 }
@@ -700,7 +700,7 @@ void DesktopHost::paintFrame(HostSession::FrameOpportunity opportunity) {
 }
 Frame DesktopHost::layout(int width, int height, float s, ScrollState& scroll, std::string_view reveal) {
     auto frame = hostSession_.arrangePage({width, height, s}, scroll, reveal);
-    if (!stopReason()) diagnostics_.drain();
+    diagnostics_.drain([this] { return !live() || quit_; });
     return frame;
 }
 Frame DesktopHost::render(int width, int height, float s, const std::filesystem::path& bmp, Image* copy) {
@@ -726,7 +726,8 @@ Frame DesktopHost::render(int width, int height, float s, const std::filesystem:
     out.write(reinterpret_cast<const char*>(&info), sizeof(info));
     out.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
     if (!out) throw std::runtime_error("Screenshot write failed");
-    diagnostics_.drain(); return frame;
+    diagnostics_.drain([this] { return !live() || quit_; });
+    return frame;
 }
 
 GpuComparison DesktopHost::compareGpu(int width, int height, float s, int fault) {
@@ -763,33 +764,42 @@ std::u16string DesktopHost::compositionText(HIMC imc, DWORD kind) const {
     return readComposition(imc, kind, value.data(), bytes) == bytes ? value : std::u16string{};
 }
 void DesktopHost::logIme(const wchar_t* event, std::u16string_view detail) {
-    const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
+    const detail::HostInput state(detail::access(ui_));
+    const Id id = state.focused();
+    const auto session = state.edit(id);
     std::wstring line = event;
-    line += L"\t" + wide(detail) + L"\tfocus=" + std::wstring(detail::access(ui_).focused().begin(), detail::access(ui_).focused().end());
+    line += L"\t" + wide(detail) + L"\tfocus=" + std::wstring(id.begin(), id.end());
     if (session) line += L"\ttext=" + wide(session->text) + L"\tcomposing=" + (session->composing ? L"1" : L"0") +
                          L"\tpreedit=" + wide(session->preedit);
     if (tracing_) imeLog_.push_back(std::move(line));  // bounded by the verification run
 }
 void DesktopHost::finishComposition() {
-    const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
-    if (!session || !session->composing) return;
+    if (!live()) return;
+    const detail::HostInput state(detail::access(ui_));
+    const auto revision = state.textSession();
+    const auto session = state.edit(state.focused());
+    if (!live() || revision != state.textSession() || !session || !session->composing) return;
     logIme(L"host:complete-request");
-    if (auto imc = ImmGetContext(window_)) {
+    if (!live() || revision != state.textSession()) return;
+    const auto window = window_;
+    if (auto imc = ImmGetContext(window)) {
         ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
-        session = detail::access(ui_).edit(detail::access(ui_).focused());
-        if (session && session->composing) {
+        ImmReleaseContext(window, imc);
+        if (!live() || revision != state.textSession()) return;
+        if (hostSession_.composing() && live() && revision == state.textSession()) {
             // The IME did not deliver a result synchronously: discard on both sides. The next paint
             // gives the field a new target.
             hostSession_.cancelComposition();
             requestRedraw();
             logIme(L"host:complete-ignored-canceled");
         }
-        ImmReleaseContext(window_, imc);
     }
 }
 void DesktopHost::syncIme() {
+    if (!live()) return;
     auto& state = claim_.state();
-    const auto& id = state.focused();
+    const Id id = state.focused();
+    const auto revision = state.focusRevision();
     syncedFocus_ = id;
     if ((inputContext_ || compositionReader_) && readComposition(inputContext_, GCS_COMPSTR, nullptr, 0) > 0 &&
         !hostSession_.composing()) {
@@ -798,7 +808,9 @@ void DesktopHost::syncIme() {
         logIme(L"host:ime-cancel-stale");
     }
     // Only a field in the frame can be the target, and input can focus one before the next paint.
-    if (!recovery_.failed() && state.edit(id) && !detail::findPlacement(hostSession_.frame(), id)) relayout();
+    if (!live() || revision != state.focusRevision()) return;
+    if (!recovery_.failed() && detail::HostInput(state).edit(id) && live() && revision == state.focusRevision() &&
+        !detail::findPlacement(hostSession_.frame(), id)) relayout();
     if (!live()) return;  // the page ran, and may have closed the host
     hostSession_.syncIme(!recovery_.failed());
     if (!imeTarget_) associateIme(false);
@@ -839,11 +851,14 @@ void DesktopHost::updateIme(const std::optional<ImeState>& state, bool) {
 // A context menu asked for at a point (WM_CONTEXTMENU): focus the component there, place the caret or select the row,
 // open its menu. The right button's own release goes through the session.
 void DesktopHost::openPointerMenu(int x, int y) {
+    const auto revision = hostSession_.pointerRevision();
     auto before = detail::access(ui_).focused();
     const auto target = detail::pointerMenuTarget(detail::access(ui_), hostSession_.frame(), x, y);
-    if (!target) return;
+    if (!target || !live() || revision != hostSession_.pointerRevision()) return;
     finishComposition();
+    if (!live() || revision != hostSession_.pointerRevision()) return;
     detail::openPointerMenu(detail::access(ui_), hostSession_.frame(), *target, x, y);
+    if (!live() || revision != hostSession_.pointerRevision()) return;
     afterInput(before);
     if (detail::pressNeedsNoReveal(target->kind, target->option)) hostSession_.dropReveal();  // the pressed option is already visible
 }
@@ -866,8 +881,9 @@ void DesktopHost::settleInput() {
     if (!live()) return;
     // The input method anchors at the caret's wrapped line, so settle the lines this input changed first.
     if (const auto* focused = detail::access(ui_).find(detail::access(ui_).focused()); focused && focused->multiline) relayout();
+    if (!live()) return;
     syncIme();
-    requestRedraw();
+    if (live()) requestRedraw();
 }
 
 LRESULT DesktopHost::message(UINT msg, WPARAM w, LPARAM l) {
@@ -966,15 +982,18 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_CLOSE: {
         if (closingRequest_) return 0;
         closingRequest_ = true;
+        struct ResetClose {
+            bool& pending;
+            ~ResetClose() { pending = false; }
+        } reset{closingRequest_};
         if (!recovery_.failed()) { logIme(L"host:close"); finishComposition(); }
-        if (stopReason()) return 0;
+        if (!window_ || quit_ || !live()) return 0;
         auto decision = CloseDecision::close;
-        if (closeCallback_)
+        if (auto close = closeCallback_.hold())
             if (auto answer = access(ui_).callApplication(detail::Stop{"onCloseRequested"}, std::array<bool*, 0>{},
-                                                          closeCallback_))
+                                                          retainApplication(std::move(close))))
                 decision = *answer;
-        closingRequest_ = false;
-        if (!stopReason() && decision == CloseDecision::close) quit_ = true;
+        if (window_ && live() && decision == CloseDecision::close) quit_ = true;
         return 0;
     }
     // The focus messages change the Ui in one operation of their own. Its captures of the semantic tree read the
@@ -1061,8 +1080,11 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (w == SPI_SETKEYBOARDCUES || w == 0) claim_.state().setSystemKeyboardCues(systemKeyboardCues());
         break;
     case WM_RBUTTONDOWN: {
+        const auto revision = hostSession_.pointerRevision();
         SetFocus(window_);
+        if (!live() || revision != hostSession_.pointerRevision()) return 0;
         finishComposition();  // only the host can ask the native IME, so before the session sees the press
+        if (!live() || revision != hostSession_.pointerRevision()) return 0;
         sendPointer(PointerAction::rightPress, GET_X_LPARAM(l), GET_Y_LPARAM(l), w);
         settleInput();
         return 0;
@@ -1076,6 +1098,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (detail::access(ui_).menuOpen()) return 0;
         if (l == -1) {
             finishComposition();
+            if (!live()) return 0;
             detail::access(ui_).keyDown({Key::menu, false, false, false, 0});
             afterInput(before);
         } else {
@@ -1086,10 +1109,12 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_LBUTTONDOWN: {
+        const auto revision = hostSession_.pointerRevision();
         SetFocus(window_);
+        if (!live() || revision != hostSession_.pointerRevision()) return 0;
         finishComposition();  // only the host can ask the native IME, so before the session sees the press
         // The focus change and the commit of the composition run application code, which can close the host.
-        if (!live()) return 0;
+        if (!live() || revision != hostSession_.pointerRevision()) return 0;
         pendingHigh_ = 0;
         // Core counts the clicks and picks a caret, a word or a paragraph, from the current Windows settings.
         claim_.state().setClickSettings({GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)});
@@ -1128,6 +1153,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             if (detail::access(ui_).menuOpen() || (w == VK_F10 && shift)) {
                 auto before = detail::access(ui_).focused();
                 finishComposition();
+                if (!live()) return 0;
                 detail::access(ui_).keyDown({mapKey(w), shift, false, (l & (1LL << 30)) != 0, 0});
                 afterInput(before);
                 menuSysSwallow_ = true;
@@ -1146,6 +1172,7 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (key.key == Key::other && !key.letter) break;
         auto before = detail::access(ui_).focused();
         if (key.key == Key::tab) finishComposition();
+        if (!live()) return 0;
         // Space runs a menu item; the character it also produces must not then type into the field.
         if (key.key == Key::space && detail::access(ui_).menuOpen()) dropSpaceChar_ = true;
         detail::access(ui_).keyDown(key);
@@ -1206,9 +1233,13 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_IME_REQUEST:
         if (w == IMR_QUERYCHARPOSITION && l) {
             auto info = reinterpret_cast<IMECHARPOSITION*>(l);
-            const auto* field = detail::findPlacement(hostSession_.frame(), detail::access(ui_).focused());
-            const auto* session = detail::access(ui_).edit(detail::access(ui_).focused());
-            if (!field || !session || info->dwSize < sizeof(IMECHARPOSITION)) return 0;
+            const detail::HostInput state(detail::access(ui_));
+            const auto revision = state.focusRevision();
+            const Id id = state.focused();
+            const auto session = state.edit(id);
+            if (!live() || revision != state.focusRevision()) return 0;
+            const auto* field = detail::findPlacement(hostSession_.frame(), id);
+            if (!field || state.retiredComponent(field->component) || !session || info->dwSize < sizeof(IMECHARPOSITION)) return 0;
             auto at = session->composing ? session->begin() + std::min<unsigned>(info->dwCharPos, static_cast<unsigned>(session->preedit.size()))
                                          : session->selection.caret;
             const auto anchor = field->caretRect(at);

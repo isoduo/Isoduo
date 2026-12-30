@@ -21,6 +21,8 @@ foreach(row IN LISTS crosswalk)
 endforeach()
 # Cases added after the fixed legacy crosswalk.
 list(APPEND expected
+  application_calls.motionNotificationStopsAfterNestedFailure
+  application_calls.nestedChangeNotification
   application_calls.replacingButtonActionSemantically
   application_calls.removingInvokedButton
   application_calls.removingInvokedButtonSemantically
@@ -42,6 +44,7 @@ list(APPEND expected
   field_connection.listWriterReplacingItsSource
   field_connection.semanticListSelectionKeepsNestedCandidate
   handles.componentStoreKeepsSurvivorAddresses
+  removals.focusTargetDisabledByTheCompositionWriteBack
   removals.listSelectionRechecksAdmissionAfterReading
   removals.completedListSelectionDoesNotRepaintPendingList
   sem01.typedInvokeAcrossCapture

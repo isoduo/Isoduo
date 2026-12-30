@@ -381,6 +381,33 @@ void focusNotification() {
     check(!Probe::notifyingFocus(*ui) && Probe::pendingFocus(*ui) == 0, "No focus notification remains in progress");
 }
 
+void nestedChangeNotification() {
+    auto ui = test::createUi();
+    auto button = test::requireValue(ui->addButton({.id = "go"}));
+    auto first = test::requireValue(ui->addCheckbox({.id = "first"}));
+    auto second = test::requireValue(ui->addCheckbox({.id = "second"}));
+    int actions = 0;
+    int replacements = 0;
+    int originalReturns = 0;
+    Status duringOuter = Status::ok;
+    check(bool(button.bind([&]() -> Result { ++actions; return {}; })), "Connect the action");
+    bool model = false;
+    check(bool(first.connectSource({[&] { return model; }, test::ignoreNotifications})), "Connect the outer source");
+    check(bool(second.connectSource({[] { return false; }, test::ignoreNotifications})), "Connect the nested source");
+    check(bool(first.connectImmediate([&](const auto& change) { model = change.value; return Result{}; })), "Connect the outer write");
+    check(bool(ui->onChange([&] {
+        check(bool(ui->onChange([&] { ++replacements; })), "Replace the notification");
+        check(bool(second.useLatest()), "Deliver the nested notification");
+        duringOuter = button.invoke().status;
+        ++originalReturns;
+    })), "Connect the notification");
+    check(bool(first.toggle()), "Deliver the outer notification");
+    check(duringOuter == Status::busy && actions == 0, "A nested notification leaves the outer action admission busy");
+    check(bool(first.toggle()), "Deliver a later notification");
+    check(originalReturns == 1 && replacements == 2, "The original returns and the replacement receives both later calls");
+    check(bool(button.invoke()) && actions == 1, "The action is admitted after the outer notification returns");
+}
+
 void motionNotification() {
     auto ui = test::createUi();
     check(bool(ui->onMotionPreferenceChange([](MotionPreference) { failWrite(); })), "Observe the motion preference");
@@ -388,6 +415,24 @@ void motionNotification() {
     check(result.status == Status::failed && result.message == u"Motion preference notification failed",
           "The change reports the failed notification");
     checkStopped(*ui, "effectiveMotionChanged: notify");
+}
+void motionNotificationStopsAfterNestedFailure() {
+    auto ui = test::createUi();
+    auto peer = test::createUi();
+    auto button = test::requireValue(ui->addButton({.id = "go"}));
+    auto peerButton = test::requireValue(peer->addButton({.id = "go"}));
+    int failures = 0;
+    int peerActions = 0;
+    check(bool(button.bind([&]() -> Result { ++failures; failWrite(); })), "Connect the failing action");
+    check(bool(peerButton.bind([&]() -> Result { ++peerActions; return {}; })), "Connect the independent action");
+    check(bool(ui->onMotionPreferenceChange([&](MotionPreference) {
+        check(button.invoke().status == Status::failed, "The nested action stops the environment");
+    })), "Observe motion");
+    const auto result = ui->simulateSystemMotion(MotionPreference::reduce);
+    check(result.status == Status::failed, "The outer motion operation observes the nested stop");
+    checkStopped(*ui, "invoke: action");
+    check(button.invoke().status == Status::failed && failures == 1, "The stopped environment refuses another action");
+    check(bool(peerButton.invoke()) && peerActions == 1 && !peer->stopReason(), "The independent environment still runs");
 }
 
 void semanticSubscriber() {
@@ -434,4 +479,6 @@ TEST(application_calls, listItems) { listItems(); }
 TEST(application_calls, focusNotification) { focusNotification(); }
 TEST(application_calls, motionNotification) { motionNotification(); }
 TEST(application_calls, semanticSubscriber) { semanticSubscriber(); }
+TEST(application_calls, motionNotificationStopsAfterNestedFailure) { motionNotificationStopsAfterNestedFailure(); }
+TEST(application_calls, nestedChangeNotification) { nestedChangeNotification(); }
 }

@@ -643,6 +643,22 @@ void sliderPressCanceledByItsWriteStartsNoDrag() {
     world.click(buttonX, buttonY);
     check(page.runs == 1, "The slider is no longer dragged, so the button's release reaches it");
 }
+void nestedPressReplacesSliderPress() {
+    DragPage page;
+    auto& world = page.world;
+    const auto [buttonX, buttonY] = center(placed(world, page.button).bounds);
+    int writes = 0;
+    page.onWrite = [&] {
+        ++writes;
+        world.session.cancelPointer();
+        world.send(PointerAction::press, buttonX, buttonY);
+    };
+    const auto [x, y] = page.onTrack();
+    world.send(PointerAction::press, x, y);
+    check(writes == 1 && page.volume != 50 && world.window.captured, "The slider write completes and the nested press captures");
+    world.send(PointerAction::release, buttonX, buttonY);
+    check(page.runs == 1 && !world.window.captured, "The release belongs to the nested button press");
+}
 
 void closingDuringTheCaptureOfATextPressLetsGoOfThePointer() {
     DragPage page;
@@ -903,6 +919,10 @@ TEST(HostSessionPointer, checkboxAndRadioGroupTakeKeysAndClicks) {
 // Legacy case: disabled_name_takes_neither_click_nor_text
 TEST(HostSessionPointer, disabledNameTakesNeitherClickNorText) {
     disabledNameTakesNeitherClickNorText();
+}
+
+TEST(HostSessionPointer, nestedPressReplacesSliderPress) {
+    nestedPressReplacesSliderPress();
 }
 
 // Legacy case: triple_click_selects_the_paragraph_under_the_pointer

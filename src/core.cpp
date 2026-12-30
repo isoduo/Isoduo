@@ -487,13 +487,15 @@ Result detail::UiState::effectiveMotionChanged(MotionPreference previous) {
     if (current != MotionPreference::noPreference) finishAnimations();
     if (auto callback = motionChanged_) {
         OperationScope scope(this);
+        if (stopped()) return {Status::failed, {}};
         if (!callApplication(Stop{"effectiveMotionChanged: notify"}, std::array<bool*, 0>{},
                              [&] { (*callback)(current); }))
             return {Status::failed, u"Motion preference notification failed"};
     }
-    return {};
+    return stopped() ? Result{Status::failed, {}} : Result{};
 }
 Result detail::UiState::setSystemMotion(MotionPreference preference) {
+    if (stopped()) return {Status::failed, {}};
     const auto previous = motionPreference();
     systemMotion_ = preference;
     if (previous == motionPreference()) return {};
@@ -787,22 +789,29 @@ bool detail::UiState::hoverFollowsPointer() const {
 }
 void detail::UiState::hoverFromFrame(const Frame& frame, int x, int y) {
     const auto* hit = hitPlacement(frame, x, y);
-    tooltipHover(hit && !hit->popup ? std::string_view(hit->id) : std::string_view{});
+    const auto targetId = hit && !retiredComponent(hit->component) ? hit->id : Id{};
+    const auto targetHandle = hit ? hit->component : ComponentHandle{};
+    const bool acceptsPointer = hit && componentType(hit->kind).acceptsPointer();
+    const auto index = hit ? frame.optionAt(*hit, x, y) : std::nullopt;
+    const auto position = hoverPosition_;
+    const auto revision = pointerRevision_;
+    tooltipHover(hit && !hit->popup ? std::string_view(targetId) : std::string_view{});
     if (!hoverFollowsPointer()) return;
     std::optional<HoverTarget> target;
     // Labels and progress bars ignore the pointer, so they are never hovered (the tooltip above still sees them).
-    if (hit && !menuOpen() && componentType(hit->kind).acceptsPointer()) {
-        target = HoverTarget{hit->id, std::nullopt};
-        if (auto index = frame.optionAt(*hit, x, y)) {
-            auto semantics = describe(hit->id);
+    if (!targetId.empty() && acceptsPointer && hoverReachable({targetId, std::nullopt}) && !retiredComponent(targetHandle)) {
+        target = HoverTarget{targetId, std::nullopt};
+        if (index) {
+            auto semantics = describe(targetId);
             // A disabled item hovers nothing: the target keeps the component without the item.
             if (semantics && *index < semantics->items.size() && semantics->items[*index].enabled)
                 target->item = semantics->items[*index].value;
         }
-        if (!hoverAdmitted(*target)) target.reset();
+        if (retiredComponent(targetHandle) || !hoverReachable(*target)) target.reset();
     }
     // A source read above may have simulated a hover or ended the pointer's: that came later, so it stays.
-    if (hoverFollowsPointer()) hoverSet(std::move(target));
+    if (!stopped() && hoverFollowsPointer() && position == hoverPosition_ && revision == pointerRevision_)
+        hoverSet(std::move(target));
 }
 void detail::UiState::pointerOver(const Frame& frame, int x, int y, bool touch) {
     if (touch) return;
@@ -957,7 +966,7 @@ Result detail::UiState::openDialog(const Id& id, const ComponentHandle* opener) 
     struct Guard { bool& local; bool& global; ~Guard() { local = false; global = false; } } guard{dialog.transitioning, dialogTransitioning_};
     dialog.opener = source;
     dialog.scroll = {};  // each opening starts at the top of the content
-    if (auto r = moveFocus(dialog.initial); !r) return r;
+    if (auto r = moveFocus(dialog.initial, true); !r) return r;
     activeDialog_ = id;
     modal(true);
     if (invalidate_) invalidate_();
@@ -1218,6 +1227,16 @@ const EditSession* detail::UiState::edit(std::string_view id) {
     OperationScope operation(this);
     auto* state = textState(id); return !state ? nullptr : &state->editing();
 }
+std::optional<EditSession> detail::UiState::hostEdit(std::string_view id) {
+    if (!componentAdmission(id)) return std::nullopt;
+    const auto identity = identityOf(*find(id));
+    {
+        OperationScope operation(this);
+    }
+    if (!componentAdmission(identity.id_, &identity.lifetime_)) return std::nullopt;
+    if (const auto* state = std::as_const(*this).textState(identity.id_)) return state->editing();
+    return std::nullopt;
+}
 Result detail::UiState::available(std::string_view id, bool ignoreRendererFailure) const {
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
     if (auto admission = componentAdmission(id); !admission) return admission;
@@ -1316,7 +1335,12 @@ Result detail::UiState::notify() {
     if (stopped()) return {Status::failed, {}};
     OperationScope operation(this);
     if (stopped()) return {Status::failed, {}};
-    if (!callApplication(Stop{"notify: data update"}, std::array{&dispatching_}, [changed = changed_.hold()] { if (changed) (*changed)(); }))
+    struct RestoreDispatch {
+        bool& dispatching;
+        bool previous;
+        ~RestoreDispatch() { dispatching = previous; }
+    } restore{dispatching_, std::exchange(dispatching_, true)};
+    if (!callApplication(Stop{"notify: data update"}, std::array<bool*, 0>{}, [changed = changed_.hold()] { if (changed) (*changed)(); }))
         return {Status::failed, u"Data update failed and the UI stopped"};
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
@@ -1404,13 +1428,26 @@ unsigned detail::UiState::countClick(const Id& id, int x, int y) {
     return clickRun_.count;
 }
 Result detail::UiState::textPointerDown(std::string_view id, TextHit caret, unsigned cell, int x, int y, bool extend) {
-    OperationScope operation(this);
-    const unsigned count = countClick(Id(id), x, y);
-    if (count == 2) return doubleClick(id, cell);
-    if (count == 3) return tripleClick(id, cell);
-    auto* state = textState(id);
+    const Id target(id);
+    const auto revision = pointerRevision_;
+    if (auto access = available(target); !access) return access;
+    const auto identity = identityOf(*find(target));
+    TextIntent intent{identity};
+    {
+        const auto* state = std::as_const(*this).textState(target);
+        if (!state) return {Status::invalidValue, u"Component is not a text field"};
+        captureTextIntent(intent, *state);
+    }
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(target); !access) return access;
+    if (revision != pointerRevision_) return {Status::busy, u"Pointer editing changed"};
+    if (auto access = continueTextIntent(intent, false); !access) return access;
+    const unsigned count = countClick(target, x, y);
+    if (count == 2) return doubleClick(target, cell);
+    if (count == 3) return tripleClick(target, cell);
+    const auto* state = textState(target);
     const unsigned anchor = extend && state ? state->editing().selection.anchor : caret.offset;
-    return selectPointer(id, anchor, caret.offset, caret.upstream);
+    return selectPointer(target, anchor, caret.offset, caret.upstream);
 }
 Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsigned cell) {
     OperationScope operation(this);
@@ -1514,45 +1551,86 @@ std::vector<Id> detail::UiState::focusOrder() const {
 }
 // The new focus is readable at once; owner notifications queue behind the one being delivered
 // (ADR 0003: no direct recursion into subscribers).
-Result detail::UiState::moveFocus(Id next) {
+Result detail::UiState::moveFocus(Id next, bool openingDialog) {
+    const auto revision = focusRevision_;
+    const auto identity = [&]() -> std::optional<ComponentIdentity> {
+        if (const auto* destination = find(next)) return identityOf(*destination);
+        return std::nullopt;
+    }();
     OperationScope operation(this);
+    const auto canContinue = [&]() -> Result {
+        if (stopped()) return {Status::failed, {}};
+        if (focusRevision_ != revision) return {Status::busy, u"Focus changed during the move"};
+        if (next.empty()) return {};
+        if (!identity) return {Status::notFound, std::u16string(componentGone)};
+        if (auto access = componentAdmission(next, &identity->lifetime_); !access) return access;
+        const auto& component = *find(next);
+        // Opening a dialog places its initial focus before publishing the modal state.
+        if (openingDialog) {
+            if (rendererFailed_) return {Status::rendererFailed, u"Renderer failed"};
+            if (!component.enabled) return {Status::disabled, u"Initial focus is unavailable"};
+            return {};
+        }
+        return focusable(component);
+    };
+    if (auto access = canContinue(); !access) return access;
     if (next == focus_) return {};
     pendingClipboard_.reset();
-    if (!composing_.empty() && beforeFocus_) beforeFocus_();
-    if (!popupSource_.empty() && next != popupSource_) closePopup();
-    if (menu_ && next != menu_->target) closeMenu();
+    if (!composing_.empty()) {
+        if (auto beforeFocus = beforeFocus_.hold()) (*beforeFocus)();
+        if (auto access = canContinue(); !access) return access;
+    }
+    if (!popupSource_.empty() && next != popupSource_) {
+        closePopup();
+        if (auto access = canContinue(); !access) return access;
+    }
+    if (menu_ && next != menu_->target) {
+        closeMenu();
+        if (auto access = canContinue(); !access) return access;
+    }
     keyArmed_.clear(); pointerArmed_.clear(); endSliderDrag(false);
     if (!composing_.empty()) {
         // E01 default, matching the native IME on blur: leftover preedit is committed once.
         auto preedit = fieldAt<TextFieldHandle>(composing_).editing().preedit;
         compositionCommit(preedit);
         // The write-back is application code: it may have removed the component that was about to take the focus.
-        if (!next.empty() && removalPending(next)) return {Status::notFound, std::u16string(componentGone)};
+        if (auto access = canContinue(); !access) return access;
     }
     ++textSession_;
-    auto previous = std::exchange(focus_, std::move(next));
+    ++focusRevision_;
+    FocusMove change{focus_, next, {}};
+    if (const auto* previous = find(focus_)) change.previous = componentLifetime(previous->id);
+    focus_ = std::move(next);
+    const auto arrived = focusRevision_;
+    const bool nested = std::exchange(notifyingFocus_, true);
+    struct Reset {
+        UiState& state;
+        bool nested;
+        ~Reset() {
+            if (!nested) {
+                state.pendingFocus_.clear();
+                state.notifyingFocus_ = false;
+            }
+        }
+    } reset{*this, nested};
+    pendingFocus_.push_back(std::move(change));
     refreshTooltips();
-    if (auto* component = find(focus_)) {
+    if (stopped()) return {Status::failed, {}};
+    if (identity && arrived == focusRevision_ && componentAdmission(focus_, &identity->lifetime_)) {
         // The type may run application code that adds components, which moves this one: it takes what it needs of it first.
+        auto* component = find(focus_);
         ComponentWrite write(*this, *component);
         if (auto result = componentType(component->kind).focusArrived(write); !result) return result;
     }
-    if (!focusMoved_ && blurCallbacks_.empty()) return {};
-    pendingFocus_.emplace_back(std::move(previous), focus_);
-    if (notifyingFocus_) return {};
-    notifyingFocus_ = true;
-    struct Reset {
-        UiState& state;
-        ~Reset() { state.pendingFocus_.clear(); state.notifyingFocus_ = false; }
-    } reset{*this};
+    if (nested) return stopped() ? Result{Status::failed, {}} : Result{};
     for (std::size_t i = 0; !stopped() && i < pendingFocus_.size(); ++i) {
-        auto [from, to] = pendingFocus_[i];
-        if (auto it = blurCallbacks_.find(from); it != blurCallbacks_.end() && !removalPending(from)) {
+        auto [from, to, lifetime] = pendingFocus_[i];
+        if (auto it = blurCallbacks_.find(from); it != blurCallbacks_.end() && componentAdmission(from, &lifetime)) {
             auto callback = it->second;
             if (!callApplication(Stop{"moveFocus: notify"}, std::array<bool*, 0>{}, callback))
                 return {Status::failed, u"Focus notification failed and the UI stopped"};
         }
-        if (!stopped() && focusMoved_) detail::publicOperation(this, [&] { focusMoved_(from, to); });
+        if (!stopped()) if (auto callback = focusMoved_.hold()) detail::publicOperation(this, [&] { (*callback)(from, to); });
     }
     return stopped() ? Result{Status::failed, {}} : Result{};
 }
@@ -1622,6 +1700,7 @@ Result detail::UiState::addShortcut(Shortcut chord, ButtonHandle target, Compone
     return {};
 }
 Result detail::UiState::keyDown(KeyPress key) {
+    const auto revision = ++keyRevision_;
     OperationScope operation(this);
     if (std::this_thread::get_id() != owner_) return {Status::wrongThread, u"Operation requires the UI thread"};
     if (stopped()) return {Status::failed, u"UI is stopped"};
@@ -1630,6 +1709,8 @@ Result detail::UiState::keyDown(KeyPress key) {
     // item 2): Ctrl chords, a lone Alt, and the F10 that only closes an open menu all leave the state alone.
     const bool modifierOnly = key.ctrl || key.key == Key::alt || (key.key == Key::f10 && menu_);
     if (!modifierOnly && !keyboardCues_) { keyboardCues_ = true; focusCuesChanged(); }
+    if (stopped()) return {Status::failed, u"UI is stopped"};
+    if (revision != keyRevision_) return {};
     if (!composing_.empty()) return {Status::busy, u"Composition in progress"};
     if (menu_) return menuKeyDown(key);  // an open context menu owns the keyboard
     if (key.key == Key::escape && !key.repeat) {
@@ -1814,38 +1895,67 @@ Result detail::UiState::moveLines(const Id& id, int direction, unsigned count, b
     });
 }
 Result detail::UiState::keyUp(Key key) {
+    const auto revision = ++keyRevision_;
     OperationScope operation(this);
+    if (stopped()) return {Status::failed, u"UI is stopped"};
+    if (revision != keyRevision_) return {};
     if (key != Key::space || keyArmed_.empty() || keyArmed_ != focus_) return {};
     auto target = std::exchange(keyArmed_, {});
     return invoke(target);
 }
 Result detail::UiState::pointerDown(std::string_view id, std::optional<std::size_t> option) {
-    OperationScope operation(this);
+    const Id target(id);
+    const auto revision = ++pointerRevision_;
+    const auto itemAt = [&]() -> std::optional<OptionValue> {
+        const auto* component = find(target);
+        if (!option || !component) return std::nullopt;
+        auto row = componentType(component->kind).menuRow(ComponentRead(*this, *component), *option);
+        return row && row->get() ? std::optional<OptionValue>(*row->get()) : std::nullopt;
+    };
+    const auto item = itemAt();
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(target); !access) return access;
     pointerPressed();
-    if (auto result = available(id); !result) return result;
-    auto* component = find(id);
-    if (auto result = focusable(*component); !result) return result;
-    if (!popupSource_.empty() && popupSource_ != id) closePopup();
-    if (componentType(component->kind).ignoresPress(ComponentRead(*this, *component), option)) return {};
+    if (auto result = available(target); !result) return result;
+    const auto identity = identityOf(*find(target));
+    const auto admitted = [&]() -> Result {
+        if (auto access = componentAdmission(target, &identity.lifetime_); !access) return access;
+        return focusable(*find(target));
+    };
+    if (auto result = admitted(); !result) return result;
+    if (revision != pointerRevision_) return {};
+    if (!popupSource_.empty() && popupSource_ != target) {
+        closePopup();
+        if (auto result = admitted(); !result) return result;
+        if (revision != pointerRevision_) return {};
+    }
+    {
+        const auto& component = *find(target);
+        if (componentType(component.kind).ignoresPress(ComponentRead(*this, component), option)) return {};
+    }
     endSliderDrag(false);
-    const Id target = component->id;
     if (auto result = moveFocus(target); !result) return result;
     // Focus notifications can remove, disable, hide, or add components. Revalidate and
     // reacquire the target before dispatch instead of retaining a vector pointer.
     refreshTooltips();
-    if (auto result = available(target); !result) return result;
-    component = find(target);
-    ComponentWrite write(*this, *component);
-    componentType(component->kind).pointerDown(write, option);
+    if (auto result = admitted(); !result) return result;
+    if (revision != pointerRevision_ || itemAt() != item) return {};
+    auto& component = *find(target);
+    ComponentWrite write(*this, component);
+    componentType(component.kind).pointerDown(write, option);
     return {};
 }
 Result detail::UiState::pointerUp(std::string_view id, std::optional<std::size_t> option) {
-    OperationScope operation(this);
-    if (auto result = available(id); !result) return result;
+    const Id target(id);
+    const auto revision = ++pointerRevision_;
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(target); !access) return access;
+    if (auto result = available(target); !result) return result;
+    if (revision != pointerRevision_) return {};
     auto armed = std::exchange(pointerArmed_, {}); endSliderDrag(true);
     auto pressedOption = std::exchange(pointerOption_, std::nullopt);
     auto pressedValue = std::exchange(pointerOptionValue_, std::nullopt);
-    if (armed.empty() || armed != id) return {};
+    if (armed.empty() || armed != target) return {};
     auto* component = find(armed);
     ComponentWrite write(*this, *component);
     return componentType(component->kind).pointerUp(write, {armed, pressedOption, option, pressedValue});
@@ -1854,11 +1964,14 @@ void detail::UiState::cancelInput() {
     OperationScope operation(this);
     pendingClipboard_.reset();
     ++textSession_;
+    ++keyRevision_;
     keyArmed_.clear();
     cancelPointer();
 }
 void detail::UiState::cancelPointer() {
+    const auto revision = ++pointerRevision_;
     OperationScope operation(this);
+    if (revision != pointerRevision_) return;
     endTextDrag();
     pointerArmed_.clear();
     pointerOption_.reset();
@@ -1877,14 +1990,18 @@ Result detail::UiState::setError(std::string_view id, std::u16string message) {
     return {};
 }
 void detail::UiState::enable(std::string_view id, bool enabled) {
-    OperationScope operation(this);
-    auto* component = find(id);
-    if (!component) return;
-    component->enabled = enabled;
-    if (!enabled && pendingClipboard_ && pendingClipboard_->target == id) pendingClipboard_.reset();
-    if (!enabled && menu_ && menu_->target == id) closeMenu();
-    if (!enabled && popupSource_ == id) closePopup();
-    if (!enabled && focus_ == component->id) moveFocus({});
+    const Id target(id);
+    OperationScope operation(this, true);
+    if (!operation.beginForComponent(target) || !componentAdmission(target)) return;
+    const auto identity = identityOf(*find(target));
+    find(target)->enabled = enabled;
+    const auto disabling = [&] {
+        return !enabled && componentAdmission(target, &identity.lifetime_) && !find(target)->enabled;
+    };
+    if (disabling() && pendingClipboard_ && pendingClipboard_->target == target) pendingClipboard_.reset();
+    if (disabling() && menu_ && menu_->target == target) closeMenu();
+    if (disabling() && popupSource_ == target) closePopup();
+    if (disabling() && focus_ == target) moveFocus({});
     refreshTooltips();
 }
 void detail::UiState::setReadOnly(std::string_view id, bool readOnly) {
@@ -1947,18 +2064,19 @@ Result detail::UiState::rejectUsage(std::string_view operation, std::u16string m
     auto diagnostic = "Isoduo usageError " + event.operationId + ": " + event.nativeMessage;
     diagnosticMessages.push_back(diagnostic);
     if (writeDebugOutput) outputDiagnostic(diagnostic + "\n");
-    if (usageDiagnostic_) {
+    if (auto receiver = usageDiagnostic_.hold(); receiver && !stopped()) {
         // Application diagnostics can mutate the UI. Drawing keeps the area and its commands borrowed.
         if (drawing_) drawingUsageDiagnostics_.push_back(std::move(event));
-        else usageDiagnostic_(std::move(event));
+        else (*receiver)(std::move(event));
     }
     return {Status::invalidValue, std::move(message)};
 }
 void detail::UiState::deliverDrawingUsageDiagnostics() {
     auto pending = std::exchange(drawingUsageDiagnostics_, {});
     for (auto& event : pending) {
-        if (stopped() || !usageDiagnostic_) break;
-        usageDiagnostic_(std::move(event));
+        auto receiver = usageDiagnostic_.hold();
+        if (stopped() || !receiver) break;
+        (*receiver)(std::move(event));
     }
 }
 void detail::UiState::onUsageDiagnostic(std::function<void(RenderDiagnostic)> callback) {

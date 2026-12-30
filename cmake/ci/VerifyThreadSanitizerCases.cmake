@@ -6,6 +6,7 @@ set(expected tsan_synchronized tsan_race core_regressions
   host_claim.HostClaim.rendererFailureEndsWithHost
   host_claim.HostClaim.inputAndWindowStateEndWithHost
   host_claim.HostClaim.partialAttachmentRollsBack
+  host_claim.HostClaim.diagnosticSurvivesHostRelease
   host_claim.HostClaim.simultaneousClaims)
 file(READ "${REPORT}" junit)
 string(REGEX MATCHALL "<testcase [^>]+>" cases "${junit}")

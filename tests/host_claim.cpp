@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "check.hpp"
+#include "isoduo/diagnostics.hpp"
 #include <barrier>
 
 using namespace isoduo;
@@ -104,6 +105,29 @@ static void partialAttachmentRollsBack() {
     check(next.status() == Status::ok, "Partial attachment releases ownership");
 }
 
+static void diagnosticSurvivesHostRelease() {
+    auto ui = test::createUi();
+    HostClaim claim(*ui);
+    auto capture = std::make_shared<int>(0);
+    std::weak_ptr<int> observer = capture;
+    bool retained = false;
+    claim.state().onUsageDiagnostic([&, capture = std::move(capture)](RenderDiagnostic event) {
+        auto* const original = &claim;
+        auto* const result = &retained;
+        const auto running = std::weak_ptr<int>(capture);
+        check(event.kind == DiagnosticKind::usageError, "Deliver the usage diagnostic");
+        original->release();
+        *result = !running.expired();
+    });
+    check(ui->addButton({.id = ""}).status == Status::invalidValue, "Report the original refusal");
+    check(retained && observer.expired(), "The running diagnostic owns its capture through host release");
+    HostClaim replacement(*ui);
+    int deliveries = 0;
+    replacement.state().onUsageDiagnostic([&](RenderDiagnostic) { ++deliveries; });
+    check(ui->addButton({.id = ""}).status == Status::invalidValue && deliveries == 1,
+          "A later diagnostic belongs to the replacement host");
+}
+
 static void simultaneousClaims() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto label = ui.addLabel({.id = "label"}).value.value();
@@ -160,6 +184,10 @@ TEST(HostClaim, inputAndWindowStateEndWithHost) {
 // Legacy case: partial attachment
 TEST(HostClaim, partialAttachmentRollsBack) {
     partialAttachmentRollsBack();
+}
+
+TEST(HostClaim, diagnosticSurvivesHostRelease) {
+    diagnosticSurvivesHostRelease();
 }
 
 // Legacy case: simultaneous claims
