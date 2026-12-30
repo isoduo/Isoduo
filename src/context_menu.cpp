@@ -385,7 +385,7 @@ Result detail::UiState::deleteSelection(std::string_view id) {
     const auto identity = identityOf(*find(id));
     bool selected = false;
     if (auto access = inspectOriginalInstance(identity, "deleteSelection", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto& session = TextFieldState::from(instance)->editing();
+            const auto& session = TextFieldState::at(instance).editing();
             selected = session.begin() != session.end();
             return {};
         }); !access) return access;

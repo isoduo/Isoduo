@@ -23,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -221,6 +222,11 @@ public:
     public:
         explicit Instance(const InstanceState* state) : state_(state) {}
         template <class State> const State* state() const { return dynamic_cast<const State*>(state_); }
+        // The state a component of this type is known to have; a missing one is an internal framework error.
+        template <class State> const State& require(const char* missing = "Component has no field state") const {
+            if (const auto* found = state<State>()) return *found;
+            throw std::logic_error(missing);
+        }
     private:
         const InstanceState* state_;
     };
@@ -269,6 +275,10 @@ public:
     public:
         explicit Instance(InstanceState* state) : state_(state) {}
         template <class State> State* state() { return dynamic_cast<State*>(state_); }
+        template <class State> State& require(const char* missing = "Component has no field state") {
+            if (auto* found = state<State>()) return *found;
+            throw std::logic_error(missing);
+        }
     private:
         InstanceState* state_;
     };

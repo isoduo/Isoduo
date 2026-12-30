@@ -1470,7 +1470,7 @@ Result detail::UiState::replaceSelection(const ComponentIdentity& identity, std:
     if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
     unsigned first = 0, last = 0;
     if (auto access = inspectOriginalInstance(identity, "replaceSelection", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto& session = TextFieldState::from(instance)->editing();
+            const auto& session = TextFieldState::at(instance).editing();
             first = session.begin();
             last = session.end();
             return {};
@@ -1482,7 +1482,7 @@ Result detail::UiState::replaceRange(const ComponentIdentity& identity, unsigned
     std::u16string next;
     if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
     if (auto access = inspectOriginalInstance(identity, "replaceRange", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            next = TextFieldState::from(instance)->editing().text;
+            next = TextFieldState::at(instance).editing().text;
             next.replace(first, last - first, insertion);
             return validateTextValue(identity.id_, next, {});
         }); !access) return access;
@@ -1504,7 +1504,7 @@ Result detail::UiState::commitReplacement(const ComponentIdentity& identity, uns
     if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
     ComponentWrite write(*this, *find(identity.id_));
     if (auto access = write.updateInstance("commitReplacement", [&](ComponentWrite::Instance& instance) -> Result {
-            auto& field = *TextFieldState::from(instance);
+            auto& field = TextFieldState::at(instance);
             changed = field.applyReplacement(first, last, length, std::move(next), insertedSpans, undoSelection);
             return {};
         }); !access) return access;
@@ -1693,7 +1693,7 @@ Result detail::UiState::textPointerDown(std::string_view id, TextHit caret, unsi
     unsigned anchor = caret.offset;
     if (extend)
         if (auto access = inspectOriginalInstance(identity, "textPointerDown: anchor", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                anchor = TextFieldState::from(instance)->editing().selection.anchor;
+                anchor = TextFieldState::at(instance).editing().selection.anchor;
                 return {};
             }); !access) return access;
     return selectPointer(target, anchor, caret.offset, caret.upstream);
@@ -1715,7 +1715,7 @@ Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsi
     if (auto access = componentAdmission(id, &identity.lifetime_); !access) return access;
     ComponentWrite write(*this, *find(id));
     return write.updateInstance("textPointerDrag: extend", [&](ComponentWrite::Instance& instance) {
-        return TextFieldState::from(instance)->extendDrag(cell, dictionary());
+        return TextFieldState::at(instance).extendDrag(cell, dictionary());
     });
 }
 Query<detail::UiState::PointerSelection> detail::UiState::pointerSelection(const ComponentIdentity& identity) const {
@@ -1929,7 +1929,7 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
     }
     ComponentWrite write(*this, *find(composing_));
     return write.updateInstance("compositionUpdate", [&](ComponentWrite::Instance& instance) -> Result {
-        TextFieldState::from(instance)->updateComposition(std::move(preedit), caret);
+        TextFieldState::at(instance).updateComposition(std::move(preedit), caret);
         return {};
     });
 }
@@ -1946,7 +1946,7 @@ Result detail::UiState::compositionCommit(std::u16string_view text, unsigned bef
     const auto identity = identityOf(*find(target));
     unsigned first = 0, last = 0;
     if (auto access = inspectOriginalInstance(identity, "compositionCommit", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto& session = TextFieldState::from(instance)->editing();
+            const auto& session = TextFieldState::at(instance).editing();
             if (before > session.begin() || after > session.text.size() - session.end())
                 return {Status::invalidValue, u"Input method replacement exceeds the surrounding text"};
             first = session.begin() - before;
@@ -2110,7 +2110,7 @@ Result detail::UiState::editKey(KeyPress key) {
     ComponentWrite write(*this, *component);
     const auto selectLocal = [&](auto&& selection) {
         return write.updateInstance("editKey: selection", [&](ComponentWrite::Instance& instance) -> Result {
-            auto& editor = *TextFieldState::from(instance);
+            auto& editor = TextFieldState::at(instance);
             const auto& session = editor.editing();
             const auto [anchor, caret] = selection(editor, session);
             editor.select(anchor, caret);
@@ -2128,7 +2128,7 @@ Result detail::UiState::editKey(KeyPress key) {
     };
     const auto expand = [&](auto&& position, bool& selected) {
         return write.updateInstance("editKey: expand selection", [&](ComponentWrite::Instance& instance) -> Result {
-            auto& editor = *TextFieldState::from(instance);
+            auto& editor = TextFieldState::at(instance);
             const auto& session = editor.editing();
             if (session.begin() == session.end()) editor.select(session.selection.caret, position(editor, session));
             selected = session.begin() != session.end();
@@ -2204,7 +2204,7 @@ Result detail::UiState::moveCursor(
     TextIntent intent{identity};
     bool needsLayout = false;
     if (auto access = inspectOriginalInstance(identity, "moveCursor: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto& field = *TextFieldState::from(instance);
+            const auto& field = TextFieldState::at(instance);
             captureTextIntent(intent, field);
             needsLayout = !field.hasCurrentLines(layoutRevision_);
             return {};
@@ -2216,7 +2216,7 @@ Result detail::UiState::moveCursor(
     const unsigned visibleLines = component->visibleLines;
     ComponentWrite write(*this, *component);
     auto result = write.updateInstance("moveCursor: apply", [&](ComponentWrite::Instance& instance) -> Result {
-        auto& field = *TextFieldState::from(instance);
+        auto& field = TextFieldState::at(instance);
         repaint = move(field, field.verticalView(layoutRevision_, visibleLines));
         return {};
     });

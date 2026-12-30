@@ -108,9 +108,7 @@ public:
     }
     bool hasBuiltinMenu() const override { return true; }
     void builtinMenuEntries(const ComponentRead& c, bool clipboardText, std::vector<MenuEntry>& raw) const override {
-        Module::inspectText(c, "builtinMenuEntries", [&](const TextFieldState* state) -> Result {
-            if (!state) throw std::logic_error("Component has no field state");
-            const auto& field = *state;
+        Module::inspectText(c, "builtinMenuEntries", [&](const TextFieldState& field) -> Result {
             const bool editable = textEditable(c, field);
             const bool selected = field.editing().begin() != field.editing().end();
             auto separator = [&] { MenuEntry entry; entry.separator = true; raw.push_back(std::move(entry)); };
@@ -372,7 +370,7 @@ public:
         float offset = 0.f;
         const bool focused = read.focused();
         if (!read.inspectInstance("arrangeTextField: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                const auto& field = *TextFieldState::from(instance);
+                const auto& field = TextFieldState::at(instance);
                 const auto& session = field.editing();
                 visibleText = compositionText(session);
                 revision = session.revision;
@@ -396,7 +394,7 @@ public:
         if (c.settle && focused == read.focused()) {
             const auto stop = std::find_if(p.run.stops.begin(), p.run.stops.end(), [offset](const auto& item) { return item.second >= offset - 0.01f; });
             c.write().updateInstance("arrangeTextField: settle", [&](ComponentWrite::Instance& instance) -> Result {
-                auto& field = *TextFieldState::from(instance);
+                auto& field = TextFieldState::at(instance);
                 const auto& session = field.editing();
                 if (revision == session.revision && selectionChanges == session.selectionChanges &&
                     visibleCaret == session.visibleCaret() && visibleText == compositionText(session))
@@ -430,7 +428,7 @@ public:
         std::vector<StyleSpan> styles;
         std::uint64_t revision = 0;
         if (!read.inspectInstance("arrangeLines: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                const auto& field = *TextFieldState::from(instance);
+                const auto& field = TextFieldState::at(instance);
                 visibleText = compositionText(field.editing());
                 revision = field.editing().revision;
                 styles = field.visibleStyleSpans();
@@ -469,7 +467,7 @@ public:
         }
         bool current = false;
         if (!read.inspectInstance("arrangeLines: verify", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                const auto& field = *TextFieldState::from(instance);
+                const auto& field = TextFieldState::at(instance);
                 current = revision == field.editing().revision && visibleText == compositionText(field.editing()) &&
                           styles == field.visibleStyleSpans();
                 return {};
@@ -491,7 +489,7 @@ public:
         if (!c.admitted()) return std::nullopt;
         PaintText text;
         if (!c.read().inspectInstance("paintTextField: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                const auto& session = TextFieldState::from(instance)->editing();
+                const auto& session = TextFieldState::at(instance).editing();
                 text.text = compositionText(session);
                 text.first = session.begin();
                 text.last = session.composing ? text.first + static_cast<unsigned>(session.preedit.size()) : session.end();
@@ -640,9 +638,7 @@ template<class Value, class Read>
 Query<Value> queryText(const ComponentRead& c, std::string_view site, Read read) {
     Query<Value> value;
     if (auto access = c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto* field = TextFieldState::from(instance);
-            if (!field) throw std::logic_error("Component has no field state");
-            value = read(*field);
+            value = read(TextFieldState::at(instance));
             return {};
         }); !access) return {access.status, std::move(access.message), std::nullopt};
     return value;

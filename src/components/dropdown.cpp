@@ -37,7 +37,7 @@ template <> struct TypeModule<DropdownHandle> {
     }
     static Result installItems(ComponentWrite& c, std::vector<OptionItem>& items) {
         return c.updateInstance("Ui::addDropdown", [&](ComponentWrite::Instance& instance) -> Result {
-            instance.state<State>()->connection.policy.items = std::move(items);
+            instance.require<State>().connection.policy.items = std::move(items);
             return {};
         });
     }
@@ -62,7 +62,7 @@ template <> struct TypeModule<DropdownHandle> {
     static bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) {
         bool settled = false;
         c.updateInstance("Dropdown: settle popup layout", [&](ComponentWrite::Instance& instance) -> Result {
-            auto& state = *instance.state<State>();
+            auto& state = instance.require<State>();
             if (state.scroll.offset != expected.offset || state.reveal != expected.reveal ||
                 state.candidate != expected.candidate || state.connection.policy.items.size() != expected.items) return {};
             state.scroll.offset = offset;
@@ -102,7 +102,7 @@ template <> struct TypeModule<DropdownHandle> {
             [&value](ComponentWrite& c) -> Result {
                 bool same = false;
                 if (auto access = c.inspectInstance("DropdownHandle::select", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        same = instance.state<State>()->connection.value == value;
+                        same = instance.require<State>().connection.value == value;
                         return {};
                     }); !access) return access;
                 if (same) return {};
@@ -127,7 +127,7 @@ template <> struct TypeModule<DropdownHandle> {
                 if (auto r = c.focus(); !r) return r;
                 if (auto r = c.openPopup(); !r) return r;
                 const auto result = c.updateInstance("DropdownHandle::open", [](ComponentWrite::Instance& instance) -> Result {
-                    auto& state = *instance.state<State>();
+                    auto& state = instance.require<State>();
                     const auto& value = state.connection.value;
                     const auto& items = state.connection.policy.items;
                     auto current = std::find_if(items.begin(), items.end(), [&](const auto& o) { return o.enabled && value && o.value == *value; });
@@ -175,7 +175,7 @@ template <> struct TypeModule<DropdownHandle> {
                 if (auto r = c.available(); !r) return r;
                 if (!c.popupOpen() || !c.focused()) return {Status::busy, u"The dropdown is no longer active"};
                 const auto result = c.updateInstance("DropdownHandle::focus", [&](ComponentWrite::Instance& instance) -> Result {
-                    auto& state = *instance.state<State>();
+                    auto& state = instance.require<State>();
                     if (auto available = checkItem(state, value, {}); !available) return available;
                     state.candidate = value;
                     state.reveal = true;
@@ -227,7 +227,7 @@ template <> struct TypeModule<DropdownHandle> {
             if (key.key == Key::end) direction = -1;
             if (!direction) return {};
             const auto result = c.updateInstance("dropdown candidate navigation", [&](ComponentWrite::Instance& instance) -> Result {
-                auto& state = *instance.state<State>();
+                auto& state = instance.require<State>();
                 const auto& items = state.connection.policy.items;
                 int n = static_cast<int>(items.size()), index = direction > 0 ? -1 : n;
                 if (key.key != Key::home && key.key != Key::end)
@@ -281,7 +281,7 @@ template <> struct TypeModule<DropdownHandle> {
             },
             [&items](ComponentWrite& c) -> Result {
                 if (auto access = c.updateInstance("DropdownHandle::setItems", [&](ComponentWrite::Instance& instance) -> Result {
-                        auto& state = *instance.state<State>();
+                        auto& state = instance.require<State>();
                         auto& field = state.connection;
                         field.policy.items = std::move(items);
                         field.value = field.policy.shown(field.value);
@@ -304,7 +304,7 @@ public:
     bool opensPopup() const override { return true; }
     std::optional<PopupParts> popup(const ComponentRead& c) const override { return Module::popup(c); }
     void clearPopupCandidate(ComponentWrite::Instance& instance) const override {
-        instance.state<Module::State>()->candidate.reset();
+        instance.require<Module::State>().candidate.reset();
     }
     bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) const override {
         return Module::settlePopup(c, expected, offset, region);

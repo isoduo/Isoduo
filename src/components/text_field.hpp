@@ -12,18 +12,19 @@ namespace isoduo::detail {
 template <> struct TypeModule<TextFieldHandle> {
     using State = TextFieldState::Instance;
     using Unit = TextFieldState::Unit;
+    // `read` takes a pointer (null for another type, which the semantic channel can reach) or, after that was ruled out,
+    // a reference.
     template<class Read>
     static Result inspectText(const ComponentRead& c, std::string_view site, Read read) {
         return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
-            return read(TextFieldState::from(instance));
+            if constexpr (std::is_invocable_v<Read&, const TextFieldState*>) return read(TextFieldState::from(instance));
+            else return read(TextFieldState::at(instance));
         });
     }
     template<class Write>
     static Result updateText(ComponentWrite& c, std::string_view site, Write write) {
         return c.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-            auto* field = TextFieldState::from(instance);
-            if (!field) throw std::logic_error("Component has no field state");
-            write(*field);
+            write(TextFieldState::at(instance));
             return {};
         });
     }
@@ -70,7 +71,7 @@ template <> struct TypeModule<TextFieldHandle> {
                 if (auto access = c.writableText(reportedAs(usage)); !access) return access;
                 bool unchanged = false;
                 if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        unchanged = TextFieldState::from(instance)->holdsPlain(value);
+                        unchanged = TextFieldState::at(instance).holdsPlain(value);
                         return {};
                     }); !access || unchanged) return access;
                 return c.validateTextValue(value, reportedAs(usage));
@@ -80,7 +81,7 @@ template <> struct TypeModule<TextFieldHandle> {
                 unsigned end = 0;
                 bool rich = false;
                 if (auto access = c.inspectInstance("TextFieldHandle::setValue", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        const auto& text = *TextFieldState::from(instance);
+                        const auto& text = TextFieldState::at(instance);
                         unchanged = text.holdsPlain(value);
                         end = static_cast<unsigned>(text.editing().text.size());
                         rich = text.isRich();
@@ -106,7 +107,7 @@ template <> struct TypeModule<TextFieldHandle> {
             [&normal](ComponentWrite& c) -> Result {
                 unsigned end = 0;
                 if (auto access = c.updateInstance("TextFieldHandle::setRichValue", [&](ComponentWrite::Instance& instance) -> Result {
-                        auto& text = *TextFieldState::from(instance);
+                        auto& text = TextFieldState::at(instance);
                         end = static_cast<unsigned>(text.editing().text.size());
                         text.select(0, end);
                         return {};
@@ -128,8 +129,8 @@ template <> struct TypeModule<TextFieldHandle> {
             },
             [](ComponentWrite& c) -> Result {
                 RichText latest;
-                if (auto access = inspectText(c, "TextFieldHandle::resetToSource", [&](const TextFieldState* text) -> Result {
-                        latest = text->latestValue();
+                if (auto access = inspectText(c, "TextFieldHandle::resetToSource", [&](const TextFieldState& text) -> Result {
+                        latest = text.latestValue();
                         return {};
                     }); !access) return access;
                 c.replaceRich(std::move(latest));
@@ -163,7 +164,7 @@ template <> struct TypeModule<TextFieldHandle> {
             },
             [anchor, caret](ComponentWrite& c) -> Result {
                 return c.updateInstance("TextFieldHandle::select", [anchor, caret](ComponentWrite::Instance& instance) -> Result {
-                    auto& text = *TextFieldState::from(instance);
+                    auto& text = TextFieldState::at(instance);
                     text.select(anchor, caret);
                     text.endDrag();
                     return {};
@@ -176,14 +177,14 @@ template <> struct TypeModule<TextFieldHandle> {
             [forward](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.writableText(reportedAs(usage)); !access) return access;
                 return c.inspectInstance(usage.operation, [forward](const ComponentRead::Instance& instance, bool) -> Result {
-                    if (!TextFieldState::from(instance)->canTravel(forward))
+                    if (!TextFieldState::at(instance).canTravel(forward))
                         return {Status::emptyHistory, forward ? u"Nothing to redo" : u"Nothing to undo"};
                     return {};
                 });
             },
             [forward](ComponentWrite& c) -> Result {
                 if (auto access = c.updateInstance("TextFieldHandle: travel", [forward](ComponentWrite::Instance& instance) -> Result {
-                        TextFieldState::from(instance)->travel(forward);
+                        TextFieldState::at(instance).travel(forward);
                         return {};
                     }); !access) return access;
                 return TextFieldState::writeDraft(c);
@@ -197,7 +198,7 @@ template <> struct TypeModule<TextFieldHandle> {
                 if (auto access = c.writableText(reportedAs(usage)); !access) return access;
                 if (!insertion) insertion = normalizePaste(pasted, c.multiline() ? u'\n' : u' ');
                 if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        const auto& session = TextFieldState::from(instance)->editing();
+                        const auto& session = TextFieldState::at(instance).editing();
                         next = session.text;
                         next->replace(session.begin(), session.end() - session.begin(), *insertion);
                         return {};
@@ -208,7 +209,7 @@ template <> struct TypeModule<TextFieldHandle> {
                 unsigned begin = 0;
                 unsigned end = 0;
                 if (auto access = c.inspectInstance("TextFieldHandle::paste", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        const auto& session = TextFieldState::from(instance)->editing();
+                        const auto& session = TextFieldState::at(instance).editing();
                         begin = session.begin();
                         end = session.end();
                         return {};
@@ -246,8 +247,8 @@ template <> struct TypeModule<TextFieldHandle> {
     }
     static Result styleRange(ComponentWrite& c, unsigned begin, unsigned end, const StyleChange& change) {
         std::vector<StyleSpan> spans;
-        if (auto access = inspectText(c, "TextFieldHandle::setStyle", [&](const TextFieldState* field) -> Result {
-                spans = applyStyleChange(field->styles(), begin, end, change);
+        if (auto access = inspectText(c, "TextFieldHandle::setStyle", [&](const TextFieldState& field) -> Result {
+                spans = applyStyleChange(field.styles(), begin, end, change);
                 return {};
             }); !access) return access;
         return c.commitStyle(std::move(spans));
@@ -265,7 +266,7 @@ template <> struct TypeModule<TextFieldHandle> {
                 if (auto access = c.writableRichText(reportedAs(usage)); !access) return access;
                 bool valid = false;
                 if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        const auto& value = TextFieldState::from(instance)->editing().text;
+                        const auto& value = TextFieldState::at(instance).editing().text;
                         auto boundary = [&](unsigned pos) {
                             return pos <= value.size() && !(pos > 0 && pos < value.size() &&
                                 value[pos] >= 0xdc00 && value[pos] <= 0xdfff &&
@@ -290,11 +291,11 @@ template <> struct TypeModule<TextFieldHandle> {
     static Result styleSelection(ComponentWrite& c, ChangeFor changeFor) {
         std::optional<std::vector<StyleSpan>> spans;
         TextStyle typing;
-        if (auto access = inspectText(c, "TextFieldHandle: style selection", [&](const TextFieldState* field) -> Result {
-                const auto first = field->editing().begin(), last = field->editing().end();
-                const auto change = changeFor(*field, first, last);
-                if (first != last) spans = applyStyleChange(field->styles(), first, last, change);
-                else typing = changed(field->insertionStyle(first, last), change);
+        if (auto access = inspectText(c, "TextFieldHandle: style selection", [&](const TextFieldState& field) -> Result {
+                const auto first = field.editing().begin(), last = field.editing().end();
+                const auto change = changeFor(field, first, last);
+                if (first != last) spans = applyStyleChange(field.styles(), first, last, change);
+                else typing = changed(field.insertionStyle(first, last), change);
                 return {};
             }); !access) return access;
         if (spans) return c.commitStyle(std::move(*spans));
@@ -465,8 +466,8 @@ template <> struct TypeModule<TextFieldHandle> {
         return executeRead(handle, value, Operation{name,
             [offset](const ComponentRead& c, const UsageError& usage) { return positionAccess(c, offset, usage); },
             [&](ComponentWrite& c) {
-                return inspectText(c, name, [&](const TextFieldState* text) -> Result {
-                    value = read(c, *text, offset);
+                return inspectText(c, name, [&](const TextFieldState& text) -> Result {
+                    value = read(c, text, offset);
                     return {};
                 });
             }});

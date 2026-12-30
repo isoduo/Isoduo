@@ -167,13 +167,13 @@ void arrangeVertical(ComponentLayout& c) {
     const int width = std::min(content, c.width), view = std::max(0, width - 2 * ring), maximum = std::max(0, content - view);
     int offset = 0;
     if (!read.inspectInstance("arrangeVertical: offset", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            offset = std::clamp(instance.state<Module::State>()->scroll.offset, 0, maximum);
+            offset = std::clamp(instance.require<Module::State>("Component has no label state").scroll.offset, 0, maximum);
             return {};
         })) return;
     if (c.settle) {
         auto write = c.write();
         write.updateInstance("arrangeVertical: settle", [&](ComponentWrite::Instance& instance) -> Result {
-            auto& scroll = instance.state<Module::State>()->scroll;
+            auto& scroll = instance.require<Module::State>("Component has no label state").scroll;
             scroll.offset = offset;
             write.setVerticalScroll(scroll, maximum, pitch);
             return {};
