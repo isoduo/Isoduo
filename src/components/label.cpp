@@ -18,19 +18,20 @@ template <> struct TypeModule<LabelHandle> {
     using State = LabelState;
     // The text the label shows instead of its own value; nullopt: the value.
     static std::optional<std::u16string> shownText(const ComponentRead& c) {
-        if (c.component().labelKind == LabelKind::error) return c.labelTargetError();
-        const auto* state = c.state<State>();
-        if (state) return state->connection.read(c, "Label::displayText: read").value;
-        return std::nullopt;
+        if (auto error = c.labelTargetError()) return error;
+        ReadConnection<std::u16string>::Reader reader;
+        c.inspectInstance("Label::displayText", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* state = instance.state<State>()) reader = state->connection.hold();
+            return {};
+        });
+        return reader.read(c, "Label::displayText: read").value;
     }
     // ---- Operations. Each declaration borrows its arguments until it has run. All are owner configuration. The text flow
     // ones are shared with text fields (detail::textFlowOperation, components/module.hpp).
     // A successful installation asks for a repaint, which reads the new text on demand.
     static Result bind(ComponentWrite& c, Source<std::u16string> source) {
-        auto* state = c.state<State>();
-        if (!state) throw std::logic_error("Component has no label state");
-        if (auto result = state->connection.replace(c, std::move(source), "bindText: unsubscribe"); !result)
-            return result;
+        if (auto result = ReadConnection<std::u16string>::replaceDisplay(c, std::move(source),
+                "bindText: unsubscribe", &State::connection); !result) return result;
         c.invalidate();
         return {};
     }

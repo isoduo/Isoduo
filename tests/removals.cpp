@@ -947,6 +947,29 @@ void pageMemberRemovedDuringTheCaptureFailsTheCreation() {
         check(bool(ui.addLabel({.id = "pages", .label = u"Free"})), "The refused creation leaves its id free");
     }
 }
+void addingPageMemberRechecksTheOriginal() {
+    const auto exercise = [](auto create) {
+        CaptureAction world;
+        auto& ui = world.ui;
+        const auto pages = create(ui);
+        const auto member = test::requireValue(ui.addButton({.id = "member", .label = u"Member"}));
+        world.action = [&] { check(bool(member.remove()), "Capture removes the proposed member"); };
+        check(pages.addMember({"two"}, member).status == Status::invalidValue &&
+              member.describe().status == Status::notFound && !ui.stopReason(),
+              "The page refuses the retired member");
+        const auto snapshot = test::requireValue(pages.describe());
+        check(snapshot.candidate == OptionValue{"one"} && snapshot.items.front().selected,
+              "An interrupted addition leaves candidate and active page intact");
+        const auto replacement = test::requireValue(ui.addButton({.id = "member", .label = u"Replacement"}));
+        check(bool(replacement.bind([] { return Result{}; })) && bool(replacement.invoke()),
+              "The replacement starts outside the inactive page");
+        check(bool(pages.addMember({"two"}, replacement)) && replacement.invoke().status == Status::hidden,
+              "The page can explicitly add the replacement");
+    };
+    const std::vector<TabPage> pages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
+    exercise([&](Ui& ui) { return test::requireValue(ui.addTabs({.id = "pages"}, pages)); });
+    exercise([&](Ui& ui) { return test::requireValue(ui.addNavigationList({.id = "pages"}, pages, {"one"})); });
+}
 // ---- A source read made for a semantic snapshot runs in no operation, so a removal it makes commits under the reader.
 struct DisturbedRead {
     std::unique_ptr<Ui> uiOwner = test::createUi();
@@ -1514,6 +1537,23 @@ void clipboardRemovingTheFieldStopsTheEdit() {
         host.setClipboard(nullptr);
     }
 }
+void menuRowWriteRemovesItsList() {
+    ListFixture fixture;
+    auto& ui = *fixture.owner;
+    check(bool(ui.addContextMenu(fixture.list, {{.id = "run", .label = u"Run"}})), "Attach a list menu");
+    int opened = 0;
+    const auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.kind == SemanticEventKind::menuOpened) ++opened;
+    }));
+    fixture.removeOnWrite = true;
+    const auto result = ui.openContextMenu(fixture.list, MenuPosition{8, 8}, OptionValue{"b"});
+    ui.semantics().dispatchEvents();
+    check(result.status == Status::notFound && fixture.writes == 1 && fixture.value == OptionValue{"b"},
+          "The row write completes once, and the opening reports the retired target");
+    check(opened == 0 && !test::requireValue(ui.contextMenuOpen()) &&
+          ui.semantics().get({test::requireValue(menuNodeId("list"))}).status == Status::notFound,
+          "The interrupted opening creates no menu or open event");
+}
 void menuOpeningWhoseTargetIsRemovedAnswersNotFound() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     RemovingClipboard clipboard;
@@ -1760,6 +1800,7 @@ TEST(removals, listSubscribeRequestingRemovalSkipsTheRead) { listSubscribeReques
 TEST(removals, creationDuringTheCaptureCannotTakeTheIdInProgress) { creationDuringTheCaptureCannotTakeTheIdInProgress(); }
 TEST(removals, dialogMemberRemovedDuringTheCaptureFailsTheCreation) { dialogMemberRemovedDuringTheCaptureFailsTheCreation(); }
 TEST(removals, tooltipSourceRemovedDuringTheCaptureFailsTheCreation) { tooltipSourceRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, addingPageMemberRechecksTheOriginal) { addingPageMemberRechecksTheOriginal(); }
 TEST(removals, pageMemberRemovedDuringTheCaptureFailsTheCreation) { pageMemberRemovedDuringTheCaptureFailsTheCreation(); }
 TEST(removals, pagedStateEndsWithItsUiAndForgetsRemovedMembers) { pagedStateEndsWithItsUiAndForgetsRemovedMembers(); }
 TEST(removals, pageErrorMarkFollowsTheMembersItHolds) { pageErrorMarkFollowsTheMembersItHolds(); }
@@ -1786,6 +1827,7 @@ TEST(removals, listSelectionRechecksAdmissionAfterReading) { listSelectionRechec
 TEST(removals, completedListSelectionDoesNotRepaintPendingList) { completedListSelectionDoesNotRepaintPendingList(); }
 TEST(removals, listWriteRemovingTheList) { listWriteRemovingTheList(); }
 TEST(removals, clipboardRemovingTheFieldStopsTheEdit) { clipboardRemovingTheFieldStopsTheEdit(); }
+TEST(removals, menuRowWriteRemovesItsList) { menuRowWriteRemovesItsList(); }
 TEST(removals, menuOpeningWhoseTargetIsRemovedAnswersNotFound) { menuOpeningWhoseTargetIsRemovedAnswersNotFound(); }
 TEST(removals, focusTargetRemovedByTheCompositionWriteBack) { focusTargetRemovedByTheCompositionWriteBack(); }
 TEST(removals, blurRemovingTheTargetStopsWhatFollows) { blurRemovingTheTargetStopsWhatFollows(); }

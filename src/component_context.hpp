@@ -179,7 +179,7 @@ public:
     bool focusInPage(std::size_t page) const;
     // ---- What the component shows and where the user is.
     std::u16string text() const;                        // the text it shows now: its reader's, its draft or its own value
-    std::u16string labelTargetError() const;           // only the target of this error label
+    std::optional<std::u16string> labelTargetError() const;  // present for an error label, even if its target has no error
     bool focused() const;                               // this component has the focus
     // ---- Text flow (labels and text fields): whether the component may take the value. A refusal is the Result the
     // executor reports; `usage` words a use error as the declared operation's own.
@@ -356,6 +356,8 @@ private:
     std::function<void()> sourceNotification(std::function<bool()> current, void (*changed)(ComponentWrite&));
     // A throwing cancel stops the UI environment (ADR 0022) and returns failed.
     Result unsubscribe(std::function<void()> disconnect, std::string_view where);
+    // A successful subscription finishes on its original instance even if it is pending removal.
+    Result completeSourceInstallation(std::string_view site, const std::function<Result(Instance&)>& publish);
     // Subscribe at the containing application boundary, then install before cancelling the displaced subscription.
     using PublishSubscription = std::function<Result(std::function<void()>&, std::function<void()>&)>;
     Result replaceSubscription(const std::function<std::function<void()>()>& subscribe,

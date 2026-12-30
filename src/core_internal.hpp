@@ -769,6 +769,7 @@ private:
         bool reveal = false, clipboardText = false;
     };
     std::optional<OpenMenu> menu_;
+    std::uint64_t menuRevision_ = 0;  // distinguishes each popup across application calls
     std::map<std::string, Rect, std::less<>> semanticMenuRows_;
     std::vector<MenuEntry> menuEntries(const Id& target);
     Result menuRunBuiltin(const Id& target, std::string_view command);
@@ -806,8 +807,7 @@ private:
     struct DialogState {
         std::vector<Id> members;
         Id initial, fallback, opener, nameLabel;
-        std::function<void(bool)> result;
-        bool configured = false, transitioning = false;
+        std::shared_ptr<std::function<void(bool)>> result;
         ScrollState scroll;  // where the content is scrolled while it is taller than the panel; layout keeps it, opening resets it
     };
     std::map<Id, DialogState, std::less<>> dialogs_;

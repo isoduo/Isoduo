@@ -27,6 +27,7 @@ list(APPEND expected
   components.confirmationMembershipControlsTextEditing
   components.plainConfirmationTextEditingParity
   components.richConfirmationTextEditingParity
+  field_connection.displayReadKeepsOriginalInstance
   field_connection.groupAcceptsSubmittedTextWhileNewerEditsSurvive
   field_connection.notificationRequiresCurrentInstallation_ShownProgress
   field_connection.notificationDisplacedDuringSemanticCapture
@@ -43,10 +44,12 @@ list(APPEND expected
   field_connection.listWriterReplacingItsSource
   field_connection.semanticListSelectionKeepsNestedCandidate
   handles.componentStoreKeepsSurvivorAddresses
+  removals.addingPageMemberRechecksTheOriginal
   removals.confirmedCheckboxRefusalAfterRemoval
   removals.mixedConfirmationKeepsOriginalBatch
   removals.listSelectionRechecksAdmissionAfterReading
   removals.completedListSelectionDoesNotRepaintPendingList
+  removals.menuRowWriteRemovesItsList
   removals.blurDisablingTheDropdownPreventsOpening
   removals.popupChoiceCompletesWhenItsWriterRemovesTheDropdown
   sem01.typedInvokeAcrossCapture
