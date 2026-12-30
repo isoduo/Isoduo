@@ -44,6 +44,7 @@ if(DEFINED ADDITIONS)
       failed_callback_cancels_only_its_continuation
       hidden_window_resumes_with_fresh_time
       minimized_window_resumes_with_current_geometry
+      native_paint_refreshes_external_page_state
       nested_paint_leaves_one_handoff
       occluded_window_resumes_with_fresh_time
       renderer_rebuild_discards_unfinished_time

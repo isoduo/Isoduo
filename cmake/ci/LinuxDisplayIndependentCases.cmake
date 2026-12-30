@@ -85,6 +85,7 @@ set(linux_display_independent_cases
   host_session_frame.hidden_window_resumes_with_fresh_time
   host_session_frame.last_transition_hands_off_its_endpoint
   host_session_frame.minimized_window_resumes_with_current_geometry
+  host_session_frame.native_paint_refreshes_external_page_state
   host_session_frame.nested_paint_leaves_one_handoff
   host_session_frame.occluded_window_resumes_with_fresh_time
   host_session_frame.redraw_and_continuation_are_independent

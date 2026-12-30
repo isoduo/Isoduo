@@ -1061,6 +1061,30 @@ void coveredWindowIsLookedAtAgain() {
     check(bool(timed.area.cancelFrame()) && !timed.wait(true), "Nothing is looked for without a request");
     timed.advance(40);
     check(bool(timed.area.requestFrame()) && timed.wait(true) == milliseconds(250), "A new request starts a new wait");
+
+    check(bool(timed.area.cancelFrame()) && !timed.wait(true), "The covered host is idle again");
+    using Session = detail::HostSession;
+    timed.session.setFrameHidden(true);
+    const int redraws = timed.window.redraws;
+    check(timed.session.prepareFrame(true, true, Session::FrameOpportunity::paint).disposition ==
+              Session::FrameDisposition::paused,
+          "A native paint received while already covered leaves a pending redraw");
+    check(timed.wait(true) == milliseconds(250), "A redraw alone schedules a coverage recheck");
+    timed.advance(250);
+    timed.session.runDueTimers();
+    check(timed.window.redraws == redraws && timed.wait(true) == milliseconds(250),
+          "A recheck while still covered waits again without invalidating");
+
+    timed.window.obscured = false;
+    check(!timed.wait(true), "A hidden window with a pending redraw needs no coverage recheck");
+    timed.advance(250);
+    timed.session.runDueTimers();
+    timed.session.setFrameHidden(false);
+    check(timed.window.redraws == redraws + 1, "Uncovering requests one replacement paint");
+    const auto paint = timed.session.prepareFrame(false, false, Session::FrameOpportunity::paint);
+    check(paint.disposition == Session::FrameDisposition::draw && paint.time == timed.window.time,
+          "The replacement paint hands off the pending redraw at the current time");
+    check(timed.window.redraws == redraws + 1 && !timed.wait(), "The replacement paint returns the host to idle");
 }
 
 void firedTimerCountsAsReached() {

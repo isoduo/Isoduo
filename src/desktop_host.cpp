@@ -632,7 +632,11 @@ void DesktopHost::paintFrame(HostSession::FrameOpportunity opportunity) {
     auto start=std::chrono::steady_clock::now();
     refreshVisibility();
     const auto prepared = hostSession_.prepareFrame(true, hidden_, opportunity);
-    if (prepared.disposition != HostSession::FrameDisposition::draw) return;
+    if (prepared.disposition != HostSession::FrameDisposition::draw) {
+        // A covered paint can leave a pending redraw after refreshVisibility scheduled the timer.
+        if (prepared.disposition == HostSession::FrameDisposition::paused) scheduleTimer();
+        return;
+    }
     // Layout and callbacks can invalidate while preparing. This paint satisfies that region
     // unless the final layout pass left more work for another frame.
     if (prepared.redrawNextFrame) requestRedraw();
