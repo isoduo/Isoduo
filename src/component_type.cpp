@@ -43,7 +43,8 @@ const Component& LayoutRecord::resolve() const {
     if (!current) throw std::logic_error("Arranged component has no record");
     return *current;
 }
-ComponentConfig LayoutRecord::configuration() const { return resolve(); }
+// Only the configuration part of the record is wanted.
+ComponentConfig LayoutRecord::configuration() const { return static_cast<const ComponentConfig&>(resolve()); }
 double LayoutRecord::lineSpacing() const { return resolve().lineSpacing; }
 int LayoutRecord::paragraphSpacing() const { return resolve().paragraphSpacing; }
 std::u16string LayoutRecord::label() const { return resolve().label; }
