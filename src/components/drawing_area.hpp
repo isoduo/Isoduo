@@ -26,11 +26,13 @@ struct DrawingPrimitive {
 };
 // The callbacks, the retained drawing and the frame request. There is no source subscription to end.
 struct DrawingAreaState final : InstanceState {
-    StoredCallback<std::function<Result(const DrawingEnvironment&)>> draw;
-    StoredCallback<std::shared_ptr<std::function<Result(const FrameInfo&)>>> frame;  // shared: a running callback may replace itself
+    using Draw = std::function<Result(const DrawingEnvironment&)>;
+    using Frame = std::function<Result(const FrameInfo&)>;
+    StoredCallback<std::shared_ptr<Draw>> draw;
+    StoredCallback<std::shared_ptr<Frame>> frame;
     std::uint64_t request = 0, admitted = 0;  // tickets of the frame asked for and of the one in the running batch
     DrawingContent content;
-    std::vector<DrawingPrimitive> primitives;
+    std::shared_ptr<const std::vector<DrawingPrimitive>> primitives;
     float scale = 0;
     bool diagnosedHeight = false;
 
@@ -42,14 +44,8 @@ struct DrawingAreaState final : InstanceState {
         if (scale != nextScale || content.size != size) content.pending = true;
         return content.pending;
     }
-    Result paint(const DrawingEnvironment& env) { return draw.get()(env); }
-    void finishDrawing(DrawingStatus status, DipSize size, float nextScale) {
-        scale = nextScale;
-        content = {status, false, size, {}};
-        primitives.clear();
-    }
-    void retain(std::shared_ptr<std::vector<DrawingCommand>>& commands, Rect bounds,
-                StepRef<DrawingTextLayout(const DrawingCommand&)> layoutText);
+    static std::vector<DrawingPrimitive> flatten(const std::vector<DrawingCommand>& commands, Rect bounds, float scale,
+        StepRef<DrawingTextLayout(const DrawingCommand&)> layoutText);
 
     // A new request made during a batch belongs to the next one. The batch's ticket may be cancelled
     // or deferred before its turn, and the callback may replace itself while running.

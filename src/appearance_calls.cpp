@@ -2,6 +2,14 @@
 #include "core_internal.hpp"
 
 namespace isoduo::detail {
+template<class Body> std::invoke_result_t<Body&> AppearanceCalls::call(const char* where, Body&& body) const {
+    // A paint override can request several appearance values for the same placement.
+    // Its adapter drops the abandoned paint, and later requests must skip application code.
+    if (painted_ && (ui_.stopped() || ui_.retiredComponent(painted_->component))) return {};
+    if (isBuiltinAppearance(appearance_)) return body();
+    if (ui_.stopped()) throw std::logic_error("Appearance on a stopped UI");
+    return *ui_.callApplication(StopAndRethrow{where}, std::array<bool*, 0>{}, body);
+}
 std::string_view AppearanceCalls::name() const { return call("Appearance::name", [&] { return appearance_.onName(); }); }
 bool AppearanceCalls::supports(const ThemeVariant& variant) const {
     return call("Appearance::supports", [&] { return appearance_.onSupports(variant); });

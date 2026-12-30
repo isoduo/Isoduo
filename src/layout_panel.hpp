@@ -23,10 +23,14 @@ public:
     ComponentHandle layoutHandle(std::string_view id);
     bool retiredComponent(const ComponentHandle& handle) const;
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
-    std::optional<ComponentSnapshot> describe(std::string_view id) const;
+    bool live(const ComponentHandle& handle) const;
+    bool stopped() const;
+    bool popupOpen(std::string_view id) const;
+    bool menuOpen() const;
+    std::optional<ComponentSnapshot> describe(const Placement& placement) const;
     const PresentationSettings& presentation() const;
     const Id& focused() const;
-    const std::u16string* tooltipText(std::string_view id) const;
+    std::optional<std::u16string> tooltipText(const Placement& source) const;
     std::optional<MenuView> menuView() const;
 
     // Scroll and popup state that layout reads and keeps in step with the frame.
@@ -43,7 +47,7 @@ public:
     void bindFrameOwner(Frame& frame) noexcept;
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     void semanticFrame(const Frame& frame);
-    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
+    bool arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void hoverRefresh(const Frame& frame);
     void sliderTrackRefresh(const Frame& frame);
 

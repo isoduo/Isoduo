@@ -17,10 +17,24 @@ bool LayoutPanel::retiredComponent(const ComponentHandle& handle) const { return
 Result LayoutPanel::available(std::string_view id, bool ignoreRendererFailure) const {
     return ui_.available(id, ignoreRendererFailure);
 }
-std::optional<ComponentSnapshot> LayoutPanel::describe(std::string_view id) const { return ui_.describe(id); }
+bool LayoutPanel::stopped() const { return ui_.stopped(); }
+bool LayoutPanel::popupOpen(std::string_view id) const { return ui_.popupOpen(id); }
+bool LayoutPanel::menuOpen() const { return ui_.menuOpen(); }
+bool LayoutPanel::live(const ComponentHandle& handle) const {
+    return !ui_.stopped() && !std::holds_alternative<std::monostate>(handle) && !ui_.retiredComponent(handle);
+}
+std::optional<ComponentSnapshot> LayoutPanel::describe(const Placement& placement) const {
+    if (!live(placement.component)) return std::nullopt;
+    auto snapshot = ui_.describe(placement.id);
+    return live(placement.component) ? std::move(snapshot) : std::nullopt;
+}
 const PresentationSettings& LayoutPanel::presentation() const { return ui_.presentation(); }
 const Id& LayoutPanel::focused() const { return ui_.focused(); }
-const std::u16string* LayoutPanel::tooltipText(std::string_view id) const { return ui_.tooltipText(id); }
+std::optional<std::u16string> LayoutPanel::tooltipText(const Placement& source) const {
+    if (!live(source.component)) return std::nullopt;
+    if (const auto* text = ui_.tooltipText(source.id)) return *text;
+    return std::nullopt;
+}
 std::optional<MenuView> LayoutPanel::menuView() const { return ui_.menuView(); }
 
 ScrollState* LayoutPanel::menuScroll() { return ui_.menuScroll(); }
@@ -37,8 +51,9 @@ void LayoutPanel::setScrollableText(std::string id, ScrollState& state, int maxi
 void LayoutPanel::bindFrameOwner(Frame& frame) noexcept { ui_.bindFrameOwner(frame); }
 void LayoutPanel::frameVisibility(std::map<Id, bool, std::less<>> visibility) { ui_.frameVisibility(std::move(visibility)); }
 void LayoutPanel::semanticFrame(const Frame& frame) { ui_.semanticFrame(frame); }
-void LayoutPanel::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
+bool LayoutPanel::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
     ui_.arrangeDrawing(placement, appearance, scale, measure);
+    return !ui_.stopped();
 }
 void LayoutPanel::hoverRefresh(const Frame& frame) { ui_.hoverRefresh(frame); }
 void LayoutPanel::sliderTrackRefresh(const Frame& frame) { ui_.sliderTrackRefresh(frame); }

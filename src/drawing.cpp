@@ -22,6 +22,12 @@ DrawingTextLayout layoutDrawingText(LayoutMeasure& measure, int bodySize, float 
         layout.width = std::max(layout.width, measure.measure(line, layout.pixels, layout.face).width);
     return layout;
 }
+struct ActiveFlag {
+    explicit ActiveFlag(bool& flag) : active(flag) { active = true; }
+    ~ActiveFlag() { active = false; }
+    bool& active;
+};
+
 bool validDrawingRect(DipRect rect) {
     return std::isfinite(rect.x) && std::isfinite(rect.y) && std::isfinite(rect.w) && std::isfinite(rect.h)
         && rect.w >= 0 && rect.h >= 0;
@@ -36,6 +42,7 @@ template <class Predicate> bool UiState::anyDrawing(Predicate predicate) const {
     });
 }
 template <class Visit> void UiState::eachDrawing(Visit visit) {
+    const ComponentBorrow borrow(*this, "drawing-area traversal");
     components_.visitById([&](const Id& id, ComponentStore::Record& record) {
         if (auto* area = ComponentWrite::Instance(record.state.get()).state<DrawingAreaState>()) visit(id, *area);
     });
@@ -51,19 +58,35 @@ bool UiState::drawingsPending() const {
 }
 
 void UiState::arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure) {
-    auto* entry = instanceState<DrawingAreaState>(placement.id);
-    if (!entry || removalPending(placement.id)) return;
-    auto& area = *entry;
+    const auto* handle = std::get_if<DrawingAreaHandle>(&placement.component);
+    if (!handle || handle->ui_ != this || drawing_ || stopped()) return;
+    const ComponentIdentity identity(handle->id_, handle->lifetime_);
     const auto bounds = placement.bounds;
+    const auto visible = intersect(bounds, placement.clip);
+    const DipSize size{bounds.w / scale, bounds.h / scale};
+
+    auto update = [&](std::string_view site, auto&& local) {
+        return withComponentWrite(identity, site, [&](Component& component) -> Result {
+            auto* area = writeInstance(component.id).state<DrawingAreaState>();
+            if (!area) throw std::logic_error("Placed component has no drawing area state");
+            local(component, *area);
+            return {};
+        });
+    };
+
+    bool pending = false;
 #ifndef NDEBUG
-    if (bounds.h == 0 && area.diagnoseHeight()) {
-        recordDiagnostic(placement.id + " needs layout::drawingArea with a positive height");
-    }
+    bool diagnoseHeight = false;
 #endif
-    if (!area.hasDrawing() || stopped() || rendererFailed_) return;
-    DipSize size{bounds.w / scale, bounds.h / scale};
-    const bool pending = area.needsDrawing(size, scale);
-    auto visible = intersect(bounds, placement.clip);
+    if (!update("arrangeDrawing: check redraw", [&](const Component&, DrawingAreaState& area) {
+#ifndef NDEBUG
+        diagnoseHeight = bounds.h == 0 && area.diagnoseHeight();
+#endif
+        pending = area.hasDrawing() && !rendererFailed_ && area.needsDrawing(size, scale);
+    })) return;
+#ifndef NDEBUG
+    if (diagnoseHeight) recordDiagnostic(placement.id + " needs layout::drawingArea with a positive height");
+#endif
     if (windowHidden_ || !pending || visible.w <= 0 || visible.h <= 0) return;
 
     DrawingEnvironment env;
@@ -73,34 +96,43 @@ void UiState::arrangeDrawing(const Placement& placement, const Appearance& appea
     env.size_ = size;
     env.scale_ = scale;
     env.palette_ = effectivePalette(appearance);
-    if (stopped()) return;
+    if (windowHidden_ || rendererFailed_) return;
     env.variant_ = presentation_.variant;
-    env.enabled_ = find(placement.id)->enabled;
+
+    std::shared_ptr<DrawingAreaState::Draw> draw;
+    if (!update("arrangeDrawing: take drawing", [&](const Component& component, DrawingAreaState& area) {
+        if (area.hasDrawing() && area.needsDrawing(size, scale)) draw = area.draw.get();
+        env.enabled_ = component.enabled;
+    }) || !draw) return;
+
     auto commands = std::make_shared<std::vector<DrawingCommand>>();
     env.commands_ = commands;
     env.state_ = this;
     env.componentId_ = placement.id;
     bool callbackFailed = false;
     env.callbackFailed_ = &callbackFailed;
-    Result result;
-    drawing_ = true;
-    struct EndDrawing {
-        bool& drawing;
-        ~EndDrawing() { drawing = false; }
-    } endDrawing{drawing_};
-    if (auto answer = callApplication(Contain{}, std::array<bool*, 0>{}, [&] { return area.paint(env); }))
-        result = std::move(*answer);
-    else
-        result.status = Status::failed;
-    if (callbackFailed || stopped()) result.status = Status::failed;
-    area.finishDrawing(result ? DrawingStatus::drawn : DrawingStatus::failed, size, scale);
-    if (!result) {
-        recordDiagnostic(placement.id + " drawing failed");
-        return;
+    const ActiveFlag drawingScope(drawing_);
+    auto result = callApplication(Contain{}, std::array<bool*, 0>{}, retainApplication(draw, env));
+    if (stopped()) return;
+
+    DrawingContent content{DrawingStatus::failed, false, size, {}};
+    std::shared_ptr<const std::vector<DrawingPrimitive>> primitives;
+    if (result && *result && !callbackFailed) {
+        content.status = DrawingStatus::drawn;
+        content.commands = std::move(*commands);
+        commands.reset();
+        auto layoutText = [&](const DrawingCommand& command) {
+            return layoutDrawingText(measure, placement.textSize, scale, command.text, command.style, command.rect.w);
+        };
+        primitives = std::make_shared<const std::vector<DrawingPrimitive>>(
+            DrawingAreaState::flatten(content.commands, bounds, scale, layoutText));
     }
-    area.retain(commands, bounds, [&](const DrawingCommand& command) {
-        return layoutDrawingText(measure, placement.textSize, scale, command.text, command.style, command.rect.w);
-    });
+    if (!update("arrangeDrawing: publish content", [&](const Component&, DrawingAreaState& area) {
+        area.scale = scale;
+        area.content = std::move(content);
+        area.primitives = std::move(primitives);
+    })) return;
+    if (!result || !*result || callbackFailed) recordDiagnostic(placement.id + " drawing failed");
 }
 
 bool UiState::hasFrameRequests() const {
@@ -114,40 +146,53 @@ void UiState::discardFrameRequests() noexcept {
 bool UiState::framesReady() const {
     if (stopped() || windowHidden_ || rendererFailed_) return false;
     return anyDrawing([&](const Id& id, const DrawingAreaState& area) {
-        return area.framePending() && semanticBounds_.contains(id);
+        return area.framePending() && semanticBounds_.contains(id) && !removalPending(id);
     });
 }
 
 Result UiState::dispatchFrames() {
     if (dispatchingFrames_) return {Status::busy, u"Frame in progress"};
     if (!framesReady()) return {};
-    std::vector<std::pair<std::uint64_t, Id>> batch;
+    struct Request {
+        std::uint64_t ticket;
+        ComponentIdentity area;
+    };
+    std::vector<Request> batch;
     eachDrawing([&](const Id& id, DrawingAreaState& area) {
-        if (area.requested() && semanticBounds_.contains(id)) batch.emplace_back(area.admitFrame(), id);
-    });
-    std::sort(batch.begin(), batch.end());
-    dispatchingFrames_ = true;
-    for (const auto& [ticket, id] : batch) {
-        auto* area = instanceState<DrawingAreaState>(id);
-        if (!area || !area->admittedFrame(ticket) || removalPending(id)) continue;
-        if (windowHidden_ || rendererFailed_ || !semanticBounds_.contains(id)) {
-            area->deferFrame();
-            continue;
+        if (area.requested() && semanticBounds_.contains(id) && !removalPending(id)) {
+            auto identity = ComponentIdentity(id, componentLifetime(id));
+            batch.push_back({area.admitFrame(), std::move(identity)});
         }
-        std::weak_ptr<void> lifetime = componentLifetime(id);
-        auto callback = area->takeFrame();
-        Result result;
-        if (auto answer = callApplication(Stop{"dispatchFrames: frame callback"}, std::array<bool*, 0>{},
-                                          [&] { return (*callback)({frameTime_, motionPreference()}); }))
-            result = std::move(*answer);
+    });
+    std::ranges::sort(batch, {}, &Request::ticket);
+    const ActiveFlag dispatchScope(dispatchingFrames_);
+    for (const auto& [ticket, identity] : batch) {
         if (stopped()) break;
-        if (!result) {
-            // The callback may have removed the area: look it up again.
-            if (auto* current = instanceState<DrawingAreaState>(id); current && !lifetime.expired()) current->discardRequest();
+        const auto& id = identity.id_;
+        std::shared_ptr<DrawingAreaState::Frame> callback;
+        if (!withComponentWrite(identity, "dispatchFrames: decide request", [&](Component& component) -> Result {
+            auto* area = writeInstance(component.id).state<DrawingAreaState>();
+            if (!area || !area->admittedFrame(ticket)) return {};
+            if (windowHidden_ || rendererFailed_ || !semanticBounds_.contains(id))
+                area->deferFrame();
+            else
+                callback = area->takeFrame();
+            return {};
+        }) || !callback) continue;
+
+        const FrameInfo frame{frameTime_, motionPreference()};
+        auto result = callApplication(Stop{"dispatchFrames: frame callback"}, std::array<bool*, 0>{},
+                                      retainApplication(callback, frame));
+        if (stopped()) break;
+        if (result && !*result) {
+            // A failed callback withdraws any continuation of this area, even after callback replacement.
+            withComponentWrite(identity, "dispatchFrames: discard failed continuation", [&](Component& component) -> Result {
+                if (auto* area = writeInstance(component.id).state<DrawingAreaState>()) area->discardRequest();
+                return {};
+            });
             recordDiagnostic(id + " frame callback failed");
         }
     }
-    dispatchingFrames_ = false;
     return stopped() ? Result{Status::failed, u"Frame callback stopped UI"} : Result{};
 }
 }
@@ -169,7 +214,8 @@ Query<DipSize> DrawingEnvironment::measureText(std::u16string_view text, Drawing
                 u"Measurement requires valid UTF-16 text and finite nonnegative wrap width", componentId_);
             return {result.status, std::move(result.message), {}};
         }
-        auto layout = detail::layoutDrawingText(*measure_, textSize_, scale_, text, style, width);
+        const std::u16string ownedText(text);
+        auto layout = detail::layoutDrawingText(*measure_, textSize_, scale_, ownedText, style, width);
         return {Status::ok, {}, DipSize{layout.width / scale_, float(layout.lines.size()) * layout.lineHeight / scale_}};
     });
 }

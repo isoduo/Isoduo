@@ -19,6 +19,7 @@ set(linux_display_independent_cases
   host_session_frame.source_read_retires_a_component_from_the_frame
   host_session_frame.stop_discards_an_unfinished_frame_and_requests
   host_session_frame.stop_during_initial_layout_skips_dispatch
+  host_session_frame.stopped_frame_leaves_independent_session_running
   host_session_frame.thrown_callback_skips_later_callbacks_and_layout
   linux_desktop_startup
   linux_demo_perf_report
