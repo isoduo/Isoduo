@@ -1030,17 +1030,19 @@ failure. A rejected time advance has no reproducible argument in version 1.
 The first divergence reports the zero-based sequence and safe expected and
 actual observations where available. No subsequent replay command runs.
 
-In an `ISODUO_BUILD_TESTING=ON` build, reproduce the Settings Demo denial case
-with the core report's downloaded `testing_trace.txt`. In PowerShell, set
-`$env:ISODUO_REPLAY_TRACE = '<path-to-testing_trace.txt>'`, then run:
+In an `ISODUO_BUILD_TESTING=ON` build with tests enabled, reproduce the Settings
+Demo denial case with the core report's downloaded `testing_trace.txt`:
 
 ```sh
-ctest --test-dir <build> --no-tests=error --output-on-failure --timeout 30 -R '^TraceReplay[.]ReproducesSettingsSidecar$'
+cmake --build <build> --target isoduo_replay_reproduce
+<build>/isoduo_replay_reproduce <path-to-testing_trace.txt>
 ```
 
-Use `-C <configuration>` for a multi-configuration build. Unset
-`ISODUO_REPLAY_TRACE` to use the built-in denial fixture. The same primary core
-selection also runs the passing save and isolated editor scenarios.
+Multi-configuration builds place the program in a configuration subdirectory. It
+fails with a reason if the path is missing or the trace does not reproduce. The
+primary core tests separately replay built-in passing, denied and editor traces.
+To keep a failure as a regression case, copy its payload into a test beside the
+[replay suite](tests/testing_replay.cpp) with the matching steps and expected result.
 
 For a regression where the first mismatch is the Save checkpoint's dirty
 flag, create a fresh Settings Demo with its substitute returning a denial.

@@ -1,5 +1,5 @@
 #include <isoduo/testing.hpp>
-#include "settings_demo.hpp"
+#include "settings_replay.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -122,16 +122,7 @@ int main() {
     publish(denied);
     check(uncaptured == denial && captured == denial,
           "Denied save calls the service once, keeps changes and focuses the error dialog");
-    check(denied.encode() ==
-          "isoduo-trace 1 0\n"
-          "0 0 1 2 0 0 0\n"
-          "1 0 0 2 0 0 0\n"
-          "2 0 2 1 0 0 0\n"
-          "3 0 3 1 6 0 0\n"
-          "4 0 0 1 6 0 0\n"
-          "5 0 4 1 0 1 1\n"
-          "6 0 4 4 0 1 1\n"
-          "end complete\n", "Trace preserves safe ordered settings observations");
+    check(denied.encode() == settingsReplay::deniedTrace, "Trace preserves safe ordered settings observations");
 
     TestingTrace accepted(TraceFixtureKind::settingsAccepted);
     const Outcome success{Status::ok, Status::ok, 1, 3, false, false, false, false};
