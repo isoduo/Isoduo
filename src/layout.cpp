@@ -506,26 +506,20 @@ struct Arranger {
 
     int componentWidth(const Node& node) {
         if (node.kind != Node::Kind::component || !ui.live(node.component)) return -1;
-        auto id = ui.layoutId(node.component);
-        auto component = id ? ui.find(*id) : nullptr;
-        if (!component) return -1;
         Placement p;
         p.textSize = pixels(node.textSize);
-        detail::ComponentLayout context{owner, *component, appearance, measure, p, 0, scale};
-        return detail::componentType(component->kind).naturalWidth(context);
+        auto context = ui.componentLayout(node.component, appearance, measure, p, 0, scale, true);
+        if (!context) return -1;
+        return detail::componentType(p.kind).naturalWidth(*context);
     }
     Placement build(const Node& node, int width) {
-        auto id = ui.layoutId(node.component);
-        const auto* component = id ? ui.find(*id) : nullptr;
-        if (!component) throw std::logic_error("Validated layout component became unavailable during arrangement");
         Placement p;
-        p.id = component->id; p.kind = component->kind;
-        p.component = node.component;
         p.textSize = pixels(node.textSize);
-        detail::ComponentLayout context{owner, *component, appearance, measure, p, width, scale, !measuring};
-        context.drawingHeight = d(node.drawingHeight);
-        context.verticalHeight = d(node.verticalHeight);
-        detail::componentType(component->kind).arrange(context);
+        auto context = ui.componentLayout(node.component, appearance, measure, p, width, scale, !measuring);
+        if (!context) throw std::logic_error("Validated layout component became unavailable during arrangement");
+        context->drawingHeight = d(node.drawingHeight);
+        context->verticalHeight = d(node.verticalHeight);
+        detail::componentType(p.kind).arrange(*context);
         return p;
     }
 
@@ -718,16 +712,12 @@ struct Arranger {
         if (child.kind == Node::Kind::component && placed.size() == 1) region.component = placed.front().component;
         if (scrollableText && placed.size() == 1 && ui.live(placed.front().component)) {  // one Up/Down step is one row, line spacing included
             const int line = measure.lineHeight(placed.front().textSize);
-            if (ui.live(placed.front().component)) {
-                const auto* label = ui.find(placed.front().id);
-                ui.setScrollableText(placed.front().id, state, region.maximum,
-                                     detail::textRow(line, label->lineSpacing));
-            }
+            ui.setScrollableText(placed.front().component, state, region.maximum, line);
         }
         if (ui.stopped()) return 0;
         int offset = std::clamp(state.offset, 0, region.maximum);
         bool sizeChanged = state.textSize != 0 && state.textSize != ui.presentation().textSize;
-        auto targetId = !reveal.empty() ? reveal : (sizeChanged ? std::string_view(ui.focused()) : std::string_view{});
+        const auto targetId = !reveal.empty() ? Id(reveal) : (sizeChanged ? ui.focused() : Id{});
         const auto revealTarget = targetId.empty() ? placed.end() :
             std::find_if(placed.begin(), placed.end(), [&](const Placement& p) { return p.id == targetId && ui.live(p.component); });
         if (sizeChanged && revealTarget == placed.end() && !state.anchorId.empty()) {
