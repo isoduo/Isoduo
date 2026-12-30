@@ -169,6 +169,7 @@ jobs:
           path: build/Release/pr04-${{ github.run_attempt }}/
           if-no-files-found: error
       - name: Check PR03 on the disposable runner profile (trial)
+        id: pr03
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.environment == 'github-hosted' }}
         continue-on-error: true
         run: cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}" -P tests/pr03/trial.cmake
@@ -192,6 +193,8 @@ jobs:
             windows-clang-cl-release ${{ steps.rendering.outcome }} renderer_failure vulkan render_compare demo_render_compare render_compare_vulkan vulkan_shaders_regenerate vulkan_shaders_validate
             windows-clang-cl-release ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_cross_compiler package_contract
             windows-clang-cl-release ${{ steps.static.outcome }} exception_checks
+            windows-clang-cl-release ${{ steps.gallery.outcome != 'success' && steps.gallery.outcome || steps.gallery_verify.outcome }} pr04_gallery_trial
+            windows-clang-cl-release ${{ steps.pr03.outcome }} pr03_font_trial
 
   validation:
     name: Rendering and Vulkan validation / Windows Debug

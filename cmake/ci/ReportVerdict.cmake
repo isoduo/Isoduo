@@ -185,6 +185,12 @@ if(archive_revision)
 endif()
 if(actual STREQUAL "full")
   string(APPEND summary "\n[UIA trial]($ENV{GITHUB_SERVER_URL}/$ENV{GITHUB_REPOSITORY}/actions/workflows/uia.yml) runs independently and is optional.\n")
+  set(workflows "$ENV{GITHUB_SERVER_URL}/$ENV{GITHUB_REPOSITORY}/actions/workflows")
+  string(APPEND summary "Other trials with their own optional runs: "
+    "[default settings](${workflows}/default-settings-trial.yml), "
+    "[demo interaction](${workflows}/demo-interaction-trial.yml), "
+    "[pointer](${workflows}/pointer-trial.yml), [Axe.Windows](${workflows}/axe-windows.yml). "
+    "Check each run for this revision.\n")
 endif()
 string(JSON evidence SET "${evidence}" jobs "${statuses}")
 string(JSON evidence SET "${evidence}" verdict "\"${verdict}\"")

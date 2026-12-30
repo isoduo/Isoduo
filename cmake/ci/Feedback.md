@@ -68,6 +68,12 @@ The summary shows proposed omissions alongside actual command outcomes.
 Existing CTest skip rules apply inside a command. No skipped command passes
 as a required result.
 
+The plan lists each advisory trial, so the verdict table shows it without
+requiring it. The default settings, demo interaction, pointer and Axe.Windows
+trials run in their own workflows and read "reported separately". Open those
+runs for the same revision. The PR04 gallery and PR03 font trials report from
+Render, so a missing, skipped, cancelled or stale result appears in the table.
+
 `package_cross_compiler` requires a Windows clang-cl package. The Linux Clang,
 Linux GCC and Windows MSVC Release core presets still register the test.
 Running `ctest --preset <preset>` directly invokes it and reports a skip.
