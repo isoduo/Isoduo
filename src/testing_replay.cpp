@@ -1,4 +1,4 @@
-#include <isoduo/testing.hpp>
+#include "testing_trace.hpp"
 #include <charconv>
 
 namespace isoduo {
@@ -93,9 +93,7 @@ bool TraceReplayContext::observe(TraceReplayObservation actual) noexcept {
         result_.status = TraceReplayStatus::diverged;
         if (!observations_.empty()) result_.expected = observations_.front();
         // Keep diagnostics inside the same enum and clock bounds as the journal.
-        if (static_cast<unsigned>(actual.step.event) <= static_cast<unsigned>(TraceEventKind::frameDelivered) &&
-            static_cast<unsigned>(actual.step.token) <= static_cast<unsigned>(TraceToken::clock) &&
-            static_cast<unsigned>(actual.status) <= static_cast<unsigned>(Status::rendererFailed) &&
+        if (detail::knownTraceValues(actual.step.event, actual.step.token, actual.status) &&
             actual.tick.count() >= 0 && actual.tick <= TestingTrace::maxTime)
             result_.actual = actual;
         return false;
@@ -161,9 +159,7 @@ TraceReplayResult replayTrace(std::string_view encoded, TraceReplayConfig config
         }
         const auto [index, time, eventNumber, tokenNumber, statusNumber, first, second] = fields;
         if (!line.empty() || index != count || milliseconds(time) > TestingTrace::maxTime ||
-            eventNumber > static_cast<unsigned>(TraceEventKind::frameDelivered) ||
-            tokenNumber > static_cast<unsigned>(TraceToken::clock) ||
-            statusNumber > static_cast<unsigned>(Status::rendererFailed) || first > 1 || second > 1)
+            !detail::knownTraceValues(eventNumber, tokenNumber, statusNumber) || first > 1 || second > 1)
             return {TraceReplayStatus::malformed, count};
         const auto event = static_cast<TraceEventKind>(eventNumber);
         const auto token = static_cast<TraceToken>(tokenNumber);

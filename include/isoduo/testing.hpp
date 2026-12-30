@@ -217,6 +217,7 @@ public:
 private:
     TestingSession(Ui& ui, std::weak_ptr<void> lifetime) noexcept;
     template<class Action> Result routeInput(Action action) const;
+    template<class Operation> PointerResult routePointer(Operation operation);
 
     std::unique_ptr<Clipboard> clipboard_;
     std::unique_ptr<Ui> owned_;

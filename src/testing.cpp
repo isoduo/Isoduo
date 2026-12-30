@@ -5,16 +5,14 @@
 #include "host_session.hpp"
 #include <cmath>
 #include "public_operation.hpp"
+#include "testing_trace.hpp"
 
 namespace isoduo {
 
 void TestingTrace::record(TraceEventKind event, TraceToken token, Status status,
                           bool first, bool second) noexcept {
     if (incomplete_) return;
-    if (count_ == capacity ||
-        static_cast<unsigned>(event) > static_cast<unsigned>(TraceEventKind::frameDelivered) ||
-        static_cast<unsigned>(token) > static_cast<unsigned>(TraceToken::clock) ||
-        static_cast<unsigned>(status) > static_cast<unsigned>(Status::rendererFailed)) {
+    if (count_ == capacity || !detail::knownTraceValues(event, token, status)) {
         incomplete_ = true;
         return;
     }
@@ -74,6 +72,11 @@ struct TestingSession::PointerState : detail::HostSession::Window {
         if (gestureTime) return *gestureTime;
         const auto elapsed = now().time_since_epoch();
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+    }
+
+    // The claim a timeline operation shares with an attached pointer host.
+    static detail::HostClaim* claimOf(const std::unique_ptr<PointerState>& input) {
+        return input ? &input->claim : nullptr;
     }
 
     struct InputScope {
@@ -161,7 +164,8 @@ std::optional<NodeRef> pointerHit(const Frame& frame, int x, int y) {
 }
 }
 
-PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
+template<class Operation>
+PointerResult TestingSession::routePointer(Operation operation) {
     auto current = ui();
     if (!current) return pointerFailure(current.status, std::move(current.message));
     if (!pointer_) return pointerFailure(Status::notSupported);
@@ -170,6 +174,12 @@ PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
     auto& state = detail::access(**current.get());
     return pointerOperation(state, [&]() -> PointerResult {
         const PointerState::InputScope scope(input.sending);
+        return operation(input, state);
+    });
+}
+
+PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
+    return routePointer([&](PointerState& input, detail::UiState& state) -> PointerResult {
         if (event == PointerEventKind::cancel) {
             input.host.cancelPointer();
             return {};
@@ -192,13 +202,7 @@ PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
 }
 
 PointerResult TestingSession::scroll(int x, int y, int amount, bool horizontal) {
-    auto current = ui();
-    if (!current) return pointerFailure(current.status, std::move(current.message));
-    if (!pointer_) return pointerFailure(Status::notSupported);
-    if (pointer_->sending) return pointerFailure(Status::busy);
-    auto& input = *pointer_;
-    return pointerOperation(detail::access(**current.get()), [&]() -> PointerResult {
-        const PointerState::InputScope scope(input.sending);
+    return routePointer([&](PointerState& input, detail::UiState&) -> PointerResult {
         input.host.arrange();
         auto hit = pointerHit(input.host.frame(), x, y);
         input.host.wheel({x, y, amount, horizontal});
@@ -207,14 +211,8 @@ PointerResult TestingSession::scroll(int x, int y, int amount, bool horizontal) 
 }
 
 PointerResult TestingSession::click(const NodeSnapshot& target) {
-    auto current = ui();
-    if (!current) return pointerFailure(current.status, std::move(current.message));
-    if (!pointer_) return pointerFailure(Status::notSupported);
-    if (pointer_->sending || pointer_->captured) return pointerFailure(Status::busy);
-    auto& input = *pointer_;
-    auto& state = detail::access(**current.get());
-    return pointerOperation(state, [&]() -> PointerResult {
-        const PointerState::InputScope scope(input.sending);
+    return routePointer([&](PointerState& input, detail::UiState& state) -> PointerResult {
+        if (input.captured) return pointerFailure(Status::busy);
         input.host.arrange();
         if (state.stopped()) return pointerFailure(Status::failed);
         auto fresh = node(target.ref);
@@ -356,7 +354,7 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&] {
-        auto result = state.advanceFrameTime(advance, true, pointer_ ? &pointer_->claim : nullptr);
+        auto result = state.advanceFrameTime(advance, true, PointerState::claimOf(pointer_));
         if (result.status == Status::invalidValue)
             return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
         return result;
@@ -368,7 +366,7 @@ Result TestingSession::runFrame() noexcept {
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&]() -> Result {
-        if (auto result = state.advanceFrameTime({}, false, pointer_ ? &pointer_->claim : nullptr); !result)
+        if (auto result = state.advanceFrameTime({}, false, PointerState::claimOf(pointer_)); !result)
             return result;
         return state.dispatchFrames();
     });
@@ -383,7 +381,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
         using Clock = std::chrono::steady_clock;
         if (frameInterval <= Clock::duration::zero())
             return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
-        if (auto result = state.advanceFrameTime({}, true, pointer_ ? &pointer_->claim : nullptr); !result) return result;
+        if (auto result = state.advanceFrameTime({}, true, PointerState::claimOf(pointer_)); !result) return result;
         for (std::size_t frames = 0; ; ++frames) {
             auto pending = state.animating();
             if (!pending) return {pending.status, std::move(pending.message)};
@@ -393,7 +391,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
                 return {Status::busy, tooltipPending ? u"Frame limit reached with a pending tooltip timer"
                                                      : u"Frame limit reached with runnable work remaining"};
             if (frames != 0) {
-                if (auto result = state.advanceFrameTime(frameInterval, true, pointer_ ? &pointer_->claim : nullptr); !result) {
+                if (auto result = state.advanceFrameTime(frameInterval, true, PointerState::claimOf(pointer_)); !result) {
                     if (result.status == Status::invalidValue)
                         return state.rejectUsage("TestingSession::runUntilIdle", std::move(result.message));
                     return result;
