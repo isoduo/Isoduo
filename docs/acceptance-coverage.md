@@ -268,7 +268,7 @@ presets and `-DISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT=ON`. Build
 matching configuration and build directory.
 
 ```text
-ctest --test-dir <build-dir> -C <Debug-or-Release> --no-tests=error --output-on-failure -V -R "^(windows_diagnostic_(output|observer)|diagnostic_queue|diagnostics)$"
+ctest --test-dir <build-dir> -C <Debug-or-Release> --no-tests=error --output-on-failure -V -R "^(windows_diagnostic_(output|observer)$|(diagnostic_queue|diagnostics)[.])"
 ```
 
 The capture checks require one matching Unicode diagnostic in Debug and zero
@@ -276,7 +276,8 @@ in Release, with a working observer confirmed in both. The observer checks
 inject missing and duplicate Debug records, a Release leak and a missing
 handshake. Record first-attempt results and elapsed time for both configurations
 against the tested revision. Keep real device resets and RenderDoc inspection
-as separate trials.
+as separate trials. The `documented_diagnostic_selection` CTest fails when a
+documented group matches no registered test.
 
 Render runs the two capture checks in its Debug and Release jobs as the advisory
 trial `windows_diagnostic_trial`. The required test selection leaves them out.
