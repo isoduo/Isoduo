@@ -354,11 +354,7 @@ Query<NodeSnapshot> TestingSession::findOne(
         auto matches = collectMatches(environment.semantics(), role, name);
         if (!matches) return {matches.status, std::move(matches.message), {}};
         if (matches.get()->empty()) return {Status::notFound, {}, {}};
-        if (matches.get()->size() != 1) {
-            auto rejected = detail::access(environment).rejectUsage("TestingSession::findOne",
-                                                                   u"Multiple semantic nodes match");
-            return {rejected.status, std::move(rejected.message), {}};
-        }
+        if (matches.get()->size() != 1) return {Status::invalidValue, u"Multiple semantic nodes match", {}};
         return {Status::ok, {}, std::move(matches.get()->front())};
     });
 }

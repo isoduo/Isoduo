@@ -224,9 +224,8 @@ void rejectedCallsAreDiagnosed() {
           "An unknown pointer event is diagnosed");
     check(bool(ui.addButton({.id = "one", .label = u"Same"})) && bool(ui.addButton({.id = "two", .label = u"Same"})),
           "Create two buttons with one name");
-    check(session.findOne({}, u"Same").status == Status::invalidValue &&
-          diagnosed("Isoduo usageError TestingSession::findOne: Multiple semantic nodes match"),
-          "An ambiguous single query is diagnosed");
+    check(session.findOne({}, u"Same").status == Status::invalidValue && ui.diagnostics().size() == reported,
+          "An ambiguous query is an ordinary result, not a usage error");
 }
 
 // Handlers reach the clipboard through the session's substitute, whichever way the test triggers them.
