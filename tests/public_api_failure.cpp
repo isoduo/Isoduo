@@ -1173,7 +1173,7 @@ void dropdownCreationNamesTheOperation() {
     refused({.id = "spaced", .lineSpacing = 2.0}, dropdownItems,
             "config has invalid text alignment, justification, or spacing");
     refused({.id = "twice"}, {dropdownItems.front(), dropdownItems.front()}, "items must have distinct nonempty IDs");
-    check(!ui->semantics().get({"twice"}), "A refused creation adds nothing");
+    check(ui->semantics().get({"twice"}).status == Status::notFound, "A refused creation adds nothing");
     check(!ui->stopReason(), "A refused creation does not stop the UI");
 }
 

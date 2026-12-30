@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -86,14 +87,21 @@ private:
             throw InputUnavailable("Test window lost foreground ownership");
     }
 
-    void settle() {
+    // Injected input arrives asynchronously. A step with a visible effect waits for it, for at most two seconds;
+    // the caller's own assertion then reports a missing effect. Cursor moves, presses and the steps that assert
+    // nothing moved have no effect to wait for, so they pump for a fixed time.
+    void settle(const std::function<bool()>& reached = {}) {
         if (geometryOnly_) {
             host_.pump();
         } else {
-            const auto end = GetTickCount64() + 100;
+            const auto end = GetTickCount64() + (reached ? 2000 : 100);
             do {
                 host_.pump();
                 guard();
+                if (reached) {
+                    host_.paint();
+                    if (reached()) break;
+                }
                 Sleep(5);
             } while (GetTickCount64() < end);
         }
@@ -107,24 +115,24 @@ private:
             throw InputUnavailable("Pointer target is outside the visible test window");
     }
 
-    void move(POINT client) {
+    void move(POINT client, const std::function<bool()>& reached = {}) {
         require(ClientToScreen(window_, &client) != 0, "Could not map client point");
         target(client);
         if (!SetCursorPos(client.x, client.y)) throw InputUnavailable("Cursor movement unavailable");
-        settle();
+        settle(reached);
     }
 
-    void send(INPUT* inputs, UINT count) {
+    void send(INPUT* inputs, UINT count, const std::function<bool()>& reached) {
         guard();
         if (SendInput(count, inputs, sizeof(INPUT)) != count)
             throw InputUnavailable("Native input was refused");
         if (count == 1 && inputs[0].type == INPUT_MOUSE) {
             leftButtonDown_ = inputs[0].mi.dwFlags == MOUSEEVENTF_LEFTDOWN;
         }
-        settle();
+        settle(reached);
     }
 
-    void mouse(DWORD first, DWORD second = 0) {
+    void mouse(DWORD first, DWORD second = 0, const std::function<bool()>& reached = {}) {
         POINT point{};
         if (!GetCursorPos(&point)) throw InputUnavailable("Could not read cursor position");
         target(point);
@@ -132,10 +140,10 @@ private:
         inputs[0].type = inputs[1].type = INPUT_MOUSE;
         inputs[0].mi.dwFlags = first;
         inputs[1].mi.dwFlags = second;
-        send(inputs, second ? 2 : 1);
+        send(inputs, second ? 2 : 1, reached);
     }
 
-    void key(WORD code, DWORD flags = 0) {
+    void key(WORD code, DWORD flags, const std::function<bool()>& reached) {
         if (GetFocus() != window_) throw InputUnavailable("Test window lost keyboard focus");
         INPUT inputs[2]{};
         for (auto& input : inputs) {
@@ -145,7 +153,7 @@ private:
             input.ki.dwFlags = flags;
         }
         inputs[1].ki.dwFlags |= KEYEVENTF_KEYUP;
-        send(inputs, 2);
+        send(inputs, 2, reached);
     }
 
     template<class Handle>
@@ -178,13 +186,14 @@ private:
                 "RI01 second-line marker target must be visible");
         if (geometryOnly_) return;
         move(markerTarget);
-        mouse(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+        mouse(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, [this] { return frame().menuPanel() != nullptr; });
         const auto* menu = frame().menuPanel();
         require(menu && menu->id == "items.dialog.note/menu", "RI01 right-click did not open the note context menu");
-        key(VK_ESCAPE);
+        key(VK_ESCAPE, 0, [this] { return frame().menuPanel() == nullptr; });
         require(frame().menuPanel() == nullptr, "RI01 Escape did not dismiss the menu");
-        key('#', KEYEVENTF_UNICODE);
-        require(demo_.itemNote.draft().value == u"first line\nsecond# line\nthird line",
+        const auto marked = [this] { return demo_.itemNote.draft().value == u"first line\nsecond# line\nthird line"; };
+        key('#', KEYEVENTF_UNICODE, marked);
+        require(marked(),
                 "RI01 marker must land immediately after 'second' on line two");
     }
 
@@ -206,7 +215,8 @@ private:
         move(start);
         mouse(MOUSEEVENTF_LEFTDOWN);
         for (int step = 1; step <= 4; ++step) {
-            move({start.x, start.y - travel * step / 4});
+            move({start.x, start.y - travel * step / 4},
+                 [&, previous = offsets[step - 1]] { return frame().offset < previous; });
             offsets[step] = frame().offset;
             std::cout << "RI03 step " << step << ": " << offsets[step] << '/' << offsets.front() << '\n';
         }
@@ -244,9 +254,9 @@ private:
         require(frame().offset == before, "RI04 setup must preserve the page offset");
         if (geometryOnly_) return;
         move(color);
-        mouse(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+        mouse(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, dropdownOpen);
         require(dropdownOpen(), "RI04 color dropdown did not open");
-        key(VK_ESCAPE);
+        key(VK_ESCAPE, 0, [&] { return !dropdownOpen(); });
         require(!dropdownOpen() && frame().modal && frame().offset == before,
                 "RI04 dropdown dismissal must leave the dialog and page position intact");
         move(start);

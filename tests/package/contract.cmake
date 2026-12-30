@@ -119,6 +119,9 @@ if(DESKTOP)
 endif()
 
 file(GLOB public_headers RELATIVE "${prefix}/include" "${prefix}/include/isoduo/*.hpp")
+if(NOT public_headers)
+  message(FATAL_ERROR "No installed public headers under ${prefix}/include")
+endif()
 set(header_sources)
 foreach(header IN LISTS public_headers)
   file(READ "${prefix}/include/${header}" content HEX)
@@ -165,5 +168,8 @@ endforeach()
 
 if(NOT DESKTOP AND BUILD_TYPE STREQUAL "Release" AND NOT MULTI_CONFIG)
   include("${CMAKE_CURRENT_LIST_DIR}/headless.cmake")
+else()
+  message(STATUS "SKIPPED: headless consumer and reviewed image checks run only in a single-configuration "
+    "Release build without Desktop (DESKTOP=${DESKTOP}, BUILD_TYPE=${BUILD_TYPE}, MULTI_CONFIG=${MULTI_CONFIG})")
 endif()
 

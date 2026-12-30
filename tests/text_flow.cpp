@@ -481,7 +481,7 @@ void scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount() {
     Laid after(ui, handle);
     check(test::requireValue(handle.scrollLine()) == 3, "The first visible line follows the page");
     check(after.frame.find(handle)->caretRect(6).y == after.frame.find(handle)->view.text.y, "The caret's line is now the top row");
-    check(bool(host.keyDown({.key = Key::pageUp})) && host.editSnapshot("t")->selection.caret == 0, "Page Up goes back");
+    check(bool(host.keyDown({.key = Key::pageUp})) && host.editSnapshot("t").value().selection.caret == 0, "Page Up goes back");
 }
 
 void aLargerTextSizeScalesTheRowOfAFieldProportionally() {

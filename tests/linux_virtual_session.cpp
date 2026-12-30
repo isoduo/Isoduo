@@ -1,5 +1,6 @@
 // Run one command and its helpers on an isolated virtual desktop.
 #include "linux_session_process.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <random>
 #include <sys/prctl.h>
@@ -79,6 +80,28 @@ pid_t wayland() {
     return server;
 }
 
+// The only case a registration may skip: a program the session needs is not installed. A program that is present and
+// cannot start is a failure.
+std::string missingProgram(const std::string& backend) {
+    const auto* variable = getenv("PATH");
+    const std::string search = variable ? variable : "/bin:/usr/bin";
+    const auto found = [&](const std::string& name) {
+        size_t begin = 0;
+        while (begin <= search.size()) {
+            const auto end = std::min(search.find(':', begin), search.size());
+            const auto directory = end == begin ? fs::path(".") : fs::path(search.substr(begin, end - begin));
+            if (access((directory / name).c_str(), X_OK) == 0) return true;
+            begin = end + 1;
+        }
+        return false;
+    };
+    const std::vector<std::string> needed = backend == "x11" ? std::vector<std::string>{"Xvfb", "xauth", "openbox"}
+                                                             : std::vector<std::string>{"sway", "swaymsg"};
+    for (const auto& name : needed)
+        if (!found(name)) return name;
+    return {};
+}
+
 int run(const std::string& path, const std::string& backend, Command command) {
     auto cwd = fs::current_path();
     fs::current_path(path);
@@ -105,11 +128,15 @@ int supervise(const std::string& path, const std::string& backend, int seconds, 
         signal(SIGTERM, SIG_DFL);
         signal(SIGINT, SIG_DFL);
         if (setpgid(0, 0)) _exit(1);
+        if (const auto missing = missingProgram(backend); !missing.empty()) {
+            std::cerr << "Unavailable " << backend << " session: " << missing << " is not installed" << std::endl;
+            _exit(77);
+        }
         try {
             _exit(run(path, backend, std::move(command)));
         } catch (const std::exception& error) {
-            std::cerr << "Unavailable " << backend << " session: " << error.what() << '\n';
-            _exit(77);
+            std::cerr << "Failed " << backend << " session: " << error.what() << std::endl;
+            _exit(1);
         }
     }
     setpgid(worker, worker);

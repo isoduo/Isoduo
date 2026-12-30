@@ -341,9 +341,9 @@ int wmain(int argc, wchar_t** argv) {
         if (SUCCEEDED(selectedSubscribed)) uia->RemoveAutomationEventHandler(UIA_SelectionItem_ElementSelectedEventId, navItem, selectedEvent); selectedEvent->Release(); if (navItem) navItem->Release();
         if (SUCCEEDED(structureSubscribed)) uia->RemoveStructureChangedEventHandler(root, structureEvent); structureEvent->Release();
         std::cout << "UA01: " << (navigation && navChanged ? "PASS" : "FAIL") << '\n';
-        auto hiddenName = findId(uia, root, L"general.name"); navigation = navigation && navChanged && !hiddenName && patterns(uia, root); if (hiddenName) hiddenName->Release();
+        const bool nameGone = absent(uia, root, L"general.name"); navigation = navigation && navChanged && nameGone && patterns(uia, root);
         IUIAutomationValuePattern* cachedValue = nullptr; BSTR cachedText = nullptr;
-        bool ua02 = !hiddenName && cachedName && SUCCEEDED(cachedName->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&cachedValue))) && cachedValue && SUCCEEDED(cachedValue->get_CurrentValue(&cachedText)) && setTextValue(cachedValue, L"hidden edit") == UIA_E_INVALIDOPERATION;
+        bool ua02 = nameGone && cachedName && SUCCEEDED(cachedName->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&cachedValue))) && cachedValue && SUCCEEDED(cachedValue->get_CurrentValue(&cachedText)) && setTextValue(cachedValue, L"hidden edit") == UIA_E_INVALIDOPERATION;
         SysFreeString(cachedText); if (cachedValue) cachedValue->Release(); if (cachedName) cachedName->Release();
         std::cout << "UA02: " << (ua02 ? "PASS" : "FAIL") << '\n'; ok &= ua02;
         bool itemModal = invoke(uia, root, L"items.add") && closeModal(uia, root, L"items.dialog");
@@ -510,7 +510,7 @@ int wmain(int argc, wchar_t** argv) {
         SendMessageW(s.window, uiaDemo::messageSetSearchValue, 0, 0); std::cout << "text event=" << textEvent << '\n'; navigation &= textEvent;
         {   // UA14 (#74): pointer hover is not part of the UIA tree. Simulating a hover on the search box changes no property
             // of it, adds or removes no element and raises no event of any kind (the brief: "UIA tree and events unchanged").
-            struct Snapshot { std::wstring name, value; BOOL enabled = FALSE, focused = FALSE; RECT box{}; int count = -1; };
+            struct Snapshot { std::wstring name, value; BOOL enabled = FALSE, focused = FALSE; RECT box{}; int count = -1; bool read = false; };
             auto take = [&] {
                 Snapshot snap; BSTR text = nullptr;
                 if (auto element = findId(uia, root, L"items.search")) {
@@ -521,8 +521,10 @@ int wmain(int argc, wchar_t** argv) {
                         if (SUCCEEDED(value->get_CurrentValue(&text)) && text) snap.value = text;
                         SysFreeString(text); value->Release();
                     }
-                    element->get_CurrentIsEnabled(&snap.enabled); element->get_CurrentHasKeyboardFocus(&snap.focused);
-                    element->get_CurrentBoundingRectangle(&snap.box); element->Release();
+                    // Two failed reads would compare equal, so "unchanged" needs both snapshots to have been read.
+                    snap.read = SUCCEEDED(element->get_CurrentIsEnabled(&snap.enabled)) && SUCCEEDED(element->get_CurrentHasKeyboardFocus(&snap.focused)) &&
+                        SUCCEEDED(element->get_CurrentBoundingRectangle(&snap.box)) && !snap.name.empty();
+                    element->Release();
                 }
                 IUIAutomationCondition* any = nullptr; IUIAutomationElementArray* nodes = nullptr;
                 if (SUCCEEDED(uia->CreateTrueCondition(&any)) && any && SUCCEEDED(root->FindAll(TreeScope_Subtree, any, &nodes)) && nodes) nodes->get_Length(&snap.count);
@@ -544,7 +546,7 @@ int wmain(int argc, wchar_t** argv) {
             const auto during = take();
             const bool cleared = SendMessageW(s.window, uiaDemo::messageHover, 0, 0) == 0;
             uia->RemoveAllEventHandlers(); propertyEvents->Release(); automationEvents->Release(); structureEvents->Release();
-            const bool same = before.name == during.name && before.value == during.value && before.enabled == during.enabled && before.focused == during.focused &&
+            const bool same = before.read && during.read && before.name == during.name && before.value == during.value && before.enabled == during.enabled && before.focused == during.focused &&
                 before.count == during.count && before.count > 0 && EqualRect(&before.box, &during.box);
             const bool hoverHidden = subscribed && hovered && cleared && silent && same;
             std::cout << "UA14 hover is not exposed: " << (hoverHidden ? "PASS" : "FAIL") << " (subscribed=" << subscribed << " hovered=" << hovered << " silent=" << silent << " same=" << same << ")\n"; ok &= hoverHidden;
@@ -607,7 +609,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!inFront) std::cout << "UA12 focus state: N/A (the demo window could not be brought to the foreground)\n";
             // Invoke runs the row's Edit: the menu closes (MenuClosed) and the edit dialog opens.
             bool invoked = editItem && invokeId(uia, menu, L"items.edit") == S_OK && WaitForSingleObject(closedEvent->received, 3000) == WAIT_OBJECT_0;
-            auto gone = findId(uia, root, L"items.list/menu"); bool vanished = !gone; if (gone) gone->Release();
+            const bool vanished = absent(uia, root, L"items.list/menu");
             bool dialogClosed = closeModal(uia, root, L"items.dialog");
             if (editItem) editItem->Release(); if (deleteItem) deleteItem->Release(); if (menu) menu->Release();
             // The search field's menu: a separator line and a disabled item (nothing is selected there).

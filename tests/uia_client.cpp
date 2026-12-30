@@ -524,8 +524,9 @@ bool accessibilityCase(const wchar_t* host, const wchar_t* appearance) {
                 while (next) { DWORD pid=0; GetWindowThreadProcessId(next, &pid); if (pid == process.dwProcessId && IsWindowVisible(next)) break; next=GetWindow(next, GW_HWNDNEXT); }
                 if (next) { root->Release(); root=nullptr; search.window=next; ok &= SUCCEEDED(uia->ElementFromHandle(next, &root)); }
             }
-            auto field = findId(uia, root, L"form.name");
-            ok = enabled ? field != nullptr : field == nullptr;
+            HRESULT fieldQuery = E_FAIL;
+            auto field = findId(uia, root, L"form.name", &fieldQuery);
+            ok = fieldQuery == S_OK && (enabled ? field != nullptr : field == nullptr);
             if (field) field->Release();
             auto events = new PropertyEvents();
             events->expected = UIA_ValueValuePropertyId; events->stringValue = true; events->expectedString = L"UIA baseline";

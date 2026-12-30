@@ -52,7 +52,7 @@ void fieldErrorHasOneSource() {
     check(detail::access(ui).text("name.error") == u"請填寫顯示名稱", "Error label displays the field error");
     check(detail::access(ui).setError("note", u"x").status == Status::notSupported, "Labels cannot carry errors");
     check(detail::access(ui).setError("missing", u"x").status == Status::notFound, "Unknown target is reported");
-    check(bool(detail::access(ui).setError("name", u"")) && !detail::access(ui).describe("name")->invalid && detail::access(ui).text("name.error").empty(),
+    check(bool(detail::access(ui).setError("name", u"")) && !detail::access(ui).describe("name").value().invalid && detail::access(ui).text("name.error").empty(),
           "Empty message clears the error and its label");
 }
 
@@ -72,7 +72,7 @@ void tabOrderSkipsLabelsAndDisabled() {
     check(forward == std::vector<Id>{"name", "apply", "reset", "name"}, "Tab walks fields and buttons, wraps, skips labels");
     detail::access(ui).keyDown(press(Key::tab, true));
     check(detail::access(ui).focused() == "reset", "Shift+Tab walks backwards and wraps");
-    check(detail::access(ui).describe("reset")->focused && !detail::access(ui).describe("name")->focused, "Focus is queryable");
+    check(detail::access(ui).describe("reset")->focused && !detail::access(ui).describe("name").value().focused, "Focus is queryable");
     detail::access(ui).enable("apply", false);
     detail::access(ui).focus("name");
     detail::access(ui).keyDown(press(Key::tab));
@@ -294,7 +294,7 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).compositionUpdate(u"我", 1);
     detail::access(ui).compositionCommit(u"我");
     detail::access(ui).keyDown(press(Key::enter));
-    check(detail::access(ui).text("name") == u"測試使用者我" && !detail::access(ui).editSnapshot("name")->composing && applies == 0,
+    check(detail::access(ui).text("name") == u"測試使用者我" && !detail::access(ui).editSnapshot("name").value().composing && applies == 0,
           "Commit inserts once; neither commit nor a later Enter applies");
     check(bool(command.invoke()) && bool(ui.semantics().perform({"command"}, Verb::invoke)) && commandCalls == 2,
           "Typed and semantic commands are both admitted once composition ends");
@@ -312,7 +312,7 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).select("name", 5, 5);
     detail::access(ui).compositionUpdate(u"我", 1);
     detail::access(ui).focus("apply");
-    check(detail::access(ui).text("name") == u"工作使用者我" && !detail::access(ui).editSnapshot("name")->composing && applies == 0,
+    check(detail::access(ui).text("name") == u"工作使用者我" && !detail::access(ui).editSnapshot("name").value().composing && applies == 0,
           "E01: focus leaving commits the preedit once, the same default the native IME showed");
     detail::access(ui).focus("name");
     detail::access(ui).undo("name");
@@ -331,7 +331,7 @@ void compositionPageSwitchPointer() {
     host.compositionUpdate(u"\u6211", 1);
     check(bool(host.pointerDown("tabs", 1)) && bool(host.pointerUp("tabs", 1)), "Tab pointer press succeeds during composition");
     check(test::requireValue(tabs.active()) == OptionValue{"two"} && test::requireValue(tabs.describe()).focused &&
-          host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && !host.editSnapshot("name")->composing,
+          host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && !host.editSnapshot("name").value().composing,
           "Tab click commits composition once and switches page");
     host.focus("name"); host.undo("name");
     check(host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "Composition is one undo entry");
@@ -504,7 +504,7 @@ void ownerHearsFocusMovesAndSemanticsListActions() {
     std::get<ButtonHandle>(detail::access(ui).layoutHandle("apply")).bind([] { return Result{}; });
     check(has(detail::access(ui).describe("apply")->verbs, Verb::invoke), "A bound button offers invoke");
     detail::access(ui).enable("apply", false);
-    check(detail::access(ui).describe("apply")->verbs.empty() &&
+    check(detail::access(ui).describe("apply").value().verbs.empty() &&
           has(detail::access(ui).describe("note")->verbs, Verb::setTextAlign), "Disabled buttons offer nothing; labels offer their configuration verbs");
     int count = 0;
     std::get<LabelHandle>(detail::access(ui).layoutHandle("note")).connectSource([&] { return u"套用 " + std::u16string(1, char16_t(u'0' + count)) + u" 次"; });
@@ -633,7 +633,7 @@ void handlesExpireWithTheirComponentTree() {
         check(bool(field.setValue(u"edited")) && test::requireValue(field.describe()).value == u"edited",
               "Typed handle edits and describes its field");
     }
-    check(field.setValue(u"late").status == Status::notFound && !field.describe(),
+    check(field.setValue(u"late").status == Status::notFound && field.describe().status == Status::notFound,
           "A retained handle cannot keep the component tree alive or operate after its end");
     check(field.enable(false).status == Status::notFound && field.readOnly(true).status == Status::notFound,
           "Configuration operations also report an expired component");
@@ -683,7 +683,7 @@ void sourceConflictKeepsDraftUntilCancelled() {
     check(confirm.invoke().status == Status::invalidValue && submitted && submitted->field == field &&
           submitted->value == u"draft" && submitted->origin == u"original",
           "A conflicted submission retains the draft and its original starting value");
-    check(bool(field.useLatest()) && test::requireValue(field.describe()).value == u"newest" && !field.sourceConflict().value.value_or(false),
+    check(bool(field.useLatest()) && test::requireValue(field.describe()).value == u"newest" && !test::requireValue(field.sourceConflict()),
           "Choosing the latest value discards the draft and clears the conflict");
     check(bool(field.setValue(u"second draft")), "edit again from the latest value");
     model = u"another source value";
@@ -778,7 +778,7 @@ void confirmationBlocksReentryButPreservesNewEdits() {
     field.setValue(u"sent");
     auto accepted = apply.invoke();
     check(bool(accepted), "The first confirmation succeeds");
-    check(!apply.executing().value.value_or(false) && calls == 1, "Execution state resets and callback runs once");
+    check(!test::requireValue(apply.executing()) && calls == 1, "Execution state resets and callback runs once");
     check(model == u"sent", "The submitted value reaches the model");
     check(test::requireValue(field.describe()).value == u"newer", "Edits during execution stay in the field");
     check(bool(apply.invoke()) && model == u"newer" && secondOrigin == u"sent",

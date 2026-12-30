@@ -260,7 +260,7 @@ void inputMethodReplacementIsOneUndoEntry() {
     const auto beforeRejectedCommit = field.draft().value;
     host.compositionUpdate(u"preedit", 7);
     check(host.compositionCommit(u"x\ty", 2, 0).status == Status::invalidValue, "Reject an invalid IME commit as a whole");
-    check(field.draft().value == beforeRejectedCommit && !host.editSnapshot("replace")->composing &&
+    check(field.draft().value == beforeRejectedCommit && !host.editSnapshot("replace").value().composing &&
           host.editSnapshot("replace")->selection.anchor == 3 && host.editSnapshot("replace")->selection.caret == 5,
           "A rejected IME commit ends the composition without editing or moving the selection");
     check(bool(host.redo("replace")) && field.draft().value == u"甲中文乙",
@@ -458,10 +458,10 @@ void verticalKeysFollowWrappedLines() {
     check(e.caret() == 20 && e.host().editSnapshot("note")->caretUpstream, "End on a wrapped piece stops at its end, upstream");
     check(e.placed().caretY(e.caret()) == e.placed().view.text.y, "The upstream caret is drawn on the first line");
     e.key(Key::right);
-    check(e.caret() == 21 && !e.host().editSnapshot("note")->caretUpstream && e.placed().caretY(21) == e.placed().view.text.y + 24, "Right leaves the wrap point");
+    check(e.caret() == 21 && !e.host().editSnapshot("note").value().caretUpstream && e.placed().caretY(21) == e.placed().view.text.y + 24, "Right leaves the wrap point");
     e.put(25, 25);
     e.key(Key::end);
-    check(e.caret() == 30 && !e.host().editSnapshot("note")->caretUpstream, "End on the last piece is the end of the text");
+    check(e.caret() == 30 && !e.host().editSnapshot("note").value().caretUpstream, "End on the last piece is the end of the text");
 }
 
 void homeAndEndUseTheCurrentLineAndCtrlUsesTheWholeText() {

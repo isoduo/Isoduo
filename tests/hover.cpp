@@ -825,7 +825,6 @@ void hoverIsInvisibleToTheSemanticTreeAndItsEvents() {
                 std::to_string(test::requireValue(node).selected) + std::to_string(test::requireValue(node).expanded) + std::to_string(test::requireValue(node).visible) + "|" + std::to_string(test::requireValue(node).verbs.size()) +
                 "|" + std::to_string(test::requireValue(node).description.size()) + ";";
             auto children = tree.children({id});
-            if (!children) continue;
             for (const auto& child : test::requireValue(children)) {
                 auto item = tree.get(child);
                 out += std::to_string(test::requireValue(item).selected) + std::to_string(test::requireValue(item).enabled) + std::to_string(test::requireValue(item).verbs.size());

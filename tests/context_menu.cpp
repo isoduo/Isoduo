@@ -136,13 +136,15 @@ const MenuItemSnapshot* findItem(const MenuSnapshot& menu, std::string_view id) 
     return it == menu.items.end() ? nullptr : &*it;
 }
 bool enabled(Ui& ui, std::string_view id) {
-    auto menu = ui.contextMenu();
-    auto item = menu ? findItem(test::requireValue(menu), id) : nullptr;
-    return item && item->enabled;
+    // A closed menu or a missing item is a failure here, never a disabled item.
+    const auto menu = test::requireValue(ui.contextMenu());
+    const auto* item = findItem(menu, id);
+    check(item != nullptr, "the open menu has the item");
+    return item->enabled;
 }
 bool hasVerb(Ui& ui, std::string_view id, Verb verb) {
-    auto node = ui.semantics().get({std::string(id)});
-    return node && std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), verb) != test::requireValue(node).verbs.end();
+    const auto node = test::requireValue(ui.semantics().get({std::string(id)}));
+    return std::find(node.verbs.begin(), node.verbs.end(), verb) != node.verbs.end();
 }
 std::string highlighted(Ui& ui) {
     auto menu = ui.contextMenu();
@@ -785,7 +787,7 @@ void semanticTreeShowsMenuAndItemsWhileOpen() {
     const auto menuId = test::requireValue(menuNodeId("note"));
     {
         auto before = tree.children({"note"});
-        check(!tree.get({menuId}) && std::find(test::requireValue(before).begin(), test::requireValue(before).end(), NodeRef{menuId}) == test::requireValue(before).end(), "no menu node while closed");
+        check(tree.get({menuId}).status == Status::notFound && std::find(test::requireValue(before).begin(), test::requireValue(before).end(), NodeRef{menuId}) == test::requireValue(before).end(), "no menu node while closed");
     }
     check(hasVerb(ui, "note", Verb::contextMenu), "a text field offers the context_menu verb");
     check(bool(tree.perform({"note"}, Verb::contextMenu)) && test::requireValue(ui.contextMenuOpen()), "perform(context_menu) opens the menu");
@@ -804,7 +806,7 @@ void semanticTreeShowsMenuAndItemsWhileOpen() {
     check(line && test::requireValue(line).role == Role::menuSeparator && !test::requireValue(line).focusable, "a separator node");
     check(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::focus).status == Status::ok && highlighted(ui) == "isoduo.select_all", "focus on an item highlights it");
     check(test::requireValue(tree.get({menuId, OptionValue{"isoduo.select_all"}})).focused && !test::requireValue(tree.get({"note"})).focused, "keyboard focus belongs to the item, not the field");
-    check(bool(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::invoke)) && !test::requireValue(ui.contextMenuOpen()) && !tree.get({menuId}), "invoke runs the item and the nodes vanish");
+    check(bool(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::invoke)) && !test::requireValue(ui.contextMenuOpen()) && tree.get({menuId}).status == Status::notFound, "invoke runs the item and the nodes vanish");
     check(test::requireValue(tree.get({"note"})).focused && test::requireValue(tree.get({"note"})).textSelection->caret == 5 && test::requireValue(tree.get({"note"})).textSelection->anchor == 0, "focus is back on the field, with everything selected");
     tree.perform({"note"}, Verb::contextMenu);
     check(bool(tree.perform({menuId}, Verb::cancel)) && !test::requireValue(ui.contextMenuOpen()), "cancel on the menu closes it");

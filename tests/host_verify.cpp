@@ -2452,7 +2452,7 @@ void sliderAnimationNative(const Appearance& appearance, Report& report) {
     f.host.systemAnimationSource([&] { return systemOn; });
     f.host.hiddenSource([&] { return IsIconic(f.host.window()) != FALSE; });
     auto& ui = f.form.ui;
-    auto animating = [&] { return ui.animating().value.value_or(false); };
+    auto animating = [&] { return test::requireValue(ui.animating()); };
     auto pumpFor = [&](int milliseconds) {
         auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
         while (std::chrono::steady_clock::now() < end) {
@@ -3640,7 +3640,7 @@ void x04NormalMatrix(const Appearance& appearance, Report& report) {
                 }
                 if (!semantic->visible && semantic->kind == ComponentKind::label && semantic->value.empty()) {
                     compared = compared && (semantic->target.empty() ? !visibleOwnerInk :
-                        semantic->labelKind == LabelKind::error && state.describe(semantic->target)->error.empty());
+                        semantic->labelKind == LabelKind::error && state.describe(semantic->target).value().error.empty());
                 } else {
                     compared = compared && item && semantic->visible;
                     for (const auto& expected : x04::normalText(*semantic)) compared = compared && ink.find(expected) != std::u16string::npos;
@@ -3818,7 +3818,7 @@ void x04GroupConflictMatrix(const Appearance& appearance, Report& report) {
                 bool actionPainted = test::requireValue(action).visible && std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(),
                     [&](const auto& draw) { return draw.owner == test::requireValue(action).id && draw.visible &&
                         draw.type == detail::PaintObservation::Type::text && draw.text.find(test::requireValue(action).name) != std::u16string::npos; });
-                bool restored = bool(latest.invoke()) && !x04::describe(entry.handle)->sourceConflict && bool(f.form.handles.reset.invoke()) && x04::baselineContext(f.form);
+                bool restored = bool(latest.invoke()) && !x04::describe(entry.handle).value().sourceConflict && bool(f.form.handles.reset.invoke()) && x04::baselineContext(f.form);
                 std::string sample = std::string(alternate ? "alternate" : "shipped") + " " +
                     std::to_string(size.first) + "x" + std::to_string(size.second) + " " +
                     std::to_string(int(scale * 100)) + "% " + semantic->id;

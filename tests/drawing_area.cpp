@@ -654,7 +654,7 @@ void frameMutations() {
     auto button = test::requireValue(ui.addButton({.id = "advance"}));
     button.bind([&] { return ui.simulateFrame(0ms); });
     button.invoke();
-    test::check(calls == 2 && !b.describe(), "removal withdraws a later callback");
+    test::check(calls == 2 && b.describe().status == Status::notFound, "removal withdraws a later callback");
     Status worker{};
     std::thread([&] { worker = a.requestFrame().status; }).join();
     test::check(worker == Status::wrongThread, "wrong thread cannot schedule");

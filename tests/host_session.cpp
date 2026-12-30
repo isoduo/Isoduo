@@ -1201,7 +1201,7 @@ void imeEditForAnEarlierTargetIsDropped() {
     check(bool(other.focus()), "Focus the other field");
     typing.sync();
     typing.world.session.editIme({.target = stale, .commit = u"late"});
-    check(typing.world.claim.state().editSnapshot("other")->text.empty() && typing.edit().text == u"one",
+    check(typing.world.claim.state().editSnapshot("other").value().text.empty() && typing.edit().text == u"one",
           "Neither field takes the old target's text");
 }
 void imeEditCannotReachAReusedIdentifier() {
@@ -1218,7 +1218,7 @@ void imeEditCannotReachAReusedIdentifier() {
     typing.sync();
     check(typing.target() != 0 && typing.target() != stale, "The replacement gets its own native target");
     typing.world.session.editIme({.target = typing.target(), .commit = u"new"});
-    check(typing.edit().text != u"two", "The new native target can edit the replacement");
+    check(typing.edit().text == u"twonew", "The new native target can edit the replacement");
 }
 
 void imeDeletesAroundTheSelectionInUtf8Bytes() {
