@@ -5,16 +5,14 @@
 #include "host_session.hpp"
 #include <cmath>
 #include "public_operation.hpp"
+#include "testing_trace.hpp"
 
 namespace isoduo {
 
-void TestingTrace::record(TraceEvent event, TraceToken token, Status status,
+void TestingTrace::record(TraceEventKind event, TraceToken token, Status status,
                           bool first, bool second) noexcept {
     if (incomplete_) return;
-    if (count_ == capacity ||
-        static_cast<unsigned>(event) > static_cast<unsigned>(TraceEvent::frameDelivered) ||
-        static_cast<unsigned>(token) > static_cast<unsigned>(TraceToken::clock) ||
-        static_cast<unsigned>(status) > static_cast<unsigned>(Status::rendererFailed)) {
+    if (count_ == capacity || !detail::knownTraceValues(event, token, status)) {
         incomplete_ = true;
         return;
     }
@@ -29,23 +27,28 @@ void TestingTrace::advance(std::chrono::milliseconds amount, Status status) noex
         }
         tick_ += amount;
     }
-    record(TraceEvent::advance, TraceToken::clock, status);
+    record(TraceEventKind::advance, TraceToken::clock, status);
 }
 
-std::string TestingTrace::encode() const {
-    const auto fixture = static_cast<unsigned>(fixture_);
-    if (fixture > static_cast<unsigned>(TraceFixture::editor)) return {};
-    std::ostringstream output;
-    output.imbue(std::locale::classic());
-    output << "isoduo-trace 1 " << fixture << '\n';
-    for (std::size_t index = 0; index < count_; ++index) {
-        const auto& entry = entries_[index];
-        output << index << ' ' << entry.tick.count() << ' '
-               << static_cast<unsigned>(entry.event) << ' ' << static_cast<unsigned>(entry.token) << ' '
-               << static_cast<unsigned>(entry.status) << ' ' << entry.first << ' ' << entry.second << '\n';
-    }
-    output << (incomplete_ ? "end incomplete\n" : "end complete\n");
-    return output.str();
+std::string TestingTrace::encode() const noexcept {
+    // A trace has no UI environment to stop, so the boundary only contains the failure.
+    return detail::publicOperation(nullptr, [&]() -> std::string {
+        const auto fixture = static_cast<unsigned>(fixture_);
+        if (!detail::knownTraceFixture(fixture)) return {};
+        std::ostringstream output;
+        output.imbue(std::locale::classic());
+        output << "isoduo-trace 1 " << fixture << '\n';
+        for (std::size_t index = 0; index < count_; ++index) {
+            const auto& entry = entries_[index];
+            output << index << ' ' << entry.tick.count() << ' '
+                   << static_cast<unsigned>(entry.event) << ' ' << static_cast<unsigned>(entry.token) << ' '
+                   << static_cast<unsigned>(entry.status) << ' ' << entry.first << ' ' << entry.second << '\n';
+        }
+        output << (incomplete_ ? "end incomplete\n" : "end complete\n");
+        // A stream records a failed growth in its state instead of throwing.
+        if (!output) return {};
+        return output.str();
+    });
 }
 
 struct TestingSession::PointerState : detail::HostSession::Window {
@@ -69,6 +72,11 @@ struct TestingSession::PointerState : detail::HostSession::Window {
         if (gestureTime) return *gestureTime;
         const auto elapsed = now().time_since_epoch();
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+    }
+
+    // The claim a timeline operation shares with an attached pointer host.
+    static detail::HostClaim* claimOf(const std::unique_ptr<PointerState>& input) {
+        return input ? &input->claim : nullptr;
     }
 
     struct InputScope {
@@ -120,9 +128,11 @@ Result TestingSession::setPointerPage(const Appearance& appearance, TextMeasure&
     auto current = ui();
     if (!current) return {current.status, std::move(current.message)};
     if (pointer_) return {Status::busy, {}};
-    if (!page || width <= 0 || height <= 0 || !std::isfinite(scale) || scale <= 0)
-        return {Status::invalidValue, {}};
-    return detail::publicOperation(&detail::access(**current.get()), [&]() -> Result {
+    auto& state = detail::access(**current.get());
+    return detail::publicOperation(&state, [&]() -> Result {
+        if (!page || width <= 0 || height <= 0 || !std::isfinite(scale) || scale <= 0)
+            return state.rejectUsage("TestingSession::setPointerPage",
+                                     u"Pointer page needs a page function, a positive size and a finite positive scale");
         auto input = std::make_unique<PointerState>(**current.get(), appearance, measure,
                                                    std::move(page), detail::ClientGeometry{width, height, scale});
         if (input->claim.status() != Status::ok) return {input->claim.status(), {}};
@@ -133,13 +143,33 @@ Result TestingSession::setPointerPage(const Appearance& appearance, TextMeasure&
 }
 
 namespace {
-PointerReport pointerFailure(Status status, std::u16string message = {}) {
+// Installs a session's substitute for one simulated call and puts back what was there. It does
+// nothing without a substitute, so a borrowed UI keeps its own clipboard, or in a nested call.
+class SubstituteClipboard {
+public:
+    SubstituteClipboard(detail::UiState& state, Clipboard* substitute)
+        : state_(state), previous_(state.clipboard()), installed_(substitute && substitute != previous_) {
+        if (installed_) state_.setClipboard(substitute);
+    }
+    ~SubstituteClipboard() {
+        if (installed_) state_.setClipboard(previous_);
+    }
+    SubstituteClipboard(const SubstituteClipboard&) = delete;
+    SubstituteClipboard& operator=(const SubstituteClipboard&) = delete;
+
+private:
+    detail::UiState& state_;
+    Clipboard* previous_;
+    bool installed_;
+};
+
+PointerResult pointerFailure(Status status, std::u16string message = {}) {
     return {{status, std::move(message)}, {}, false, {}};
 }
 
 template<class Operation>
-PointerReport pointerOperation(detail::UiState& state, Operation&& operation) {
-    PointerReport report;
+PointerResult pointerOperation(detail::UiState& state, Operation&& operation) {
+    PointerResult report;
     report.result = detail::publicOperation(&state, [&] {
         report = operation();
         return std::move(report.result);
@@ -154,24 +184,36 @@ std::optional<NodeRef> pointerHit(const Frame& frame, int x, int y) {
 }
 }
 
-PointerReport TestingSession::pointer(PointerEvent event, int x, int y) {
+template<class Operation>
+PointerResult TestingSession::routePointer(Operation operation) {
     auto current = ui();
     if (!current) return pointerFailure(current.status, std::move(current.message));
     if (!pointer_) return pointerFailure(Status::notSupported);
     if (pointer_->sending) return pointerFailure(Status::busy);
     auto& input = *pointer_;
-    return pointerOperation(detail::access(**current.get()), [&]() -> PointerReport {
+    auto& state = detail::access(**current.get());
+    return pointerOperation(state, [&]() -> PointerResult {
         const PointerState::InputScope scope(input.sending);
-        if (event == PointerEvent::cancel) {
+        const SubstituteClipboard clipboard(state, clipboard_.get());
+        return operation(input, state);
+    });
+}
+
+PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
+    return routePointer([&](PointerState& input, detail::UiState& state) -> PointerResult {
+        if (event == PointerEventKind::cancel) {
             input.host.cancelPointer();
             return {};
         }
         detail::PointerAction action;
         switch (event) {
-        case PointerEvent::move: action = detail::PointerAction::move; break;
-        case PointerEvent::press: action = detail::PointerAction::press; break;
-        case PointerEvent::release: action = detail::PointerAction::release; break;
-        default: return pointerFailure(Status::invalidValue);
+        case PointerEventKind::move: action = detail::PointerAction::move; break;
+        case PointerEventKind::press: action = detail::PointerAction::press; break;
+        case PointerEventKind::release: action = detail::PointerAction::release; break;
+        default: {
+            auto rejected = state.rejectUsage("TestingSession::pointer", u"Unknown pointer event");
+            return pointerFailure(rejected.status, std::move(rejected.message));
+        }
         }
         input.host.arrange();
         auto hit = pointerHit(input.host.frame(), x, y);
@@ -180,14 +222,8 @@ PointerReport TestingSession::pointer(PointerEvent event, int x, int y) {
     });
 }
 
-PointerReport TestingSession::scroll(int x, int y, int amount, bool horizontal) {
-    auto current = ui();
-    if (!current) return pointerFailure(current.status, std::move(current.message));
-    if (!pointer_) return pointerFailure(Status::notSupported);
-    if (pointer_->sending) return pointerFailure(Status::busy);
-    auto& input = *pointer_;
-    return pointerOperation(detail::access(**current.get()), [&]() -> PointerReport {
-        const PointerState::InputScope scope(input.sending);
+PointerResult TestingSession::scroll(int x, int y, int amount, bool horizontal) {
+    return routePointer([&](PointerState& input, detail::UiState&) -> PointerResult {
         input.host.arrange();
         auto hit = pointerHit(input.host.frame(), x, y);
         input.host.wheel({x, y, amount, horizontal});
@@ -195,15 +231,9 @@ PointerReport TestingSession::scroll(int x, int y, int amount, bool horizontal) 
     });
 }
 
-PointerReport TestingSession::click(const NodeSnapshot& target) {
-    auto current = ui();
-    if (!current) return pointerFailure(current.status, std::move(current.message));
-    if (!pointer_) return pointerFailure(Status::notSupported);
-    if (pointer_->sending || pointer_->captured) return pointerFailure(Status::busy);
-    auto& input = *pointer_;
-    auto& state = detail::access(**current.get());
-    return pointerOperation(state, [&]() -> PointerReport {
-        const PointerState::InputScope scope(input.sending);
+PointerResult TestingSession::click(const NodeSnapshot& target) {
+    return routePointer([&](PointerState& input, detail::UiState& state) -> PointerResult {
+        if (input.captured) return pointerFailure(Status::busy);
         input.host.arrange();
         if (state.stopped()) return pointerFailure(Status::failed);
         auto fresh = node(target.ref);
@@ -229,7 +259,7 @@ PointerReport TestingSession::click(const NodeSnapshot& target) {
         }
         const int x = bounds.x + bounds.w / 2;
         const int y = bounds.y + bounds.h / 2;
-        PointerReport report;
+        PointerResult report;
         report.requested = target.ref;
         const detail::HostSession::PointerFilter check = [&](const Placement* hit, std::optional<std::size_t> option) {
             report.hit.reset();
@@ -258,7 +288,7 @@ PointerReport TestingSession::click(const NodeSnapshot& target) {
     });
 }
 
-PointerReport TestingSession::doubleClick(const NodeSnapshot& target) {
+PointerResult TestingSession::doubleClick(const NodeSnapshot& target) {
     auto current = ui();
     if (!current || !pointer_ || pointer_->sending || pointer_->captured) return click(target);
     auto& input = *pointer_;
@@ -332,7 +362,9 @@ Query<NodeSnapshot> TestingSession::findOne(
 Result TestingSession::perform(const NodeSnapshot& target, Verb verb, Argument argument) const {
     auto current = ui();
     if (!current) return {current.status, std::move(current.message)};
-    return (*current.get())->semantics().performImpl(
+    auto& environment = **current.get();
+    const SubstituteClipboard clipboard(detail::access(environment), clipboard_.get());
+    return environment.semantics().performImpl(
         target.ref, verb, std::move(argument), target.instance, std::source_location::current());
 }
 
@@ -341,7 +373,8 @@ Result TestingSession::advanceTime(std::chrono::steady_clock::duration advance) 
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&] {
-        auto result = state.advanceFrameTime(advance, true, pointer_ ? &pointer_->claim : nullptr);
+        const SubstituteClipboard clipboard(state, clipboard_.get());
+        auto result = state.advanceFrameTime(advance, true, PointerState::claimOf(pointer_));
         if (result.status == Status::invalidValue)
             return state.rejectUsage("TestingSession::advanceTime", std::move(result.message));
         return result;
@@ -353,7 +386,8 @@ Result TestingSession::runFrame() noexcept {
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&]() -> Result {
-        if (auto result = state.advanceFrameTime({}, false, pointer_ ? &pointer_->claim : nullptr); !result)
+        const SubstituteClipboard clipboard(state, clipboard_.get());
+        if (auto result = state.advanceFrameTime({}, false, PointerState::claimOf(pointer_)); !result)
             return result;
         return state.dispatchFrames();
     });
@@ -365,10 +399,11 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
     if (!target) return {target.status, std::move(target.message)};
     auto& state = detail::access(**target.get());
     return detail::publicOperation(&state, [&]() -> Result {
+        const SubstituteClipboard clipboard(state, clipboard_.get());
         using Clock = std::chrono::steady_clock;
         if (frameInterval <= Clock::duration::zero())
             return state.rejectUsage("TestingSession::runUntilIdle", u"Frame interval must be positive");
-        if (auto result = state.advanceFrameTime({}, true, pointer_ ? &pointer_->claim : nullptr); !result) return result;
+        if (auto result = state.advanceFrameTime({}, true, PointerState::claimOf(pointer_)); !result) return result;
         for (std::size_t frames = 0; ; ++frames) {
             auto pending = state.animating();
             if (!pending) return {pending.status, std::move(pending.message)};
@@ -378,7 +413,7 @@ Result TestingSession::runUntilIdle(std::size_t maxFrames,
                 return {Status::busy, tooltipPending ? u"Frame limit reached with a pending tooltip timer"
                                                      : u"Frame limit reached with runnable work remaining"};
             if (frames != 0) {
-                if (auto result = state.advanceFrameTime(frameInterval, true, pointer_ ? &pointer_->claim : nullptr); !result) {
+                if (auto result = state.advanceFrameTime(frameInterval, true, PointerState::claimOf(pointer_)); !result) {
                     if (result.status == Status::invalidValue)
                         return state.rejectUsage("TestingSession::runUntilIdle", std::move(result.message));
                     return result;
@@ -404,13 +439,12 @@ Result TestingSession::routeInput(Action action) const {
         std::atomic_flag& claim;
         PointerState* pointer;
         ~Release() {
-            state.setClipboard(nullptr);
             if (pointer) pointer->sending = false;
             else claim.clear(std::memory_order_release);
         }
     } release{state, state.hostClaimed_, pointer_.get()};
     if (pointer_) pointer_->sending = true;
-    state.setClipboard(clipboard_.get());
+    const SubstituteClipboard clipboard(state, clipboard_.get());
     return detail::publicOperation(&state, [&] { return action(state); });
 }
 

@@ -172,6 +172,11 @@ if(ISODUO_BUILD_TESTS)
       target_link_libraries(isoduo_testing_replay_tests PRIVATE
         Isoduo::Testing Isoduo::AppearanceWeb isoduo_settings_demo isoduo_gmock_main)
       gtest_discover_tests(isoduo_testing_replay_tests PROPERTIES LABELS primary_core TIMEOUT 30)
+      # Run by hand on a downloaded trace sidecar. It is not a test and has no fallback input.
+      add_executable(isoduo_replay_reproduce tests/replay_reproduce.cpp)
+      isoduo_target(isoduo_replay_reproduce)
+      target_link_libraries(isoduo_replay_reproduce PRIVATE
+        Isoduo::Testing Isoduo::AppearanceWeb isoduo_settings_demo)
     endif()
   endblock()
   include(tests/register_host_application_cases.cmake)

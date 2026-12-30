@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include "fixed_measure.hpp"
 
 namespace {
 using namespace isoduo;
@@ -24,17 +25,6 @@ template<class T> T requireValue(Query<T> query) {
 }
 
 // Only the input page uses fixed metrics. CPU rendering uses the pinned scene font.
-class PointerMeasure final : public TextMeasure {
-    TextRun measureText(std::u16string_view text, int pixels) override {
-        TextRun run;
-        for (unsigned offset = 0; offset <= text.size(); ++offset)
-            run.stops.emplace_back(offset, static_cast<float>(offset) * pixels / 2);
-        run.width = run.stops.back().second;
-        return run;
-    }
-    int measureLineHeight(int pixels) override { return pixels; }
-};
-
 enum class Scene { showcase, motion, settings };
 enum class Language { english, chinese, mixed };
 
@@ -86,7 +76,7 @@ void render(const Row& row, std::string_view mode, const fs::path& references, c
     int volume = 20;
     std::function<void()> volumeChanged;
     // The model and pointer measurement outlive the session and its callbacks.
-    PointerMeasure measure;
+    FixedMeasure measure;
     auto session = requireValue(TestingSession::create());
     auto& ui = *requireValue(session->ui());
     auto presentation = ui.presentation();
@@ -117,18 +107,18 @@ void render(const Row& row, std::string_view mode, const fs::path& references, c
         require(session->setPointerPage(appearance, measure, [tree] { return tree; },
                                         row.width, row.height, row.scale), "attach showcase pointer input");
         // The first move arranges the page so we can aim at the visible button.
-        require(session->pointer(PointerEvent::move, -1, -1).result, "arrange showcase");
+        require(session->pointer(PointerEventKind::move, -1, -1).result, "arrange showcase");
         const auto save = requireValue(session->node({"active"}));
         check(save.bounds.has_value(), "Save must have visible bounds");
         const auto& bounds = *save.bounds;
         const int x = bounds.x + bounds.w / 2;
         const int y = bounds.y + bounds.h / 2;
-        const auto move = session->pointer(PointerEvent::move, x, y);
+        const auto move = session->pointer(PointerEventKind::move, x, y);
         check(move && move.hit == save.ref, "move to Save");
         // Headless input has no active native window to track mouse hover.
         require(ui.simulateHover(active), "hover over Save");
         if (chinese) {
-            const auto press = session->pointer(PointerEvent::press, x, y);
+            const auto press = session->pointer(PointerEventKind::press, x, y);
             check(press && press.hit == save.ref && press.captured, "press and hold Save");
         }
         check(requireValue(ui.hover()) == HoverTarget{"active"}, "Save must remain hovered");

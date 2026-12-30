@@ -1,34 +1,42 @@
 #include <isoduo/testing_gtest.hpp>
 #include <isoduo/layout.hpp>
 #include <gtest/gtest-spi.h>
+#include "fixed_measure.hpp"
 
 namespace {
 using namespace isoduo;
 using namespace isoduo::testing;
 
-TEST(TestingAssertions, SemanticText) {
+TEST(TestingAssertions, SemanticName) {
     auto created = TestingSession::create();
     ASSERT_TRUE(created);
     auto& session = **created.get();
     auto& ui = **session.ui().get();
     ASSERT_TRUE(ui.addButton({.id = "save", .label = u"Save"}));
 
-    EXPECT_TRUE(hasText(session, {"save"}, u"Save"));
-    EXPECT_TRUE(hasText(session, {"save"}, u"Cancel", false));
-    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasText(session, {"save"}, u"Cancel")),
-        "target \"save\": status ok, text actual u\"Save\", expected u\"Cancel\"");
+    EXPECT_TRUE(hasName(session, {"save"}, u"Save"));
+    EXPECT_TRUE(hasName(session, {"save"}, u"Cancel", false));
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasName(session, {"save"}, u"Cancel")),
+        "target \"save\": status ok, name actual u\"Save\", expected u\"Cancel\"");
 }
 
-class FixedTextMeasure : public TextMeasure {
-    TextRun measureText(std::u16string_view text, int) override {
-        TextRun run;
-        for (unsigned offset = 0; offset <= text.size(); ++offset)
-            run.stops.emplace_back(offset, static_cast<float>(offset) * 8);
-        run.width = run.stops.back().second;
-        return run;
-    }
-    int measureLineHeight(int pixels) override { return pixels; }
-};
+TEST(TestingAssertions, SemanticText) {
+    auto created = TestingSession::create();
+    ASSERT_TRUE(created);
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    auto field = ui.addTextField({.id = "name", .label = u"Display name"});
+    ASSERT_TRUE(field);
+    ASSERT_TRUE(field.get()->connectSource({[] { return std::u16string(u"Ada"); },
+                                            [](std::function<void()>) { return [] {}; }}));
+
+    EXPECT_TRUE(hasText(session, {"name"}, u"Ada"));
+    EXPECT_TRUE(hasName(session, {"name"}, u"Display name"));
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasText(session, {"name"}, u"Ada", false)),
+        "target \"name\": status ok, text actual u\"Ada\", expected anything except u\"Ada\"");
+    EXPECT_NONFATAL_FAILURE(EXPECT_TRUE(hasText(session, {"missing"}, u"Ada", false)),
+        "target \"missing\": status notFound, text actual unavailable");
+}
 
 TEST(TestingAssertions, VisibilityAndEnabledState) {
     auto created = TestingSession::create();
@@ -43,7 +51,7 @@ TEST(TestingAssertions, VisibilityAndEnabledState) {
     ASSERT_TRUE(button.get()->enable(false));
     EXPECT_TRUE(isEnabled(session, u"Save", false));
 
-    FixedTextMeasure measure;
+    FixedMeasure measure{8};
     ScrollState scroll;
     auto frame = arrange(layout::component(*button.get()), ui, webAppearance(), measure, 640, 480, 1, scroll);
     ASSERT_TRUE(frame.result);

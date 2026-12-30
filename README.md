@@ -1016,13 +1016,15 @@ nonfatal checks and `ASSERT_TRUE` for fatal checks.
 
 ```cpp
 using namespace isoduo::testing;
-EXPECT_TRUE(hasText(session, {"save"}, u"Save"));
-EXPECT_TRUE(hasText(session, {"save"}, u"Cancel", false));
+EXPECT_TRUE(hasName(session, {"save"}, u"Save"));
+EXPECT_TRUE(hasText(session, {"display_name"}, u"Ada"));
 ASSERT_TRUE(isVisible(session, u"Save"));
 EXPECT_TRUE(isEnabled(session, u"Save", false));
 ```
 
-Text checks compare the semantic name by node reference. State checks resolve
+`hasText` compares a node's value: what a text field holds, what a label shows
+or what a dropdown has selected. `hasName` compares its semantic name, which is
+how you check a button caption. Both take a node reference. State checks resolve
 one exact semantic name and compare its snapshot flag to the expected boolean.
 A missing or ambiguous target fails even when the expected state is false.
 
@@ -1058,6 +1060,13 @@ frame limit diagnostic.
 Requests for areas outside the current layout wait until those areas are
 visible. A UI with a desktop host continues to use the host's timeline.
 
+`TestingSession::createWithClipboard(substitute)` gives a session-owned UI its
+own clipboard. The substitute is installed while the session performs a
+semantic action, routes pointer or keyboard input, or runs the timeline, so
+application handlers reached that way use it too. It is removed when the call
+returns. Calls made directly on the UI or its handles have no clipboard. A
+borrowed UI keeps its own, and the system clipboard is never used by a session.
+
 #### Synthetic scenario traces
 
 `TestingTrace` is an opt-in journal in `Isoduo::Testing`. A fixture records
@@ -1066,6 +1075,16 @@ using the versioned event and token enums. Record inputs before calling the
 session and outcomes after it returns. Record a delivery inside the existing
 fixture callback. Use the results and snapshots the fixture already checks.
 Session calls and ordinary applications do not record events.
+
+Your own scenario declares its aliases with `applicationTraceFixture(n)` and
+`applicationTraceToken(n)`, where `n` is below `traceAliasCount`. The trace
+holds only those numbers. Keep what each one stands for in your test code, along
+with the synthetic values it uses. An alias token may be used with any event
+except `advance`, `frame` and `frameDelivered`, which use the `clock` token.
+Replay reports `unavailableInput` for an unknown fixture or token number and for
+an alias token that the supplied steps do not declare. The
+[replay sample](examples/headless_testing/replay.cpp) records a sign-up form,
+replays it and reports the first divergence of a changed build.
 
 Version 1 starts from a fresh fixture at virtual tick zero. The settings
 recipes construct a default Settings Demo, borrow its UI, set `general.name`
@@ -1100,7 +1119,8 @@ verdict in place. Keep run artifacts in the report directory outside Git.
 #### Replay a synthetic scenario
 
 `replayTrace` in `Isoduo::Testing` reads the version 1 payload from
-`TestingTrace::encode()`. The application supplies the recipe and supported
+`TestingTrace::encode()`. That function returns an empty string when encoding
+fails. The application supplies the recipe and supported
 step sequence, plus a factory that builds a fresh compatible scenario at
 virtual tick zero. The recipe includes the fixture's initial state, viewport,
 appearance and measurement where applicable. The factory reports incompatible
@@ -1121,17 +1141,19 @@ failure. A rejected time advance has no reproducible argument in version 1.
 The first divergence reports the zero-based sequence and safe expected and
 actual observations where available. No subsequent replay command runs.
 
-In an `ISODUO_BUILD_TESTING=ON` build, reproduce the Settings Demo denial case
-with the core report's downloaded `testing_trace.txt`. In PowerShell, set
-`$env:ISODUO_REPLAY_TRACE = '<path-to-testing_trace.txt>'`, then run:
+In an `ISODUO_BUILD_TESTING=ON` build with tests enabled, reproduce the Settings
+Demo denial case with the core report's downloaded `testing_trace.txt`:
 
 ```sh
-ctest --test-dir <build> --no-tests=error --output-on-failure --timeout 30 -R '^TraceReplay[.]ReproducesSettingsSidecar$'
+cmake --build <build> --target isoduo_replay_reproduce
+<build>/isoduo_replay_reproduce <path-to-testing_trace.txt>
 ```
 
-Use `-C <configuration>` for a multi-configuration build. Unset
-`ISODUO_REPLAY_TRACE` to use the built-in denial fixture. The same primary core
-selection also runs the passing save and isolated editor scenarios.
+Multi-configuration builds place the program in a configuration subdirectory. It
+fails with a reason if the path is missing or the trace does not reproduce. The
+primary core tests separately replay built-in passing, denied and editor traces.
+To keep a failure as a regression case, copy its payload into a test beside the
+[replay suite](tests/testing_replay.cpp) with the matching steps and expected result.
 
 For a regression where the first mismatch is the Save checkpoint's dirty
 flag, create a fresh Settings Demo with its substitute returning a denial.

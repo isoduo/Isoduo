@@ -26,9 +26,9 @@ struct CpuPngComparison {
     std::size_t differentPixels;
 };
 
-enum class PointerEvent { move, press, release, cancel };
+enum class PointerEventKind { move, press, release, cancel };
 
-struct PointerReport {
+struct PointerResult {
     Result result;
     std::optional<NodeRef> hit;
     bool captured = false;
@@ -38,8 +38,8 @@ struct PointerReport {
 
 // Version 1 fixture recipes and aliases. Their numeric values are part of the
 // trace format. Only synthetic fixtures should use these identifiers.
-enum class TraceFixture { settingsDenied, settingsAccepted, settingsBlank, editor };
-enum class TraceEvent {
+enum class TraceFixtureKind { settingsDenied, settingsAccepted, settingsBlank, editor };
+enum class TraceEventKind {
     result, setValue, invoke, service, checkpoint, click, text, keyDown,
     keyUp, advance, frame, frameDelivered
 };
@@ -48,6 +48,20 @@ enum class TraceToken {
     pasteShortcut, clipboardText, clock
 };
 
+// Applications declare aliases for their own fixtures and tokens, numbered from
+// zero to traceAliasCount - 1. A trace stores only the number. What it stands for
+// stays in the application's test code. An alias out of range gives an unknown
+// fixture, which encode() refuses, or TraceToken::unavailable.
+inline constexpr unsigned traceAliasCount = 64;
+// The numbers below this value are reserved for Isoduo's own fixtures and tokens.
+inline constexpr unsigned firstTraceAliasValue = 100;
+[[nodiscard]] constexpr TraceFixtureKind applicationTraceFixture(unsigned alias) noexcept {
+    return static_cast<TraceFixtureKind>(firstTraceAliasValue + (alias < traceAliasCount ? alias : traceAliasCount));
+}
+[[nodiscard]] constexpr TraceToken applicationTraceToken(unsigned alias) noexcept {
+    return alias < traceAliasCount ? static_cast<TraceToken>(firstTraceAliasValue + alias) : TraceToken::unavailable;
+}
+
 // An opt-in journal for one synthetic scenario on its UI thread. Record from
 // existing operation results and fixture callbacks. No UI or service access.
 class TestingTrace {
@@ -55,22 +69,24 @@ public:
     static constexpr std::size_t capacity = 64;
     static constexpr std::chrono::milliseconds maxTime{60000};
 
-    explicit TestingTrace(TraceFixture fixture) noexcept : fixture_(fixture) {}
-    void record(TraceEvent event, TraceToken token, Status status = Status::ok,
+    explicit TestingTrace(TraceFixtureKind fixture) noexcept : fixture_(fixture) {}
+    void record(TraceEventKind event, TraceToken token, Status status = Status::ok,
                 bool first = false, bool second = false) noexcept;
     void advance(std::chrono::milliseconds amount, Status status) noexcept;
-    [[nodiscard]] std::string encode() const;
+    // Returns an empty string if the fixture is unknown or encoding fails. A successful
+    // encoding always has a header and an end line, even without events.
+    [[nodiscard]] std::string encode() const noexcept;
 
 private:
     struct Entry {
         std::chrono::milliseconds tick;
-        TraceEvent event;
+        TraceEventKind event;
         TraceToken token;
         Status status;
         bool first;
         bool second;
     };
-    TraceFixture fixture_;
+    TraceFixtureKind fixture_;
     std::array<Entry, capacity> entries_{};
     std::size_t count_ = 0;
     std::chrono::milliseconds tick_{0};
@@ -78,7 +94,7 @@ private:
 };
 
 struct TraceReplayStep {
-    TraceEvent event;
+    TraceEventKind event;
     TraceToken token;
     bool operator==(const TraceReplayStep&) const = default;
 };
@@ -104,9 +120,10 @@ struct TraceReplayResult {
 };
 
 struct TraceReplayConfig {
-    TraceFixture fixture = TraceFixture::settingsDenied;
+    TraceFixtureKind fixture = TraceFixtureKind::settingsDenied;
     // The fixed public operation and observation sequence supported by this
     // fresh fixture. This declares aliases and order without running the UI.
+    // A journal that uses an application token absent here is unavailable input.
     std::span<const TraceReplayStep> steps = {};
 };
 
@@ -146,8 +163,9 @@ using TraceReplayDriver = std::function<void(TraceReplayStep, std::chrono::milli
 class TestingSession {
 public:
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> create() noexcept;
-    // Owns a substitute used during simulated input. With no substitute,
-    // clipboard requests have no backend.
+    // Owns a substitute installed while this session performs an action, routes input or
+    // runs the timeline, including the application handlers those calls run. With no
+    // substitute, clipboard requests have no backend. The system clipboard is never used.
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> createWithClipboard(
         std::unique_ptr<Clipboard> clipboard) noexcept;
     // The application retains ownership. Destroying the session detaches it.
@@ -181,13 +199,13 @@ public:
     [[nodiscard]] Result setPointerPage(const Appearance& appearance, TextMeasure& measure,
                                         std::function<layout::Node()> page, int width, int height, float scale = 1.f);
     // Coordinates and viewport dimensions are physical client pixels.
-    [[nodiscard]] PointerReport pointer(PointerEvent event, int x = 0, int y = 0);
+    [[nodiscard]] PointerResult pointer(PointerEventKind event, int x = 0, int y = 0);
     // Wheel amount follows host convention: positive scrolls toward the start.
-    [[nodiscard]] PointerReport scroll(int x, int y, int amount, bool horizontal = false);
+    [[nodiscard]] PointerResult scroll(int x, int y, int amount, bool horizontal = false);
     // Targeted gestures use the current visible bounds of this snapshot's instance.
     // A covered target reports the component at that point and refuses the gesture.
-    [[nodiscard]] PointerReport click(const NodeSnapshot& target);
-    [[nodiscard]] PointerReport doubleClick(const NodeSnapshot& target);
+    [[nodiscard]] PointerResult click(const NodeSnapshot& target);
+    [[nodiscard]] PointerResult doubleClick(const NodeSnapshot& target);
 
     // Advance the core timeline and service due tooltip timers without delivering frame callbacks or painting.
     // The first advance enables active-window tooltip behavior on a headless UI.
@@ -215,6 +233,7 @@ public:
 private:
     TestingSession(Ui& ui, std::weak_ptr<void> lifetime) noexcept;
     template<class Action> Result routeInput(Action action) const;
+    template<class Operation> PointerResult routePointer(Operation operation);
 
     std::unique_ptr<Clipboard> clipboard_;
     std::unique_ptr<Ui> owned_;

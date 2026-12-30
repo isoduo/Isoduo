@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
+#include "fixed_measure.hpp"
 
 namespace {
 void check(bool passed, const char* message) {
@@ -333,17 +334,6 @@ void nestedMenuOpenSupersedesRefresh() {
           "The nested popup snapshot invokes its command once");
 }
 
-class FixedTextMeasure : public isoduo::TextMeasure {
-    isoduo::TextRun measureText(std::u16string_view text, int) override {
-        isoduo::TextRun run;
-        for (unsigned offset = 0; offset <= text.size(); ++offset)
-            run.stops.emplace_back(offset, static_cast<float>(offset) * 8);
-        run.width = run.stops.back().second;
-        return run;
-    }
-    int measureLineHeight(int pixels) override { return pixels; }
-};
-
 void semanticIdentityAcrossLayout() {
     using namespace isoduo;
     auto created = TestingSession::create();
@@ -359,7 +349,7 @@ void semanticIdentityAcrossLayout() {
     std::u16string placesName = u"Places";
     check(list && button && label && label.get()->connectSource([&] { return placesName; }),
           "Create list, button and dynamic name label");
-    FixedTextMeasure measure;
+    FixedMeasure measure{8};
     ScrollState scroll;
     const auto listLayout = layout::component(*list.get());
     const auto buttonLayout = layout::component(*button.get());
