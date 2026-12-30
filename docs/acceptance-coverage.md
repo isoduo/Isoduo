@@ -72,8 +72,8 @@ now uses the existing Clang and GCC Release desktop builds. After building,
 run `cmake -DPRESET=linux-clang-release -P cmake/ci/TestLinuxDisplayIndependent.cmake`
 and repeat with `linux-gcc-release`. It checks the configured inventory, clears
 display and session connections, isolates settings and temp files, and requires
-179 distinct JUnit passes per compiler across 12 test groups, one for each name
-in the [reviewed case list](../cmake/ci/LinuxDisplayIndependentCases.cmake).
+one distinct JUnit pass per compiler for each name, across 12 test groups, in
+the [reviewed case list](../cmake/ci/LinuxDisplayIndependentCases.cmake).
 The registered font fixture still supplies the test catalog.
 
 These ordinary checks run during full execution, including PR comparisons

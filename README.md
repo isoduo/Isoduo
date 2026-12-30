@@ -1075,8 +1075,9 @@ visible. A UI with a desktop host continues to use the host's timeline.
 own clipboard. The substitute is installed while the session performs a
 semantic action, routes pointer or keyboard input, or runs the timeline, so
 application handlers reached that way use it too. It is removed when the call
-returns. Calls made directly on the UI or its handles have no clipboard. A
-borrowed UI keeps its own, and the system clipboard is never used by a session.
+returns. Calls made directly on the UI or its handles have no clipboard. This
+session never connects the system clipboard. A borrowed UI keeps the clipboard
+it already has. For a UI with a desktop host, that is the system clipboard.
 
 #### Synthetic scenario traces
 

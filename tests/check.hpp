@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace test {
@@ -24,6 +25,10 @@ inline const isoduo::Placement* hitAt(const isoduo::Frame& frame, int x, int y) 
     return hit.status == isoduo::Status::notFound ? nullptr : requireValue(std::move(hit));
 }
 
+// A test program with its own main lists its cases for the case inventory without running its setup.
+inline bool listsCasesOnly(int argc, char** argv) {
+    return argc == 2 && std::string_view(argv[1]) == "--gtest_list_tests";
+}
 inline std::function<void()> ignoreNotifications(std::function<void()>) { return [] {}; }
 inline void check(bool condition, const char* expectation) {
     if (!condition) throw std::runtime_error(expectation);

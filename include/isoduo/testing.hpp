@@ -165,10 +165,12 @@ public:
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> create() noexcept;
     // Owns a substitute installed while this session performs an action, routes input or
     // runs the timeline, including the application handlers those calls run. With no
-    // substitute, clipboard requests have no backend. The system clipboard is never used.
+    // substitute, clipboard requests have no backend. This session never connects the
+    // system clipboard.
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> createWithClipboard(
         std::unique_ptr<Clipboard> clipboard) noexcept;
-    // The application retains ownership. Destroying the session detaches it.
+    // The application retains ownership. Destroying the session detaches it. The UI keeps its
+    // own clipboard, which is the system clipboard when a desktop window hosts it.
     [[nodiscard]] static Query<std::unique_ptr<TestingSession>> borrow(Ui& ui) noexcept;
 
     ~TestingSession();
