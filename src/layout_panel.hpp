@@ -40,7 +40,10 @@ public:
     ScrollState* menuScroll();
     ScrollState* dialogScroll();
     bool menuReveal();
-    PopupParts popupAt(std::string_view id);
+    std::uint64_t popupRevision() const;
+    std::optional<PopupParts> popupParts(const Placement& source);
+    bool settlePopup(const Placement& source, std::uint64_t revision, const PopupParts& expected,
+                     int offset, ScrollRegion* region);
     void closePopup();
     ScrollState& lineScroll(const Id& id);
     ScrollState* sidewaysScroll(std::string_view id);

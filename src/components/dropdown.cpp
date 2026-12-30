@@ -48,11 +48,44 @@ template <> struct TypeModule<DropdownHandle> {
         if (!found->enabled) return {Status::disabled, std::u16string(disabledMessage)};
         return {};
     }
-    // The legacy layout adapter hands out references until popup scrolling uses scoped access.
-    static std::optional<PopupParts> popup(ComponentWrite& c) {
-        auto* state = c.state<State>();
-        if (!state) return std::nullopt;
-        return PopupParts{state->scroll, state->reveal, state->candidate, state->connection.policy.items.size()};
+    static PopupParts popupParts(const State& state) {
+        return {state.scroll.offset, state.reveal, state.candidate, state.connection.policy.items.size()};
+    }
+    static std::optional<PopupParts> popup(const ComponentRead& c) {
+        std::optional<PopupParts> parts;
+        inspect(c, "Dropdown: popup snapshot", [&](const State& state) -> Result {
+            parts = popupParts(state);
+            return {};
+        });
+        return parts;
+    }
+    static void clearPopupCandidate(ComponentWrite& c) {
+        c.clearPopupInstanceCandidate([](ComponentWrite::Instance& instance) {
+            instance.state<State>()->candidate.reset();
+        });
+    }
+    static bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) {
+        bool settled = false;
+        c.updateInstance("Dropdown: settle popup layout", [&](ComponentWrite::Instance& instance) -> Result {
+            auto& state = *instance.state<State>();
+            if (state.scroll.offset != expected.offset || state.reveal != expected.reveal ||
+                state.candidate != expected.candidate || state.connection.policy.items.size() != expected.items) return {};
+            state.scroll.offset = offset;
+            state.reveal = false;
+            // The retained frame uses the instance's stable scroll address and its original handle.
+            if (region) region->state = &state.scroll;
+            settled = true;
+            return {};
+        });
+        return settled;
+    }
+    static bool ownsPopupScroll(const ComponentRead& c, const ScrollRegion& region) {
+        bool owns = false;
+        inspect(c, "Dropdown: match popup scroll", [&](const State& state) -> Result {
+            owns = region.state == &state.scroll;
+            return {};
+        });
+        return owns;
     }
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
     // declaration borrows its value, items or handle until it has run.
@@ -274,7 +307,14 @@ public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::candidate, S::error, S::conflict}); }
     bool opensPopup() const override { return true; }
-    std::optional<PopupParts> popup(ComponentWrite& c) const override { return Module::popup(c); }
+    std::optional<PopupParts> popup(const ComponentRead& c) const override { return Module::popup(c); }
+    void clearPopupCandidate(ComponentWrite& c) const override { Module::clearPopupCandidate(c); }
+    bool settlePopup(ComponentWrite& c, const PopupParts& expected, int offset, ScrollRegion* region) const override {
+        return Module::settlePopup(c, expected, offset, region);
+    }
+    bool ownsPopupScroll(const ComponentRead& c, const ScrollRegion& region) const override {
+        return Module::ownsPopupScroll(c, region);
+    }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
         const bool expanded = c.popupOpen();
         Module::inspect(c, "dropdown description", [&](const Module::State& state) -> Result {

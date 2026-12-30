@@ -67,11 +67,11 @@ private:
     std::shared_ptr<std::function<T()>> read_;
 };
 // What the generic popup code (closing, layout, painting, semantic bounds) uses of a component whose type opens a popup
-// (ComponentType::popup). It refers into the component's instance state.
+// (ComponentType::popup). Each read owns its values across application callbacks.
 struct PopupParts {
-    ScrollState& scroll;
-    bool& reveal;                          // the next layout scrolls the candidate into view, once
-    std::optional<OptionValue>& candidate;  // dropped when the popup closes
+    int offset;
+    bool reveal;                          // the next layout scrolls the candidate into view, once
+    std::optional<OptionValue> candidate;  // dropped when the popup closes
     std::size_t items;
 };
 // One row of a context menu and the open menu as layout and painting see it (UiState::MenuEntry, UiState::MenuView).

@@ -908,8 +908,14 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     auto popupSources = a.frame.modal ? a.frame.overlays : a.frame.items;
     for (const auto& source : popupSources) {
         if (!detail::componentType(source.kind).opensPopup()) continue;
+        const auto revision = ui.popupRevision();
+        const auto stillOpen = [&] {
+            return ui.popupRevision() == revision && ui.live(source.component) && ui.popupOpen(source.id);
+        };
         auto s = ui.describe(source);
-        if (!s || !s->expanded) continue;
+        if (!s || !s->expanded || !stillOpen()) continue;
+        const auto parts = ui.popupParts(source);
+        if (!parts || parts->items != s->items.size() || parts->candidate != s->candidate) continue;
         if (intersect(source.bounds, source.clip).h <= 0 || intersect(source.bounds, source.clip).w <= 0) {
             ui.closePopup();
             continue;
@@ -917,7 +923,6 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
         Placement popup; popup.id = source.id; popup.kind = source.kind; popup.popup = true; popup.dropdownPanel = true;
         popup.component = source.component;
         popup.textSize = source.textSize; popup.clip = window;
-        const auto stillOpen = [&] { return ui.live(source.component) && ui.popupOpen(source.id); };
         const detail::AppearanceCalls calls(appearance, owner, &source);
         const int line = measure.lineHeight(popup.textSize);
         if (!stillOpen()) continue;
@@ -944,10 +949,8 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
             if (!stillOpen()) continue;
             popup.lines.push_back({{x + inset, top, w, textHeight}, std::move(message)});
         }
-        const auto [oldOffset, revealCandidate] = [&] {
-            const auto parts = ui.popupAt(source.id);
-            return std::pair{parts.scroll.offset, parts.reveal};
-        }();
+        const int oldOffset = parts->offset;
+        const bool revealCandidate = parts->reveal;
         int extent = row * static_cast<int>(s->items.size());
         int maximum = std::max(0, extent - h);
         int offset = std::clamp(oldOffset, 0, maximum);
@@ -979,19 +982,16 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
             popup.lines.push_back({{r.x + inset, top, std::max(0, r.w - spacing), textHeight}, s->items[i].label});
         }
         if (!stillOpen()) continue;
-        const auto parts = ui.popupAt(source.id);
-        if (parts.scroll.offset != oldOffset || parts.reveal != revealCandidate || parts.items != s->items.size() ||
-            parts.candidate != s->candidate) continue;
-        parts.scroll.offset = offset;
-        parts.reveal = false;
+        ScrollRegion region;
         if (maximum) {
-            ScrollRegion region; region.state=&parts.scroll; region.viewport=region.clip=popup.bounds;
+            region.viewport=region.clip=popup.bounds;
             region.component = source.component;
             region.track={x+w-bar,y,bar,h}; region.extent=extent; region.maximum=maximum; region.offset=offset;
             int thumb=std::min(h,std::max(static_cast<int>(std::lround(24*scale)),h*h/extent));
             region.thumb={region.track.x,y+(h-thumb)*offset/maximum,bar,thumb};
-            a.frame.regions.push_back(region);
         }
+        if (!ui.settlePopup(source, revision, *parts, offset, maximum ? &region : nullptr)) continue;
+        if (maximum) a.frame.regions.push_back(region);
         a.frame.overlays.push_back(std::move(popup));
     }
     // Tooltip content follows its source's appearance and is transparent to hit testing.

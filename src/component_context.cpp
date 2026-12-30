@@ -232,6 +232,13 @@ Result ComponentWrite::setError(std::u16string message) {
     if (!hasInstance()) return missingComponent();
     return ui_.setError(id(), std::move(message));
 }
+// Closing also cleans up the original instance while its removal is pending.
+void ComponentWrite::clearPopupInstanceCandidate(const std::function<void(Instance&)>& clear) {
+    if (!hasInstance()) return;
+    const auto borrow = ui_.borrowComponent("closePopup");
+    Instance current(instance());
+    clear(current);
+}
 void ComponentWrite::setReadOnly(bool readOnly) {
     if (!hasInstance()) return;
     UiState::OperationScope scope(&ui_);
@@ -416,6 +423,7 @@ Result ComponentWrite::openPopup() {
     if (auto access = available(); !access) return access;
     if (!focused()) return {Status::busy, u"Focus changed while opening the dropdown"};
     ui_.popupSource_ = id();
+    ++ui_.popupRevision_;
     return {};
 }
 void ComponentWrite::closePopup() {

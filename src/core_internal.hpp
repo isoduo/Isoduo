@@ -315,9 +315,13 @@ public:
     Query<std::optional<HoverTarget>> hoverQuery();
     void refreshTooltips();
     void scrolled(); // input moved a viewport outside popup content
-    // The popup of a component, if it has one; popupAt for a component known to have one.
+    // Owned popup snapshots and layout operations for an admitted opening.
     std::optional<PopupParts> popupParts(std::string_view id);
-    PopupParts popupAt(std::string_view id);
+    std::optional<PopupParts> popupParts(const Placement& source);
+    bool settlePopup(const Placement& source, std::uint64_t revision, const PopupParts& expected,
+                     int offset, ScrollRegion* region);
+    bool ownsPopupScroll(const Placement& source, const ScrollRegion& region);
+    std::uint64_t popupRevision() const { return popupRevision_; }
     void popupScrolled() { if (invalidate_) invalidate_(); }
     // The components a dialog was asked to hold, by id.
     struct DialogPlan {
@@ -799,6 +803,7 @@ private:
     bool windowActive_ = false, keyboardCues_ = false, systemCues_ = false;
     void focusCuesChanged();
     Id popupSource_;
+    std::uint64_t popupRevision_ = 0;
     std::map<Id, bool, std::less<>> visibility_;
     bool hasFrameVisibility_ = false;
     std::map<Id, Rect, std::less<>> semanticBounds_;

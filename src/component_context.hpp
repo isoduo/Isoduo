@@ -278,6 +278,7 @@ public:
     template <class State> State* state() { return Instance(instance()).state<State>(); }
     // Mutate only an admitted instance. The callback must finish before any application call.
     Result updateInstance(std::string_view site, const std::function<Result(Instance&)>& update);
+    void clearPopupInstanceCandidate(const std::function<void(Instance&)>& clear);
     // The typed handle of the component, which every handle of that type compares equal to. Its operations change the
     // component, so the read layer makes none.
     template <class Handle> Handle handle();

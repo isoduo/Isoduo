@@ -50,7 +50,12 @@ std::optional<MenuView> LayoutPanel::menuView() const { return ui_.menuView(); }
 ScrollState* LayoutPanel::menuScroll() { return ui_.menuScroll(); }
 ScrollState* LayoutPanel::dialogScroll() { return ui_.dialogScroll(); }
 bool LayoutPanel::menuReveal() { return ui_.menuReveal(); }
-PopupParts LayoutPanel::popupAt(std::string_view id) { return ui_.popupAt(id); }
+std::uint64_t LayoutPanel::popupRevision() const { return ui_.popupRevision(); }
+std::optional<PopupParts> LayoutPanel::popupParts(const Placement& source) { return ui_.popupParts(source); }
+bool LayoutPanel::settlePopup(const Placement& source, std::uint64_t revision, const PopupParts& expected,
+                              int offset, ScrollRegion* region) {
+    return ui_.settlePopup(source, revision, expected, offset, region);
+}
 void LayoutPanel::closePopup() { ui_.closePopup(); }
 ScrollState& LayoutPanel::lineScroll(const Id& id) { return ui_.lineScroll(id); }
 ScrollState* LayoutPanel::sidewaysScroll(std::string_view id) { return ui_.sidewaysScroll(id); }
