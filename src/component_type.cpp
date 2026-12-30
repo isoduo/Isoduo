@@ -37,13 +37,22 @@ ComponentRead ComponentPaint::read() const {
 }
 LayoutRecord::LayoutRecord(UiState& state, const Component& placed)
     : ui_(state), identity_(state.layoutIdentity(placed)) {}
-const Component& LayoutRecord::operator*() const {
+const Component& LayoutRecord::resolve() const {
     if (ui_.stopped()) throw std::logic_error("Arrangement on a stopped UI");
     const Component* current = ui_.layoutRecord(identity_);
     if (!current) throw std::logic_error("Arranged component has no record");
     return *current;
 }
-ComponentRead ComponentLayout::read() const { return ComponentRead(UiState::foundationOf(*this), *component); }
+ComponentConfig LayoutRecord::configuration() const { return resolve(); }
+double LayoutRecord::lineSpacing() const { return resolve().lineSpacing; }
+int LayoutRecord::paragraphSpacing() const { return resolve().paragraphSpacing; }
+std::u16string LayoutRecord::label() const { return resolve().label; }
+std::u16string LayoutRecord::value() const { return resolve().value; }
+JustifyMethod LayoutRecord::justifyMethod() const { return resolve().justifyMethod; }
+WritingMode LayoutRecord::writingMode() const { return resolve().writingMode; }
+int LayoutRecord::verticalDigits() const { return resolve().verticalDigits; }
+const Component& LayoutRecord::operator*() const { return resolve(); }
+ComponentRead ComponentLayout::read() const { return ComponentRead(UiState::foundationOf(*this), component.resolve()); }
 ComponentSnapshot ComponentLayout::describe() const {
     auto snapshot = read().describe();
     if (!snapshot || UiState::foundationOf(*this).stopped())
@@ -51,12 +60,17 @@ ComponentSnapshot ComponentLayout::describe() const {
     return std::move(*snapshot);
 }
 ComponentWrite ComponentLayout::write() const {
-    return ComponentWrite(UiState::foundationOf(*this), *component);
+    return ComponentWrite(UiState::foundationOf(*this), component.resolve());
 }
-ComponentRead VerbContext::read() const { return ComponentRead(UiState::foundationOf(*this), component); }
+ComponentRead VerbContext::read() const {
+    UiState& state = UiState::foundationOf(*this);
+    const Component* record = state.layoutRecord(identity_);
+    if (!record) throw std::logic_error("Described component has no record");
+    return ComponentRead(state, *record);
+}
 ComponentWrite PerformContext::write() const {
     UiState& state = UiState::foundationOf(*this);
-    Component* found = state.find(ref.id);
+    const Component* found = state.layoutRecord(identity_);
     if (!found) throw std::logic_error("Performing component has no record");
     return ComponentWrite(state, *found);
 }
@@ -96,7 +110,7 @@ TextAlign drawnTextAlign(TextAlign align, const PresentationSettings& settings) 
     const bool stretched = align == TextAlign::justify || align == TextAlign::distribute;
     return stretched && settings.justifyAsLeft ? TextAlign::left : align;
 }
-TextAlign drawnTextAlign(const Component& component, const PresentationSettings& settings) { return drawnTextAlign(component.textAlign, settings); }
+TextAlign drawnTextAlign(const ComponentConfig& component, const PresentationSettings& settings) { return drawnTextAlign(component.textAlign, settings); }
 ComponentPaint::ComponentPaint(UiState& state, const Placement& item, const ComponentSnapshot& semantic,
                                const Appearance& look, float renderScale, bool activeWindow)
     : placement(item), semantics(semantic), appearance(look), scale(renderScale), windowFocused(activeWindow),
@@ -116,7 +130,7 @@ int heightOf(const std::vector<Line>& lines) {
     return lines.empty() ? 0 : lines.back().bounds.y + lines.back().bounds.h - lines.front().bounds.y;
 }
 std::u16string commandTitle(const ComponentLayout& c) {
-    auto title = c.component->label;
+    auto title = c.component.label();
     const auto semantic = c.describe();
     if (!semantic.enabled) title += c.presentation().disabledSuffix;
     if (semantic.executing) title += c.presentation().executingSuffix;

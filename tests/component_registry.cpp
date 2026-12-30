@@ -457,7 +457,7 @@ template <class State, class Value> constexpr bool checksReadConnection() {
     static_assert(std::same_as<decltype((std::declval<State&>().source)), Connection&>);
     static_assert(std::same_as<decltype((std::declval<const State&>().source)), const Connection&>);
     static_assert(ReadsSource<State, Value> && ReadsSource<const State, Value>);
-    static_assert(ReplacesSource<State, Value> && !ReplacesSource<const State, Value>);
+    static_assert(!ReplacesSource<State, Value> && !ReplacesSource<const State, Value>);
     static_assert(UnsubscribesSource<State> && !UnsubscribesSource<const State>);
     static_assert(!std::is_copy_constructible_v<Connection>);
     static_assert(!std::is_constructible_v<Source<Value>, const Connection&>);
@@ -487,17 +487,25 @@ public:
     }
     Result keyDown(detail::ComponentWrite& c, KeyPress) const override {
         ++keyPresses;
-        c.state<LayeredState>()->stored += 1;
+        if (auto access = c.updateInstance("Layered::keyDown", [](detail::ComponentWrite::Instance& instance) -> Result {
+                ++instance.state<LayeredState>()->stored;
+                return {};
+            }); !access) return access;
         c.invalidate();
         return {};
     }
     void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t>) const override { ++presses; pressedId = c.id(); }
     void describe(const detail::ComponentRead& c, ComponentSnapshot& s) const override {
-        const auto* state = c.state<LayeredState>();
-        s.numericValue = state->stored;
+        detail::InstalledRead<int> source;
+        if (!c.inspectInstance("Layered::describe", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+                const auto& state = *instance.state<LayeredState>();
+                s.numericValue = state.stored;
+                source = state.source;
+                return {};
+            })) return;
         s.range = SliderRange{0, 10, 1};
-        if (state->source) {
-            const auto read = c.readSource(state->source, "Layered::describe: read");
+        if (source) {
+            const auto read = c.readSource(source, "Layered::describe: read");
             if (read) s.numericValue = *read;
         }
     }
@@ -526,7 +534,10 @@ public:
             },
             [this, number](detail::ComponentWrite& c) -> Result {
                 ++applied;
-                c.state<LayeredState>()->stored = number;
+                if (auto access = c.updateInstance("Layered::setValue", [number](detail::ComponentWrite::Instance& instance) -> Result {
+                        instance.state<LayeredState>()->stored = number;
+                        return {};
+                    }); !access) return access;
                 c.invalidate();
                 return {};
             }};
@@ -1392,7 +1403,7 @@ public:
         state->events.push_back("popup");
         return detail::PopupParts{state->scroll, state->reveal, state->candidate, 2};
     }
-    Result focusArrived(detail::ComponentWrite& c) const override { c.state<ChoosingState>()->events.push_back("focus"); return {}; }
+    Result focusArrived(detail::ComponentWrite& c) const override { return record(c, "focus"); }
     bool handlesKey(const detail::ComponentRead&, KeyPress) const override { return true; }
     Result keyDown(detail::ComponentWrite& c, KeyPress key) const override {
         if (key.key == Key::enter) c.openPopup();
@@ -1404,33 +1415,37 @@ public:
         c.armPointer(option, option ? std::optional<OptionValue>(OptionValue{"row" + std::to_string(*option)}) : std::nullopt);
     }
     Result pointerUp(detail::ComponentWrite& c, const detail::PointerRelease& release) const override {
-        c.state<ChoosingState>()->events.push_back("up:" + release.pressedValue.value_or(OptionValue{"none"}).id);
-        return {};
+        return record(c, "up:" + release.pressedValue.value_or(OptionValue{"none"}).id);
     }
     std::optional<OptionValue> menuCursor(const detail::ComponentRead&) const override { return OptionValue{"cursor"}; }
     Result checkMenuItem(const detail::ComponentRead& c, const OptionValue& item) const override {
-        c.state<ChoosingState>()->events.push_back("check:" + item.id);
-        return {};
+        return record(c, "check:" + item.id);
     }
     void menuRowChosen(detail::ComponentWrite& c, const OptionValue& item) const override {
-        c.state<ChoosingState>()->events.push_back("chosen:" + item.id);
+        record(c, "chosen:" + item.id);
     }
     std::optional<Query<OptionValue>> menuRow(const detail::ComponentRead&, std::size_t option) const override {
         return Query<OptionValue>{Status::ok, {}, OptionValue{"row" + std::to_string(option)}};
     }
     bool beginValueDrag(detail::ComponentWrite& c, const Placement&, int, float) const override {
-        c.state<ChoosingState>()->events.push_back("begin");
-        return true;
+        return bool(record(c, "begin"));
     }
     Result valueDragMoved(detail::ComponentWrite& c) const override {
         dragXs.push_back(c.valueDrag()->x);
         return {};
     }
     void valueDragEnded(detail::ComponentWrite& c, const detail::ValueDrag& drag, bool release) const override {
-        c.state<ChoosingState>()->events.push_back(release ? "released" : "interrupted");
+        record(c, release ? "released" : "interrupted");
         if (release && drag.held) c.animate(0.25, 0.75);
     }
     bool transitionLive(const detail::InstanceState*) const override { return live; }
+private:
+    static Result record(const detail::ComponentRead& c, std::string event) {
+        return c.inspectInstance("Choosing: record test event", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            instance.state<ChoosingState>()->events.push_back(std::move(event));
+            return {};
+        });
+    }
 };
 constexpr auto choosingKind = static_cast<ComponentKind>(103);
 

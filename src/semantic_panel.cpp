@@ -7,7 +7,10 @@ namespace isoduo::detail {
 std::optional<Result> SemanticPanel::perform(const ComponentType& type, const NodeRef& ref, Verb verb,
                                              const Argument& argument, const NodeSnapshot& node,
                                              std::function<Result()> invalidArgument) {
-    return type.perform({ui_, ref, verb, argument, node, std::move(invalidArgument)});
+    if (!currentComponent(node)) return Result{Status::notFound, {}};
+    const auto* record = ui_.find(ref.id);
+    if (!record) return Result{Status::notFound, {}};
+    return type.perform({ui_, ui_.identityOf(*record), ref, verb, argument, node, std::move(invalidArgument)});
 }
 bool SemanticPanel::confirmPending(const ComponentType& type, std::string_view id) const {
     const auto read = readOf(ui_, {id});
@@ -44,7 +47,17 @@ Query<unsigned> SemanticPanel::wordStop(std::string_view id, unsigned offset, bo
     return ui_.wordStop(id, offset, forward);
 }
 const Component* SemanticPanel::find(std::string_view id) const { return ui_.find(id); }
-ComponentHandle SemanticPanel::layoutHandle(std::string_view id) { return ui_.layoutHandle(id); }
+bool SemanticPanel::currentComponent(const NodeSnapshot& node) const {
+    const auto& id = node.ref.id;
+    const auto instance = ui_.semanticInstances_.find(id);
+    return instance != ui_.semanticInstances_.end() && instance->second == node.instance && !ui_.removalPending(id);
+}
+ComponentHandle SemanticPanel::layoutHandle(const NodeSnapshot& node) {
+    if (!currentComponent(node)) return {};
+    auto handle = ui_.layoutHandle(node.ref.id);
+    if (!currentComponent(node)) return {};
+    return handle;
+}
 
 Query<Subscription> SemanticPanel::subscribeSemantics(std::function<void(const SemanticEvent&)> callback) {
     return ui_.subscribeSemantics(std::move(callback));

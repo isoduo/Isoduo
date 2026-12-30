@@ -169,13 +169,14 @@ Result SemanticTree::performImpl(const NodeRef& ref, Verb verb, Argument argumen
         if (node.get()->role == Role::dialog && verb == Verb::cancel) return panel.settleDialog(ref.id, false);
         if (!type) return {Status::notSupported, {}};
         if (auto result = panel.perform(*type, ref, verb, argument, *node.get(), invalidArgument)) return *result;
+        if (!panel.currentComponent(*node.get())) return {Status::notFound, {}};
         // The shared focus verb, for a type that did not take it itself.
         if (!ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return panel.focus(ref.id);
         if (verb == Verb::confirm && !ref.item && panel.confirmPending(*type, ref.id))
             return std::visit([](const auto& handle) -> Result {
                 if constexpr (requires { handle.confirm(); }) return handle.confirm();
                 else return {Status::notSupported, {}};
-            }, panel.layoutHandle(ref.id));
+            }, panel.layoutHandle(*node.get()));
         return {Status::notSupported, {}};
     }, where);
 }

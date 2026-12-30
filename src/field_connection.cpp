@@ -7,7 +7,7 @@
 #include "components/list_state.hpp"
 #include "components/radio_group_state.hpp"
 #include "components/slider_state.hpp"
-#include "components/text_field_state.hpp"
+#include "components/text_field.hpp"
 #include "core_internal.hpp"
 #include "rich_text.hpp"
 
@@ -189,18 +189,13 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
         if constexpr (std::is_same_v<Handle, ListHandle>) refreshListSource(c);
         else sourceChanged(c);
     };
-    using Instance = FieldInstance<FieldConnection>;
+    constexpr bool finishPending = std::is_same_v<Handle, TextFieldHandle> || std::is_same_v<Handle, ListHandle>;
     constexpr auto site = FieldPolicy<Handle>::sourceConnection;
-    const auto installed = [&] {
-        if constexpr (std::is_same_v<Handle, TextFieldHandle> || std::is_same_v<Handle, ListHandle>) {
-            return source.replace(component, std::move(next), "replaceSource: unsubscribe", changed, &current);
-        } else {
-            return ReadConnection<Read>::replaceScoped(component, std::move(next), site, changed,
-                [](ComponentWrite::Instance& instance) -> ReadConnection<Read>& {
-                    return instance.state<Instance>()->connection.source;
-                }, current);
-        }
-    }();
+    const auto installed = ReadConnection<Read>::replaceScoped(component, std::move(next),
+        finishPending ? "replaceSource: unsubscribe" : site, changed,
+        [](ComponentWrite::Instance& instance) -> ReadConnection<Read>& {
+            return fieldAt<Handle>(instance).source;
+        }, current, finishPending);
     if (!installed) return installed;
     if (!current) return {};
     if constexpr (std::is_same_v<Handle, ListHandle>) {
@@ -243,9 +238,9 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
         std::string_view where;
         ~Finish() {
             // This is execution cleanup. A pending or stopped original may still carry the flag.
-            if (component.lifetime().expired()) return;
-            const auto borrow = ui.borrowComponent(where);
-            if (auto* state = component.state<ListInstance>()) state->connection.submitting = false;
+            ui.cleanUpInstance(component, where, [](ComponentWrite::Instance& instance) {
+                if (auto* state = instance.state<ListInstance>()) state->connection.submitting = false;
+            });
         }
     } finish{ui, component, where};
     auto result = ui.callApplication(Stop{where}, std::array<bool*, 0>{}, retainApplication(writer, change));
@@ -279,15 +274,22 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
 // The handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the field and focuses it.
 // A text field also waits for its composition, and its write carries its styles (submitField).
 template <class Value, class Handle, class Write>
-Result FieldConnection<Value, Handle, Write>::checkConfirm(const ComponentRead& component, const UsageError& usage) const {
+Result FieldConnection<Value, Handle, Write>::checkConfirm(const ComponentRead& component, const UsageError& usage) {
     if (auto access = component.available(); !access) return access;
+    bool confirmed = false, busy = false;
+    if (auto access = component.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& field = fieldAt<Handle>(instance);
+            confirmed = bool(field.confirmed);
+            busy = field.submitting;
+            if constexpr (std::is_same_v<Handle, TextFieldHandle>) busy = busy || field.composing();
+            return {};
+        }); !access) return access;
     if (!confirmed) return usage(u"No confirmed write is connected");
-    bool composing = false;
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) composing = static_cast<const TextFieldState&>(*this).composing();
-    if (submitting || composing || component.dispatching() || component.invoking())
+    if (busy || component.dispatching() || component.invoking())
         return {Status::busy, u"Operation is already executing"};
     return {};
 }
+
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::confirmDraft(ComponentWrite& component) {
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
@@ -325,9 +327,9 @@ Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, 
             ComponentWrite& component;
             std::string_view site;
             ~Finish() {
-                if (component.lifetime().expired()) return;
-                const auto borrow = ui.borrowComponent(site);
-                component.state<Instance>()->connection.submitting = false;
+                ui.cleanUpInstance(component, site, [](ComponentWrite::Instance& instance) {
+                    instance.state<Instance>()->connection.submitting = false;
+                });
             }
         } finish{ui, component, site};
         return ui.callApplication(Stop{site}, std::array{command ? &ui.invoking_ : nullptr},
@@ -351,12 +353,18 @@ Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, 
     return notification ? *result : notification;
 }
 template <class Value, class Handle, class Write>
-Result FieldConnection<Value, Handle, Write>::checkUseLatest(const ComponentRead& component, const UsageError& usage) const {
+Result FieldConnection<Value, Handle, Write>::checkUseLatest(const ComponentRead& component, const UsageError& usage) {
     constexpr bool text = std::is_same_v<Handle, TextFieldHandle>;
     if (auto access = text ? component.configurationAccess() : component.available(); !access) return access;
+    bool connected = false;
+    if (auto access = component.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
+            connected = fieldAt<Handle>(instance).connected;
+            return {};
+        }); !access) return access;
     if (!connected) return usage(text ? u"Text source is not connected" : u"Source is not connected");
     return {};
 }
+
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& component) {
     UiState& ui = UiState::foundationOf(component);
@@ -382,13 +390,19 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
                 ComponentWrite& component;
                 bool previous;
                 ~Finish() {
-                    if (component.lifetime().expired()) return;
-                    const auto borrow = ui.borrowComponent("useLatest: finish edit");
-                    if (auto* instance = component.state<TextFieldState::Instance>())
-                        instance->connection.submitting = previous;
+                    ui.cleanUpInstance(component, "useLatest: finish edit", [&](ComponentWrite::Instance& instance) {
+                        if (auto* field = TextFieldState::from(instance)) field->submitting = previous;
+                    });
                 }
             } finish{ui, component, wasSubmitting};
-            return rich ? ui.setRichValue(id, latest) : ui.setValue(id, latest.text);
+            using TextField = TypeModule<TextFieldHandle>;
+            if (rich) {
+                auto value = latest;
+                Query<RichText> normal;
+                return component.perform(TextField::setRichValue(value, normal));
+            }
+            auto value = latest.text;
+            return component.perform(TextField::setValue(value));
         }();
         if (!result) return result;
         bool current = false;

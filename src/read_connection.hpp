@@ -44,40 +44,31 @@ public:
         return hold().read(component, where);
     }
 
-    Result replace(ComponentWrite& component, Source<T> source, std::string_view bareUnsubscribeSite,
-                   void (*changed)(ComponentWrite&) = nullptr, bool* current = nullptr) {
-        auto next = std::make_shared<Installation>(std::move(source.read));
-        if (!source.subscribe) {
-            auto previous = std::exchange(disconnect_, {});
-            install(next);
-            auto result = component.unsubscribe(std::move(previous), bareUnsubscribeSite);
-            if (current) *current = next->current;
-            return result;
-        }
-        auto result = replaceSubscribed(component, source, next, changed,
-            [&](auto& subscribed, auto& previous) -> Result {
-                previous = std::exchange(disconnect_, std::move(subscribed));
-                install(next);
-                return {};
-            });
-        if (current) *current = next->current;
-        return result;
-    }
-
     // An admitted field subscribes and cancels outside its borrow. Only publication needs the original instance.
     template <class Locate>
     static Result replaceScoped(ComponentWrite& component, Source<T> source, std::string_view site,
-                                void (*changed)(ComponentWrite&), Locate locate, bool& current) {
+                                void (*changed)(ComponentWrite&), Locate locate, bool& current,
+                                bool finishPending = false) {
         auto next = std::make_shared<Installation>(std::move(source.read));
-        auto result = replaceSubscribed(component, source, next, changed,
-            [&](auto& subscribed, auto& previous) {
-                return component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-                    auto& connection = locate(instance);
-                    previous = std::exchange(connection.disconnect_, std::move(subscribed));
-                    connection.install(next);
-                    return {};
-                });
-            });
+        const auto publish = [&](auto& subscribed, auto& previous) {
+            std::shared_ptr<Installation> retired;
+            const auto installLocal = [&](ComponentWrite::Instance& instance) -> Result {
+                auto& connection = locate(instance);
+                previous = std::exchange(connection.disconnect_, std::move(subscribed));
+                retired = std::move(connection.installed_);
+                if (retired) retired->current = false;
+                connection.install(next);
+                return {};
+            };
+            return finishPending ? component.completeSourceInstallation(site, installLocal) :
+                                   component.updateInstance(site, installLocal);
+        };
+        const auto result = [&] {
+            if (source.subscribe || !finishPending) return replaceSubscribed(component, source, next, changed, publish);
+            std::function<void()> bare, previous;
+            if (auto installed = publish(bare, previous); !installed) return installed;
+            return component.unsubscribe(std::move(previous), site);
+        }();
         current = next->current;
         return result;
     }

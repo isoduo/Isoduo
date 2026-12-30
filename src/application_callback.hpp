@@ -21,6 +21,9 @@ public:
     ReplaceableCallback& operator=(Callback callback) { callback_ = shareForReplacement(std::move(callback)); return *this; }
     explicit operator bool() const { return static_cast<bool>(callback_); }
     std::shared_ptr<Callback> hold() noexcept { return callback_; }
+    std::shared_ptr<Callback> replace(std::shared_ptr<Callback> next) noexcept {
+        return std::exchange(callback_, std::move(next));
+    }
 private:
     std::shared_ptr<Callback> callback_;
 };

@@ -28,11 +28,12 @@ public:
     void requestRemoval(const Id& id) { removals_.push_back(id); }
     std::size_t queuedRemovals() const { return removals_.size(); }
 
-    // Borrow sites are string literals, so recording a site requires no allocation.
+    // The site describes the active scope. Even an unnamed scope must block callbacks.
     class Borrow {
     public:
         Borrow(OperationCoordinator& coordinator, std::string_view site)
-            : coordinator_(coordinator), previous_(std::exchange(coordinator.borrowSite_, site)) {}
+            : coordinator_(coordinator), previous_(std::exchange(coordinator.borrowSite_,
+                site.empty() ? std::string_view("unnamed component borrow") : site)) {}
         ~Borrow() { coordinator_.borrowSite_ = previous_; }
         Borrow(const Borrow&) = delete;
         Borrow& operator=(const Borrow&) = delete;

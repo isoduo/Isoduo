@@ -60,9 +60,19 @@ class LayoutRecord {
 public:
     // `placed` is the framework's record, not a copy of it.
     LayoutRecord(UiState& state, const Component& placed);
+    ComponentConfig configuration() const;
+    double lineSpacing() const;
+    int paragraphSpacing() const;
+    std::u16string label() const;
+    std::u16string value() const;
+    JustifyMethod justifyMethod() const;
+    WritingMode writingMode() const;
+    int verticalDigits() const;
     const Component& operator*() const;
     const Component* operator->() const { return &**this; }
 private:
+    friend struct ComponentLayout;
+    const Component& resolve() const;
     UiState& ui_;
     ComponentIdentity identity_;
 };
@@ -185,10 +195,9 @@ enum class Admission { focus, activate, select, copy, edit, cut, paste, undo, re
 // Internal admission categories never cross the public snapshot boundary.
 // What a type needs to say which verbs one semantic node offers; the component and item are enabled, not hidden and not behind a modal.
 struct VerbContext {
-    VerbContext(UiState& state, const Component& asked, const ComponentSnapshot& described,
+    VerbContext(UiState& state, ComponentIdentity identity, const ComponentSnapshot& described,
                 const std::vector<Admission>& admitted, bool isItem)
-        : component(asked), semantics(described), admissions(admitted), item(isItem), ui_(state) {}
-    const Component& component;
+        : semantics(described), admissions(admitted), item(isItem), ui_(state), identity_(std::move(identity)) {}
     const ComponentSnapshot& semantics;
     const std::vector<Admission>& admissions;
     bool item;                                             // the node is one item of the component
@@ -198,12 +207,14 @@ struct VerbContext {
 private:
     friend class UiState;
     UiState& ui_;
+    ComponentIdentity identity_;
 };
 // One semantic verb arriving at a type. invalidArgument() is the common answer for a verb whose argument does not fit.
 struct PerformContext {
-    PerformContext(UiState& state, const NodeRef& target, Verb asked, const Argument& given, const NodeSnapshot& snapshot,
+    PerformContext(UiState& state, ComponentIdentity identity, const NodeRef& target, Verb asked, const Argument& given, const NodeSnapshot& snapshot,
                    std::function<Result()> refusal)
-        : ref(target), verb(asked), argument(given), node(snapshot), invalidArgument(std::move(refusal)), ui_(state) {}
+        : ref(target), verb(asked), argument(given), node(snapshot), invalidArgument(std::move(refusal)),
+          ui_(state), identity_(std::move(identity)) {}
     const NodeRef& ref;
     Verb verb;
     const Argument& argument;
@@ -215,6 +226,7 @@ struct PerformContext {
 private:
     friend class UiState;
     UiState& ui_;
+    ComponentIdentity identity_;
 };
 class ComponentType {
 public:
@@ -350,7 +362,7 @@ int textRow(int lineHeight, double lineSpacing);
 int paragraphGap(const ComponentConfig& component, float scale);
 // The alignment to draw now (#84): the component's own, except that the user's "justified text as left"
 // setting turns justify and distribute into left. Reads of the property itself stay unchanged.
-TextAlign drawnTextAlign(const Component& component, const PresentationSettings& settings);
+TextAlign drawnTextAlign(const ComponentConfig& component, const PresentationSettings& settings);
 // The same rule for an alignment value alone (what UIA reports from a semantic node): the one place that knows it.
 TextAlign drawnTextAlign(TextAlign align, const PresentationSettings& settings);
 

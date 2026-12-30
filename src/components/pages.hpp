@@ -22,7 +22,7 @@ struct PagesState final : InstanceState {
     std::vector<StoredPage> pages;
     std::size_t active = 0, candidate = 0;
     std::weak_ptr<void> switching;  // the active operation owns the guard across application calls
-    StoredCallback<std::function<void(OptionValue, OptionValue)>> changed;
+    ReplaceableCallback<std::function<void(OptionValue, OptionValue)>> changed;
 };
 
 struct PageModule {
@@ -108,11 +108,12 @@ struct PageModule {
                     return {};
                 }); !r) return r;
                 c.refreshTooltips();
-                std::function<void(OptionValue, OptionValue)> changed;
+                std::shared_ptr<std::function<void(OptionValue, OptionValue)>> held;
                 if (auto r = c.updateInstance(name, [&](ComponentWrite::Instance& instance) -> Result {
-                    changed = pagesOf(instance).changed.get();
+                    held = pagesOf(instance).changed.hold();
                     return {};
                 }); !r) return r;
+                const auto changed = held ? *held : std::function<void(OptionValue, OptionValue)>{};
                 if (changed && !c.callApplication("activateTab: notify", [&] { changed(old, chosen); }))
                     return {Status::failed, u"Page change notification failed"};
                 c.invalidate();
@@ -216,8 +217,10 @@ struct PageModule {
         return Operation{name,
             [](const ComponentRead& c, const UsageError&) { return c.configurationAccess(); },
             [&callback, name](ComponentWrite& c) -> Result {
+                auto next = shareForReplacement(std::move(callback));
+                decltype(next) retired;
                 return c.updateInstance(name, [&](ComponentWrite::Instance& instance) -> Result {
-                    pagesOf(instance).changed = std::move(callback);
+                    retired = pagesOf(instance).changed.replace(std::move(next));
                     return {};
                 });
             }};

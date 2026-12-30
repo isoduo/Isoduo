@@ -1117,9 +1117,11 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         const auto batch = confirmationGroups_.snapshot(button.id_, button,
             [&](const ConfirmationMember& member) -> std::optional<ConfirmFieldChange> {
                 std::optional<ConfirmFieldChange> change;
-                withComponentRead(identityOfMember(member), site, [&](const Component&) -> Result {
+                const auto identity = identityOfMember(member);
+                withComponentRead(identity, site, [&](const Component&) -> Result {
+                    const auto instance = readInstance(identity.id_);
                     change = std::visit([&](const auto& handle) {
-                        return fieldAt<std::decay_t<decltype(handle)>>(member.id).draftChange(handle);
+                        return detail::fieldAt<std::decay_t<decltype(handle)>>(instance).draftChange(handle);
                     }, member.field);
                     return {};
                 });
@@ -1133,7 +1135,8 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
                     std::visit([&](const auto& handle) {
                         if (!components_.matches(member.id, handle.lifetime_)) return;
                         const auto borrow = borrowComponent(site);
-                        fieldAt<std::decay_t<decltype(handle)>>(member.id).submitting = submitting;
+                        auto instance = writeInstance(member.id);
+                        detail::fieldAt<std::decay_t<decltype(handle)>>(instance).submitting = submitting;
                     }, member.field);
                 }
             };
@@ -1147,9 +1150,11 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         if (!answer || stopped()) return Result{Status::failed, {}};
         batch.complete(*answer,
             [&](const ConfirmationMember& member, const ConfirmFieldChange& change) {
-                if (withComponentWrite(identityOfMember(member), site, [&](Component&) -> Result {
+                const auto identity = identityOfMember(member);
+                if (withComponentWrite(identity, site, [&](Component&) -> Result {
+                        auto instance = writeInstance(identity.id_);
                         std::visit([&](const auto& handle) {
-                            fieldAt<std::decay_t<decltype(handle)>>(member.id).acceptDraft(change);
+                            detail::fieldAt<std::decay_t<decltype(handle)>>(instance).acceptDraft(change);
                         }, member.field);
                         return {};
                     })) setError(member.id, u"");
@@ -1294,7 +1299,7 @@ std::vector<Verb> detail::UiState::snapshotVerbs(const Component& component, con
         admissions.push_back(Admission::focus);
         type.describeAdmissions(ComponentRead(*this, component), s, admissions);
     }
-    type.verbs({*this, component, s, admissions, item}, verbs);
+    type.verbs({*this, identityOf(component), s, admissions, item}, verbs);
     if (!item && type.confirmPending(ComponentRead(*this, component)) && !s.readOnly) verbs.push_back(Verb::confirm);
     return verbs;
 }

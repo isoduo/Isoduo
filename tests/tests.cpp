@@ -87,24 +87,37 @@ void publicOperationStopsOnInternalError() {
 }
 void applicationEntryDuringBorrowStopsUi() {
     using Policy = detail::TestProbe::CallbackPolicy;
+    using Site = detail::TestProbe::BorrowSite;
+    int entriesWithEmptySite = 0;
+    int entriesWithNestedEmptySite = 0;
     for (auto policy : {Policy::contain, Policy::stop, Policy::stopAndRethrow}) {
-        auto owner = test::createUi();
-        auto button = test::requireValue(owner->addButton({.id = "run"}));
-        auto& state = detail::access(*owner);
-        int entries = 0;
-        const auto result = detail::TestProbe::callDuringBorrow(state, policy, entries);
-        check(entries == 0, "An active component borrow must block application entry");
-        check(result.status == Status::failed, "An attempted application call under a borrow must fail");
-        const auto reason = owner->stopReason();
-        check(reason && reason->kind == StopReasonKind::internalError,
-              "Borrow violations must stop the UI as framework-internal errors");
+        for (auto site : {Site::named, Site::empty, Site::nestedEmpty}) {
+            auto owner = test::createUi();
+            auto button = test::requireValue(owner->addButton({.id = "run"}));
+            auto& state = detail::access(*owner);
+            int entries = 0;
+            const auto result = detail::TestProbe::callDuringBorrow(state, policy, entries, site);
+            if (entries != 0 && site != Site::named) {
+                (site == Site::empty ? entriesWithEmptySite : entriesWithNestedEmptySite) += entries;
+                continue;
+            }
+            check(entries == 0, "An active component borrow must block application entry");
+            check(result.status == Status::failed, "An attempted application call under a borrow must fail");
+            const auto reason = owner->stopReason();
+            check(reason && reason->kind == StopReasonKind::internalError,
+                  "Borrow violations must stop the UI as framework-internal errors");
 #ifndef NDEBUG
-        check(reason->where.find("TestProbe::callDuringBorrow") != std::string::npos,
-              "Debug stop reason must identify the active borrow");
+            const auto label = site == Site::named ? "TestProbe::callDuringBorrow" : "unnamed component borrow";
+            check(reason->where.ends_with(label),
+                  "Debug stop reason must identify the active borrow");
 #endif
-        check(button.invoke().status == Status::failed && owner->stopReason() == reason,
-              "Subsequent work must keep the first stop reason");
+            check(button.invoke().status == Status::failed && owner->stopReason() == reason,
+                  "Subsequent work must keep the first stop reason");
+        }
     }
+    const auto emptySiteEntries = "Application entries under empty borrow sites: direct=" + std::to_string(entriesWithEmptySite) +
+                                  ", nested=" + std::to_string(entriesWithNestedEmptySite);
+    check(entriesWithEmptySite == 0 && entriesWithNestedEmptySite == 0, emptySiteEntries.c_str());
     auto other = test::createUi();
     auto button = test::requireValue(other->addButton({.id = "run"}));
     int entries = 0;

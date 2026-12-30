@@ -32,7 +32,8 @@ public:
     Query<TextSpan> paragraphAt(std::string_view id, unsigned offset);
     Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward);
     const Component* find(std::string_view id) const;
-    ComponentHandle layoutHandle(std::string_view id);
+    ComponentHandle layoutHandle(const NodeSnapshot& node);
+    bool currentComponent(const NodeSnapshot& node) const;
 
     // Events.
     Query<Subscription> subscribeSemantics(std::function<void(const SemanticEvent&)> callback);

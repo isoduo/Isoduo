@@ -638,6 +638,13 @@ public:
     }
 private:
     OperationCoordinator::Borrow borrowComponent(std::string_view site) { return {operations_, site}; }
+    template <class Cleanup>
+    void cleanUpInstance(const ComponentWrite& component, std::string_view site, Cleanup&& cleanup) {
+        if (!component.identity_ || !sameInstance(*component.identity_)) return;
+        const auto borrow = borrowComponent(site);
+        auto instance = writeInstance(component.identity_->id_);
+        cleanup(instance);
+    }
     // Only foundation-local steps receive a record. Results carry owned status and text.
     template <class Read>
     Result withComponentRead(const ComponentIdentity& identity, std::string_view site, Read&& read) {

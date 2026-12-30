@@ -57,7 +57,7 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     // While the policy refuses the source's value: the error the field showed before, to put back.
     std::optional<std::u16string> errorBeforeRefusal;
     // Replaces the source (replaceSource's rules) and reads the new one. The caller has validated it.
-    Result connect(ComponentWrite& component, Source<Read> next);
+    static Result connect(ComponentWrite& component, Source<Read> next);
     // Reads the source and reconciles, inside the caller's operation. A read that removed the component, or asked
     // to, changes nothing; a refused value changes only the field's error, which the next accepted value restores.
     // `connecting`: a new source was just installed, so a value the field cannot hold still asks for a repaint.
@@ -77,12 +77,12 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     void acceptDraft(const ConfirmFieldChange& written);
     // The two halves of the handle's confirm(): hand the draft to the confirmed write; a refusal shows its message on the
     // field and focuses it. A text field also waits for its composition, and its write carries its styles.
-    Result checkConfirm(const ComponentRead& component, const UsageError& usage) const;
+    static Result checkConfirm(const ComponentRead& component, const UsageError& usage);
     static Result confirmDraft(ComponentWrite& component);
     // The two halves of the handle's useLatest(): the draft is dropped for the latest source value. A text field takes it as an
     // edit that is not written back, so history and styles follow; it may do so while only its configuration is accessible.
-    Result checkUseLatest(const ComponentRead& component, const UsageError& usage) const;
-    Result useLatest(ComponentWrite& component);
+    static Result checkUseLatest(const ComponentRead& component, const UsageError& usage);
+    static Result useLatest(ComponentWrite& component);
 private:
     static Result submit(ComponentWrite& component, bool command, std::optional<Change<Handle>> change = {})
         requires (!std::is_same_v<Handle, TextFieldHandle> && keepsDraft<Handle>);
@@ -112,11 +112,11 @@ template <class Connection> struct FieldInstance : InstanceState {
 template <class Handle> struct FieldKind;
 template <class Handle> using ConnectionOf = typename FieldKind<Handle>::Connection;
 // The connection of a component known to be a field of this kind; a missing one is an internal framework error.
-template <class Handle> const ConnectionOf<Handle>& fieldAt(const ComponentRead& c) {
+template <class Handle> const ConnectionOf<Handle>& fieldAt(const ComponentRead::Instance& c) {
     if (const auto* state = c.state<FieldInstance<ConnectionOf<Handle>>>()) return state->connection;
     throw std::logic_error("Component has no field state");
 }
-template <class Handle> ConnectionOf<Handle>& fieldAt(ComponentWrite& c) {
+template <class Handle> ConnectionOf<Handle>& fieldAt(ComponentWrite::Instance& c) {
     if (auto* state = c.state<FieldInstance<ConnectionOf<Handle>>>()) return state->connection;
     throw std::logic_error("Component has no field state");
 }
@@ -133,7 +133,7 @@ auto sourceOperation(Source<Value>& source) {
                 return usage(std::u16string(FieldPolicy<Handle>::sourceRefusal));
             return {};
         },
-        [&source](ComponentWrite& c) -> Result { return fieldAt<Handle>(c).connect(c, std::move(source)); }};
+        [&source](ComponentWrite& c) -> Result { return ConnectionOf<Handle>::connect(c, std::move(source)); }};
 }
 // The write paths every field that keeps a draft shares (#94).
 template <class Handle, class Write>
@@ -142,14 +142,25 @@ auto fieldWriteOperation(Write write, bool immediate) {
     return Operation{immediate ? "connectImmediate" : "connectConfirmed",
         [provided, immediate](const ComponentRead& c, const UsageError& usage) -> Result {
             if (auto access = c.configurationAccess(); !access) return access;
-            if (!fieldAt<Handle>(c).acceptsWrite(immediate, c.hasGroupWriteTiming()) || !provided)
+            const bool groupWrite = c.hasGroupWriteTiming();
+            bool accepts = false;
+            if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                    accepts = fieldAt<Handle>(instance).acceptsWrite(immediate, groupWrite);
+                    return {};
+                }); !access) return access;
+            if (!accepts || !provided)
                 return usage(u"Provide a write callback for an ungrouped connected source");
             return {};
         },
         [immediate, write = std::move(write)](ComponentWrite& c) mutable -> Result {
-            auto& field = fieldAt<Handle>(c);
-            (immediate ? field.immediate : field.confirmed) = std::move(write);
-            return {};
+            auto next = shareForReplacement(std::move(write));
+            decltype(next) retired;
+            return c.updateInstance(immediate ? "connectImmediate" : "connectConfirmed",
+                [&](ComponentWrite::Instance& instance) -> Result {
+                    auto& field = fieldAt<Handle>(instance);
+                    retired = (immediate ? field.immediate : field.confirmed).replace(std::move(next));
+                    return {};
+                });
         }};
 }
 // The same under `name` (empty: the engine's), with a check of the kind's own that runs before the engine's.
@@ -166,12 +177,12 @@ auto checkedWriteOperation(Write write, bool immediate, std::string_view name, C
 // The handle's confirm() and useLatest().
 template <class Handle> auto confirmOperation(std::string_view name) {
     return Operation{name,
-        [](const ComponentRead& c, const UsageError& usage) -> Result { return fieldAt<Handle>(c).checkConfirm(c, usage); },
+        [](const ComponentRead& c, const UsageError& usage) -> Result { return ConnectionOf<Handle>::checkConfirm(c, usage); },
         [](ComponentWrite& c) -> Result { return ConnectionOf<Handle>::confirmDraft(c); }};
 }
 template <class Handle> auto useLatestOperation(std::string_view name) {
     return Operation{name,
-        [](const ComponentRead& c, const UsageError& usage) -> Result { return fieldAt<Handle>(c).checkUseLatest(c, usage); },
-        [](ComponentWrite& c) -> Result { return fieldAt<Handle>(c).useLatest(c); }};
+        [](const ComponentRead& c, const UsageError& usage) -> Result { return ConnectionOf<Handle>::checkUseLatest(c, usage); },
+        [](ComponentWrite& c) -> Result { return ConnectionOf<Handle>::useLatest(c); }};
 }
 }

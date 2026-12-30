@@ -14,6 +14,7 @@ struct TestProbe {
     // Whether a semantic snapshot is reading the components while no operation runs.
     static bool readingSnapshot(const UiState& ui);
     enum class CallbackPolicy { contain, stop, stopAndRethrow };
-    static Result callDuringBorrow(UiState& ui, CallbackPolicy policy, int& entries);
+    enum class BorrowSite { named, empty, nestedEmpty };
+    static Result callDuringBorrow(UiState& ui, CallbackPolicy policy, int& entries, BorrowSite site = BorrowSite::named);
 };
 }
