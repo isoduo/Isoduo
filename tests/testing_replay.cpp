@@ -19,7 +19,7 @@ TEST(TraceReplay, RejectsMalformedBeforeCreatingScenario) {
 namespace {
 
 using namespace std::chrono_literals;
-using Event = TraceEvent;
+using Event = TraceEventKind;
 using Token = TraceToken;
 
 constexpr TraceReplayStep settingsSteps[]{
@@ -100,7 +100,7 @@ struct SettingsScenario {
     }
 };
 
-TraceReplayResult runSettings(std::string_view trace, TraceFixture fixture,
+TraceReplayResult runSettings(std::string_view trace, TraceFixtureKind fixture,
                               std::shared_ptr<SettingsScenario>& scenario) {
     return replayTrace(trace, {fixture, settingsSteps}, [&]() -> TraceReplayDriver {
         scenario = std::make_shared<SettingsScenario>();
@@ -135,7 +135,7 @@ TEST(TraceReplay, ReproducesAcceptedAndDeniedSavesInFreshApplications) {
         for (int attempt = 0; attempt < 2; ++attempt) {
             std::shared_ptr<SettingsScenario> scenario;
             const auto result = runSettings(deny ? deniedTrace : acceptedTrace,
-                deny ? TraceFixture::settingsDenied : TraceFixture::settingsAccepted, scenario);
+                deny ? TraceFixtureKind::settingsDenied : TraceFixtureKind::settingsAccepted, scenario);
             ASSERT_EQ(result.status, TraceReplayStatus::matched) << result.sequence;
             EXPECT_EQ(result.sequence, 7u);
             ASSERT_TRUE(scenario);
@@ -157,7 +157,7 @@ TEST(TraceReplay, ReproducesWindowsLineEndings) {
         trace += character;
     }
     std::shared_ptr<SettingsScenario> scenario;
-    const auto result = runSettings(trace, TraceFixture::settingsDenied, scenario);
+    const auto result = runSettings(trace, TraceFixtureKind::settingsDenied, scenario);
     ASSERT_EQ(result.status, TraceReplayStatus::matched) << result.sequence;
     ASSERT_TRUE(scenario);
     EXPECT_EQ(scenario->saves, 1);
@@ -167,7 +167,7 @@ TEST(TraceReplay, ReproducesWindowsLineEndings) {
 TEST(TraceReplay, StopsBeforeTheNextCheckpoint) {
     const auto changed = replaced(deniedTrace, "5 0 4 1 0 1 1", "5 0 4 1 0 0 1");
     std::shared_ptr<SettingsScenario> scenario;
-    const auto result = runSettings(changed, TraceFixture::settingsDenied, scenario);
+    const auto result = runSettings(changed, TraceFixtureKind::settingsDenied, scenario);
     ASSERT_EQ(result.status, TraceReplayStatus::diverged);
     EXPECT_EQ(result.sequence, 5u);
     ASSERT_TRUE(result.expected);
@@ -183,15 +183,15 @@ TEST(TraceReplay, StopsBeforeTheNextCheckpoint) {
 }
 
 TEST(TraceReplay, RejectsUnsupportedUnavailableAndIncompatibleInputBeforeSetup) {
-    auto reject = [](std::string_view trace, TraceFixture fixture, TraceReplayStatus status) {
+    auto reject = [](std::string_view trace, TraceFixtureKind fixture, TraceReplayStatus status) {
         std::shared_ptr<SettingsScenario> scenario;
         EXPECT_EQ(runSettings(trace, fixture, scenario).status, status);
         EXPECT_FALSE(scenario);
     };
-    const auto fixture = TraceFixture::settingsDenied;
+    const auto fixture = TraceFixtureKind::settingsDenied;
     reject(replaced(deniedTrace, "trace 1", "trace 2"), fixture, TraceReplayStatus::unsupportedVersion);
     reject(replaced(deniedTrace, "0 0 1 2", "0 0 1 0"), fixture, TraceReplayStatus::unavailableInput);
-    reject(deniedTrace, TraceFixture::settingsAccepted, TraceReplayStatus::incompatibleSetup);
+    reject(deniedTrace, TraceFixtureKind::settingsAccepted, TraceReplayStatus::incompatibleSetup);
     reject(replaced(deniedTrace, "end complete", "end incomplete"), fixture, TraceReplayStatus::malformed);
     reject(replaced(deniedTrace, "2 0 2", "3 0 2"), fixture, TraceReplayStatus::malformed);
     reject(replaced(deniedTrace, "2 0 2", "2 1 2"), fixture, TraceReplayStatus::malformed);
@@ -203,9 +203,9 @@ TEST(TraceReplay, RejectsUnsupportedUnavailableAndIncompatibleInputBeforeSetup) 
         tooManyRecords += std::to_string(index) + " 0 4 1 0 0 0\n";
     tooManyRecords += "end complete\n";
     reject(tooManyRecords, fixture, TraceReplayStatus::malformed);
-    reject("isoduo-trace 1 3\n0 60001 9 9 0 0 0\nend complete\n", TraceFixture::editor,
+    reject("isoduo-trace 1 3\n0 60001 9 9 0 0 0\nend complete\n", TraceFixtureKind::editor,
            TraceReplayStatus::malformed);
-    reject("isoduo-trace 1 3\n0 0 9 9 6 0 0\nend complete\n", TraceFixture::editor,
+    reject("isoduo-trace 1 3\n0 0 9 9 6 0 0\nend complete\n", TraceFixtureKind::editor,
            TraceReplayStatus::unavailableInput);
     const auto result = replayTrace(deniedTrace, {fixture, settingsSteps}, [] { return TraceReplayDriver{}; });
     EXPECT_EQ(result.status, TraceReplayStatus::incompatibleSetup);
@@ -336,7 +336,7 @@ struct EditorScenario {
 
 TraceReplayResult runEditor(std::string_view trace, std::shared_ptr<EditorScenario>& scenario,
                             bool requestFrame = true) {
-    return replayTrace(trace, {TraceFixture::editor, editorSteps}, [&]() -> TraceReplayDriver {
+    return replayTrace(trace, {TraceFixtureKind::editor, editorSteps}, [&]() -> TraceReplayDriver {
         scenario = std::make_shared<EditorScenario>();
         if (!scenario->attach(requestFrame)) return {};
         return [owner = scenario](auto step, auto time, auto& context) { owner->drive(step, time, context); };
@@ -411,7 +411,7 @@ TEST(TraceReplay, ReproducesSettingsSidecar) {
         }
     }
     std::shared_ptr<SettingsScenario> scenario;
-    const auto result = runSettings(trace, TraceFixture::settingsDenied, scenario);
+    const auto result = runSettings(trace, TraceFixtureKind::settingsDenied, scenario);
     EXPECT_EQ(result.status, TraceReplayStatus::matched) << "Sequence " << result.sequence
         << ", expected " << describe(result.expected)
         << ", actual " << describe(result.actual);

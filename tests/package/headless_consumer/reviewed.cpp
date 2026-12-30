@@ -117,18 +117,18 @@ void render(const Row& row, std::string_view mode, const fs::path& references, c
         require(session->setPointerPage(appearance, measure, [tree] { return tree; },
                                         row.width, row.height, row.scale), "attach showcase pointer input");
         // The first move arranges the page so we can aim at the visible button.
-        require(session->pointer(PointerEvent::move, -1, -1).result, "arrange showcase");
+        require(session->pointer(PointerEventKind::move, -1, -1).result, "arrange showcase");
         const auto save = requireValue(session->node({"active"}));
         check(save.bounds.has_value(), "Save must have visible bounds");
         const auto& bounds = *save.bounds;
         const int x = bounds.x + bounds.w / 2;
         const int y = bounds.y + bounds.h / 2;
-        const auto move = session->pointer(PointerEvent::move, x, y);
+        const auto move = session->pointer(PointerEventKind::move, x, y);
         check(move && move.hit == save.ref, "move to Save");
         // Headless input has no active native window to track mouse hover.
         require(ui.simulateHover(active), "hover over Save");
         if (chinese) {
-            const auto press = session->pointer(PointerEvent::press, x, y);
+            const auto press = session->pointer(PointerEventKind::press, x, y);
             check(press && press.hit == save.ref && press.captured, "press and hold Save");
         }
         check(requireValue(ui.hover()) == HoverTarget{"active"}, "Save must remain hovered");

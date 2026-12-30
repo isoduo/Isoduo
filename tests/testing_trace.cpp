@@ -32,7 +32,7 @@ Outcome settings(TestingTrace* trace, bool deny, bool blank) {
     demo.onSave([&](const auto& document) {
         ++writes;
         check(document.name == u"TRACE_PRIVATE_DRAFT", "Save receives the edited draft");
-        if (trace) trace->record(TraceEvent::service, TraceToken::save,
+        if (trace) trace->record(TraceEventKind::service, TraceToken::save,
                                 deny ? Status::invalidValue : Status::ok);
         return deny ? std::u16string(u"TRACE_PRIVATE_DENIAL") : std::u16string{};
     }, u"TRACE_PRIVATE_PATH");
@@ -40,15 +40,15 @@ Outcome settings(TestingTrace* trace, bool deny, bool blank) {
     auto field = session.node({"general.name"});
     check(bool(field), "Resolve display name");
     const auto draft = blank ? TraceToken::blank : TraceToken::syntheticDraft;
-    if (trace) trace->record(TraceEvent::setValue, draft);
+    if (trace) trace->record(TraceEventKind::setValue, draft);
     const auto edit = session.perform(*field.get(), Verb::setValue,
                                       std::u16string(blank ? u" " : u"TRACE_PRIVATE_DRAFT"));
-    if (trace) trace->record(TraceEvent::result, draft, edit.status);
+    if (trace) trace->record(TraceEventKind::result, draft, edit.status);
     auto save = session.node({"app.save"});
     check(bool(save), "Resolve Save");
-    if (trace) trace->record(TraceEvent::invoke, TraceToken::save);
+    if (trace) trace->record(TraceEventKind::invoke, TraceToken::save);
     const auto result = session.perform(*save.get(), Verb::invoke);
-    if (trace) trace->record(TraceEvent::result, TraceToken::save, result.status);
+    if (trace) trace->record(TraceEventKind::result, TraceToken::save, result.status);
 
     auto dialog = session.node({"app.error_dialog"});
     auto focus = session.node({blank ? "general.name" : "app.error_dialog.ok"});
@@ -57,8 +57,8 @@ Outcome settings(TestingTrace* trace, bool deny, bool blank) {
     const Outcome observed{edit.status, result.status, writes, dirtyCallbacks, demo.isDirty(), !dialog.get()->hidden,
                            save.get()->blockedByModal, focus.get()->focused};
     if (trace) {
-        trace->record(TraceEvent::checkpoint, TraceToken::save, Status::ok, observed.dirty, observed.blocked);
-        trace->record(TraceEvent::checkpoint, TraceToken::dialog, Status::ok, observed.dialog, observed.focus);
+        trace->record(TraceEventKind::checkpoint, TraceToken::save, Status::ok, observed.dirty, observed.blocked);
+        trace->record(TraceEventKind::checkpoint, TraceToken::dialog, Status::ok, observed.dialog, observed.focus);
     }
     return observed;
 }
@@ -77,7 +77,7 @@ void publish(const TestingTrace& trace) {
 }
 
 int main() {
-    TestingTrace denied(TraceFixture::settingsDenied);
+    TestingTrace denied(TraceFixtureKind::settingsDenied);
     const Outcome denial{Status::ok, Status::invalidValue, 1, 2, true, true, true, true};
     const auto uncaptured = settings(nullptr, true, false);
     const auto captured = settings(&denied, true, false);
@@ -95,22 +95,22 @@ int main() {
           "6 0 4 4 0 1 1\n"
           "end complete\n", "Trace preserves safe ordered settings observations");
 
-    TestingTrace accepted(TraceFixture::settingsAccepted);
+    TestingTrace accepted(TraceFixtureKind::settingsAccepted);
     const Outcome success{Status::ok, Status::ok, 1, 3, false, false, false, false};
     check(settings(nullptr, false, false) == success && settings(&accepted, false, false) == success,
           "Successful save calls the service once and clears changes");
-    TestingTrace invalid(TraceFixture::settingsBlank);
+    TestingTrace invalid(TraceFixtureKind::settingsBlank);
     const Outcome blank{Status::ok, Status::invalidValue, 0, 2, true, false, false, true};
     check(settings(nullptr, true, true) == blank && settings(&invalid, true, true) == blank,
           "Blank name focuses the field and skips the save service");
 
-    TestingTrace bounded(TraceFixture::settingsDenied);
+    TestingTrace bounded(TraceFixtureKind::settingsDenied);
     for (std::size_t index = 0; index < TestingTrace::capacity; ++index)
-        bounded.record(TraceEvent::text, TraceToken::unavailable);
+        bounded.record(TraceEventKind::text, TraceToken::unavailable);
     check(bounded.encode().ends_with("63 0 6 0 0 0 0\nend complete\n"), "Capture exactly the event limit");
-    bounded.record(TraceEvent::invoke, TraceToken::save);
+    bounded.record(TraceEventKind::invoke, TraceToken::save);
     check(bounded.encode().ends_with("63 0 6 0 0 0 0\nend incomplete\n"), "Overflow preserves the prefix");
-    TestingTrace timed(TraceFixture::editor);
+    TestingTrace timed(TraceFixtureKind::editor);
     timed.advance(std::chrono::milliseconds(-1), Status::invalidValue);
     timed.advance(TestingTrace::maxTime, Status::ok);
     timed.advance(std::chrono::milliseconds(1), Status::ok);

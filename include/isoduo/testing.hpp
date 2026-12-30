@@ -26,9 +26,9 @@ struct CpuPngComparison {
     std::size_t differentPixels;
 };
 
-enum class PointerEvent { move, press, release, cancel };
+enum class PointerEventKind { move, press, release, cancel };
 
-struct PointerReport {
+struct PointerResult {
     Result result;
     std::optional<NodeRef> hit;
     bool captured = false;
@@ -38,8 +38,8 @@ struct PointerReport {
 
 // Version 1 fixture recipes and aliases. Their numeric values are part of the
 // trace format. Only synthetic fixtures should use these identifiers.
-enum class TraceFixture { settingsDenied, settingsAccepted, settingsBlank, editor };
-enum class TraceEvent {
+enum class TraceFixtureKind { settingsDenied, settingsAccepted, settingsBlank, editor };
+enum class TraceEventKind {
     result, setValue, invoke, service, checkpoint, click, text, keyDown,
     keyUp, advance, frame, frameDelivered
 };
@@ -55,8 +55,8 @@ public:
     static constexpr std::size_t capacity = 64;
     static constexpr std::chrono::milliseconds maxTime{60000};
 
-    explicit TestingTrace(TraceFixture fixture) noexcept : fixture_(fixture) {}
-    void record(TraceEvent event, TraceToken token, Status status = Status::ok,
+    explicit TestingTrace(TraceFixtureKind fixture) noexcept : fixture_(fixture) {}
+    void record(TraceEventKind event, TraceToken token, Status status = Status::ok,
                 bool first = false, bool second = false) noexcept;
     void advance(std::chrono::milliseconds amount, Status status) noexcept;
     [[nodiscard]] std::string encode() const;
@@ -64,13 +64,13 @@ public:
 private:
     struct Entry {
         std::chrono::milliseconds tick;
-        TraceEvent event;
+        TraceEventKind event;
         TraceToken token;
         Status status;
         bool first;
         bool second;
     };
-    TraceFixture fixture_;
+    TraceFixtureKind fixture_;
     std::array<Entry, capacity> entries_{};
     std::size_t count_ = 0;
     std::chrono::milliseconds tick_{0};
@@ -78,7 +78,7 @@ private:
 };
 
 struct TraceReplayStep {
-    TraceEvent event;
+    TraceEventKind event;
     TraceToken token;
     bool operator==(const TraceReplayStep&) const = default;
 };
@@ -104,7 +104,7 @@ struct TraceReplayResult {
 };
 
 struct TraceReplayConfig {
-    TraceFixture fixture = TraceFixture::settingsDenied;
+    TraceFixtureKind fixture = TraceFixtureKind::settingsDenied;
     // The fixed public operation and observation sequence supported by this
     // fresh fixture. This declares aliases and order without running the UI.
     std::span<const TraceReplayStep> steps = {};
@@ -181,13 +181,13 @@ public:
     [[nodiscard]] Result setPointerPage(const Appearance& appearance, TextMeasure& measure,
                                         std::function<layout::Node()> page, int width, int height, float scale = 1.f);
     // Coordinates and viewport dimensions are physical client pixels.
-    [[nodiscard]] PointerReport pointer(PointerEvent event, int x = 0, int y = 0);
+    [[nodiscard]] PointerResult pointer(PointerEventKind event, int x = 0, int y = 0);
     // Wheel amount follows host convention: positive scrolls toward the start.
-    [[nodiscard]] PointerReport scroll(int x, int y, int amount, bool horizontal = false);
+    [[nodiscard]] PointerResult scroll(int x, int y, int amount, bool horizontal = false);
     // Targeted gestures use the current visible bounds of this snapshot's instance.
     // A covered target reports the component at that point and refuses the gesture.
-    [[nodiscard]] PointerReport click(const NodeSnapshot& target);
-    [[nodiscard]] PointerReport doubleClick(const NodeSnapshot& target);
+    [[nodiscard]] PointerResult click(const NodeSnapshot& target);
+    [[nodiscard]] PointerResult doubleClick(const NodeSnapshot& target);
 
     // Advance the core timeline and service due tooltip timers without delivering frame callbacks or painting.
     // The first advance enables active-window tooltip behavior on a headless UI.

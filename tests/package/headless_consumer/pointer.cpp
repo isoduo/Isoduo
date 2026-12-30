@@ -62,22 +62,22 @@ void occlusionAndEvents() {
     const Rect bounds = *focused.get()->bounds;
     const int x = bounds.x + bounds.w / 2;
     const int y = bounds.y + bounds.h / 2;
-    check(session.pointer(PointerEvent::move, x, y).hit == target.get()->ref, "Move hits the scaled button");
-    check(session.pointer(PointerEvent::press, x, y).captured && backCalls == 3, "Press captures without invoking");
-    check(!session.pointer(PointerEvent::release, -1, -1).captured && backCalls == 3,
+    check(session.pointer(PointerEventKind::move, x, y).hit == target.get()->ref, "Move hits the scaled button");
+    check(session.pointer(PointerEventKind::press, x, y).captured && backCalls == 3, "Press captures without invoking");
+    check(!session.pointer(PointerEventKind::release, -1, -1).captured && backCalls == 3,
           "Release outside frees capture without invoking");
-    check(session.pointer(PointerEvent::press, x, y).captured, "Second press captures");
-    check(!session.pointer(PointerEvent::cancel).captured && session.pointer(PointerEvent::release, x, y) &&
+    check(session.pointer(PointerEventKind::press, x, y).captured, "Second press captures");
+    check(!session.pointer(PointerEventKind::cancel).captured && session.pointer(PointerEventKind::release, x, y) &&
           backCalls == 3, "Cancelled press leaves nothing to release");
-    check(session.pointer(PointerEvent::press, x, y).captured, "Explicit press captures");
-    const auto released = session.pointer(PointerEvent::release, x, y);
+    check(session.pointer(PointerEventKind::press, x, y).captured, "Explicit press captures");
+    const auto released = session.pointer(PointerEventKind::release, x, y);
     const auto explicitFocus = session.node({"back"});
     check(released && !released.captured && backCalls == 4 && explicitFocus && explicitFocus.get()->focused,
           "Explicit pair invokes once and retains focus");
-    check(session.pointer(PointerEvent::press, x, y).captured && back.get()->remove(), "Remove the pressed button");
+    check(session.pointer(PointerEventKind::press, x, y).captured && back.get()->remove(), "Remove the pressed button");
     back = ui.addButton({.id = "back", .label = u"Back"});
     check(back && back.get()->bind([&] { ++backCalls; return Result{}; }), "Reuse the pressed button identifier");
-    check(!session.pointer(PointerEvent::release, x, y).captured && backCalls == 4,
+    check(!session.pointer(PointerEventKind::release, x, y).captured && backCalls == 4,
           "Release never invokes the replacement");
     check(session.click(*target.get()).result.status == Status::notFound, "Stale snapshot refuses targeted input");
 }
@@ -117,7 +117,7 @@ void expiredPointerBorrow() {
     check(attached && (*attached.get())->setPointerPage(webAppearance(), measure,
           [] { return layout::column({}); }, 320, 240), "Attach pointer input to the borrowed UI");
     created.get()->reset();
-    check((*attached.get())->pointer(PointerEvent::cancel).result.status == Status::notFound,
+    check((*attached.get())->pointer(PointerEventKind::cancel).result.status == Status::notFound,
           "Pointer operation on an expired borrow reports notFound");
 }
 
@@ -136,7 +136,7 @@ InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
         bool writeText(std::u16string_view) override { return false; }
         Query<std::u16string> readText() override {
             ++reads;
-            if (trace) trace->record(TraceEvent::service, TraceToken::clipboardText);
+            if (trace) trace->record(TraceEventKind::service, TraceToken::clipboardText);
             return {Status::ok, {}, u"\u8CBC\u4E0A"};
         }
     };
@@ -159,7 +159,7 @@ InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
           }, [](std::function<void()>) { return [] {}; }}) &&
           field.get()->connectImmediate([&](const Change<TextFieldHandle>& change) {
               ++counts.changes;
-              check(session.pointer(PointerEvent::cancel).result.status == Status::busy &&
+              check(session.pointer(PointerEventKind::cancel).result.status == Status::busy &&
                     session.textInput(u"nested").status == Status::busy, "Reject nested input");
               value = change.value;
               return Result{};
@@ -177,31 +177,31 @@ InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
     check(bool(editor), "Resolve editor");
     const auto clicked = session.click(*editor.get());
     check(bool(clicked), "Focus the editor by clicking it");
-    if (trace) trace->record(TraceEvent::click, TraceToken::editor, clicked.result.status,
+    if (trace) trace->record(TraceEventKind::click, TraceToken::editor, clicked.result.status,
                             clicked.hit == editor.get()->ref, clicked.captured);
     auto focused = session.node({"editor"});
     check(focused && focused.get()->focused, "Click gives the editor focus");
     const auto inserted = session.textInput(u"A");
-    if (trace) trace->record(TraceEvent::text, TraceToken::committedText, inserted.status);
+    if (trace) trace->record(TraceEventKind::text, TraceToken::committedText, inserted.status);
     check(bool(inserted), "Accept committed text with the pointer attached");
-    if (trace) trace->record(TraceEvent::keyDown, TraceToken::pasteShortcut);
+    if (trace) trace->record(TraceEventKind::keyDown, TraceToken::pasteShortcut);
     const auto pasted = session.keyDown({Key::other, false, true, false, u'V'});
-    if (trace) trace->record(TraceEvent::result, TraceToken::pasteShortcut, pasted.status);
+    if (trace) trace->record(TraceEventKind::result, TraceToken::pasteShortcut, pasted.status);
     check(pasted && service.reads == 1 &&
           value == u"A\u8CBC\u4E0A", "Paste once through the session clipboard");
     int frames = 0;
     check(area.get()->onFrame([&](const FrameInfo& frame) {
         ++frames;
-        if (trace) trace->record(TraceEvent::frameDelivered, TraceToken::clock);
+        if (trace) trace->record(TraceEventKind::frameDelivered, TraceToken::clock);
         check(frame.time.time_since_epoch() == 16ms, "Use the virtual timeline");
         return Result{};
     }) && area.get()->requestFrame(), "Request one frame");
     const auto advanced = session.advanceTime(16ms);
     if (trace) trace->advance(16ms, advanced.status);
     check(advanced && frames == 0, "Advance without dispatch");
-    if (trace) trace->record(TraceEvent::frame, TraceToken::clock);
+    if (trace) trace->record(TraceEventKind::frame, TraceToken::clock);
     const auto frame = session.runFrame();
-    if (trace) trace->record(TraceEvent::result, TraceToken::clock, frame.status);
+    if (trace) trace->record(TraceEventKind::result, TraceToken::clock, frame.status);
     check(frame && frames == 1 && session.runUntilIdle(0, 1ms), "Dispatch once and reach idle");
     check(counts.changes == 2, "Committed text and paste each edit once");
     return counts;
@@ -210,7 +210,7 @@ InputCounts combinedInputAndFrames(TestingTrace* trace = nullptr) {
 
 int main() {
     const auto counts = combinedInputAndFrames();
-    TestingTrace trace(TraceFixture::editor);
+    TestingTrace trace(TraceFixtureKind::editor);
     check(combinedInputAndFrames(&trace) == counts, "Capture preserves source, edit and page callback counts");
     check(trace.encode() ==
           "isoduo-trace 1 3\n"

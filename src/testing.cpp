@@ -8,11 +8,11 @@
 
 namespace isoduo {
 
-void TestingTrace::record(TraceEvent event, TraceToken token, Status status,
+void TestingTrace::record(TraceEventKind event, TraceToken token, Status status,
                           bool first, bool second) noexcept {
     if (incomplete_) return;
     if (count_ == capacity ||
-        static_cast<unsigned>(event) > static_cast<unsigned>(TraceEvent::frameDelivered) ||
+        static_cast<unsigned>(event) > static_cast<unsigned>(TraceEventKind::frameDelivered) ||
         static_cast<unsigned>(token) > static_cast<unsigned>(TraceToken::clock) ||
         static_cast<unsigned>(status) > static_cast<unsigned>(Status::rendererFailed)) {
         incomplete_ = true;
@@ -29,12 +29,12 @@ void TestingTrace::advance(std::chrono::milliseconds amount, Status status) noex
         }
         tick_ += amount;
     }
-    record(TraceEvent::advance, TraceToken::clock, status);
+    record(TraceEventKind::advance, TraceToken::clock, status);
 }
 
 std::string TestingTrace::encode() const {
     const auto fixture = static_cast<unsigned>(fixture_);
-    if (fixture > static_cast<unsigned>(TraceFixture::editor)) return {};
+    if (fixture > static_cast<unsigned>(TraceFixtureKind::editor)) return {};
     std::ostringstream output;
     output.imbue(std::locale::classic());
     output << "isoduo-trace 1 " << fixture << '\n';
@@ -133,13 +133,13 @@ Result TestingSession::setPointerPage(const Appearance& appearance, TextMeasure&
 }
 
 namespace {
-PointerReport pointerFailure(Status status, std::u16string message = {}) {
+PointerResult pointerFailure(Status status, std::u16string message = {}) {
     return {{status, std::move(message)}, {}, false, {}};
 }
 
 template<class Operation>
-PointerReport pointerOperation(detail::UiState& state, Operation&& operation) {
-    PointerReport report;
+PointerResult pointerOperation(detail::UiState& state, Operation&& operation) {
+    PointerResult report;
     report.result = detail::publicOperation(&state, [&] {
         report = operation();
         return std::move(report.result);
@@ -154,23 +154,23 @@ std::optional<NodeRef> pointerHit(const Frame& frame, int x, int y) {
 }
 }
 
-PointerReport TestingSession::pointer(PointerEvent event, int x, int y) {
+PointerResult TestingSession::pointer(PointerEventKind event, int x, int y) {
     auto current = ui();
     if (!current) return pointerFailure(current.status, std::move(current.message));
     if (!pointer_) return pointerFailure(Status::notSupported);
     if (pointer_->sending) return pointerFailure(Status::busy);
     auto& input = *pointer_;
-    return pointerOperation(detail::access(**current.get()), [&]() -> PointerReport {
+    return pointerOperation(detail::access(**current.get()), [&]() -> PointerResult {
         const PointerState::InputScope scope(input.sending);
-        if (event == PointerEvent::cancel) {
+        if (event == PointerEventKind::cancel) {
             input.host.cancelPointer();
             return {};
         }
         detail::PointerAction action;
         switch (event) {
-        case PointerEvent::move: action = detail::PointerAction::move; break;
-        case PointerEvent::press: action = detail::PointerAction::press; break;
-        case PointerEvent::release: action = detail::PointerAction::release; break;
+        case PointerEventKind::move: action = detail::PointerAction::move; break;
+        case PointerEventKind::press: action = detail::PointerAction::press; break;
+        case PointerEventKind::release: action = detail::PointerAction::release; break;
         default: return pointerFailure(Status::invalidValue);
         }
         input.host.arrange();
@@ -180,13 +180,13 @@ PointerReport TestingSession::pointer(PointerEvent event, int x, int y) {
     });
 }
 
-PointerReport TestingSession::scroll(int x, int y, int amount, bool horizontal) {
+PointerResult TestingSession::scroll(int x, int y, int amount, bool horizontal) {
     auto current = ui();
     if (!current) return pointerFailure(current.status, std::move(current.message));
     if (!pointer_) return pointerFailure(Status::notSupported);
     if (pointer_->sending) return pointerFailure(Status::busy);
     auto& input = *pointer_;
-    return pointerOperation(detail::access(**current.get()), [&]() -> PointerReport {
+    return pointerOperation(detail::access(**current.get()), [&]() -> PointerResult {
         const PointerState::InputScope scope(input.sending);
         input.host.arrange();
         auto hit = pointerHit(input.host.frame(), x, y);
@@ -195,14 +195,14 @@ PointerReport TestingSession::scroll(int x, int y, int amount, bool horizontal) 
     });
 }
 
-PointerReport TestingSession::click(const NodeSnapshot& target) {
+PointerResult TestingSession::click(const NodeSnapshot& target) {
     auto current = ui();
     if (!current) return pointerFailure(current.status, std::move(current.message));
     if (!pointer_) return pointerFailure(Status::notSupported);
     if (pointer_->sending || pointer_->captured) return pointerFailure(Status::busy);
     auto& input = *pointer_;
     auto& state = detail::access(**current.get());
-    return pointerOperation(state, [&]() -> PointerReport {
+    return pointerOperation(state, [&]() -> PointerResult {
         const PointerState::InputScope scope(input.sending);
         input.host.arrange();
         if (state.stopped()) return pointerFailure(Status::failed);
@@ -229,7 +229,7 @@ PointerReport TestingSession::click(const NodeSnapshot& target) {
         }
         const int x = bounds.x + bounds.w / 2;
         const int y = bounds.y + bounds.h / 2;
-        PointerReport report;
+        PointerResult report;
         report.requested = target.ref;
         const detail::HostSession::PointerFilter check = [&](const Placement* hit, std::optional<std::size_t> option) {
             report.hit.reset();
@@ -258,7 +258,7 @@ PointerReport TestingSession::click(const NodeSnapshot& target) {
     });
 }
 
-PointerReport TestingSession::doubleClick(const NodeSnapshot& target) {
+PointerResult TestingSession::doubleClick(const NodeSnapshot& target) {
     auto current = ui();
     if (!current || !pointer_ || pointer_->sending || pointer_->captured) return click(target);
     auto& input = *pointer_;
