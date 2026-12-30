@@ -139,21 +139,31 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
         if (!item && !at) item = type.menuCursor(read);
         return item ? type.checkMenuItem(read, *item) : Result{};
     }); !r) return r;
-    const auto recheck = [&] {
+    // Keep the outgoing identity local until the same-owner refresh commits. A nested
+    // open can then publish a new popup without inheriting this identity or its rows.
+    decltype(semanticInstances_)::node_type refreshedInstance;
+    decltype(semanticMenuRows_) refreshedRows;
+    if (menu_) {
+        auto outgoing = semanticInstances_.extract(detail::makeMenuNodeId(menu_->target));
+        if (menu_->target == target) {
+            refreshedInstance = std::move(outgoing);
+            refreshedRows.swap(semanticMenuRows_);
+        } else {
+            semanticMenuRows_.clear();
+        }
+        ++menuRevision_;
+    }
+    menu_.reset();
+    const auto openingRevision = menuRevision_;
+    const auto recheck = [&]() -> Result {
         if (auto r = componentAdmission(target, &identity.lifetime_); !r) return r;
+        if (openingRevision != menuRevision_) return {Status::notFound, u"Context menu has changed"};
         if (auto r = available(target); !r) return r;
         return withComponentRead(identity, "openMenu: resume", [&](const Component& component) -> Result {
             if (auto r = checkOpen(component); !r) return r;
             return item ? componentType(component.kind).checkMenuItem(ComponentRead(*this, component), *item) : Result{};
         });
     };
-    if (menu_) ++menuRevision_;
-    // Reopening on the same owner refreshes the menu. Switching owners retires the old popup.
-    if (menu_ && menu_->target != target) {
-        semanticInstances_.erase(detail::makeMenuNodeId(menu_->target));
-        semanticMenuRows_.clear();
-    }
-    menu_.reset();
     closePopup();
     if (takesFocus && at) pointerPressed();  // #72: pointer focus hides the focus indicator.
     if (auto r = recheck(); !r) return r;
@@ -193,6 +203,8 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     if (stopped()) return {Status::failed, {}};
     if (auto r = recheck(); !r) return r;
     menu.item = std::move(item);
+    if (refreshedInstance) semanticInstances_.insert(std::move(refreshedInstance));
+    semanticMenuRows_.swap(refreshedRows);
     menu_ = std::move(menu);
     ++menuRevision_;
     if (invalidate_) invalidate_();
