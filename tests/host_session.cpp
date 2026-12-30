@@ -1165,6 +1165,22 @@ void imeEditForAnEarlierTargetIsDropped() {
     check(typing.world.claim.state().edit("other")->text.empty() && typing.edit().text == u"one",
           "Neither field takes the old target's text");
 }
+void imeEditCannotReachAReusedIdentifier() {
+    Typing typing(u"one");
+    const auto stale = typing.target();
+    check(bool(typing.field.remove()), "Remove the original IME target");
+    typing.world.more.clear();
+    const auto replacement = typing.world.addField({.id = "name", .label = u"Replacement", .value = u"two"});
+    check(bool(replacement.focus()), "Focus the replacement before the host synchronizes the IME");
+    typing.world.session.editIme({.target = stale, .commit = u"late"});
+    check(typing.edit().text == u"two", "The previous IME target cannot edit a same-ID replacement");
+    typing.world.session.arrange();
+    check(bool(typing.world.session.frame().result), "Arrange the replacement field");
+    typing.sync();
+    check(typing.target() != 0 && typing.target() != stale, "The replacement gets its own native target");
+    typing.world.session.editIme({.target = typing.target(), .commit = u"new"});
+    check(typing.edit().text != u"two", "The new native target can edit the replacement");
+}
 
 void imeDeletesAroundTheSelectionInUtf8Bytes() {
     Typing typing(u"aé");
@@ -1485,6 +1501,7 @@ int main() {
         {"ime_target_follows_focus", imeTargetFollowsFocus},
         {"ime_edits_reach_the_target", imeEditsReachTheTarget},
         {"ime_edit_for_an_earlier_target_is_dropped", imeEditForAnEarlierTargetIsDropped},
+        {"ime_edit_cannot_reach_a_reused_identifier", imeEditCannotReachAReusedIdentifier},
         {"ime_deletes_around_the_selection_in_utf8_bytes", imeDeletesAroundTheSelectionInUtf8Bytes},
         {"finishing_commits_the_composition", finishingCommitsTheComposition},
         {"canceling_discards_the_composition", cancelingDiscardsTheComposition},

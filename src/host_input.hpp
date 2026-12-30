@@ -42,13 +42,15 @@ public:
     void closePopup();
 
     // Input method.
-    const EditSession* edit(std::string_view id) const;
+    std::optional<EditSession> edit(std::string_view id) const;
     Result compositionUpdate(std::u16string preedit, unsigned caret);
     Result compositionCommit(std::u16string_view text, unsigned before = 0, unsigned after = 0);
     Result compositionCancel();
 
     // Focus and component lookups.
     const Id& focused() const;
+    std::uint64_t focusRevision() const;
+    std::uint64_t textSession() const;
     const Component* find(std::string_view id) const;
     ComponentHandle layoutHandle(std::string_view id);
     bool retiredComponent(const ComponentHandle& handle) const;

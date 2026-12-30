@@ -642,6 +642,22 @@ void sliderPressCanceledByItsWriteStartsNoDrag() {
     world.click(buttonX, buttonY);
     check(page.runs == 1, "The slider is no longer dragged, so the button's release reaches it");
 }
+void nestedPressReplacesSliderPress() {
+    DragPage page;
+    auto& world = page.world;
+    const auto [buttonX, buttonY] = center(placed(world, page.button).bounds);
+    int writes = 0;
+    page.onWrite = [&] {
+        ++writes;
+        world.session.cancelPointer();
+        world.send(PointerAction::press, buttonX, buttonY);
+    };
+    const auto [x, y] = page.onTrack();
+    world.send(PointerAction::press, x, y);
+    check(writes == 1 && page.volume != 50 && world.window.captured, "The slider write completes and the nested press captures");
+    world.send(PointerAction::release, buttonX, buttonY);
+    check(page.runs == 1 && !world.window.captured, "The release belongs to the nested button press");
+}
 
 void closingDuringTheCaptureOfATextPressLetsGoOfThePointer() {
     DragPage page;
@@ -810,6 +826,7 @@ int main() {
         {"action_that_closes_the_host_ends_the_pointer_event", actionThatClosesTheHostEndsThePointerEvent},
         {"text_press_canceled_during_its_capture_starts_no_drag", textPressCanceledDuringItsCaptureStartsNoDrag},
         {"slider_press_canceled_by_its_write_starts_no_drag", sliderPressCanceledByItsWriteStartsNoDrag},
+        {"nested_press_replaces_slider_press", nestedPressReplacesSliderPress},
         {"closing_during_the_capture_of_a_text_press_lets_go_of_the_pointer",
          closingDuringTheCaptureOfATextPressLetsGoOfThePointer},
         {"closing_during_the_write_of_a_slider_press_lets_go_of_the_pointer",

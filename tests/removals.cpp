@@ -1453,6 +1453,23 @@ void focusTargetRemovedByTheCompositionWriteBack() {
     check(next.focus().status == Status::notFound, "The focus cannot move to a removed component");
     check(std::find(moves.begin(), moves.end(), "next") == moves.end(), "The removed component never takes the focus");
 }
+void focusTargetDisabledByTheCompositionWriteBack() {
+    auto ui = test::createUi();
+    detail::HostClaim claim(*ui);
+    auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    auto next = test::requireValue(ui->addButton({.id = "next"}));
+    int writes = 0;
+    check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect the source");
+    check(bool(field.connectImmediate([&](const auto&) {
+        ++writes;
+        check(bool(next.enable(false)), "Disable the destination inside the write-back");
+        return Result{};
+    })), "Connect the write");
+    check(bool(field.focus()) && bool(claim.state().compositionUpdate(u"x", 1)), "Compose");
+    check(next.focus().status == Status::disabled, "Focus rechecks the surviving destination after write-back");
+    check(claim.state().focused() == "field" && writes == 1, "The original focus and completed write are preserved");
+    check(bool(next.enable(true)) && bool(next.focus()) && writes == 1, "A fresh focus succeeds without another write");
+}
 // Taking the focus runs the blur callback of the component that had it; these operations still have something to
 // write afterwards.
 void blurRemovingTheTargetStopsWhatFollows() {
@@ -1656,6 +1673,7 @@ int main() {
         {"#330 a clipboard call that removes the field", clipboardRemovingTheFieldStopsTheEdit},
         {"#330 a menu opening whose target is removed", menuOpeningWhoseTargetIsRemovedAnswersNotFound},
         {"#330 a composition write-back that removes the focus target", focusTargetRemovedByTheCompositionWriteBack},
+        {"composition write-back disables the focus target", focusTargetDisabledByTheCompositionWriteBack},
         {"#330 a blur callback that removes the target", blurRemovingTheTargetStopsWhatFollows},
         {"#330 a relayout that removes the field", relayoutRemovingTheFieldStopsTheCaret},
         {"#336 dispatch while arranging", dispatchWhileArrangingKeepsThePendingRecord},

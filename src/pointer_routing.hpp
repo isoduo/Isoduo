@@ -18,6 +18,7 @@ bool routeMenuPointer(HostInput ui, const Frame& frame, PointerAction action, in
 // The component a right click opens a context menu on, read before anything can arrange the frame again.
 struct PointerMenuTarget {
     Id id;
+    ComponentHandle component;
     ComponentKind kind = ComponentKind::label;
     std::optional<std::size_t> option;  // the item under the pointer
 };

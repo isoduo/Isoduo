@@ -163,7 +163,7 @@ private:
     bool handlingMessage_ = false;
     bool reportingStop_ = false;
     bool closingRequest_ = false;
-    std::function<CloseDecision()> closeCallback_;
+    ReplaceableCallback<std::function<CloseDecision()>> closeCallback_;
     std::thread::id owner_ = std::this_thread::get_id();
     RendererTestHooks* hooks_ = nullptr;
     RenderBackendKind renderBackend_ = RenderBackendKind::openGL;
