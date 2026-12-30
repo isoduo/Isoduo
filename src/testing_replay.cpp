@@ -1,4 +1,5 @@
 #include "testing_trace.hpp"
+#include <algorithm>
 #include <charconv>
 
 namespace isoduo {
@@ -35,7 +36,13 @@ bool observation(TraceEventKind event) noexcept {
     return event == TraceEventKind::result || event == TraceEventKind::service || event == TraceEventKind::frameDelivered;
 }
 
+bool applicationAlias(TraceToken token) noexcept {
+    return detail::applicationTraceValue(static_cast<unsigned>(token));
+}
+
+// An application decides what its aliases mean, so only Isoduo's tokens are tied to events.
 bool validService(TraceToken token, Status status) noexcept {
+    if (applicationAlias(token)) return true;
     return (token == TraceToken::clipboardText && status == Status::ok) ||
            (token == TraceToken::save && (status == Status::ok || status == Status::invalidValue));
 }
@@ -45,6 +52,10 @@ bool validStep(const TraceReplayObservation& record) noexcept {
     if ((record.first || record.second) && event != TraceEventKind::click && event != TraceEventKind::checkpoint)
         return false;
     if (request(event) && record.status != Status::ok) return false;
+
+    const bool timeline = event == TraceEventKind::advance || event == TraceEventKind::frame ||
+                          event == TraceEventKind::frameDelivered;
+    if (applicationAlias(token) && !timeline) return event != TraceEventKind::service || validService(token, record.status);
 
     switch (event) {
     case TraceEventKind::result: return true;
@@ -72,7 +83,8 @@ bool validOrder(std::span<const TraceReplayObservation> records) noexcept {
             pending = nullptr;
         } else if (event == TraceEventKind::service) {
             if (!pending ||
-                !((pending->step.event == TraceEventKind::invoke && record.step.token == TraceToken::save) ||
+                !(applicationAlias(record.step.token) || applicationAlias(pending->step.token) ||
+                  (pending->step.event == TraceEventKind::invoke && record.step.token == TraceToken::save) ||
                   (pending->step.event == TraceEventKind::keyDown && record.step.token == TraceToken::clipboardText)))
                 return false;
         } else if (event == TraceEventKind::frameDelivered) {
@@ -141,9 +153,8 @@ TraceReplayResult replayTrace(std::string_view encoded, TraceReplayConfig config
     unsigned fixture = 0;
     if (!readNumber(header, version)) return {TraceReplayStatus::malformed};
     if (version != 1) return {TraceReplayStatus::unsupportedVersion};
-    if (!readNumber(header, fixture) || !header.empty() ||
-        fixture > static_cast<unsigned>(TraceFixtureKind::editor))
-        return {TraceReplayStatus::malformed};
+    if (!readNumber(header, fixture) || !header.empty()) return {TraceReplayStatus::malformed};
+    if (!detail::knownTraceFixture(fixture)) return {TraceReplayStatus::unavailableInput};
 
     std::array<TraceReplayObservation, TestingTrace::capacity> records{};
     std::size_t count = 0;
@@ -159,7 +170,8 @@ TraceReplayResult replayTrace(std::string_view encoded, TraceReplayConfig config
         }
         const auto [index, time, eventNumber, tokenNumber, statusNumber, first, second] = fields;
         if (!line.empty() || index != count || milliseconds(time) > TestingTrace::maxTime ||
-            !detail::knownTraceValues(eventNumber, tokenNumber, statusNumber) || first > 1 || second > 1)
+            eventNumber > static_cast<unsigned>(TraceEventKind::frameDelivered) ||
+            statusNumber > static_cast<unsigned>(Status::rendererFailed) || first > 1 || second > 1)
             return {TraceReplayStatus::malformed, count};
         const auto event = static_cast<TraceEventKind>(eventNumber);
         const auto token = static_cast<TraceToken>(tokenNumber);
@@ -168,7 +180,7 @@ TraceReplayResult replayTrace(std::string_view encoded, TraceReplayConfig config
         if (event == TraceEventKind::advance && status == Status::ok && timePoint >= tick) tick = timePoint;
         if (timePoint != tick) return {TraceReplayStatus::malformed, count};
         const TraceReplayObservation record{{event, token}, tick, status, first != 0, second != 0};
-        if (token == TraceToken::unavailable || (event == TraceEventKind::advance && status != Status::ok))
+        if (token == TraceToken::unavailable || !detail::knownTraceToken(tokenNumber) || (event == TraceEventKind::advance && status != Status::ok))
             unavailable = true;
         else if (!validStep(record))
             return {TraceReplayStatus::malformed, count};
@@ -177,8 +189,14 @@ TraceReplayResult replayTrace(std::string_view encoded, TraceReplayConfig config
     const auto observations = std::span(records).first(count);
     if (unavailable) return {TraceReplayStatus::unavailableInput};
     if (!validOrder(observations)) return {TraceReplayStatus::malformed};
-    if (fixture != static_cast<unsigned>(config.fixture) || count != config.steps.size() || !create)
-        return {TraceReplayStatus::incompatibleSetup};
+    if (fixture != static_cast<unsigned>(config.fixture) || !create) return {TraceReplayStatus::incompatibleSetup};
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto token = observations[index].step.token;
+        if (applicationAlias(token) &&
+            std::ranges::none_of(config.steps, [token](const TraceReplayStep& step) { return step.token == token; }))
+            return {TraceReplayStatus::unavailableInput, index};
+    }
+    if (count != config.steps.size()) return {TraceReplayStatus::incompatibleSetup};
     for (std::size_t index = 0; index < count; ++index) {
         if (observations[index].step != config.steps[index]) return {TraceReplayStatus::incompatibleSetup, index};
     }

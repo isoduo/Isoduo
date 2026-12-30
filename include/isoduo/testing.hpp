@@ -48,6 +48,20 @@ enum class TraceToken {
     pasteShortcut, clipboardText, clock
 };
 
+// Applications declare aliases for their own fixtures and tokens, numbered from
+// zero to traceAliasCount - 1. A trace stores only the number. What it stands for
+// stays in the application's test code. An alias out of range gives an unknown
+// fixture, which encode() refuses, or TraceToken::unavailable.
+inline constexpr unsigned traceAliasCount = 64;
+// The numbers below this value are reserved for Isoduo's own fixtures and tokens.
+inline constexpr unsigned firstTraceAliasValue = 100;
+[[nodiscard]] constexpr TraceFixtureKind applicationTraceFixture(unsigned alias) noexcept {
+    return static_cast<TraceFixtureKind>(firstTraceAliasValue + (alias < traceAliasCount ? alias : traceAliasCount));
+}
+[[nodiscard]] constexpr TraceToken applicationTraceToken(unsigned alias) noexcept {
+    return alias < traceAliasCount ? static_cast<TraceToken>(firstTraceAliasValue + alias) : TraceToken::unavailable;
+}
+
 // An opt-in journal for one synthetic scenario on its UI thread. Record from
 // existing operation results and fixture callbacks. No UI or service access.
 class TestingTrace {
@@ -109,6 +123,7 @@ struct TraceReplayConfig {
     TraceFixtureKind fixture = TraceFixtureKind::settingsDenied;
     // The fixed public operation and observation sequence supported by this
     // fresh fixture. This declares aliases and order without running the UI.
+    // A journal that uses an application token absent here is unavailable input.
     std::span<const TraceReplayStep> steps = {};
 };
 

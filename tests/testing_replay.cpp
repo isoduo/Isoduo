@@ -211,6 +211,34 @@ TEST(TraceReplay, RejectsUnsupportedUnavailableAndIncompatibleInputBeforeSetup) 
     EXPECT_EQ(result.status, TraceReplayStatus::incompatibleSetup);
 }
 
+TEST(TraceReplay, TreatsUnknownAliasesAsUnavailableInput) {
+    constexpr auto fixture = applicationTraceFixture(0);
+    constexpr auto declared = applicationTraceToken(0);
+    static_assert(applicationTraceToken(traceAliasCount) == TraceToken::unavailable);
+    constexpr TraceReplayStep steps[]{{Event::checkpoint, declared}};
+    const auto status = [&](std::string_view trace) {
+        bool created = false;
+        const auto result = replayTrace(trace, {fixture, steps}, [&]() -> TraceReplayDriver {
+            created = true;
+            return {};
+        });
+        EXPECT_EQ(created, result.status == TraceReplayStatus::incompatibleSetup);
+        return result.status;
+    };
+    const auto journal = [](unsigned fixtureNumber, unsigned token) {
+        return "isoduo-trace 1 " + std::to_string(fixtureNumber) + "\n0 0 4 " + std::to_string(token) +
+               " 0 0 0\nend complete\n";
+    };
+    // The empty driver shows that a declared alias passes admission.
+    EXPECT_EQ(status(journal(100, 100)), TraceReplayStatus::incompatibleSetup);
+    for (const unsigned token : {10u, 99u, 101u, 163u, 164u})
+        EXPECT_EQ(status(journal(100, token)), TraceReplayStatus::unavailableInput) << token;
+    for (const unsigned other : {4u, 99u, 164u})
+        EXPECT_EQ(status(journal(other, 100)), TraceReplayStatus::unavailableInput) << other;
+    TestingTrace outOfRange(applicationTraceFixture(traceAliasCount));
+    EXPECT_TRUE(outOfRange.encode().empty());
+}
+
 
 namespace {
 

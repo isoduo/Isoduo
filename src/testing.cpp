@@ -34,7 +34,7 @@ std::string TestingTrace::encode() const noexcept {
     // A trace has no UI environment to stop, so the boundary only contains the failure.
     return detail::publicOperation(nullptr, [&]() -> std::string {
         const auto fixture = static_cast<unsigned>(fixture_);
-        if (fixture > static_cast<unsigned>(TraceFixtureKind::editor)) return {};
+        if (!detail::knownTraceFixture(fixture)) return {};
         std::ostringstream output;
         output.imbue(std::locale::classic());
         output << "isoduo-trace 1 " << fixture << '\n';

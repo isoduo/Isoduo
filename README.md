@@ -966,6 +966,16 @@ session and outcomes after it returns. Record a delivery inside the existing
 fixture callback. Use the results and snapshots the fixture already checks.
 Session calls and ordinary applications do not record events.
 
+Your own scenario declares its aliases with `applicationTraceFixture(n)` and
+`applicationTraceToken(n)`, where `n` is below `traceAliasCount`. The trace
+holds only those numbers. Keep what each one stands for in your test code, along
+with the synthetic values it uses. An alias token may be used with any event
+except `advance`, `frame` and `frameDelivered`, which use the `clock` token.
+Replay reports `unavailableInput` for an unknown fixture or token number and for
+an alias token that the supplied steps do not declare. The
+[replay sample](examples/headless_testing/replay.cpp) records a sign-up form,
+replays it and reports the first divergence of a changed build.
+
 Version 1 starts from a fresh fixture at virtual tick zero. The settings
 recipes construct a default Settings Demo, borrow its UI, set `general.name`
 to the synthetic draft or a blank, and invoke `app.save`. The save substitute
