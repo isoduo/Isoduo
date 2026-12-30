@@ -556,6 +556,110 @@ void thrownCallbackSkipsLaterCallbacksAndLayout() {
     check(frame.disposition == Disposition::stopped && !frame.scheduleFrame && !frame.time &&
           session.ui.stopReason() && calls == 0 && layouts == 0, "A throw stops dispatch before later callbacks or layout");
 }
+
+// Connects a slider and steps it, so a transition runs from 45 to 50.
+void startSliderTransition(Session& session, int& volume) {
+    auto slider = test::requireValue(session.ui.addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}));
+    session.slider = slider;
+    check(bool(slider.connectSource({[&volume] { return volume; }, test::ignoreNotifications})) &&
+          bool(slider.connectImmediate([&volume](const Change<SliderHandle>& change) {
+              volume = change.value;
+              return Result{};
+          })), "Connect the slider");
+    session.host.arrange();
+    check(bool(slider.focus()) && bool(session.claim.state().keyDown({.key = Key::right})), "Start the transition");
+}
+
+void transitionLaysOutOnceAcrossDispatchAndPaint() {
+    using namespace std::chrono_literals;
+    for (const bool waitingRequest : {false, true}) {
+        Session session;
+        int volume = 45;
+        startSliderTransition(session, volume);
+        int calls = 0;
+        if (waitingRequest) {
+            // A request whose area the page does not place cannot run, and an animation alone does not place it.
+            auto absent = test::requireValue(session.ui.addDrawingArea({.id = "absent", .label = u"Absent"}));
+            check(bool(absent.onFrame([&](const FrameInfo&) { ++calls; return Result{}; })) &&
+                  bool(absent.requestFrame()), "Queue a request the page does not place");
+        }
+        check(session.host.prepareFrame(true, false, FrameOpportunity::paint).disposition == Disposition::draw,
+              "Settle the input that started the transition");
+        std::vector<std::optional<double>> ratios;
+        session.observeLayout = [&] { ratios.push_back(session.claim.state().sliderAnimatedRatio("volume")); };
+        for (const auto advance : {50ms, 500ms}) {
+            ratios.clear();
+            session.window.time += advance;
+            const auto sample = session.window.time;
+            const auto dispatch = session.host.prepareFrame(false, false, FrameOpportunity::dispatch);
+            check(dispatch.disposition == Disposition::awaitingPaint, "The animated frame waits for paint");
+            session.window.time += 3ms;
+            const auto paint = session.host.prepareFrame(true, false, FrameOpportunity::paint);
+            const bool endpoint = advance == 500ms;
+            check(paint.disposition == Disposition::draw && paint.time == sample && paint.scheduleFrame == !endpoint,
+                  "Paint hands off the dispatched sample");
+            check(ratios.size() == 1, "One animated frame runs the page once");
+            check(ratios.front().has_value() == !endpoint, "The layout shows the sampled transition state");
+        }
+        check(calls == 0 && !session.ui.stopReason(), "The unplaced request keeps waiting");
+    }
+}
+
+void readyCallbackLaysOutBeforeAndAfterDispatch() {
+    using namespace std::chrono_literals;
+    Session session;
+    int volume = 45;
+    startSliderTransition(session, volume);
+    session.host.prepareFrame(true, false, FrameOpportunity::paint);
+    int layouts = 0;
+    int calls = 0;
+    session.observeLayout = [&] { ++layouts; };
+    check(bool(session.area.onFrame([&](const FrameInfo&) {
+        check(layouts == 1, "Visibility is established before the callback");
+        ++calls;
+        return Result{};
+    })) && bool(session.area.requestFrame()), "Queue a ready callback");
+    session.window.time += 50ms;
+    session.host.prepareFrame(false, false, FrameOpportunity::dispatch);
+    const auto paint = session.host.prepareFrame(true, false, FrameOpportunity::paint);
+    check(paint.disposition == Disposition::draw && calls == 1 && layouts == 2,
+          "Paint lays out again after the callback");
+}
+
+void changedPageAdmitsAWaitingRequestAtDispatch() {
+    Session session;
+    int calls = 0;
+    auto later = test::requireValue(session.ui.addDrawingArea({.id = "later", .label = u"Later"}));
+    check(bool(later.onFrame([&](const FrameInfo&) { ++calls; return Result{}; })) && bool(later.requestFrame()),
+          "Queue a request the page does not place yet");
+    session.host.prepareFrame();
+    check(calls == 0, "The unplaced request waits");
+    session.other = later;
+    session.host.invalidateLayout();
+    session.host.prepareFrame(false, false, FrameOpportunity::dispatch);
+    check(calls == 1, "Dispatch lays out the changed page to run the waiting request");
+}
+
+void requestMadeByPaintLayoutRunsNextFrame() {
+    using namespace std::chrono_literals;
+    Session session;
+    int volume = 45;
+    startSliderTransition(session, volume);
+    session.host.prepareFrame(true, false, FrameOpportunity::paint);
+    int calls = 0;
+    bool asked = false;
+    check(bool(session.area.onFrame([&](const FrameInfo&) { ++calls; return Result{}; })), "Install a frame callback");
+    session.observeLayout = [&] {
+        if (!std::exchange(asked, true)) check(bool(session.area.requestFrame()), "The page requests a frame");
+    };
+    session.window.time += 50ms;
+    session.host.prepareFrame(false, false, FrameOpportunity::dispatch);
+    const auto paint = session.host.prepareFrame(true, false, FrameOpportunity::paint);
+    check(asked && calls == 0 && paint.scheduleFrame, "A request from the paint layout is scheduled");
+    session.window.time += 16ms;
+    session.host.prepareFrame(false, false, FrameOpportunity::dispatch);
+    check(calls == 1, "The next dispatch runs it");
+}
 }
 
 TEST(host_session_frame, redraw_and_continuation_are_independent) {
@@ -663,4 +767,20 @@ TEST(host_session_frame, stop_during_initial_layout_skips_dispatch) {
 
 TEST(host_session_frame, thrown_callback_skips_later_callbacks_and_layout) {
     thrownCallbackSkipsLaterCallbacksAndLayout();
+}
+
+TEST(host_session_frame, transition_lays_out_once_across_dispatch_and_paint) {
+    transitionLaysOutOnceAcrossDispatchAndPaint();
+}
+
+TEST(host_session_frame, ready_callback_lays_out_before_and_after_dispatch) {
+    readyCallbackLaysOutBeforeAndAfterDispatch();
+}
+
+TEST(host_session_frame, changed_page_admits_a_waiting_request_at_dispatch) {
+    changedPageAdmitsAWaitingRequestAtDispatch();
+}
+
+TEST(host_session_frame, request_made_by_paint_layout_runs_next_frame) {
+    requestMadeByPaintLayoutRunsNextFrame();
 }

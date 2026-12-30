@@ -75,11 +75,16 @@ HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& h
     }
     state.withFrameTime(sample, [&](Clock::time_point time) {
         if (!resuming) {
+            // Changes since the last layout can admit a waiting request. An animation alone moves no drawing area.
+            const bool changed = host.layoutNeeded();
             // A transition that moved in the last frame still needs its endpoint drawn.
             if (transitionPending || state.animationRunning()) host.invalidateLayout();
             if (host.layoutNeeded()) {
                 redrawPending = true;
-                host.arrangeIfNeeded();
+                // A dispatched frame is laid out again for paint, so lay it out here only to establish visibility.
+                if (opportunity != FrameOpportunity::dispatch || state.framesReady() ||
+                    (changed && state.hasFrameRequests()))
+                    host.arrangeIfNeeded();
             }
             if (interrupted()) return;
 
