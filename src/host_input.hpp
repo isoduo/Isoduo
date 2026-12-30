@@ -60,11 +60,7 @@ public:
     void refreshTooltips();
     bool animationRunning() const;
     void setWindowHidden(bool hidden);
-    void withFrameTime(std::optional<std::chrono::steady_clock::time_point> time,
-                       const std::function<void(std::chrono::steady_clock::time_point)>& prepare);
-    void dispatchFrames();
     bool rendererFailed() const;
-    bool framesReady() const;
     bool hasFrameRequests() const;
     void finishAnimations();
 
@@ -72,6 +68,12 @@ public:
     std::optional<layout::Node> callPage(const std::function<layout::Node()>& page);
 
 private:
+    friend class HostSession;
+    void withFrameTime(std::optional<std::chrono::steady_clock::time_point> time,
+                       const std::function<void(std::chrono::steady_clock::time_point)>& prepare);
+    void dispatchFrames();
+    bool framesReady() const;
+
     UiState& ui_;
 };
 }
