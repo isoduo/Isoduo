@@ -63,12 +63,7 @@ public:
             return finishPending ? component.completeSourceInstallation(site, installLocal) :
                                    component.updateInstance(site, installLocal);
         };
-        const auto result = [&] {
-            if (source.subscribe || !finishPending) return replaceSubscribed(component, source, next, changed, publish);
-            std::function<void()> bare, previous;
-            if (auto installed = publish(bare, previous); !installed) return installed;
-            return component.unsubscribe(std::move(previous), site);
-        }();
+        const auto result = replaceSubscribed(component, source, next, changed, publish);
         current = next->current;
         return result;
     }
