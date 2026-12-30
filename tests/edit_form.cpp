@@ -3110,61 +3110,32 @@ void presentationCombinationMatrix() {
     }, [](bool ok, const std::string& message) { check(ok, message.c_str()); });
 }
 
+void setUpEditFormCase(const Appearance& caseAppearance, editForm::Ids (*caseIds)(), Density density) {
+    appearance = &caseAppearance;
+    ids = caseIds();
+    behaviorDensity = density;
 }
 
-class edit_form_web_shipped : public testing::Test {
-    void SetUp() override {
-        appearance = &webAppearance();
-        ids = editForm::defaultIds();
-        behaviorDensity = Density::standard;
-    }
-};
+}
 
-class edit_form_web_alternate : public testing::Test {
-    void SetUp() override {
-        appearance = &webAppearance();
-        ids = alternateIds();
-        behaviorDensity = Density::standard;
-    }
-};
-
-class edit_form_web_compact : public testing::Test {
-    void SetUp() override {
-        appearance = &webAppearance();
-        ids = editForm::defaultIds();
-        behaviorDensity = Density::compact;
-    }
-};
-
-class edit_form_material_shipped : public testing::Test {
-    void SetUp() override {
-        appearance = &materialAppearance();
-        ids = editForm::defaultIds();
-        behaviorDensity = Density::standard;
-    }
-};
-
-class edit_form_material_alternate : public testing::Test {
-    void SetUp() override {
-        appearance = &materialAppearance();
-        ids = alternateIds();
-        behaviorDensity = Density::standard;
-    }
-};
-
-class edit_form_material_compact : public testing::Test {
-    void SetUp() override {
-        appearance = &materialAppearance();
-        ids = editForm::defaultIds();
-        behaviorDensity = Density::compact;
-    }
-};
-
+// Keep the suite names used by CTest while initializing every case independently.
 #define ISODUO_EDIT_FORM_CASE(name, body) \
-    TEST_F(edit_form_web_shipped, name) { body; } \
-    TEST_F(edit_form_web_alternate, name) { body; } \
-    TEST_F(edit_form_material_shipped, name) { body; } \
-    TEST_F(edit_form_material_alternate, name) { body; }
+    TEST(edit_form_web_shipped, name) { \
+        setUpEditFormCase(webAppearance(), editForm::defaultIds, Density::standard); \
+        body; \
+    } \
+    TEST(edit_form_web_alternate, name) { \
+        setUpEditFormCase(webAppearance(), alternateIds, Density::standard); \
+        body; \
+    } \
+    TEST(edit_form_material_shipped, name) { \
+        setUpEditFormCase(materialAppearance(), editForm::defaultIds, Density::standard); \
+        body; \
+    } \
+    TEST(edit_form_material_alternate, name) { \
+        setUpEditFormCase(materialAppearance(), alternateIds, Density::standard); \
+        body; \
+    }
 
 ISODUO_EDIT_FORM_CASE(Showcase_drawing_motion, showcaseDrawingMotion())
 ISODUO_EDIT_FORM_CASE(MX01_presentation_matrix, presentationCombinationMatrix())
@@ -3287,8 +3258,14 @@ ISODUO_EDIT_FORM_CASE(AC12_both_appearances_give_same_results, bothAppearancesGi
 #undef ISODUO_EDIT_FORM_CASE
 
 #define ISODUO_COMPACT_EDIT_FORM_CASE(name, body) \
-    TEST_F(edit_form_web_compact, name) { body(); } \
-    TEST_F(edit_form_material_compact, name) { body(); }
+    TEST(edit_form_web_compact, name) { \
+        setUpEditFormCase(webAppearance(), editForm::defaultIds, Density::compact); \
+        body(); \
+    } \
+    TEST(edit_form_material_compact, name) { \
+        setUpEditFormCase(materialAppearance(), editForm::defaultIds, Density::compact); \
+        body(); \
+    }
 
 ISODUO_COMPACT_EDIT_FORM_CASE(DN03_F01, allFiveFieldsApplyOnce)
 ISODUO_COMPACT_EDIT_FORM_CASE(DN03_L02, v02EmptySingleAndNavigation)
