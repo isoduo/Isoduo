@@ -572,6 +572,12 @@ public:
     Result textPointerDown(std::string_view id, TextHit caret, unsigned cell, int x, int y, bool extend);
     // A drag with the button held: extends by the unit the press started with (character, word or paragraph).
     Result textPointerDrag(std::string_view id, TextHit caret, unsigned cell);
+    struct PointerSelection {
+        Selection selection;
+        bool upstream = false;
+        bool composing = false;
+    };
+    Query<PointerSelection> pointerSelection(const ComponentIdentity& identity) const;
     void endTextDrag();
     // Owner (application) configuration. These are not user operations and skip admission checks.
     Result setError(std::string_view id, std::u16string message);  // empty clears

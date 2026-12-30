@@ -1656,6 +1656,18 @@ Result detail::UiState::textPointerDrag(std::string_view id, TextHit caret, unsi
         return TextFieldState::from(instance)->extendDrag(cell, dictionary());
     });
 }
+Query<detail::UiState::PointerSelection> detail::UiState::pointerSelection(const ComponentIdentity& identity) const {
+    PointerSelection value;
+    auto result = inspectOriginalInstance(identity, "pointerSelection", [&](const ComponentRead::Instance& instance, bool) -> Result {
+        const auto* field = TextFieldState::from(instance);
+        if (!field) return {Status::invalidValue, u"Component is not a text field"};
+        const auto& session = field->editing();
+        value = {session.selection, session.caretUpstream, session.composing};
+        return {};
+    });
+    if (!result) return {result.status, std::move(result.message), {}};
+    return {Status::ok, {}, value};
+}
 void detail::UiState::endTextDrag() {
     OperationScope operation(this);
     components_.visitById([&](const Id&, ComponentStore::Record& record) {

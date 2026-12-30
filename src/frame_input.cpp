@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include <tuple>
 
 // Frame's hit testing, text selection and scrolling: what the host asks of a frame it arranged. Core code, not layout:
 // it reads and writes the UI environment (scroll state, selection, popups).
@@ -197,40 +198,65 @@ Query<bool> Frame::selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y)
     return frameInput(*this, owner, ownerState_ == &owner && !ownerLifetime_.expired(), [&]() -> Query<bool> {
         const auto* p = find(handle);
         if (!p || owner.retiredComponent(p->component)) return {Status::ok, {}, false};
-        const auto session = owner.editSnapshot(p->id);
-        if (!session) return {Status::ok, {}, false};
-        const auto before = session->selection;
-        const bool upstreamBefore = session->caretUpstream;
-        if (auto access = owner.available(p->id); !access) return {access.status, std::move(access.message), {}};
-        if (session->composing) return {Status::busy, u"Finish or cancel text composition first", {}};
-        detail::UiState::OperationScope operation(&owner);
-        bool scrolled = false;
+        const Id id = p->id;
+        const auto target = p->component;
+        const auto* component = owner.find(id);
+        if (!component) return {Status::ok, {}, false};
+        const auto identity = owner.layoutIdentity(*component);
+        const auto admit = [&]() -> Result {
+            if (auto access = owner.available(id); !access) return access;
+            if (owner.retiredComponent(target)) return {Status::notFound, std::u16string(detail::UiState::componentGone)};
+            return {};
+        };
+        if (auto access = admit(); !access) return {access.status, std::move(access.message), {}};
+
         detail::TextHit caret;
         unsigned cell;
+        std::optional<unsigned> scrollTo;
+        std::pair<detail::TextHit, unsigned> scrolledHit{};
         if (!p->multiline) {
             caret = textHit(*p, x, y);
             cell = p->run.cell(static_cast<float>(double(x) - p->bounds.x - p->textField.editor.x) - p->shift + p->offset);
         } else {
             const auto& view = p->view;
             const unsigned count = static_cast<unsigned>(view.lines.size());
-            unsigned first = owner.arrangedFirstLine(p->id).value_or(view.first);  // the frame may predate the last scroll
+            const unsigned first = owner.arrangedFirstLine(id).value_or(view.first);  // the frame may predate the last scroll
             const int top = view.text.y;
             const auto bottom = std::int64_t(top) + view.text.h;
-            if (y < top && first > 0 && (scrolled = owner.scrollLinesTo(p->id, first - 1))) --first;
-            else if (y >= bottom && first + view.visible < count && (scrolled = owner.scrollLinesTo(p->id, first + 1))) ++first;
-            const unsigned last = count ? std::min(first + std::max(1u, view.visible), count) - 1 : 0;
-            const unsigned line = y < top ? first : y >= bottom ? last : view.lineAt(y);
             const float along = static_cast<float>(double(x) - view.text.x);
-            auto [offset, upstream] = view.hitInLine(line, along);
-            caret = {offset, upstream};
-            cell = view.cellInLine(line, along);
+            const auto hit = [&](unsigned firstLine) -> std::pair<detail::TextHit, unsigned> {
+                const unsigned last = count ? std::min(firstLine + std::max(1u, view.visible), count) - 1 : 0;
+                const unsigned line = y < top ? firstLine : y >= bottom ? last : view.lineAt(y);
+                const auto [offset, upstream] = view.hitInLine(line, along);
+                return {{offset, upstream}, view.cellInLine(line, along)};
+            };
+            std::tie(caret, cell) = hit(first);
+            if (y < top && first > 0) scrollTo = first - 1;
+            else if (y >= bottom && first + view.visible < count) scrollTo = first + 1;
+            if (scrollTo) scrolledHit = hit(*scrollTo);
         }
-        if (auto selected = owner.textPointerDrag(p->id, caret, cell); !selected)
+
+        detail::UiState::OperationScope operation(&owner, true);
+        if (auto access = operation.beginRechecked(admit); !access)
+            return {access.status, std::move(access.message), {}};
+        auto before = owner.pointerSelection(identity);
+        if (!before) return {before.status, std::move(before.message), {}};
+        if (before.value->composing) return {Status::busy, u"Finish or cancel text composition first", {}};
+        const bool scrolled = scrollTo && owner.scrollLinesTo(id, *scrollTo);
+        if (scrolled) {
+            if (auto access = admit(); !access) return {access.status, std::move(access.message), {}};
+            std::tie(caret, cell) = scrolledHit;
+        }
+        if (auto selected = owner.textPointerDrag(id, caret, cell); !selected)
             return {selected.status, std::move(selected.message), {}};
-        if (scrolled) owner.scrolled();
-        const auto after = session->selection;
-        return {Status::ok, {}, scrolled || after.anchor != before.anchor ||
-            after.caret != before.caret || session->caretUpstream != upstreamBefore};
+        if (scrolled) {
+            owner.scrolled();
+            return {Status::ok, {}, true};
+        }
+        auto after = owner.pointerSelection(identity);
+        if (!after) return {after.status, std::move(after.message), {}};
+        return {Status::ok, {}, after.value->selection != before.value->selection ||
+            after.value->upstream != before.value->upstream};
     });
 }
 }
