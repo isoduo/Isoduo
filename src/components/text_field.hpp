@@ -12,6 +12,11 @@ namespace isoduo::detail {
 template <> struct TypeModule<TextFieldHandle> {
     using State = TextFieldState::Instance;
     using Unit = TextFieldState::Unit;
+    // Whether `pos` is an offset of `value` that does not split a surrogate pair.
+    static bool codePointBoundary(std::u16string_view value, unsigned pos) {
+        return pos <= value.size() && !(pos > 0 && pos < value.size() &&
+            value[pos] >= 0xdc00 && value[pos] <= 0xdfff && value[pos - 1] >= 0xd800 && value[pos - 1] <= 0xdbff);
+    }
     // `read` takes a pointer (null for another type, which the semantic channel can reach) or, after that was ruled out,
     // a reference.
     template<class Read>
@@ -153,11 +158,7 @@ template <> struct TypeModule<TextFieldHandle> {
                         if (!text) return {Status::invalidValue, u"Component is not a text field"};
                         if (text->composing()) return {Status::busy, u"Finish or cancel text composition first"};
                         const auto& value = text->editing().text;
-                        auto boundary = [&](unsigned pos) {
-                            return pos <= value.size() && !(pos > 0 && pos < value.size() &&
-                                value[pos] >= 0xdc00 && value[pos] <= 0xdfff && value[pos - 1] >= 0xd800 && value[pos - 1] <= 0xdbff);
-                        };
-                        valid = boundary(anchor) && boundary(caret);
+                        valid = codePointBoundary(value, anchor) && codePointBoundary(value, caret);
                         return {};
                     }); !access) return access;
                 return valid ? Result{} : usage(u"anchor and caret must be valid UTF-16 offsets");
@@ -267,12 +268,7 @@ template <> struct TypeModule<TextFieldHandle> {
                 bool valid = false;
                 if (auto access = c.inspectInstance(usage.operation, [&](const ComponentRead::Instance& instance, bool) -> Result {
                         const auto& value = TextFieldState::at(instance).editing().text;
-                        auto boundary = [&](unsigned pos) {
-                            return pos <= value.size() && !(pos > 0 && pos < value.size() &&
-                                value[pos] >= 0xdc00 && value[pos] <= 0xdfff &&
-                                value[pos - 1] >= 0xd800 && value[pos - 1] <= 0xdbff);
-                        };
-                        valid = begin <= end && boundary(begin) && boundary(end);
+                        valid = begin <= end && codePointBoundary(value, begin) && codePointBoundary(value, end);
                         return {};
                     }); !access) return access;
                 if (!valid) return usage(u"begin and end must form a valid UTF-16 text range");
