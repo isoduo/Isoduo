@@ -572,13 +572,13 @@ std::optional<Id> detail::UiState::layoutId(const ComponentHandle& handle) const
     return std::visit([this](const auto& item) -> std::optional<Id> {
         using T = std::decay_t<decltype(item)>;
         if constexpr (std::is_same_v<T, std::monostate>) return std::nullopt;
-        else return item.ui_ == this && !item.lifetime_.expired() ? std::optional<Id>(item.id_) : std::nullopt;
+        else return item.ui_ == this && components_.matches(item.id_, item.lifetime_) ? std::optional<Id>(item.id_) : std::nullopt;
     }, handle);
 }
 bool detail::UiState::retiredComponent(const ComponentHandle& handle) const {
     return std::visit([this](const auto& h) {
         if constexpr (std::is_same_v<std::decay_t<decltype(h)>, std::monostate>) return false;
-        else return h.ui_ == this && (h.lifetime_.expired() || removalPending(h.id_));
+        else return h.ui_ != this || !components_.matches(h.id_, h.lifetime_) || removalPending(h.id_);
     }, handle);
 }
 Result detail::UiState::planTooltip(const ComponentHandle& source, const std::u16string& text, Id& sourceId) const {
@@ -2134,6 +2134,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
     OperationScope operation(this);
     semanticBounds_.clear(); semanticOptions_.clear(); semanticOrder_.clear(); semanticPositions_.clear();
     auto store = [&](const Placement& p) {
+        if (retiredComponent(p.component)) return;
         auto rect = intersect(p.bounds, p.clip);
         // An open dropdown panel repeats its dropdown's id; only its option rectangles are kept.
         // Modal dialog members are popups too, but they are ordinary components with their own bounds.
@@ -2142,7 +2143,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
         auto& options = semanticOptions_[p.id];
         if (p.dropdownPanel) {
             options.assign(popupAt(p.id).items, {});
-            for (std::size_t i=0; i<p.options.size(); ++i) options[p.optionStart+i] = intersect(p.options[i], p.clip);
+            for (std::size_t i=0; i<p.options.size() && p.optionStart+i < options.size(); ++i) options[p.optionStart+i] = intersect(p.options[i], p.clip);
         } else for (auto option : p.options) options.push_back(intersect(option, p.clip));
         components_.readInOrder([&](const Component& component) {
             if (component.target != p.id || removalPending(component.id)) return;
@@ -2165,6 +2166,7 @@ void detail::UiState::semanticFrame(const Frame& frame) {
     };
     for (const auto& p : frame.items) store(p);
     for (const auto& p : frame.overlays) {
+        if (retiredComponent(p.component)) continue;
         if (p.tooltip) {
             auto id = tooltipIds.find(p.id);
             if (id != tooltipIds.end()) { auto r = intersect(p.bounds, p.clip); if (r.w > 0 && r.h > 0) semanticBounds_[id->second] = r; }
@@ -2174,6 +2176,8 @@ void detail::UiState::semanticFrame(const Frame& frame) {
     if (frame.modal && !activeDialog_.empty()) semanticBounds_[activeDialog_] = frame.modalPanel;
 #ifndef NDEBUG
     for (const auto& id : semanticOrder_) {
+        if (stopped()) break;
+        if (removalPending(id)) continue;
         auto s = describe(id); auto c = find(id);  // describe() reads sources, which may move the record
         if (c && s && componentType(c->kind).needsName() && s->name.empty() && diagnosedNames_.insert(id).second)
         {

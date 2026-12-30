@@ -89,6 +89,7 @@ struct ComponentLayout {
     Density density() const;
     // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentRead read() const;
+    ComponentSnapshot describe() const;
     // The write layer, for what arranging settles in the component's own persistent view state (a scroll position, an offset).
     ComponentWrite write() const;
 private:
@@ -116,6 +117,7 @@ public:
     // The only source of paint colors: the appearance's palette for the current theme variant,
     // with the Ui's palette overrides applied.
     Palette palette() const;
+    bool admitted() const;
     // Pointer hover: the overlay is drawn for the hovered component (hovered()) or for one of its items
     // (hovered(item)); both are false when the presentation switch is off or the target is not admitted.
     bool hovered() const;
@@ -340,7 +342,7 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot);
 const ComponentType* findComponentType(ComponentKind kind);
 // The focus ring's thickness in physical pixels for these settings. Layout reserves at least this much room
 // around whatever a ring frames, whether or not the component is focused, so focus never moves anything.
-int focusRingWidth(UiState& ui, const Appearance& appearance, float scale);
+int focusRingWidth(UiState& ui, const Appearance& appearance, float scale, const Placement* painted = nullptr);
 // Text flow (#80), in physical pixels. A row is what one display line occupies: the font's line height
 // times the line spacing (never less than the line height). The paragraph gap is the extra space after
 // a paragraph ended by an LF, scaled from DIP, never rounded up to a pixel when it is 0.

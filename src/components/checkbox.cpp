@@ -144,7 +144,7 @@ public:
     // answered with, and it draws the frame, focus ring and hover around the checkable area, which an adaptation
     // cannot leave out.
     void arrange(ComponentLayout& c) const override {
-        const auto semantics = *c.read().describe();
+        const auto semantics = c.describe();
         adaptationOr(c.appearance, baseCheckboxAdaptation()).arrange(c, semantics);
         checkParts(c, semantics);
     }

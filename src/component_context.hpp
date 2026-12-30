@@ -140,7 +140,7 @@ struct ValueDrag {
 
 class ComponentRead {
 public:
-    ComponentRead(UiState& ui, const Component& component);
+    ComponentRead(UiState& ui, const Component& component, const Placement* painted = nullptr);
     // A component that is being created: the framework holds no record of it yet, so the layer reads the caller's.
     struct Unadded {};
     ComponentRead(UiState& ui, const Component& component, Unadded)
@@ -246,6 +246,7 @@ private:
     Component& record() const;  // a stand-in once the component is gone
     UiState& ui_;
     const Component* unadded_ = nullptr;
+    const Placement* painted_ = nullptr;
     std::optional<ComponentIdentity> identity_;
     ComponentKind kind_;
     mutable std::shared_ptr<Component> removed_;  // the stand-in, made when first asked for

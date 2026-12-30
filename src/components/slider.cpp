@@ -203,7 +203,7 @@ public:
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         const auto read = c.read();
-        auto semantics = *read.describe();
+        auto semantics = c.describe();
         // The ring frames the title and the track, so both keep a ring's thickness from its edge; the track also leaves room
         // for the enlarged thumb at its ends. All of it is reserved whether or not the slider is focused.
         const int ring = read.focusRingWidth(c.appearance, c.scale);

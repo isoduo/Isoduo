@@ -505,7 +505,8 @@ struct Arranger {
     }
 
     int componentWidth(const Node& node) {
-        auto id = node.kind == Node::Kind::component ? ui.layoutId(node.component) : std::nullopt;
+        if (node.kind != Node::Kind::component || !ui.live(node.component)) return -1;
+        auto id = ui.layoutId(node.component);
         auto component = id ? ui.find(*id) : nullptr;
         if (!component) return -1;
         Placement p;
@@ -549,6 +550,7 @@ struct Arranger {
     }
     // Places node into r (r.h ignored except for scroll); returns the used height.
     int place(const Node& node, Rect r, std::vector<Placement>& out) {
+        if (ui.stopped()) return 0;
         int pad = d(node.padding), gap = d(node.gap);
         switch (node.kind) {
         case Node::Kind::component: {
@@ -560,7 +562,7 @@ struct Arranger {
             if (p.vertical) {
                 // A vertical label never draws outside its own box; too many columns scroll sideways inside it.
                 p.clip = p.bounds; p.clipped = true;
-                if (!measuring && p.columnLayout.maximum > 0) {
+                if (!measuring && p.columnLayout.maximum > 0 && ui.live(p.component)) {
                     ScrollRegion region; region.state = ui.sidewaysScroll(p.id); region.horizontal = true;
                     region.component = p.component;
                     region.viewport = region.clip = p.bounds;
@@ -569,7 +571,7 @@ struct Arranger {
                     frame.regions.push_back(region);
                 }
             }
-            if (p.multiline && !measuring) frame.regions.push_back(fieldRegion(p));
+            if (p.multiline && !measuring && ui.live(p.component)) frame.regions.push_back(fieldRegion(p));
             out.push_back(std::move(p));
             return out.back().bounds.h;
         }
@@ -714,49 +716,58 @@ struct Arranger {
         region.extent = content;
         region.maximum = std::max(0, content - r.h);
         if (child.kind == Node::Kind::component && placed.size() == 1) region.component = placed.front().component;
-        if (scrollableText && placed.size() == 1) {  // one Up/Down step is one row, line spacing included
+        if (scrollableText && placed.size() == 1 && ui.live(placed.front().component)) {  // one Up/Down step is one row, line spacing included
             const int line = measure.lineHeight(placed.front().textSize);
-            const auto* label = ui.find(placed.front().id);  // after the measure, which may move the record or change it
-            ui.setScrollableText(placed.front().id, state, region.maximum,
-                                   detail::textRow(line, label ? label->lineSpacing : 1.0));
+            if (ui.live(placed.front().component)) {
+                const auto* label = ui.find(placed.front().id);
+                ui.setScrollableText(placed.front().id, state, region.maximum,
+                                     detail::textRow(line, label->lineSpacing));
+            }
         }
+        if (ui.stopped()) return 0;
         int offset = std::clamp(state.offset, 0, region.maximum);
         bool sizeChanged = state.textSize != 0 && state.textSize != ui.presentation().textSize;
         auto targetId = !reveal.empty() ? reveal : (sizeChanged ? std::string_view(ui.focused()) : std::string_view{});
         const auto revealTarget = targetId.empty() ? placed.end() :
-            std::find_if(placed.begin(), placed.end(), [&](const Placement& p) { return p.id == targetId; });
+            std::find_if(placed.begin(), placed.end(), [&](const Placement& p) { return p.id == targetId && ui.live(p.component); });
         if (sizeChanged && revealTarget == placed.end() && !state.anchorId.empty()) {
-            auto it = std::find_if(placed.begin(), placed.end(), [&](const Placement& p) { return p.id == state.anchorId; });
+            auto it = std::find_if(placed.begin(), placed.end(), [&](const Placement& p) { return p.id == state.anchorId && ui.live(p.component); });
             if (it != placed.end()) {
                 Rect target = it->bounds;
                 if (!state.anchorItem.empty()) {
-                    auto semantic = ui.describe(it->id);
+                    auto semantic = ui.describe(*it);
+                    if (ui.stopped()) return 0;
                     if (semantic) for (std::size_t i = 0; i < semantic->items.size() && i < it->options.size(); ++i)
                         if (semantic->items[i].value.id == state.anchorItem) { target = it->options[i]; break; }
                 }
-                offset = std::clamp(target.y - r.y, 0, region.maximum);
+                if (ui.live(it->component)) offset = std::clamp(target.y - r.y, 0, region.maximum);
             }
         }
         if (revealTarget != placed.end()) {
             auto target = revealTarget->bounds;
             if (detail::componentType(revealTarget->kind).hasRowCursor()) {
-                auto s = ui.describe(revealTarget->id);
+                auto s = ui.describe(*revealTarget);
+                if (ui.stopped()) return 0;
                 if (s && s->candidate) {
                     for (std::size_t i = 0; i < s->items.size() && i < revealTarget->options.size(); ++i)
                         if (s->items[i].value == *s->candidate) { target = revealTarget->options[i]; break; }
                 }
             }
-            int top = target.y - r.y, bottom = top + target.h;
-            if (top < offset || target.h > r.h) offset = top;
-            else if (bottom > offset + r.h) offset = bottom - r.h;
-            offset = std::clamp(offset, 0, region.maximum);
+            if (ui.live(revealTarget->component)) {
+                int top = target.y - r.y, bottom = top + target.h;
+                if (top < offset || target.h > r.h) offset = top;
+                else if (bottom > offset + r.h) offset = bottom - r.h;
+                offset = std::clamp(offset, 0, region.maximum);
+            }
         }
         state.textSize = ui.presentation().textSize;
         state.anchorId.clear(); state.anchorItem.clear();
         int best = std::numeric_limits<int>::max();
         for (const auto& p : placed) {
+            if (!ui.live(p.component)) continue;
             if (detail::componentType(p.kind).hasRowCursor() && !p.options.empty()) {
-                auto semantic = ui.describe(p.id);
+                auto semantic = ui.describe(p);
+                if (ui.stopped()) return 0;
                 if (semantic) for (std::size_t i = 0; i < p.options.size() && i < semantic->items.size(); ++i) {
                     const auto& row = p.options[i];
                     if (row.y + row.h > r.y + offset && row.y < best) {
@@ -805,6 +816,8 @@ void placeMenu(Frame& frame, detail::UiState& state, detail::LayoutPanel& ui, co
                 int width, int height, float scale) {
     auto view = ui.menuView();
     if (!view) return;
+    const auto component = ui.layoutHandle(view->target);
+    if (!ui.live(component)) return;
     const auto look = detail::AppearanceCalls(appearance, state).componentPresentation(ui.presentation().density);
     auto d = [&](int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); };
     const Placement* target = detail::findPlacement(frame, view->target);
@@ -824,7 +837,7 @@ void placeMenu(Frame& frame, detail::UiState& state, detail::LayoutPanel& ui, co
     const int w = std::min(width, std::max(d(96), labelWidth + (hintWidth ? hintGap + hintWidth : 0) + 2 * padX + 2 * border));
     Rect anchor{0, 0, 0, 0};
     if (view->at) anchor = {view->at->x, view->at->y, 0, 0};
-    else if (target) anchor = keyboardAnchor(state, *target, view->anchorItem, d(look.gap));
+    else if (target && ui.live(target->component)) anchor = keyboardAnchor(state, *target, view->anchorItem, d(look.gap));
     int x = anchor.x;
     if (x + w > width) x = anchor.x - w;
     x = std::clamp(x, 0, std::max(0, width - w));
@@ -837,7 +850,8 @@ void placeMenu(Frame& frame, detail::UiState& state, detail::LayoutPanel& ui, co
     else y = std::clamp(below, 0, std::max(0, height - h));
     Placement popup;
     popup.id = detail::makeMenuNodeId(view->target); popup.kind = target ? target->kind : ComponentKind::label;
-    popup.component = ui.layoutHandle(view->target);
+    if (!ui.live(component) || !ui.menuOpen()) return;
+    popup.component = component;
     popup.menu = popup.popup = true;
     popup.textSize = pixels; popup.menuPad = padX;
     popup.bounds = {x, y, w, h}; popup.clip = {0, 0, width, height}; popup.clipped = true;
@@ -887,6 +901,7 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     a.ui.bindFrameOwner(a.frame);
     std::vector<Placement> items;
     a.place(root, window, items);
+    if (ui.stopped()) return {};
     for (auto& p : items) {
         p.clip = p.clipped ? intersect(p.clip, window) : window;
     }
@@ -903,7 +918,7 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     auto popupSources = a.frame.modal ? a.frame.overlays : a.frame.items;
     for (const auto& source : popupSources) {
         if (!detail::componentType(source.kind).opensPopup()) continue;
-        auto s = ui.describe(source.id);
+        auto s = ui.describe(source);
         if (!s || !s->expanded) continue;
         if (intersect(source.bounds, source.clip).h <= 0 || intersect(source.bounds, source.clip).w <= 0) {
             ui.closePopup();
@@ -912,7 +927,13 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
         Placement popup; popup.id = source.id; popup.kind = source.kind; popup.popup = true; popup.dropdownPanel = true;
         popup.component = source.component;
         popup.textSize = source.textSize; popup.clip = window;
-        int row = std::max(static_cast<int>(std::lround(24 * scale)), measure.lineHeight(popup.textSize) + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).gap * scale)));
+        const auto stillOpen = [&] { return ui.live(source.component) && ui.popupOpen(source.id); };
+        const detail::AppearanceCalls calls(appearance, owner, &source);
+        const int line = measure.lineHeight(popup.textSize);
+        if (!stillOpen()) continue;
+        const int gap = static_cast<int>(std::lround(calls.componentPresentation(ui.presentation().density).gap * scale));
+        if (!stillOpen()) continue;
+        const int row = std::max(static_cast<int>(std::lround(24 * scale)), line + gap);
         int h = std::min(height, row * std::max(1, std::min(10, static_cast<int>(s->items.size()))));
         int w = std::min(width, source.bounds.w);
         int x = std::clamp(source.bounds.x, 0, std::max(0, width - w));
@@ -922,44 +943,70 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
         if (h > belowSpace && h > above) h = std::max(belowSpace, above);
         int y = h <= belowSpace ? below : above - h;
         popup.bounds = {x, y, w, h};
-        if (s->items.empty()) popup.lines.push_back({{x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).gap * scale)), y + (row - measure.lineHeight(popup.textSize)) / 2, w, measure.lineHeight(popup.textSize)}, detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).noOptions});
-        const auto parts = ui.popupAt(source.id);
-        auto& state = parts.scroll;
+        if (s->items.empty()) {
+            const int inset = static_cast<int>(std::lround(calls.componentPresentation(ui.presentation().density).gap * scale));
+            if (!stillOpen()) continue;
+            const int top = y + (row - measure.lineHeight(popup.textSize)) / 2;
+            if (!stillOpen()) continue;
+            const int textHeight = measure.lineHeight(popup.textSize);
+            if (!stillOpen()) continue;
+            auto message = calls.componentPresentation(ui.presentation().density).noOptions;
+            if (!stillOpen()) continue;
+            popup.lines.push_back({{x + inset, top, w, textHeight}, std::move(message)});
+        }
+        const auto [oldOffset, revealCandidate] = [&] {
+            const auto parts = ui.popupAt(source.id);
+            return std::pair{parts.scroll.offset, parts.reveal};
+        }();
         int extent = row * static_cast<int>(s->items.size());
         int maximum = std::max(0, extent - h);
-        state.offset = std::clamp(state.offset, 0, maximum);
-        if (std::exchange(parts.reveal, false) && s->candidate) {
+        int offset = std::clamp(oldOffset, 0, maximum);
+        if (revealCandidate && s->candidate) {
             for (std::size_t i=0; i<s->items.size(); ++i) if (s->items[i].value == *s->candidate) {
                 int top = static_cast<int>(i) * row;
-                if (top < state.offset) state.offset = top;
-                else if (top + row > state.offset + h) state.offset = std::min(maximum, top + row - h);
+                if (top < offset) offset = top;
+                else if (top + row > offset + h) offset = std::min(maximum, top + row - h);
                 break;
             }
         }
         int bar = maximum ? std::max(1, static_cast<int>(std::lround(8 * scale))) : 0;
         popup.clip = popup.bounds;
-        std::size_t first = state.offset / row;
+        std::size_t first = offset / row;
         if (first) --first;
-        std::size_t last = std::min(s->items.size(), static_cast<std::size_t>((state.offset + h + row - 1) / row + 1));
+        std::size_t last = std::min(s->items.size(), static_cast<std::size_t>((offset + h + row - 1) / row + 1));
         popup.optionStart = first;
         for (std::size_t i = first; i < last; ++i) {
-            Rect r{x, y + static_cast<int>(i) * row - state.offset, w - bar, row};
+            Rect r{x, y + static_cast<int>(i) * row - offset, w - bar, row};
             popup.options.push_back(r);
-            popup.lines.push_back({{r.x + static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).gap * scale)), r.y + (row - measure.lineHeight(popup.textSize)) / 2, std::max(0, r.w - static_cast<int>(std::lround(detail::AppearanceCalls(appearance, owner).componentPresentation(ui.presentation().density).bodySpacing * scale))), measure.lineHeight(popup.textSize)}, s->items[i].label});
+            const int inset = static_cast<int>(std::lround(calls.componentPresentation(ui.presentation().density).gap * scale));
+            if (!stillOpen()) break;
+            const int top = r.y + (row - measure.lineHeight(popup.textSize)) / 2;
+            if (!stillOpen()) break;
+            const int spacing = static_cast<int>(std::lround(calls.componentPresentation(ui.presentation().density).bodySpacing * scale));
+            if (!stillOpen()) break;
+            const int textHeight = measure.lineHeight(popup.textSize);
+            if (!stillOpen()) break;
+            popup.lines.push_back({{r.x + inset, top, std::max(0, r.w - spacing), textHeight}, s->items[i].label});
         }
+        if (!stillOpen()) continue;
+        const auto parts = ui.popupAt(source.id);
+        if (parts.scroll.offset != oldOffset || parts.reveal != revealCandidate || parts.items != s->items.size() ||
+            parts.candidate != s->candidate) continue;
+        parts.scroll.offset = offset;
+        parts.reveal = false;
         if (maximum) {
-            ScrollRegion region; region.state=&state; region.viewport=region.clip=popup.bounds;
+            ScrollRegion region; region.state=&parts.scroll; region.viewport=region.clip=popup.bounds;
             region.component = source.component;
-            region.track={x+w-bar,y,bar,h}; region.extent=extent; region.maximum=maximum; region.offset=state.offset;
+            region.track={x+w-bar,y,bar,h}; region.extent=extent; region.maximum=maximum; region.offset=offset;
             int thumb=std::min(h,std::max(static_cast<int>(std::lround(24*scale)),h*h/extent));
-            region.thumb={region.track.x,y+(h-thumb)*state.offset/maximum,bar,thumb};
+            region.thumb={region.track.x,y+(h-thumb)*offset/maximum,bar,thumb};
             a.frame.regions.push_back(region);
         }
         a.frame.overlays.push_back(std::move(popup));
     }
     // Tooltip content follows its source's appearance and is transparent to hit testing.
     if (!a.frame.modal) for (const auto& source : a.frame.items) {
-        const auto* text = ui.tooltipText(source.id);
+        const auto text = ui.tooltipText(source);
         auto visible = intersect(source.bounds, source.clip);
         if (!text || visible.w <= 0 || visible.h <= 0) continue;
         int margin = std::max(1, static_cast<int>(std::lround(8 * scale)));
@@ -967,6 +1014,7 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
         int w = std::max(0, std::min(width - 2 * margin, static_cast<int>(std::lround(320 * scale))));
         int lineHeight = measure.lineHeight(source.textSize);
         auto lines = detail::wrapStyled(measure, *text, source.textSize, std::max(1, w - 2 * pad), {});
+        if (!ui.live(source.component)) continue;
         int h = std::min(height, static_cast<int>(lines.size()) * lineHeight + 2 * pad);
         int x = std::clamp(visible.x, 0, std::max(0, width - w));
         int y = visible.y + visible.h + h <= height ? visible.y + visible.h : visible.y - h;
@@ -980,9 +1028,11 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
         a.frame.overlays.push_back(std::move(popup));
     }
     placeMenu(a.frame, owner, ui, appearance, measure, width, height, scale);
+    if (ui.stopped()) return {};
     std::map<Id, bool, std::less<>> visibility;
     auto visible = [](Rect bounds, Rect clip) { auto area = intersect(bounds, clip); return area.w > 0 && area.h > 0; };
     auto record = [&](const Placement& p) {
+        if (!ui.live(p.component)) return;
         visibility[p.id] = visibility[p.id] || visible(p.bounds, p.clip);
         if (!detail::componentType(p.kind).labelsInPlacement()) return;
         for (const auto& [id, kind] : a.ui.associatedLabels(p.id)) {
@@ -997,10 +1047,15 @@ Frame detail::arrangeFrame(const layout::Node& root, UiState& owner, const Appea
     for (const auto& item : a.frame.items) record(item);
     for (const auto& item : a.frame.overlays) if (!item.tooltip && !item.menu) record(item);
     a.ui.frameVisibility(std::move(visibility));
+    if (ui.stopped()) return {};
     a.ui.semanticFrame(a.frame);
-    for (const auto& item : a.frame.items) a.ui.arrangeDrawing(item, appearance, scale, measure);
-    for (const auto& item : a.frame.overlays) if (item.dialog) a.ui.arrangeDrawing(item, appearance, scale, measure);
+    for (const auto& item : a.frame.items)
+        if (ui.live(item.component)) a.ui.arrangeDrawing(item, appearance, scale, measure);
+    for (const auto& item : a.frame.overlays)
+        if (item.dialog && ui.live(item.component)) a.ui.arrangeDrawing(item, appearance, scale, measure);
+    if (ui.stopped()) return {};
     a.ui.hoverRefresh(a.frame);  // scrolling and reflow move components under a resting pointer
+    if (ui.stopped()) return {};
     a.ui.sliderTrackRefresh(a.frame);  // a held slider thumb is drawn on this frame's track
     return std::move(a.frame);
 }
