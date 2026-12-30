@@ -714,7 +714,9 @@ void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
         auto& ui = *uiOwner;
         auto label = test::requireValue(ui.addLabel({.id = "label", .value = u"A value long enough to live on the heap"}));
         ButtonAdder adder{ui};
+        int reads = 0;
         check(bool(label.connectSource([&] {
+                  ++reads;
                   adder();
                   if (!shown) throw std::runtime_error("source failed");
                   return *shown;
@@ -724,6 +726,15 @@ void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
         check(adder.added == 64, "the source added every button");
         check(text == (shown ? *shown : std::u16string(u"A value long enough to live on the heap")),
               "the source's text, else the label's own value");
+        check(reads == 1, "the text lookup reads its source once");
+        if (!shown) {
+            const auto reason = ui.stopReason();
+            check(reason && reason->kind == StopReasonKind::applicationException &&
+                      reason->where == "Label::displayText: read" && reason->message == "source failed",
+                  "the throwing label source records the stop reason");
+            check(detail::access(ui).text("label").empty() && reads == 1 && ui.stopReason() == reason,
+                  "a subsequent lookup leaves the stopped environment alone");
+        }
     }
 }
 

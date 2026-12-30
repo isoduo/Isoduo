@@ -1257,13 +1257,19 @@ std::vector<Verb> detail::UiState::snapshotVerbs(const Component& component, con
     return verbs;
 }
 std::u16string detail::UiState::text(std::string_view id) {
+    if (stopped()) return {};
     const auto* component = find(id);
     if (!component) return {};
-    // displayText may read a source that adds components and then fails: the value comes from the record found again.
     const ComponentRead read(*this, *component);
     const auto identity = identityOf(*component);
-    if (auto shown = componentType(component->kind).displayText(read)) return *shown;
-    if (stopped() || !sameInstance(identity)) return {};
+    const auto kind = component->kind;
+    if (auto shown = componentType(kind).displayText(read)) return *shown;
+    // An admitted label read can finish with its stored value when its source stops the UI.
+    const auto& reason = stopReason();
+    if (reason && (kind != ComponentKind::label || reason->kind != StopReasonKind::applicationException ||
+                   reason->where != "Label::displayText: read"))
+        return {};
+    if (!sameInstance(identity)) return {};
     return find(identity.id_)->value;
 }
 detail::Component* detail::UiState::find(std::string_view id) {
