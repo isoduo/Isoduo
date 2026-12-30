@@ -1,6 +1,5 @@
 #pragma once
 #include "check.hpp"
-#include "component_type.hpp"
 #include "core_internal.hpp"
 #include "fake_measure.hpp"
 #include "isoduo/appearance.hpp"
@@ -41,27 +40,5 @@ public:
 private:
     test::FakeMeasure metrics;
     layout::Node root;
-};
-
-// Record the component geometry with the same command recorder as the desktop.
-// Text shaping and GPU submission are outside this headless workload.
-class GeometryPaint final : public detail::ComponentPaint {
-public:
-    GeometryPaint(Screen& screen, const Placement& item, const ComponentSnapshot& semantics,
-                  detail::RecordingCanvas& canvas)
-        : ComponentPaint(detail::access(*screen.ui), item, semantics, webAppearance(), 1.f, false),
-          canvas_(canvas) {}
-
-    void role(detail::PaintRole value) override { canvas_.currentRole = value; }
-    void fill(Rect rect, Color color) override { canvas_.fill(rect, color); }
-    void rounded(Rect rect, int radius, Color color) override { canvas_.rounded(rect, radius, color); }
-    void overlay(Rect rect, int radius, Color color, unsigned char alpha) override {
-        canvas_.overlay(rect, radius, color, alpha);
-    }
-    void clip(Rect rect) override { canvas_.clip = intersect(canvas_.clip, rect); }
-    void text(std::u16string_view, int, int, int, Color) override {}
-
-private:
-    detail::RecordingCanvas& canvas_;
 };
 }

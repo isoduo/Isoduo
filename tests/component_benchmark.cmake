@@ -31,9 +31,14 @@ string(SHA256 machine_signature "${machine_class}|${cpu_model}")
 foreach(config Debug Release RelWithDebInfo MinSizeRel)
   string(TOUPPER "${config}" upper)
   string(SHA256 signature
-    "screen-v1|${CMAKE_SYSTEM_NAME}|${CMAKE_SYSTEM_PROCESSOR}|${CMAKE_SIZEOF_VOID_P}|${CMAKE_CXX_COMPILER_TARGET}|${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}|${CMAKE_CXX_FLAGS}|${CMAKE_CXX_FLAGS_${upper}}|${CMAKE_INTERPROCEDURAL_OPTIMIZATION}|${CMAKE_INTERPROCEDURAL_OPTIMIZATION_${upper}}|${CMAKE_MSVC_RUNTIME_LIBRARY}")
+    "screen-v2|${CMAKE_SYSTEM_NAME}|${CMAKE_SYSTEM_PROCESSOR}|${CMAKE_SIZEOF_VOID_P}|${CMAKE_CXX_COMPILER_TARGET}|${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}|${CMAKE_CXX_FLAGS}|${CMAKE_CXX_FLAGS_${upper}}|${CMAKE_INTERPROCEDURAL_OPTIMIZATION}|${CMAKE_INTERPROCEDURAL_OPTIMIZATION_${upper}}|${CMAKE_MSVC_RUNTIME_LIBRARY}")
   string(APPEND signatures "$<$<CONFIG:${config}>:${signature}>")
 endforeach()
+# CI restores a saved baseline only under an identical key. The revision is bound
+# inside each report, which names the source of the baseline in the comparison.
+cmake_host_system_information(RESULT cores QUERY NUMBER_OF_LOGICAL_CORES)
+file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/component-benchmark-key-$<CONFIG>.txt" CONTENT
+  "benchmark-${commit}|${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}|$<CONFIG>|${signatures}|${machine_signature}|${cores}\n")
 
 foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations)
   add_executable(${target} "${PROJECT_SOURCE_DIR}/tests/component_workloads.cpp")
@@ -42,6 +47,7 @@ foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations
   target_link_libraries(${target} PRIVATE Isoduo::Core isoduo_render isoduo_appearance_web benchmark::benchmark)
   target_compile_definitions(${target} PRIVATE
     ISODUO_COMPONENT_BENCHMARK
+    ISODUO_WORKLOAD_FONT="${PROJECT_SOURCE_DIR}/tests/package/headless_consumer/reference/RobotoMono-Regular.ttf"
     ISODUO_WORKLOAD_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
     ISODUO_WORKLOAD_MACHINE_SIGNATURE="${machine_signature}"
     ISODUO_WORKLOAD_BUILD_SIGNATURE="${signatures}"
