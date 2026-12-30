@@ -214,6 +214,8 @@ jobs:
         run: cmake --preset linux-clang-sanitizers
       - name: Build instrumented tests
         run: cmake --build build/linux-clang-sanitizers --parallel 2
+      - name: Reconcile the test case inventory
+        run: ctest --test-dir build/linux-clang-sanitizers --no-tests=error --output-on-failure -R '^(headless|component)_case_inventory$'
       - name: Run sanitizer probes, headless tests and AT-SPI lifetime cases
         id: sanitizer_tests
         run: >-
