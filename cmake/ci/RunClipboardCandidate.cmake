@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/ClipboardCandidate.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/StressReceipt.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/BuildStamp.cmake")
 
 # The Release job's entry point for the isolated clipboard suite. Never a
 # CTest registration or part of an ordinary verification preset.
@@ -20,7 +21,8 @@ message(STATUS "${identity}: 100 Web and 100 Material iterations, evidence in ${
 execute_process(COMMAND "${CMAKE_COMMAND}" --preset windows-clang-cl-release -B "${dir}/build"
   WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${dir}/build/source-revision.txt" stamp)
-if(NOT stamp STREQUAL "commit=$ENV{GITHUB_SHA}\ndirty=false\n")
+is_clean_build_stamp("${stamp}" "$ENV{GITHUB_SHA}" clean)
+if(NOT clean)
   message(FATAL_ERROR "Clipboard trial requires a clean build of the dispatch SHA")
 endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${dir}/build" --parallel 2 --target isoduo_host_verify

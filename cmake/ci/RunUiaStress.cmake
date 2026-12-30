@@ -4,6 +4,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/VerificationVerdict.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/UiaStressInventory.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/CandidateDesktop.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/UiaOutcomeTable.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/BuildStamp.cmake")
 
 # Invoked by RunUiaCandidate.cmake after the release eligibility check
 # succeeds. The job must own a disposable interactive Windows VM.
@@ -48,9 +49,10 @@ require_plan_field(STRING "${status}" checks "${check}" status)
 require_plan_field(BOOLEAN ON checks "${check}" proposed)
 require_plan_field(BOOLEAN ON checks "${check}" actual)
 
-file(STRINGS "${BUILD_DIR}/source-revision.txt" source)
+file(READ "${BUILD_DIR}/source-revision.txt" source)
+is_clean_build_stamp("${source}" "${revision}" clean)
 file(STRINGS "${BUILD_DIR}/CMakeCache.txt" cache REGEX "^CMAKE_(BUILD_TYPE|CXX_COMPILER):")
-if(NOT source STREQUAL "commit=${revision};dirty=false"
+if(NOT clean
    OR NOT "CMAKE_BUILD_TYPE:STRING=Release" IN_LIST cache
    OR NOT cache MATCHES "CMAKE_CXX_COMPILER:[^=]+=[^;]*[/\\\\]clang-cl(\\.exe)?(;|$)")
   message(FATAL_ERROR "UIA stress needs a clean clang-cl Release build of ${revision}")

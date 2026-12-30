@@ -17,6 +17,7 @@ if(NOT revision_length EQUAL 40 OR NOT revision MATCHES "^[0-9a-f]+$"
   message(FATAL_ERROR "Missing workflow revision or run identity")
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/ci/BuildStamp.cmake")
 set(errors "")
 set(configuration "")
 if(EXISTS "${BUILD_DIR}/CMakeCache.txt")
@@ -34,7 +35,8 @@ set(source "")
 if(EXISTS "${BUILD_DIR}/source-revision.txt")
   file(READ "${BUILD_DIR}/source-revision.txt" source)
 endif()
-if(NOT source MATCHES "^commit=${revision}\ndirty=(0|false|no)\n$")
+is_clean_build_stamp("${source}" "${revision}" clean)
+if(NOT clean)
   list(APPEND errors "Build revision differs from workflow revision or was dirty")
 endif()
 
